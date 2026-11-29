@@ -4,7 +4,7 @@ image:
   repository: dimozone/did-directory
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: 0825b0e
+  tag: b59d628
 imagePullSecrets: []
 nameOverride: ''
 serviceAccount:
