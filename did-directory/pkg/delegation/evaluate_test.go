@@ -265,6 +265,18 @@ func TestRoot_IssuerMustBeController(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotCovered)
 }
 
+// A delegation carrying documents:write that is already stored, such as one a
+// host committed before the ability was the controller's alone, covers
+// nothing: evaluation re-checks what a commit checks.
+func TestRoot_StoredDocumentsWriteGrantCoversNothing(t *testing.T) {
+	r, e, u := avisFleet(t)
+	r.records[u].Record.Abilities = append(r.records[u].Record.Abilities, "documents:write")
+	_, err := e.Coverage(ctx, u, car, day(10))
+	assert.ErrorIs(t, err, ErrInvalidRecord)
+	_, err = e.Authorize(ctx, u, fordCredit, "", car, []string{"documents:write"}, day(10))
+	assert.ErrorIs(t, err, ErrInvalidRecord)
+}
+
 func TestRoot_ForgedOpeningRejected(t *testing.T) {
 	r, e, u := avisFleet(t)
 	salt, err := control.NewSalt()

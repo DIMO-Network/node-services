@@ -100,9 +100,11 @@ func (f *fixture) newDID() (string, string) {
 	status, body := f.post("/"+didStr, raw)
 	require.Equal(f.t, http.StatusOK, status, string(body))
 
-	var out map[string]string
+	var out struct {
+		CID string `json:"cid"`
+	}
 	require.NoError(f.t, json.Unmarshal(body, &out))
-	return didStr, out["cid"]
+	return didStr, out.CID
 }
 
 func TestResolve(t *testing.T) {
@@ -285,7 +287,7 @@ func TestSubmit_DuplicateGenesisIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, log, 1)
 
-	err = f.st.AppendAfter(context.Background(), didStr, "", "second-genesis", &log[0].Operation)
+	err = errOf(f.st.AppendAfter(context.Background(), didStr, "", "second-genesis", &log[0].Operation))
 	assert.ErrorIs(t, err, store.ErrHeadChanged)
 
 	log, err = f.st.GetLog(context.Background(), didStr)
@@ -295,3 +297,57 @@ func TestSubmit_DuplicateGenesisIsRejected(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// Every export line carries its seq, the response carries the head seq, and
+// createdAt is the instant the audit log serves, at full precision.
+func TestExport_CarriesSeq(t *testing.T) {
+	f := newFixture(t)
+	first, _ := f.newDID()
+	f.newDID()
+
+	resp, err := f.app.Test(httptest.NewRequest(http.MethodGet, "/export", nil), -1)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	require.Len(t, lines, 2)
+	var recs [2]store.ExportRecord
+	for i, l := range lines {
+		require.NoError(t, json.Unmarshal([]byte(l), &recs[i]))
+	}
+	assert.Equal(t, int64(1), recs[0].Seq)
+	assert.Equal(t, int64(2), recs[1].Seq)
+
+	status, raw := f.get("/" + first + "/log/audit")
+	require.Equal(t, http.StatusOK, status)
+	var audit []struct {
+		CreatedAt string `json:"createdAt"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &audit))
+	assert.Equal(t, audit[0].CreatedAt, recs[0].CreatedAt)
+
+	// An empty page still says where the head is.
+	resp, err = f.app.Test(httptest.NewRequest(http.MethodGet, "/export?after=2", nil), -1)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
+}
+
+// A submit answers the seq its operation was stored at.
+func TestSubmit_ReturnsSeq(t *testing.T) {
+	f := newFixture(t)
+	o := f.ownedDID()
+	status, body := o.submit(f, plainUpdate(o, "at://seq"))
+	require.Equal(t, http.StatusOK, status, string(body))
+	var out struct {
+		DID string `json:"did"`
+		CID string `json:"cid"`
+		Seq int64  `json:"seq"`
+	}
+	require.NoError(t, json.Unmarshal(body, &out))
+	assert.Equal(t, o.did, out.DID)
+	assert.Equal(t, int64(2), out.Seq, "the genesis was 1")
+}

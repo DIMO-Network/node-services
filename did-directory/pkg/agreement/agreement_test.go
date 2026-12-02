@@ -249,6 +249,8 @@ func TestCatalogValidate(t *testing.T) {
 		"unknown revocableBy":   {offerWith(func(o *Offer) { o.RevocableBy = "the lawyer" })},
 		"unknown afterRemoval":  {offerWith(func(o *Offer) { o.AfterRemoval = "keep" })},
 		"unknown afterTransfer": {offerWith(func(o *Offer) { o.AfterTransfer = "keep" })},
+		// The controller's alone: no grant carries it, so no product can sell it.
+		"controller-only ability": {offerWith(func(o *Offer) { o.Abilities = []string{"telemetry:read", "documents:write"} })},
 	}
 	for name, offers := range cases {
 		t.Run(name, func(t *testing.T) {

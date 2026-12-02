@@ -1,0 +1,610 @@
+package mirror_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/did-directory/internal/config"
+	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	"github.com/DIMO-Network/did-directory/internal/did"
+	"github.com/DIMO-Network/did-directory/internal/mirror"
+	"github.com/DIMO-Network/did-directory/internal/server"
+	"github.com/DIMO-Network/did-directory/internal/store"
+	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/adaptor"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ---------------------------------------------------------------- fixtures
+
+// central is a central registry served over HTTP, with a small export page
+// so a mirror has to page.
+type central struct {
+	t   *testing.T
+	srv *httptest.Server
+}
+
+func newCentral(t *testing.T) *central {
+	t.Helper()
+	app := server.New(&config.Settings{ExportPageSize: 3}, store.NewMemoryStore(), zerolog.Nop())
+	srv := httptest.NewServer(adaptor.FiberApp(app))
+	t.Cleanup(srv.Close)
+	return &central{t: t, srv: srv}
+}
+
+func (c *central) submit(didStr string, op *did.Operation) string {
+	c.t.Helper()
+	body, err := json.Marshal(op)
+	require.NoError(c.t, err)
+	resp, err := http.Post(c.srv.URL+"/"+didStr, "application/json", bytes.NewReader(body))
+	require.NoError(c.t, err)
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	require.Equal(c.t, http.StatusOK, resp.StatusCode, string(raw))
+	var out struct {
+		CID string `json:"cid"`
+	}
+	require.NoError(c.t, json.Unmarshal(raw, &out))
+	return out.CID
+}
+
+type reply struct {
+	status int
+	header http.Header
+	body   string
+}
+
+func (c *central) get(path string) reply {
+	c.t.Helper()
+	resp, err := http.Get(c.srv.URL + path)
+	require.NoError(c.t, err)
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(c.t, err)
+	return reply{resp.StatusCode, resp.Header, string(raw)}
+}
+
+// clock is a settable clock for the mirror.
+type clock struct{ ns atomic.Int64 }
+
+func newClock() *clock          { c := &clock{}; c.ns.Store(time.Now().UnixNano()); return c }
+func (c *clock) now() time.Time { return time.Unix(0, c.ns.Load()) }
+func (c *clock) add(d time.Duration) {
+	c.ns.Add(int64(d))
+}
+
+// mirrored is a mirror of upstream with its own store and HTTP app.
+type mirrored struct {
+	t     *testing.T
+	m     *mirror.Mirror
+	app   *fiber.App
+	st    store.Store
+	clock *clock
+}
+
+// newMirror mirrors upstream into st (a fresh memory store when nil), with
+// mirror.New's own HTTP client.
+func newMirror(t *testing.T, upstream string, st store.Store) *mirrored {
+	t.Helper()
+	if st == nil {
+		st = store.NewMemoryStore()
+	}
+	clk := newClock()
+	m := mirror.New(st, mirror.Options{
+		Upstream: upstream, PageSize: 100, PollInterval: 10 * time.Millisecond, MaxLag: 5 * time.Second, Now: clk.now,
+	}, zerolog.Nop())
+	require.NoError(t, m.Init(context.Background()))
+	app := server.New(&config.Settings{ExportPageSize: 3}, st, zerolog.Nop(), server.WithMirror(m))
+	return &mirrored{t: t, m: m, app: app, st: st, clock: clk}
+}
+
+// sync pages until caught up.
+func (mi *mirrored) sync() {
+	mi.t.Helper()
+	for range 100 {
+		caughtUp, err := mi.m.SyncPage(context.Background())
+		require.NoError(mi.t, err)
+		if caughtUp {
+			return
+		}
+	}
+	mi.t.Fatal("mirror never caught up")
+}
+
+func (mi *mirrored) do(method, path string, body io.Reader) reply {
+	mi.t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := mi.app.Test(req, -1)
+	require.NoError(mi.t, err)
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(mi.t, err)
+	return reply{resp.StatusCode, resp.Header, string(raw)}
+}
+
+func (mi *mirrored) get(path string) reply { return mi.do(http.MethodGet, path, nil) }
+
+// ---------------------------------------------------------------- operations
+
+type key struct {
+	priv *ecdsa.PrivateKey
+	did  string
+}
+
+func newKey(t *testing.T) key {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	dk, err := dimocrypto.EncodeDIDKey(&priv.PublicKey)
+	require.NoError(t, err)
+	return key{priv, dk}
+}
+
+func sign(t *testing.T, k key, op *did.Operation) *did.Operation {
+	t.Helper()
+	data, err := json.Marshal(op.ToUnsigned())
+	require.NoError(t, err)
+	op.Sig, err = dimocrypto.SignOperation(k.priv, data)
+	require.NoError(t, err)
+	return op
+}
+
+func commitment(t *testing.T, controller string, era uint64) *string {
+	t.Helper()
+	salt, err := control.NewSalt()
+	require.NoError(t, err)
+	c, err := control.Commit(control.Opening{Controller: controller, Era: era, Salt: salt})
+	require.NoError(t, err)
+	return &c
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func personGenesis(t *testing.T, k key) (*did.Operation, string) {
+	t.Helper()
+	op := sign(t, k, &did.Operation{
+		Type: did.OpTypeCreate, RotationKeys: []string{k.did},
+		VerificationMethods: map[string]string{"signing": k.did},
+		AlsoKnownAs:         []string{}, Services: map[string]did.Service{},
+	})
+	d, err := did.DeriveFromGenesis(op)
+	require.NoError(t, err)
+	return op, d
+}
+
+func personUpdate(t *testing.T, signer, next key, prev string, aka ...string) *did.Operation {
+	t.Helper()
+	if aka == nil {
+		aka = []string{}
+	}
+	return sign(t, signer, &did.Operation{
+		Type: did.OpTypeCreate, RotationKeys: []string{next.did},
+		VerificationMethods: map[string]string{"signing": next.did},
+		AlsoKnownAs:         aka, Services: map[string]did.Service{}, Prev: &prev,
+	})
+}
+
+// story writes, through the central registry: a person who updates and
+// rotates, a car that is sold and then revokes a compromised window, and a
+// DID that is deactivated. It returns every DID.
+func story(t *testing.T, c *central) []string {
+	t.Helper()
+	k1, k2 := newKey(t), newKey(t)
+	gen, person := personGenesis(t, k1)
+	head := c.submit(person, gen)
+	head = c.submit(person, personUpdate(t, k1, k1, head, "at://alice"))
+	c.submit(person, personUpdate(t, k1, k2, head, "at://alice"))
+
+	custody, buyer, rotated := newKey(t), newKey(t), newKey(t)
+	carGen := sign(t, custody, &did.Operation{
+		Type: did.OpTypeCreate, RotationKeys: []string{custody.did},
+		AlsoKnownAs: []string{}, Services: map[string]did.Service{},
+		ControlCommitment: commitment(t, "did:dimo:avis", 0),
+	})
+	car, err := did.DeriveFromGenesis(carGen)
+	require.NoError(t, err)
+	head = c.submit(car, carGen)
+	soldAt := time.Now().UTC().Truncate(time.Second)
+	head = c.submit(car, sign(t, custody, &did.Operation{
+		Type: did.OpTypeTransfer, RotationKeys: []string{buyer.did},
+		ControlCommitment: commitment(t, "did:dimo:buyer", 1),
+		EffectiveAt:       ptr(soldAt.Format(time.RFC3339)), Prev: &head,
+	}))
+	c.submit(car, sign(t, buyer, &did.Operation{
+		Type: did.OpTypeRevokeSince, RotationKeys: []string{rotated.did},
+		ControlCommitment: commitment(t, "did:dimo:buyer", 2),
+		RevokeSince:       ptr(soldAt.Format(time.RFC3339)),
+		EffectiveAt:       ptr(soldAt.Add(time.Second).Format(time.RFC3339)), Prev: &head,
+	}))
+
+	k3 := newKey(t)
+	gen3, gone := personGenesis(t, k3)
+	head = c.submit(gone, gen3)
+	c.submit(gone, sign(t, k3, &did.Operation{Type: did.OpTypeTombstone, Prev: &head}))
+
+	return []string{person, car, gone}
+}
+
+var readRoutes = []string{"", "/data", "/control", "/log/audit"}
+
+// ---------------------------------------------------------------- tests
+
+// A mirror fed by a central registry serves the same bytes on every read
+// route and on /export, from its own store.
+func TestMirrorServesTheCentralRegistrysReads(t *testing.T) {
+	c := newCentral(t)
+	dids := story(t, c)
+	mi := newMirror(t, c.srv.URL, nil)
+	mi.sync()
+
+	assert.Equal(t, int64(8), mi.m.Applied())
+	assert.False(t, mi.m.Stale())
+	for _, d := range dids {
+		for _, route := range readRoutes {
+			want, got := c.get("/"+d+route), mi.get("/"+d+route)
+			assert.Equal(t, want.status, got.status, "%s%s", d, route)
+			assert.Equal(t, want.body, got.body, "%s%s", d, route)
+			assert.Empty(t, got.header.Get(mirror.SourceHeader), "%s%s was served by the mirror itself", d, route)
+			assert.Equal(t, "8", got.header.Get(mirror.SeqHeader))
+		}
+	}
+	for _, after := range []string{"0", "4", "7"} {
+		want, got := c.get("/export?after="+after), mi.get("/export?after="+after)
+		assert.Equal(t, want.body, got.body, "/export?after=%s", after)
+		assert.Equal(t, want.header.Get(mirror.SeqHeader), got.header.Get(mirror.SeqHeader))
+	}
+}
+
+// A second mirror can follow the first.
+func TestMirrorsChain(t *testing.T) {
+	c := newCentral(t)
+	dids := story(t, c)
+	first := newMirror(t, c.srv.URL, nil)
+	first.sync()
+	firstSrv := httptest.NewServer(adaptor.FiberApp(first.app))
+	t.Cleanup(firstSrv.Close)
+
+	second := newMirror(t, firstSrv.URL, nil)
+	second.sync()
+	assert.Equal(t, first.m.Applied(), second.m.Applied())
+	want, got := c.get("/"+dids[1]+"/control"), second.get("/"+dids[1]+"/control")
+	assert.Equal(t, want.body, got.body)
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+}
+
+// The mirror refuses writes and names the central registry; a browser
+// preflight is answered, never redirected.
+func TestMirrorRefusesWrites(t *testing.T) {
+	c := newCentral(t)
+	mi := newMirror(t, c.srv.URL, nil)
+	gen, d := personGenesis(t, newKey(t))
+	body, err := json.Marshal(gen)
+	require.NoError(t, err)
+
+	got := mi.do(http.MethodPost, "/"+d, bytes.NewReader(body))
+	assert.Equal(t, http.StatusMethodNotAllowed, got.status)
+	assert.Contains(t, got.body, c.srv.URL)
+	assert.Equal(t, "GET, HEAD, OPTIONS", got.header.Get("Allow"))
+	assert.Equal(t, http.StatusNotFound, c.get("/"+d).status, "nothing was written anywhere")
+
+	req := httptest.NewRequest(http.MethodOptions, "/"+d, nil)
+	req.Header.Set("Origin", "https://app.example")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	resp, err := mi.app.Test(req, -1)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	assert.Empty(t, resp.Header.Get("Location"))
+}
+
+// Read-your-writes: a DID the central registry accepted after the mirror's
+// last poll still resolves through the mirror.
+func TestMirrorAsksTheCentralRegistryAboutADIDItDoesNotHold(t *testing.T) {
+	c := newCentral(t)
+	story(t, c)
+	mi := newMirror(t, c.srv.URL, nil)
+	mi.sync()
+
+	gen, fresh := personGenesis(t, newKey(t))
+	c.submit(fresh, gen)
+	for _, route := range readRoutes {
+		want, got := c.get("/"+fresh+route), mi.get("/"+fresh+route)
+		assert.Equal(t, http.StatusOK, got.status, route)
+		assert.Equal(t, want.body, got.body, route)
+		assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader), route)
+	}
+
+	// A DID neither holds is a 404 from either.
+	got := mi.get("/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa")
+	assert.Equal(t, http.StatusNotFound, got.status)
+
+	// Within the lag bound, an unreachable central registry leaves the local
+	// answers standing: what the mirror holds, and its 404.
+	c.srv.Close()
+	assert.Equal(t, http.StatusOK, mi.get("/"+story2DID(t, mi)).status)
+	got = mi.get("/" + fresh)
+	assert.Equal(t, http.StatusNotFound, got.status)
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+}
+
+// story2DID is any DID the mirror holds.
+func story2DID(t *testing.T, mi *mirrored) string {
+	t.Helper()
+	recs, err := mi.st.Export(context.Background(), 0, 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, recs)
+	return recs[0].DID
+}
+
+// Past the lag bound every read goes to the central registry, and is refused
+// when the central registry does not answer.
+func TestStaleMirrorReadsTheCentralRegistryOrRefuses(t *testing.T) {
+	c := newCentral(t)
+	dids := story(t, c)
+	mi := newMirror(t, c.srv.URL, nil)
+
+	// Before its first catch-up a mirror is stale.
+	got := mi.get("/" + dids[0])
+	assert.Equal(t, http.StatusOK, got.status)
+	assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader))
+
+	mi.sync()
+	got = mi.get("/" + dids[0])
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+
+	mi.clock.add(5*time.Second + time.Millisecond)
+	assert.True(t, mi.m.Stale())
+	got = mi.get("/" + dids[1] + "/control")
+	assert.Equal(t, http.StatusOK, got.status)
+	assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader))
+	assert.Equal(t, c.get("/"+dids[1]+"/control").body, got.body)
+
+	c.srv.Close()
+	got = mi.get("/" + dids[1] + "/control")
+	assert.Equal(t, http.StatusServiceUnavailable, got.status)
+	assert.Contains(t, got.body, "central registry did not answer")
+	_, err := mi.m.SyncPage(context.Background())
+	assert.Error(t, err, "a sync against a dead upstream fails and is retried")
+	assert.Nil(t, mi.m.Halted(), "an unreachable upstream is not a reason to halt")
+
+	// /health reports it.
+	h := mi.get("/health")
+	var health struct {
+		Mode   string        `json:"mode"`
+		Mirror mirror.Status `json:"mirror"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(h.body), &health))
+	assert.Equal(t, "mirror", health.Mode)
+	assert.True(t, health.Mirror.Stale)
+	assert.Equal(t, int64(8), health.Mirror.Seq)
+	require.NotNil(t, health.Mirror.LagMs)
+	assert.Greater(t, *health.Mirror.LagMs, int64(5000))
+}
+
+// ---------------------------------------------------------------- a forged feed
+
+// feed serves an export it was handed, line by line, honoring ?after= and
+// recording each request's cursor.
+type feed struct {
+	mu      sync.Mutex
+	lines   []store.ExportRecord
+	head    int64
+	afters  []string
+	srv     *httptest.Server
+	limitTo int
+}
+
+func newFeed(t *testing.T, lines []store.ExportRecord) *feed {
+	f := &feed{lines: lines, limitTo: 100}
+	for _, l := range lines {
+		f.head = max(f.head, l.Seq)
+	}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.URL.Path != "/export" {
+			http.NotFound(w, r)
+			return
+		}
+		after := r.URL.Query().Get("after")
+		f.afters = append(f.afters, after)
+		var a int64
+		_, _ = fmt.Sscan(after, &a)
+		w.Header().Set(mirror.SeqHeader, fmt.Sprint(f.head))
+		n := 0
+		for _, l := range f.lines {
+			if l.Seq > a && n < f.limitTo {
+				raw, _ := json.Marshal(l)
+				_, _ = w.Write(append(raw, '\n'))
+				n++
+			}
+		}
+	}))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// exportOf reads a central registry's whole export.
+func exportOf(t *testing.T, c *central) []store.ExportRecord {
+	t.Helper()
+	var out []store.ExportRecord
+	after := int64(0)
+	for {
+		r := c.get(fmt.Sprintf("/export?after=%d", after))
+		lines := strings.Split(strings.TrimSpace(r.body), "\n")
+		if r.body == "" || len(lines) == 0 || lines[0] == "" {
+			return out
+		}
+		for _, l := range lines {
+			var rec store.ExportRecord
+			require.NoError(t, json.Unmarshal([]byte(l), &rec))
+			out = append(out, rec)
+			after = rec.Seq
+		}
+	}
+}
+
+// Any operation that fails the registry's checks stops the mirror at that
+// seq: nothing after it is applied, and what came before is still served.
+func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
+	c := newCentral(t)
+	dids := story(t, c)
+	clean := exportOf(t, c)
+	require.Len(t, clean, 8)
+
+	for name, tamper := range map[string]func(r *store.ExportRecord){
+		"an unsigned change": func(r *store.ExportRecord) { r.Operation.AlsoKnownAs = []string{"at://mallory"} },
+		"a CID that is not the operation's": func(r *store.ExportRecord) {
+			r.CID = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"
+		},
+		"a re-signed rotation by a stranger": func(r *store.ExportRecord) {
+			stranger := newKey(t)
+			r.Operation = *personUpdate(t, stranger, stranger, *r.Operation.Prev, "at://alice")
+		},
+		"a seq that goes backwards": func(r *store.ExportRecord) { r.Seq = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			lines := make([]store.ExportRecord, len(clean))
+			copy(lines, clean)
+			// Seq 3: the person's rotation from k1 to k2.
+			require.Equal(t, dids[0], lines[2].DID)
+			tamper(&lines[2])
+			f := newFeed(t, lines)
+			mi := newMirror(t, f.srv.URL, nil)
+
+			_, err := mi.m.SyncPage(context.Background())
+			var h *mirror.Halt
+			require.ErrorAs(t, err, &h)
+			assert.Equal(t, mi.m.Halted(), h)
+			assert.Equal(t, int64(2), mi.m.Applied(), "seqs 1 and 2 applied, nothing from 3 on")
+			_, err = mi.m.SyncPage(context.Background())
+			assert.ErrorAs(t, err, &h, "a halted mirror stays halted")
+
+			got := mi.get("/" + dids[0] + "/log/audit")
+			// Never caught up, so reads go to the upstream: the forged feed
+			// serves no reads, and the mirror says so rather than guess.
+			assert.Equal(t, http.StatusNotFound, got.status)
+			mi.clock.add(-time.Hour)
+			h2 := mi.get("/health")
+			assert.Contains(t, h2.body, `"halted":{"seq":`)
+		})
+	}
+}
+
+// Seqs may skip (the central registry's sequence has gaps), and a restarted
+// mirror resumes after the last seq it applied.
+func TestMirrorFollowsGapsAndResumes(t *testing.T) {
+	c := newCentral(t)
+	dids := story(t, c)
+	lines := exportOf(t, c)
+	for i := range lines {
+		lines[i].Seq = int64(10 + 7*i)
+	}
+	f := newFeed(t, lines[:6])
+	st := store.NewMemoryStore()
+	mi := newMirror(t, f.srv.URL, st)
+	mi.sync()
+	assert.Equal(t, int64(45), mi.m.Applied())
+
+	// Restart on the same store, with the rest of the feed.
+	f.mu.Lock()
+	f.lines = lines
+	f.head = lines[len(lines)-1].Seq
+	f.afters = nil
+	f.mu.Unlock()
+	again := newMirror(t, f.srv.URL, st)
+	again.sync()
+	assert.Equal(t, "45", f.afters[0], "resumed after the last applied seq")
+	assert.Equal(t, int64(59), again.m.Applied())
+	want, got := c.get("/"+dids[2]+"/log/audit"), again.get("/"+dids[2]+"/log/audit")
+	assert.Equal(t, want.body, got.body)
+}
+
+// A reset upstream (const1 is rebuilt from scratch now and then) holds less
+// than the mirror applied from it: the mirror halts instead of mixing two
+// registries.
+func TestMirrorHaltsWhenTheUpstreamWasReset(t *testing.T) {
+	c := newCentral(t)
+	story(t, c)
+	mi := newMirror(t, c.srv.URL, nil)
+	mi.sync()
+
+	fresh := newCentral(t)
+	gen, d := personGenesis(t, newKey(t))
+	fresh.submit(d, gen)
+	moved := newMirror(t, fresh.srv.URL, mi.st)
+	_, err := moved.m.SyncPage(context.Background())
+	var h *mirror.Halt
+	require.ErrorAs(t, err, &h)
+	assert.Contains(t, h.Reason, "reset")
+}
+
+// The mirror holds a transfer to the clock skew of the time the central
+// registry accepted it, not of the time it replays it.
+func TestMirrorReplaysTimeBoundOperationsAtTheirAcceptanceTime(t *testing.T) {
+	custody, buyer := newKey(t), newKey(t)
+	gen := sign(t, custody, &did.Operation{
+		Type: did.OpTypeCreate, RotationKeys: []string{custody.did},
+		AlsoKnownAs: []string{}, Services: map[string]did.Service{},
+		ControlCommitment: commitment(t, "did:dimo:avis", 0),
+	})
+	car, err := did.DeriveFromGenesis(gen)
+	require.NoError(t, err)
+	genCID, err := did.ComputeCID(gen)
+	require.NoError(t, err)
+
+	// Accepted three days ago, effective then.
+	then := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
+	transfer := sign(t, custody, &did.Operation{
+		Type: did.OpTypeTransfer, RotationKeys: []string{buyer.did},
+		ControlCommitment: commitment(t, "did:dimo:buyer", 1),
+		EffectiveAt:       ptr(then.Format(time.RFC3339)), Prev: &genCID,
+	})
+	transferCID, err := did.ComputeCID(transfer)
+	require.NoError(t, err)
+
+	f := newFeed(t, []store.ExportRecord{
+		{Seq: 1, DID: car, CID: genCID, Operation: *gen, CreatedAt: then.Add(-time.Minute).Format(time.RFC3339Nano)},
+		{Seq: 2, DID: car, CID: transferCID, Operation: *transfer, CreatedAt: then.Add(time.Second).Format(time.RFC3339Nano)},
+	})
+	mi := newMirror(t, f.srv.URL, nil)
+	mi.sync()
+	assert.Nil(t, mi.m.Halted())
+	assert.Equal(t, int64(2), mi.m.Applied())
+}
+
+// Run keeps the mirror caught up on its own.
+func TestRunFollowsTheCentralRegistry(t *testing.T) {
+	c := newCentral(t)
+	story(t, c)
+	st := store.NewMemoryStore()
+	m := mirror.New(st, mirror.Options{Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
+	require.NoError(t, m.Init(context.Background()))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+
+	require.Eventually(t, func() bool { return m.Applied() == 8 && !m.Stale() }, 5*time.Second, 10*time.Millisecond)
+	gen, d := personGenesis(t, newKey(t))
+	c.submit(d, gen)
+	require.Eventually(t, func() bool { return m.Applied() == 9 }, 5*time.Second, 10*time.Millisecond)
+}

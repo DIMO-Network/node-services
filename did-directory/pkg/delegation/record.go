@@ -247,6 +247,19 @@ func IsActuating(ability string) bool {
 	return strings.HasPrefix(ability, "command:")
 }
 
+// AbilityDocumentsWrite lets a vehicle's controller write documents about it,
+// such as its details (the v2 thing definition, which din stores). It is live,
+// so the controller holds it in its current era only, and ControllerOnly.
+const AbilityDocumentsWrite = "documents:write"
+
+// ControllerOnly reports whether ability is held only through a controller's
+// implicit root (§7): by the controller, and by the members it gives a role
+// carrying it, who act as the controller. No delegation carries one, so no app
+// can be granted it, and no custody hold can claim it.
+func ControllerOnly(ability string) bool {
+	return ability == AbilityDocumentsWrite
+}
+
 // ClassOf classifies an ability by namespace.
 //
 // Writing and delivering data are live: a device sending a reading is doing it
@@ -321,6 +334,13 @@ func (r *Record) Validate() error {
 	}
 	if len(slices.Compact(slices.Sorted(slices.Values(r.Abilities)))) != len(r.Abilities) {
 		return errors.New("abilities must not repeat")
+	}
+	if r.Type == TypeDelegation {
+		for _, a := range r.Abilities {
+			if ControllerOnly(a) {
+				return fmt.Errorf("%s is held by the vehicle's controller alone and cannot be delegated", a)
+			}
+		}
 	}
 
 	for name, w := range map[string]Window{"dataWindow": r.DataWindow, "validity": r.Validity} {

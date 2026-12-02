@@ -33,3 +33,35 @@ func TestLoadConfigRejectsBadLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigMirror(t *testing.T) {
+	s, err := LoadConfig("/dev/null")
+	require.NoError(t, err)
+	require.Empty(t, s.UpstreamURL, "a central registry by default")
+
+	t.Setenv("UPSTREAM_URL", "https://directory.example/")
+	t.Setenv("MIRROR_POLL_INTERVAL", "250ms")
+	t.Setenv("MIRROR_MAX_LAG", "3s")
+	s, err = LoadConfig("/dev/null")
+	require.NoError(t, err)
+	require.Equal(t, "https://directory.example", s.UpstreamURL)
+	require.Equal(t, "250ms", s.MirrorPollInterval.String())
+	require.Equal(t, "3s", s.MirrorMaxLag.String())
+}
+
+func TestLoadConfigRejectsBadMirror(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"not a URL":          {"UPSTREAM_URL": "directory.example"},
+		"bad interval":       {"UPSTREAM_URL": "http://d", "MIRROR_POLL_INTERVAL": "soon"},
+		"lag below the poll": {"UPSTREAM_URL": "http://d", "MIRROR_POLL_INTERVAL": "5s", "MIRROR_MAX_LAG": "2s"},
+		"non-positive poll":  {"UPSTREAM_URL": "http://d", "MIRROR_POLL_INTERVAL": "0s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for k, v := range env {
+				t.Setenv(k, v)
+			}
+			_, err := LoadConfig("/dev/null")
+			require.Error(t, err)
+		})
+	}
+}

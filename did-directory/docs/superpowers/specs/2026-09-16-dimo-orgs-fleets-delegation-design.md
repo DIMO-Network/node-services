@@ -599,3 +599,36 @@ Owner → insurance app, `covers: {vehicle}`. This is the same record type and t
 
 **Open, added 2026-09-22.** `revokeSince` ends the era (§8) because a bearer SACD had no witnessed commit time. With SACDs gone every grant has one, so a compromise window alone could suffice. Ending the era still invalidates the old opening, which is a real property, so the mechanism stays until someone needs the simpler one.
 
+
+## 20. Registry topology (2026-11-30)
+
+DIMO nodes may one day run on people's own machines. Each runs its own dauth, org host, din and dq, and a reader signs in at the node that stores the data it wants. Every one of those services reads the DID registry, so every node should be able to read it locally. Registry operations are self-certifying: each is signed by a rotation key of the DID's head and chained to it by `prev`, and a genesis derives its DID. A copy that checks every operation can lag or leave things out, but it can't forge.
+
+**One central registry.** One did-directory instance accepts writes (`POST /:did`). It is the order of record. A car's change of controller (§8) has to be ordered globally, and only a single writer gives that order cheaply.
+
+**Verified mirrors.** A did-directory started with `UPSTREAM_URL` is a read-only mirror of that registry (`internal/mirror`).
+- It pulls `GET /export` in seq order.
+- It runs every operation through the checks `POST /:did` runs (`handlers.Validator`), and stores it at the central registry's seq and `createdAt`.
+- It serves `GET /:did`, `/data`, `/control`, `/log/audit` and `/export` byte for byte as the central registry does. A mirror can follow a mirror.
+- Time-bound checks (an `effectiveAt` within the clock skew) are held to the operation's `createdAt`, the time the central registry accepted it, not the time the mirror replays it.
+- On the first operation that fails a check, the mirror halts. Every later operation of that DID chains on the refused one, so it applies nothing more. It keeps serving what it has, and `/health` names the operation. It halts the same way when the upstream's head seq falls below what it has applied, meaning the upstream was reset or replaced.
+- It refuses `POST /:did` with 405 and names the central registry. Clients hold an explicit write URL; the mirror never redirects writes, and it answers CORS preflights itself.
+
+**The seq contract.**
+- Every operation has a `seq`, its place in the central registry's total order. Seqs increase but may skip.
+- Seqs become visible in order: once a reader sees seq n, every lower seq is visible or was never used. The Postgres store holds one advisory lock from insert to commit to make that true.
+- `/export` lines carry `seq`, and `/export` answers `X-Registry-Seq`, the head seq read before the page.
+- `POST /:did` answers `{did, cid, seq}`, and `/health` reports `seq`.
+
+**Freshness and read-your-writes.**
+- A mirror is fresh while it has confirmed, within `MIRROR_MAX_LAG` (5 s), that it holds everything the upstream held. It confirms that on every poll (`MIRROR_POLL_INTERVAL`, 1 s).
+- A fresh mirror answers reads from its own store, with `X-Registry-Seq` and `X-Registry-Lag-Ms`.
+- A stale mirror sends every read to the central registry and refuses it with 503 when the central registry doesn't answer. A node's dauth and org host read their mirror, so a sign-in after a key rotation, or a control check after a transfer or revoke-since, uses data at most 5 s old or none.
+- A fresh mirror asked about a DID it doesn't hold also asks the central registry, and marks the answer `X-Registry-Source: upstream`. That covers the two writes read at once today: a car's genesis, read by the org host's `/control` check (which caches a 404 for 30 s), and a newly created DID's keys, read by dauth at sign-in.
+- A writer that must see its own update (not a new DID) through a mirror waits until the mirror's seq reaches the one its submit returned.
+
+**Deferred: self-run authoritative registries.** A registry that is the authority for its own DIDs would need the DID to name its registry, which changes the DID method. It would also need checkpoints anchored in the central registry against equivocation, meaning two histories shown to two readers. Car DIDs stay central regardless, because a change of controller must be ordered globally.
+
+**Open.**
+- **Grants public in the registry.** People would publish their grants there, and fleets would keep theirs on their org host. That would let any node evaluate any car, at a privacy cost that §10's control commitments were written to avoid. It needs its own decision.
+- **A car names its storage node** (`dimo_storage`), and a node names its dauth (`dimo_auth`).

@@ -140,6 +140,11 @@ func (o *Offer) validate() error {
 	if len(slices.Compact(slices.Sorted(slices.Values(o.Abilities)))) != len(o.Abilities) {
 		return fmt.Errorf("offer %s: abilities must not repeat", o.Name)
 	}
+	for _, a := range o.Abilities {
+		if delegation.ControllerOnly(a) {
+			return fmt.Errorf("offer %s: %s is held by the vehicle's controller alone and cannot be granted", o.Name, a)
+		}
+	}
 	for _, a := range o.Exclusive {
 		if !slices.Contains(o.Abilities, a) {
 			return fmt.Errorf("offer %s: exclusive ability %s is not granted by this offer", o.Name, a)

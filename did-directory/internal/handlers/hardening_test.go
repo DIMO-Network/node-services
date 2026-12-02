@@ -89,9 +89,11 @@ func (f *fixture) ownedDID() *owned {
 	require.NoError(f.t, err)
 	status, body := f.post("/"+didStr, raw)
 	require.Equal(f.t, http.StatusOK, status, string(body))
-	var out map[string]string
+	var out struct {
+		CID string `json:"cid"`
+	}
 	require.NoError(f.t, json.Unmarshal(body, &out))
-	return &owned{did: didStr, head: out["cid"], key: key, dk: dk}
+	return &owned{did: didStr, head: out.CID, key: key, dk: dk}
 }
 
 // signed chains op to the head, signs it with the DID's key and encodes it.
@@ -112,9 +114,11 @@ func (o *owned) submit(f *fixture, op *did.Operation) (int, []byte) {
 	f.t.Helper()
 	status, body := f.post("/"+o.did, o.signed(f, op))
 	if status == http.StatusOK {
-		var out map[string]string
+		var out struct {
+			CID string `json:"cid"`
+		}
 		require.NoError(f.t, json.Unmarshal(body, &out))
-		o.head = out["cid"]
+		o.head = out.CID
 	}
 	return status, body
 }
@@ -148,7 +152,7 @@ func TestResolve_UndecodableHeadIs422(t *testing.T) {
 	o := f.ownedDID()
 	bad := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{o.dk},
 		VerificationMethods: map[string]string{"signing": "did:key:zNotAKey"}, Prev: &o.head, Sig: "legacy"}
-	require.NoError(t, f.st.AppendAfter(context.Background(), o.did, o.head, "bafy-legacy", bad))
+	require.NoError(t, errOf(f.st.AppendAfter(context.Background(), o.did, o.head, "bafy-legacy", bad)))
 
 	status, body := f.get("/" + o.did)
 	assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))

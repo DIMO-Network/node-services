@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/DIMO-Network/did-directory/internal/config"
+	"github.com/DIMO-Network/did-directory/internal/mirror"
 	"github.com/DIMO-Network/did-directory/internal/server"
 	"github.com/DIMO-Network/did-directory/internal/store"
 	"github.com/rs/zerolog"
@@ -59,8 +60,30 @@ func main() {
 		log.Warn().Msg("Using in-memory store (ALLOW_MEMORY_STORE=true)")
 	}
 
+	// A mirror syncs from the central registry and serves only reads.
+	var opts []server.Option
+	if cfg.UpstreamURL != "" {
+		m := mirror.New(st, mirror.Options{
+			Upstream:     cfg.UpstreamURL,
+			PageSize:     cfg.ExportPageSize,
+			PollInterval: cfg.MirrorPollInterval,
+			MaxLag:       cfg.MirrorMaxLag,
+			MaxOps:       cfg.MaxOperationsPerDID,
+		}, log)
+		if err := m.Init(ctx); err != nil {
+			log.Fatal().Err(err).Msg("Failed to start the mirror")
+		}
+		go m.Run(ctx)
+		opts = append(opts, server.WithMirror(m))
+		log.Info().
+			Str("upstream", cfg.UpstreamURL).
+			Dur("pollInterval", cfg.MirrorPollInterval).
+			Dur("maxLag", cfg.MirrorMaxLag).
+			Msg("Running as a verified read-only mirror")
+	}
+
 	// Create and start the HTTP server.
-	app := server.New(cfg, st, log)
+	app := server.New(cfg, st, log, opts...)
 
 	// Start server in a goroutine.
 	go func() {

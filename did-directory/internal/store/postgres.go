@@ -71,8 +71,59 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	return err
 }
 
-func (s *PostgresStore) AppendAfter(ctx context.Context, didStr string, expectedHead string, cid string, op *did.Operation) error {
+// seqOrderLock is the advisory lock every append takes for its insert and
+// commit. BIGSERIAL hands out numbers at insert, not at commit, so two
+// appends running at once could commit seq 11 before seq 10; a reader paging
+// /export by seq would then move its cursor past 10 for good. Holding one
+// lock from nextval to commit makes commit order equal seq order. It is taken
+// after the per-DID lock, never before, so the two cannot deadlock.
+const seqOrderLock = "did-directory:seq-order"
+
+func (s *PostgresStore) AppendAfter(ctx context.Context, didStr string, expectedHead string, cid string, op *did.Operation) (int64, error) {
 	opJSON, err := json.Marshal(op)
+	if err != nil {
+		return 0, fmt.Errorf("marshal operation: %w", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize writers for this DID. The conflict is between two rows that do
+	// not exist yet, so no row lock — and no UNIQUE(did,cid), since the rival
+	// operations carry different CIDs — can catch it.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, didStr); err != nil {
+		return 0, fmt.Errorf("lock did: %w", err)
+	}
+
+	var head string
+	err = tx.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, didStr).Scan(&head)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("query head: %w", err)
+	}
+	if head != expectedHead {
+		return 0, ErrHeadChanged
+	}
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, seqOrderLock); err != nil {
+		return 0, fmt.Errorf("lock seq order: %w", err)
+	}
+
+	var seq int64
+	if err := tx.QueryRow(ctx, `INSERT INTO operations (did, cid, operation) VALUES ($1, $2, $3) RETURNING seq`, didStr, cid, opJSON).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("insert operation: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit: %w", err)
+	}
+	return seq, nil
+}
+
+func (s *PostgresStore) Replicate(ctx context.Context, rec OperationRecord, expectedHead string) error {
+	opJSON, err := json.Marshal(rec.Operation)
 	if err != nil {
 		return fmt.Errorf("marshal operation: %w", err)
 	}
@@ -83,30 +134,54 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, didStr string, expected
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Serialize writers for this DID. The conflict is between two rows that do
-	// not exist yet, so no row lock — and no UNIQUE(did,cid), since the rival
-	// operations carry different CIDs — can catch it.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, didStr); err != nil {
+	// The same locks, in the same order, as AppendAfter: two mirror replicas
+	// sharing one database then cannot both land a record.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, rec.DID); err != nil {
 		return fmt.Errorf("lock did: %w", err)
 	}
-
 	var head string
-	err = tx.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, didStr).Scan(&head)
+	err = tx.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, rec.DID).Scan(&head)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("query head: %w", err)
 	}
 	if head != expectedHead {
 		return ErrHeadChanged
 	}
-
-	if _, err := tx.Exec(ctx, `INSERT INTO operations (did, cid, operation) VALUES ($1, $2, $3)`, didStr, cid, opJSON); err != nil {
-		return fmt.Errorf("insert operation: %w", err)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, seqOrderLock); err != nil {
+		return fmt.Errorf("lock seq order: %w", err)
+	}
+	var headSeq int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM operations`).Scan(&headSeq); err != nil {
+		return fmt.Errorf("query head seq: %w", err)
+	}
+	if rec.Seq <= headSeq {
+		return ErrSeqOrder
 	}
 
+	if _, err := tx.Exec(ctx, `INSERT INTO operations (seq, did, cid, operation, created_at) VALUES ($1, $2, $3, $4, $5)`,
+		rec.Seq, rec.DID, rec.CID, opJSON, rec.CreatedAt); err != nil {
+		return fmt.Errorf("insert operation: %w", err)
+	}
+	// An explicit seq leaves the BIGSERIAL sequence behind. Move it up, so a
+	// mirror promoted to central registry numbers its next append above
+	// every seq it replicated. rec.Seq is above every row, so this is safe
+	// even where the sequence was further on.
+	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('operations', 'seq'), $1)`, rec.Seq); err != nil {
+		return fmt.Errorf("advance seq: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
+}
+
+// HeadSeq reads the seq primary key's last entry.
+func (s *PostgresStore) HeadSeq(ctx context.Context) (int64, error) {
+	var seq int64
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM operations`).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("query head seq: %w", err)
+	}
+	return seq, nil
 }
 
 func (s *PostgresStore) GetLatest(ctx context.Context, didStr string) (*OperationRecord, error) {
@@ -122,6 +197,7 @@ func (s *PostgresStore) GetLatest(ctx context.Context, didStr string) (*Operatio
 	if err != nil {
 		return nil, fmt.Errorf("query latest: %w", err)
 	}
+	rec.CreatedAt = rec.CreatedAt.UTC()
 
 	if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
 		return nil, fmt.Errorf("unmarshal operation: %w", err)
@@ -146,6 +222,9 @@ func (s *PostgresStore) GetLog(ctx context.Context, didStr string) ([]OperationR
 		if err := rows.Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan row: %w", err)
 		}
+		// The process's zone must not leak into what is served: a mirror
+		// serves the same instant, and it may run in another zone.
+		rec.CreatedAt = rec.CreatedAt.UTC()
 		if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
 			return nil, fmt.Errorf("unmarshal operation: %w", err)
 		}
@@ -191,6 +270,9 @@ func (s *PostgresStore) Export(ctx context.Context, afterSeq int64, limit int) (
 		if err := rows.Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan row: %w", err)
 		}
+		// The process's zone must not leak into what is served: a mirror
+		// serves the same instant, and it may run in another zone.
+		rec.CreatedAt = rec.CreatedAt.UTC()
 		if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
 			return nil, fmt.Errorf("unmarshal operation: %w", err)
 		}
@@ -250,7 +332,7 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-func (s *MemoryStore) AppendAfter(_ context.Context, didStr string, expectedHead string, cid string, op *did.Operation) error {
+func (s *MemoryStore) AppendAfter(_ context.Context, didStr string, expectedHead string, cid string, op *did.Operation) (int64, error) {
 	// Handlers pass Fiber params, which alias a reused request buffer; the store
 	// must own its copies.
 	didStr = strings.Clone(didStr)
@@ -265,7 +347,7 @@ func (s *MemoryStore) AppendAfter(_ context.Context, didStr string, expectedHead
 		head = s.records[indices[len(indices)-1]].CID
 	}
 	if head != expectedHead {
-		return ErrHeadChanged
+		return 0, ErrHeadChanged
 	}
 
 	s.seq++
@@ -279,7 +361,39 @@ func (s *MemoryStore) AppendAfter(_ context.Context, didStr string, expectedHead
 	idx := len(s.records)
 	s.records = append(s.records, rec)
 	s.byDID[didStr] = append(s.byDID[didStr], idx)
+	return rec.Seq, nil
+}
+
+func (s *MemoryStore) Replicate(_ context.Context, rec OperationRecord, expectedHead string) error {
+	rec.DID = strings.Clone(rec.DID)
+	rec.CID = strings.Clone(rec.CID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var head string
+	if indices := s.byDID[rec.DID]; len(indices) > 0 {
+		head = s.records[indices[len(indices)-1]].CID
+	}
+	if head != expectedHead {
+		return ErrHeadChanged
+	}
+	if rec.Seq <= s.seq {
+		return ErrSeqOrder
+	}
+
+	s.seq = rec.Seq
+	rec.CreatedAt = rec.CreatedAt.UTC()
+	idx := len(s.records)
+	s.records = append(s.records, rec)
+	s.byDID[rec.DID] = append(s.byDID[rec.DID], idx)
 	return nil
+}
+
+func (s *MemoryStore) HeadSeq(context.Context) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.seq, nil
 }
 
 func (s *MemoryStore) GetLatest(_ context.Context, didStr string) (*OperationRecord, error) {

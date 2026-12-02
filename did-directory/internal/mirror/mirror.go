@@ -1,0 +1,497 @@
+// Package mirror runs a did-directory as a verified, read-only copy of the
+// central registry.
+//
+// A mirror pulls the central registry's GET /export in seq order and runs
+// every operation through the same checks POST /:did runs (handlers.Validator)
+// before it stores it, at the central registry's seq and createdAt. Registry
+// operations are self-certifying, so a mirror can fall behind or stop, but
+// it cannot be made to serve an operation the central registry could not
+// have accepted. On the first operation that fails a check it halts: it
+// applies nothing more, since every later operation of that DID chains on the
+// one it refused, and keeps serving what it has.
+//
+// It serves the read routes from its own store while it is fresh: it has
+// confirmed within MaxLag that it holds everything the upstream holds. Past
+// that every read goes to the upstream, and is refused (503) when the
+// upstream does not answer. A read of a DID it does not hold yet also goes to
+// the upstream, so a DID created moments ago resolves (read-your-writes). It
+// refuses writes: clients submit to the central registry directly.
+package mirror
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/DIMO-Network/did-directory/internal/did"
+	"github.com/DIMO-Network/did-directory/internal/handlers"
+	"github.com/DIMO-Network/did-directory/internal/store"
+	"github.com/gofiber/fiber/v2"
+	"github.com/rs/zerolog"
+)
+
+// Response headers a mirror sets on every read.
+const (
+	// SeqHeader is the last seq the mirror applied.
+	SeqHeader = handlers.SeqHeader
+	// LagHeader is how long ago, in milliseconds, the mirror last confirmed
+	// it held everything the upstream held. Absent before the first time.
+	LagHeader = "X-Registry-Lag-Ms"
+	// SourceHeader is "upstream" on a read the central registry answered.
+	SourceHeader = "X-Registry-Source"
+)
+
+const (
+	// maxLineBytes bounds one export line: an operation is at most
+	// did.MaxOperationBytes, with room for escaping, and the line wraps it in
+	// a few short fields.
+	maxLineBytes = 4*did.MaxOperationBytes + 4<<10
+	// maxForwardBytes bounds a read forwarded to the upstream. The largest is
+	// an audit log at MAX_OPERATIONS_PER_DID full-size operations.
+	maxForwardBytes = 128 << 20
+	forwardTimeout  = 3 * time.Second
+	maxBackoff      = 10 * time.Second
+)
+
+// Options configures a Mirror.
+type Options struct {
+	// Upstream is the central registry's base URL, without a trailing slash.
+	Upstream string
+	// PageSize is the export page the mirror asks for; the upstream may cap it.
+	PageSize int
+	// PollInterval is how often a caught-up mirror polls.
+	PollInterval time.Duration
+	// MaxLag is how stale the mirror may be before reads go to the upstream.
+	MaxLag time.Duration
+	// MaxOps is MAX_OPERATIONS_PER_DID. Set it to the central registry's.
+	MaxOps int
+	// Client fetches from the upstream. Defaults to a 10 s timeout client
+	// that does not follow redirects.
+	Client *http.Client
+	// Now is the clock. Defaults to time.Now.
+	Now func() time.Time
+}
+
+// Halt records the operation a mirror stopped at.
+type Halt struct {
+	Seq    int64     `json:"seq"`
+	DID    string    `json:"did"`
+	CID    string    `json:"cid"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+func (h *Halt) Error() string {
+	return fmt.Sprintf("mirror halted at seq %d (%s): %s", h.Seq, h.DID, h.Reason)
+}
+
+// Status is a mirror's progress, as /health reports it.
+type Status struct {
+	Upstream string `json:"upstream"`
+	// Seq is the last seq applied; UpstreamSeq the upstream's head when it
+	// was last asked.
+	Seq         int64 `json:"seq"`
+	UpstreamSeq int64 `json:"upstreamSeq"`
+	// LagMs is how long ago the mirror last confirmed it held everything the
+	// upstream held; nil before the first time.
+	LagMs    *int64 `json:"lagMs"`
+	MaxLagMs int64  `json:"maxLagMs"`
+	// Stale is true when reads go to the upstream.
+	Stale  bool  `json:"stale"`
+	Halted *Halt `json:"halted,omitempty"`
+}
+
+// Mirror replicates the central registry into a store.
+type Mirror struct {
+	opts     Options
+	upstream *url.URL // opts.Upstream, parsed: forwards take only its scheme and host
+	st       store.Store
+	check    *handlers.Validator
+	log      zerolog.Logger
+
+	applied     atomic.Int64
+	upstreamSeq atomic.Int64
+	caughtUpAt  atomic.Int64 // UnixNano; 0 = never
+	halt        atomic.Pointer[Halt]
+	wasStale    atomic.Bool
+}
+
+// New creates a mirror of opts.Upstream into st. Call Init before serving.
+func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
+	if opts.Client == nil {
+		opts.Client = &http.Client{
+			Timeout: 10 * time.Second,
+			// The upstream answers reads itself; a redirect would send a
+			// forwarded read somewhere it did not name.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.PageSize <= 0 {
+		opts.PageSize = 100
+	}
+	upstream, err := url.Parse(opts.Upstream)
+	if err != nil || upstream.Host == "" {
+		// config.LoadConfig refuses such a URL; forwards then fail closed.
+		upstream = &url.URL{}
+	}
+	m := &Mirror{
+		opts:     opts,
+		upstream: upstream,
+		st:       st,
+		check:    handlers.NewValidator(st, opts.MaxOps),
+		log:      log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
+	}
+	m.wasStale.Store(true)
+	return m
+}
+
+// Init resumes from the last seq the store holds.
+func (m *Mirror) Init(ctx context.Context) error {
+	seq, err := m.st.HeadSeq(ctx)
+	if err != nil {
+		return fmt.Errorf("read the last applied seq: %w", err)
+	}
+	m.applied.Store(seq)
+	m.log.Info().Int64("seq", seq).Msg("Mirror resuming")
+	return nil
+}
+
+// Run syncs until ctx ends or the mirror halts. A halted mirror keeps serving.
+func (m *Mirror) Run(ctx context.Context) {
+	backoff := m.opts.PollInterval
+	for ctx.Err() == nil {
+		caughtUp, err := m.SyncPage(ctx)
+		m.noteStale()
+		var wait time.Duration
+		switch {
+		case m.halt.Load() != nil:
+			return
+		case err != nil:
+			if ctx.Err() != nil {
+				return
+			}
+			m.log.Warn().Err(err).Dur("retryIn", backoff).Msg("Mirror sync failed")
+			wait = backoff
+			backoff = min(backoff*2, maxBackoff)
+		case caughtUp:
+			backoff = m.opts.PollInterval
+			wait = m.opts.PollInterval
+		default:
+			backoff = m.opts.PollInterval
+			continue // more pages waiting
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// SyncPage pulls one page of the upstream's export after the last applied
+// seq and applies it in order. caughtUp is true when the mirror then holds
+// everything the upstream held when it answered. A *Halt error means an
+// operation failed verification and the mirror has stopped for good; any
+// other error is worth retrying.
+func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
+	if h := m.halt.Load(); h != nil {
+		return false, h
+	}
+	sent := m.opts.Now()
+	after := m.applied.Load()
+
+	u := fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, after, m.opts.PageSize)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := m.opts.Client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("fetch export: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return false, fmt.Errorf("fetch export: upstream answered %d", resp.StatusCode)
+	}
+
+	// The upstream's head, read before the page. An upstream that predates
+	// it sends none, and then only an empty page shows the mirror caught up.
+	head := int64(-1)
+	if v := resp.Header.Get(SeqHeader); v != "" {
+		head, err = strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return false, fmt.Errorf("fetch export: bad %s %q", SeqHeader, v)
+		}
+		if head < after {
+			// The upstream holds less than the mirror applied from it: it was
+			// reset or replaced. Nothing it serves now can chain on what the
+			// mirror holds.
+			return false, m.stop(&store.ExportRecord{Seq: head}, fmt.Sprintf(
+				"the upstream's head seq %d is below the %d this mirror applied from it: the upstream was reset or is another registry; reset this mirror's store to follow it", head, after))
+		}
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
+	n := 0
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var rec store.ExportRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return false, fmt.Errorf("decode the export line after seq %d: %w", m.applied.Load(), err)
+		}
+		if err := m.apply(ctx, &rec); err != nil {
+			return false, err
+		}
+		n++
+	}
+	if err := sc.Err(); err != nil {
+		return false, fmt.Errorf("read export: %w", err)
+	}
+
+	if head >= 0 {
+		m.upstreamSeq.Store(head)
+		caughtUp = m.applied.Load() >= head
+	} else {
+		caughtUp = n == 0
+		m.upstreamSeq.Store(m.applied.Load())
+	}
+	if caughtUp {
+		m.caughtUpAt.Store(sent.UnixNano())
+	}
+	return caughtUp, nil
+}
+
+// apply verifies one exported record and stores it.
+func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
+	after := m.applied.Load()
+	if rec.Seq == 0 {
+		return m.stop(rec, "the export line carries no seq: the upstream predates mirroring")
+	}
+	if rec.Seq <= after {
+		return m.stop(rec, fmt.Sprintf("seq %d is not above the last applied seq %d", rec.Seq, after))
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, rec.CreatedAt)
+	if err != nil {
+		return m.stop(rec, fmt.Sprintf("createdAt %q is not an RFC 3339 time", rec.CreatedAt))
+	}
+
+	// The checks POST /:did runs, held to the time the central registry
+	// accepted the operation: a transfer's effectiveAt was within the clock
+	// skew of then, not of now.
+	op := rec.Operation
+	acc, err := m.check.Check(ctx, rec.DID, &op, createdAt)
+	if rej, ok := handlers.IsRejection(err); ok {
+		return m.stop(rec, fmt.Sprintf("the registry's checks refuse it (%d): %v", rej.Status, rej.Body["error"]))
+	}
+	if err != nil {
+		return fmt.Errorf("check seq %d: %w", rec.Seq, err)
+	}
+	if acc.CID != rec.CID {
+		return m.stop(rec, fmt.Sprintf("the operation's CID is %s, not the %s the upstream serves", acc.CID, rec.CID))
+	}
+
+	err = m.st.Replicate(ctx, store.OperationRecord{
+		Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Operation: op, CreatedAt: createdAt,
+	}, acc.ExpectedHead)
+	if errors.Is(err, store.ErrSeqOrder) || store.IsHeadChanged(err) {
+		// Another replica sharing this store applied it first: resume from
+		// what the store holds.
+		if seq, herr := m.st.HeadSeq(ctx); herr == nil {
+			m.applied.Store(seq)
+		}
+		return fmt.Errorf("replicate seq %d: %w", rec.Seq, err)
+	}
+	if err != nil {
+		return fmt.Errorf("replicate seq %d: %w", rec.Seq, err)
+	}
+	m.applied.Store(rec.Seq)
+	return nil
+}
+
+func (m *Mirror) stop(rec *store.ExportRecord, reason string) error {
+	h := &Halt{Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Reason: reason, At: m.opts.Now().UTC()}
+	if m.halt.CompareAndSwap(nil, h) {
+		m.log.Error().
+			Int64("seq", h.Seq).Str("did", h.DID).Str("cid", h.CID).Str("reason", reason).
+			Int64("applied", m.applied.Load()).
+			Msg("MIRROR HALTED: an operation from the upstream fails verification. Nothing after it is applied; " +
+				"what was applied is still served, and reads go to the upstream once the lag bound passes.")
+	}
+	return m.halt.Load()
+}
+
+// Halted returns where the mirror stopped, or nil.
+func (m *Mirror) Halted() *Halt { return m.halt.Load() }
+
+// Applied is the last seq applied.
+func (m *Mirror) Applied() int64 { return m.applied.Load() }
+
+// Lag is how long ago the mirror last confirmed it held everything the
+// upstream held; ok is false before the first time.
+func (m *Mirror) Lag() (lag time.Duration, ok bool) {
+	at := m.caughtUpAt.Load()
+	if at == 0 {
+		return 0, false
+	}
+	return m.opts.Now().Sub(time.Unix(0, at)), true
+}
+
+// Stale reports whether reads go to the upstream: the mirror has not
+// confirmed within MaxLag that it holds everything the upstream holds.
+func (m *Mirror) Stale() bool {
+	lag, ok := m.Lag()
+	return !ok || lag > m.opts.MaxLag
+}
+
+func (m *Mirror) noteStale() {
+	stale := m.Stale()
+	if m.wasStale.Swap(stale) == stale {
+		return
+	}
+	if stale {
+		m.log.Warn().Int64("seq", m.applied.Load()).Dur("maxLag", m.opts.MaxLag).Msg("Mirror is stale: reads go to the upstream")
+	} else {
+		m.log.Info().Int64("seq", m.applied.Load()).Msg("Mirror caught up: serving reads")
+	}
+}
+
+// Status reports the mirror's progress.
+func (m *Mirror) Status() Status {
+	s := Status{
+		Upstream:    m.opts.Upstream,
+		Seq:         m.applied.Load(),
+		UpstreamSeq: m.upstreamSeq.Load(),
+		MaxLagMs:    m.opts.MaxLag.Milliseconds(),
+		Stale:       m.Stale(),
+		Halted:      m.halt.Load(),
+	}
+	if lag, ok := m.Lag(); ok {
+		ms := lag.Milliseconds()
+		s.LagMs = &ms
+	}
+	return s
+}
+
+// Read wraps a read route. A fresh mirror answers from its store and asks the
+// upstream only about a DID it does not hold; a stale one sends every read
+// to the upstream.
+func (m *Mirror) Read(local fiber.Handler) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if m.Stale() {
+			fw, err := m.forward(c)
+			if err != nil {
+				m.log.Warn().Err(err).Str("path", c.Path()).Msg("Mirror is stale and the upstream did not answer: read refused")
+				m.setHeaders(c)
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+					"error": "the registry mirror is behind and the central registry did not answer",
+				})
+			}
+			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Msg("Stale mirror: read answered by the upstream")
+			return m.send(c, fw)
+		}
+
+		if err := local(c); err != nil {
+			return err
+		}
+		m.setHeaders(c)
+		if c.Response().StatusCode() != fiber.StatusNotFound {
+			return nil
+		}
+		// A DID the central registry accepted after the mirror's last poll.
+		// Within the lag bound the local 404 stands if the upstream does not
+		// answer.
+		fw, err := m.forward(c)
+		if err != nil || fw.status >= 500 {
+			return nil
+		}
+		if fw.status != fiber.StatusNotFound {
+			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Msg("Read of a DID this mirror does not hold yet answered by the upstream")
+		}
+		return m.send(c, fw)
+	}
+}
+
+// RefuseWrite answers POST /:did on a mirror: clients submit to the central
+// registry, named in the body.
+func (m *Mirror) RefuseWrite(c *fiber.Ctx) error {
+	c.Set(fiber.HeaderAllow, "GET, HEAD, OPTIONS")
+	return c.Status(fiber.StatusMethodNotAllowed).JSON(fiber.Map{
+		"error":    "this directory is a read-only mirror: submit operations to the central registry",
+		"registry": m.opts.Upstream,
+	})
+}
+
+func (m *Mirror) setHeaders(c *fiber.Ctx) {
+	c.Set(SeqHeader, strconv.FormatInt(m.applied.Load(), 10))
+	if lag, ok := m.Lag(); ok {
+		c.Set(LagHeader, strconv.FormatInt(lag.Milliseconds(), 10))
+	}
+}
+
+type forwarded struct {
+	status      int
+	contentType string
+	body        []byte
+}
+
+// forward asks the upstream the same read. The target is the upstream's
+// scheme and host with the request's routed path and query: nothing from the
+// raw request line can name another host.
+func (m *Mirror) forward(c *fiber.Ctx) (*forwarded, error) {
+	if m.upstream.Host == "" {
+		return nil, errors.New("no upstream to forward to")
+	}
+	path := string(c.Request().URI().Path())
+	if !strings.HasPrefix(path, "/") {
+		return nil, fmt.Errorf("refusing to forward path %q", path)
+	}
+	target := &url.URL{
+		Scheme:   m.upstream.Scheme,
+		Host:     m.upstream.Host,
+		Path:     strings.TrimRight(m.upstream.Path, "/") + path,
+		RawQuery: string(c.Request().URI().QueryString()),
+	}
+	ctx, cancel := context.WithTimeout(c.UserContext(), forwardTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.opts.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxForwardBytes))
+	if err != nil {
+		return nil, err
+	}
+	return &forwarded{status: resp.StatusCode, contentType: resp.Header.Get(fiber.HeaderContentType), body: body}, nil
+}
+
+func (m *Mirror) send(c *fiber.Ctx, fw *forwarded) error {
+	m.setHeaders(c)
+	c.Set(SourceHeader, "upstream")
+	if fw.contentType != "" {
+		c.Set(fiber.HeaderContentType, fw.contentType)
+	}
+	return c.Status(fw.status).Send(fw.body)
+}

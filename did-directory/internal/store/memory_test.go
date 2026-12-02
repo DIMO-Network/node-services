@@ -20,7 +20,7 @@ func TestMemoryStore_AppendCopiesAliasedStrings(t *testing.T) {
 	aliased := unsafe.String(&buf[0], len(buf))
 
 	s := NewMemoryStore()
-	require.NoError(t, s.AppendAfter(context.Background(), aliased, "", "cid", &did.Operation{Type: did.OpTypeCreate}))
+	require.NoError(t, errOf(s.AppendAfter(context.Background(), aliased, "", "cid", &did.Operation{Type: did.OpTypeCreate})))
 
 	copy(buf, "export?after=0&limit=100xxxxxxxxx")
 
@@ -60,7 +60,7 @@ func TestMemoryStore_ConcurrentAppendsAreSafe(t *testing.T) {
 					head = fmt.Sprintf("cid-%02d-%03d", w, i-1)
 				}
 				cid := fmt.Sprintf("cid-%02d-%03d", w, i)
-				if err := s.AppendAfter(ctx, didStr, head, cid, op); err == nil {
+				if err := errOf(s.AppendAfter(ctx, didStr, head, cid, op)); err == nil {
 					appended.Add(1)
 				}
 			}
@@ -114,12 +114,12 @@ func TestMemoryStore_AppendAfterIsCompareAndSwap(t *testing.T) {
 	s := NewMemoryStore()
 	op := &did.Operation{Type: did.OpTypeCreate}
 
-	require.NoError(t, s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op))
-	assert.ErrorIs(t, s.AppendAfter(ctx, "did:dimo:veh", "", "genesis-again", op), ErrHeadChanged,
+	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op)))
+	assert.ErrorIs(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis-again", op)), ErrHeadChanged,
 		"a second genesis must not land on a non-empty log")
 
-	require.NoError(t, s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-a", op))
-	err := s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-b", op)
+	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-a", op)))
+	err := errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-b", op))
 	assert.ErrorIs(t, err, ErrHeadChanged, "the second writer read a head that has moved")
 	assert.True(t, IsHeadChanged(err))
 
@@ -133,7 +133,7 @@ func TestMemoryStore_ConcurrentAppendAfterElectsOneWinner(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemoryStore()
 	op := &did.Operation{Type: did.OpTypeCreate}
-	require.NoError(t, s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op))
+	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op)))
 
 	var wg sync.WaitGroup
 	var won atomic.Int64
@@ -141,7 +141,7 @@ func TestMemoryStore_ConcurrentAppendAfterElectsOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := s.AppendAfter(ctx, "did:dimo:veh", "genesis", fmt.Sprintf("rival-%02d", i), op); err == nil {
+			if err := errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", fmt.Sprintf("rival-%02d", i), op)); err == nil {
 				won.Add(1)
 			}
 		}()

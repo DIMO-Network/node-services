@@ -46,10 +46,10 @@ func TestCount(t *testing.T) {
 			head := ""
 			for i := range 3 {
 				cid := fmt.Sprintf("cid-%d-%d", stamp, i)
-				require.NoError(t, st.AppendAfter(ctx, a, head, cid, &did.Operation{Type: did.OpTypeCreate}))
+				require.NoError(t, errOf(st.AppendAfter(ctx, a, head, cid, &did.Operation{Type: did.OpTypeCreate})))
 				head = cid
 			}
-			require.NoError(t, st.AppendAfter(ctx, b, "", fmt.Sprintf("cid-b-%d", stamp), &did.Operation{Type: did.OpTypeCreate}))
+			require.NoError(t, errOf(st.AppendAfter(ctx, b, "", fmt.Sprintf("cid-b-%d", stamp), &did.Operation{Type: did.OpTypeCreate})))
 
 			n, err = st.Count(ctx, a)
 			require.NoError(t, err)

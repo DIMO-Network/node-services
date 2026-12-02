@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	"github.com/DIMO-Network/did-directory/pkg/control"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 )
@@ -22,7 +23,12 @@ const (
 	vectorCLIKeyHex    = "3333333333333333333333333333333333333333333333333333333333333333" // secp256k1
 	vectorOrgRootHex   = "4444444444444444444444444444444444444444444444444444444444444444" // secp256k1, org root
 	vectorOrgKeyHex    = "5555555555555555555555555555555555555555555555555555555555555555" // P-256, #dimo_org
+	vectorCustodyHex   = "6666666666666666666666666666666666666666666666666666666666666666" // secp256k1, car custody key
 )
+
+// VectorCarSalt is the fixed 32-byte salt (bytes 0x00..0x1f, base64url, no
+// padding) of the car genesis control commitment.
+const VectorCarSalt = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 
 // Vector is one golden DID operation with every encoding of it.
 type Vector struct {
@@ -91,12 +97,20 @@ func GenerateVectors() (VectorFile, error) {
 		return VectorFile{}, fmt.Errorf("org key did:key: %w", err)
 	}
 
+	custodyBytes, err := hex.DecodeString(vectorCustodyHex)
+	if err != nil {
+		return VectorFile{}, fmt.Errorf("custody key: %w", err)
+	}
+	custody := secp256k1.PrivKeyFromBytes(custodyBytes)
+	custodyDID := dimocrypto.FromSecp256k1(custody.PubKey()).DIDKey()
+
 	// EIP-55 checksummed: the person-DID policy (spec §5) requires checksummed aliases.
 	alias := []string{"did:ethr:137:0xAB12cd34Ef56aB12Cd34Ef56ab12Cd34Ef56aB12"}
 	noServices := func() map[string]Service { return map[string]Service{} }
 
 	var cases []Vector
 	cids := map[string]string{}
+	dids := map[string]string{}
 	add := func(name string, op *Operation, signer *secp256k1.PrivateKey, signerDID, signerHex string) error {
 		unsigned := op.ToUnsigned()
 		payload, err := json.Marshal(unsigned)
@@ -116,6 +130,9 @@ func GenerateVectors() (VectorFile, error) {
 			if didStr, err = DeriveFromGenesis(op); err != nil {
 				return fmt.Errorf("%s: did: %w", name, err)
 			}
+		}
+		if didStr != "" {
+			dids[name] = didStr
 		}
 		sig := signK1(signer, payload)
 		cids[name] = cid
@@ -202,6 +219,37 @@ func GenerateVectors() (VectorFile, error) {
 				Prev:     prev("org-genesis")}
 		}},
 	}
+	orgHost := map[string]Service{"dimo_org_host": {Type: "DimoOrgHost", Endpoint: "https://org-host.example.com"}}
+	personSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"person-update-add-org-host", func() *Operation {
+			return &Operation{Type: OpTypeCreate, RotationKeys: []string{walletDID},
+				VerificationMethods: map[string]string{"wallet": walletDID}, AlsoKnownAs: []string{},
+				Services: orgHost, Prev: prev("genesis-wallet-only")}
+		}},
+		{"person-update-add-dimo-org", func() *Operation {
+			return &Operation{Type: OpTypeCreate, RotationKeys: []string{walletDID},
+				VerificationMethods: map[string]string{"wallet": walletDID, "dimo_org": orgKeyDID}, AlsoKnownAs: []string{},
+				Services: orgHost, Prev: prev("person-update-add-org-host")}
+		}},
+	}
+	var carErr error
+	carSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-genesis-k1-custody", func() *Operation {
+			commitment, err := control.Commit(control.Opening{Controller: dids["genesis-wallet-only"], Era: 0, Salt: VectorCarSalt})
+			if err != nil {
+				carErr = fmt.Errorf("car commitment: %w", err)
+			}
+			return &Operation{Type: OpTypeCreate, RotationKeys: []string{custodyDID},
+				VerificationMethods: map[string]string{}, AlsoKnownAs: []string{}, Services: noServices(),
+				ControlCommitment: &commitment}
+		}},
+	}
 	run := func(list []struct {
 		name string
 		op   func() *Operation
@@ -222,6 +270,15 @@ func GenerateVectors() (VectorFile, error) {
 	}
 	if err := run(orgSteps, orgRoot, orgRootDID, vectorOrgRootHex); err != nil {
 		return VectorFile{}, err
+	}
+	if err := run(personSteps, wallet, walletDID, vectorWalletKeyHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(carSteps, custody, custodyDID, vectorCustodyHex); err != nil {
+		return VectorFile{}, err
+	}
+	if carErr != nil {
+		return VectorFile{}, carErr
 	}
 	return VectorFile{Version: 1, Cases: cases}, nil
 }

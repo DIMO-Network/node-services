@@ -269,7 +269,7 @@ func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
 	rotationCID, err := did.ComputeCID(rotation)
 	require.NoError(t, err)
 	st.inject = func() error {
-		return st.Store.AppendAfter(context.Background(), o.did, genesis, rotationCID, rotation)
+		return errOf(st.Store.AppendAfter(context.Background(), o.did, genesis, rotationCID, rotation))
 	}
 
 	// K1 signs it and its prev is the genesis: both pass against the head as

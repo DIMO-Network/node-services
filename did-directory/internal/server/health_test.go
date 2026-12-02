@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/DIMO-Network/did-directory/internal/config"
+	"github.com/DIMO-Network/did-directory/internal/did"
 	"github.com/DIMO-Network/did-directory/internal/store"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -88,4 +90,25 @@ func TestHealthStuckSaturatedPoolFailsOnPing(t *testing.T) {
 	resp, err = app.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
+}
+
+// Readiness reports the head seq, so a writer can compare it with the seq
+// its submit returned.
+func TestHealthReportsHeadSeq(t *testing.T) {
+	cfg := &config.Settings{ExportPageSize: 100}
+	st := store.NewMemoryStore()
+	_, err := st.AppendAfter(context.Background(), "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", "", "cid", &did.Operation{Type: did.OpTypeCreate})
+	require.NoError(t, err)
+
+	resp, err := New(cfg, st, zerolog.Nop()).Test(httptest.NewRequest("GET", "/health", nil))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, 200, resp.StatusCode)
+	var out struct {
+		Status string `json:"status"`
+		Seq    int64  `json:"seq"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+	require.Equal(t, "ok", out.Status)
+	require.Equal(t, int64(1), out.Seq)
 }

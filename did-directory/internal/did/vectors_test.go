@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	"github.com/DIMO-Network/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,7 +26,7 @@ func TestVectorsUpToDate(t *testing.T) {
 	got, err := GenerateVectors()
 	require.NoError(t, err)
 	want := readVectorFile(t, "../../testdata/vectors/did-ops.json")
-	require.Len(t, want.Cases, 10)
+	require.Len(t, want.Cases, 13)
 	assert.Equal(t, want, got)
 }
 
@@ -46,7 +47,7 @@ func TestGenesisVectorsDeriveDID(t *testing.T) {
 		if c.DID == "" {
 			continue
 		}
-		op := &Operation{Type: c.Unsigned.Type, RotationKeys: c.Unsigned.RotationKeys, VerificationMethods: c.Unsigned.VerificationMethods, AlsoKnownAs: c.Unsigned.AlsoKnownAs, Services: c.Unsigned.Services}
+		op := &Operation{Type: c.Unsigned.Type, RotationKeys: c.Unsigned.RotationKeys, VerificationMethods: c.Unsigned.VerificationMethods, AlsoKnownAs: c.Unsigned.AlsoKnownAs, Services: c.Unsigned.Services, ControlCommitment: c.Unsigned.ControlCommitment}
 		d, err := DeriveFromGenesis(op)
 		require.NoError(t, err)
 		assert.Equal(t, c.DID, d, c.Name)
@@ -90,4 +91,28 @@ func TestOrgVectorsPassValidation(t *testing.T) {
 	assert.Equal(t, "https://org-host.example.com", update.Services["dimo_org_host"].Endpoint)
 	assert.Contains(t, update.VerificationMethods, "dimo_org")
 	require.NoError(t, ValidateTransition(genesis, ResolveControlState("did:dimo:org", []Operation{*genesis}), update, time.Now()))
+}
+
+func TestCarGenesisVectorMatchesControlVector(t *testing.T) {
+	f := readVectorFile(t, "../../testdata/vectors/did-ops.json")
+	var car, person *Vector
+	for i := range f.Cases {
+		switch f.Cases[i].Name {
+		case "car-genesis-k1-custody":
+			car = &f.Cases[i]
+		case "genesis-wallet-only":
+			person = &f.Cases[i]
+		}
+	}
+	require.NotNil(t, car)
+	require.NotNil(t, person)
+	require.NotNil(t, car.Unsigned.ControlCommitment)
+	assert.Empty(t, car.Unsigned.VerificationMethods)
+	assert.Empty(t, car.Unsigned.AlsoKnownAs)
+	assert.Empty(t, car.Unsigned.Services)
+
+	op := &Operation{Type: car.Unsigned.Type, RotationKeys: car.Unsigned.RotationKeys, VerificationMethods: car.Unsigned.VerificationMethods,
+		AlsoKnownAs: car.Unsigned.AlsoKnownAs, Services: car.Unsigned.Services, ControlCommitment: car.Unsigned.ControlCommitment, Sig: car.Sig}
+	require.NoError(t, ValidateCreate(op))
+	require.NoError(t, control.Verify(*car.Unsigned.ControlCommitment, control.Opening{Controller: person.DID, Era: 0, Salt: VectorCarSalt}))
 }

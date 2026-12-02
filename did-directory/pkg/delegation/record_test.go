@@ -127,6 +127,33 @@ func TestClassOf_WritesAreLive(t *testing.T) {
 	}), ErrApprovalRequired)
 }
 
+// documents:write is the controller's alone (the v2 car details): a live
+// ability its root holds, which no delegation carries, so no app can be granted
+// it. A role may carry it, since a member uses it as the org that controls the
+// car. documents:read is an ordinary read that apps are granted as before.
+func TestValidate_DocumentsWriteIsTheControllers(t *testing.T) {
+	assert.Equal(t, Live, ClassOf("documents:write"))
+	assert.Equal(t, Historical, ClassOf("documents:read"))
+	assert.True(t, ControllerOnly("documents:write"))
+	assert.False(t, ControllerOnly("documents:read"))
+	assert.False(t, ControllerOnly("telemetry:write"), "a source is granted telemetry:write")
+
+	for _, abilities := range [][]string{{"documents:write"}, {"telemetry:read", "documents:write"}} {
+		r := validRecord()
+		r.Abilities = abilities
+		assert.Error(t, r.Validate(), "%v", abilities)
+		assert.Error(t, CheckCommit(&r, CommitContext{From: Party{Kind: KindPerson}, CoveredVehicles: 1}), "%v", abilities)
+	}
+	read := validRecord()
+	read.Abilities = []string{"documents:read"}
+	assert.NoError(t, read.Validate())
+
+	role := validRecord()
+	role.Type = TypeRole
+	role.Abilities = []string{"documents:write", "documents:read"}
+	assert.NoError(t, role.Validate())
+}
+
 // Every permissive field here defaults to strict, so a partial literal cannot
 // switch a protection off by saying nothing.
 func TestPolicy_PartialLiteralStillRequiresApproval(t *testing.T) {

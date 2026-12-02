@@ -131,10 +131,13 @@ func (c *Client) do(req *http.Request, reqBody []byte) (int, []byte, error) {
 	return resp.StatusCode, respBody, nil
 }
 
-// SubmitResponse is the response from submitting an operation.
+// SubmitResponse is the response from submitting an operation. Seq is the
+// operation's place in the registry's total order (0 from a directory that
+// predates it): a reader of a mirror waits for the mirror's seq to reach it.
 type SubmitResponse struct {
 	DID string `json:"did"`
 	CID string `json:"cid"`
+	Seq int64  `json:"seq"`
 }
 
 // Submit sends a signed operation to the directory.
