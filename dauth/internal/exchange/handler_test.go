@@ -196,7 +196,7 @@ func newEnv(t *testing.T) *env {
 		DPoP: dpop.NewVerifier(), ExchangeURL: exchangeURL, Log: zerolog.Nop(),
 		Now: func() time.Time { return now },
 	}
-	surface := NewSurface(h, identity, wk)
+	surface := NewSurface(h, identity, wk, nil)
 	mux := http.NewServeMux()
 	mux.Handle("POST /exchange", surface.Exchange)
 	mux.Handle("/exchange/", http.StripPrefix("/exchange", surface.WellKnown))

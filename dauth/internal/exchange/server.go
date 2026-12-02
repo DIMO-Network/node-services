@@ -17,14 +17,15 @@ type Surface struct {
 	WellKnown http.Handler
 }
 
-// NewSurface wires the exchange behind the identity middleware.
-func NewSurface(h *Handler, identity *IdentityVerifier, wk *oidc.WellKnown) Surface {
+// NewSurface wires the exchange behind the identity middleware, and CORS for
+// corsOrigins in front of it (withCORS; none for an empty list).
+func NewSurface(h *Handler, identity *IdentityVerifier, wk *oidc.WellKnown, corsOrigins []string) Surface {
 	mux := http.NewServeMux()
 	mux.Handle("GET /keys", wk.JWKS())
 	mux.Handle("GET /.well-known/jwks.json", wk.JWKS())
 	mux.Handle("GET /.well-known/openid-configuration", wk.Discovery())
 	return Surface{
-		Exchange:  httpmw.MaxBytes(maxRequestBytes)(identity.Middleware(h)),
+		Exchange:  withCORS(corsOrigins, httpmw.MaxBytes(maxRequestBytes)(identity.Middleware(h))),
 		WellKnown: mux,
 	}
 }
