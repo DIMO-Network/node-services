@@ -24,8 +24,9 @@ type MemoryStore struct {
 }
 
 type memOrg struct {
-	org     Org
-	commits []repo.Committed
+	org       Org
+	published int64
+	commits   []repo.Committed
 	// heads maps collection/rkey to the index in commits of the last create or
 	// update, and of the tombstone if any.
 	heads map[string]memHead
@@ -104,6 +105,38 @@ func (s *MemoryStore) GetOrg(_ context.Context, did string) (*Org, error) {
 	org := o.org
 	org.KeyEnc = slices.Clone(org.KeyEnc)
 	return &org, nil
+}
+
+func (s *MemoryStore) OrgDIDs(_ context.Context) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.orgs))
+	for did := range s.orgs {
+		out = append(out, did)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func (s *MemoryStore) PublishedSeq(_ context.Context, org string) (int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	o, ok := s.orgs[org]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	return o.published, nil
+}
+
+func (s *MemoryStore) SetPublishedSeq(_ context.Context, org string, seq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.orgs[org]
+	if !ok {
+		return ErrNotFound
+	}
+	o.published = max(o.published, seq)
+	return nil
 }
 
 func (s *MemoryStore) Head(_ context.Context, org string) (Head, error) {

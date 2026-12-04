@@ -52,8 +52,10 @@ type Server struct {
 	policies Policies
 	issuers  map[string]bool
 	admins   map[string]bool
-	pageSize int
-	log      zerolog.Logger
+	// feedReaders may read any org's commit log on this host, and nothing else.
+	feedReaders map[string]bool
+	pageSize    int
+	log         zerolog.Logger
 }
 
 // Options configures a Server.
@@ -86,6 +88,11 @@ type Options struct {
 	Issuers []string
 	// Admins are the DIDs that may set party attributes (plan §1 decision E).
 	Admins []string
+	// FeedReaders are the DIDs that may read any org's commit log, GET
+	// /orgs/:org/commits, whole: a commit feed follower fills its gaps from
+	// it and verifies each control opening, which the feed carries redacted
+	// (spec 2026-12-02 §5, decision 47). They may read nothing else.
+	FeedReaders []string
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
 	Policies Policies
@@ -124,7 +131,7 @@ func New(o Options) *fiber.App {
 		attempts:  &callerLimiter{limit: o.RegisterAttemptsPerCallerPerMinute},
 		maxPerDay: o.RegisterMaxPerDay,
 		policies:  policies,
-		issuers:   set(o.Issuers), admins: set(o.Admins),
+		issuers:   set(o.Issuers), admins: set(o.Admins), feedReaders: set(o.FeedReaders),
 		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
@@ -401,12 +408,18 @@ func (s *Server) getOrg(c *fiber.Ctx) error {
 
 func (s *Server) commits(c *fiber.Ctx) error {
 	org, _, _ := params(c)
-	r, err := s.reader(c.Context(), org, caller(c))
-	if err != nil {
-		return s.fail(c, err)
-	}
-	if err := r.requireAdmin(); err != nil {
-		return s.fail(c, err)
+	if s.feedReaders[caller(c)] {
+		if _, err := s.repo.Store.GetOrg(c.Context(), org); err != nil {
+			return s.fail(c, err)
+		}
+	} else {
+		r, err := s.reader(c.Context(), org, caller(c))
+		if err != nil {
+			return s.fail(c, err)
+		}
+		if err := r.requireAdmin(); err != nil {
+			return s.fail(c, err)
+		}
 	}
 	after, err := strconv.ParseInt(c.Query("after", "0"), 10, 64)
 	if err != nil || after < 0 {

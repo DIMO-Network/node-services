@@ -18,68 +18,21 @@ type Head struct {
 	TombstoneSeq int64
 }
 
-// VerifyLog checks an org's whole commit log offline: every signature verifies
-// against the org's #dimo_org key in force at the commit's committedAt (keys,
-// so a rotation does not invalidate what the old key signed), every commit
-// hashes to the CID the next one names, the sequence is unbroken from 1, every
-// record key is addressable, every record is in canonical form, and the
+// VerifyLog checks an org's whole commit log offline: every commit passes
+// VerifyNext after the one before it, the first after nothing, and the
 // operations replay without contradiction (a create only where nothing is
 // live, an update or tombstone only over something live). It returns the state
 // of every record key touched.
 func VerifyLog(did string, log []Committed, keys KeySchedule) (map[string]Head, error) {
-	decoded := map[string]*dimocrypto.PublicKey{}
 	heads := map[string]Head{}
 	var seq int64
 	var prev string
 	for i := range log {
 		c := &log[i]
-		if c.DID != did {
-			return nil, fmt.Errorf("seq %d: commit belongs to %s, not %s", c.Seq, c.DID, did)
-		}
-		if c.Seq != seq+1 {
-			return nil, fmt.Errorf("seq %d follows seq %d", c.Seq, seq)
-		}
-		if c.Prev != prev {
-			return nil, fmt.Errorf("seq %d: prev is %q, want %q", c.Seq, c.Prev, prev)
-		}
-		if err := ValidateTID(c.Rev); err != nil {
-			return nil, fmt.Errorf("seq %d: %w", c.Seq, err)
-		}
-		if c.Collection == "" {
-			return nil, fmt.Errorf("seq %d: collection is empty", c.Seq)
-		}
-		if err := delegation.ValidateRKey(c.RKey); err != nil {
-			return nil, fmt.Errorf("seq %d: %w", c.Seq, err)
-		}
-		candidates := keys.At(c.CommittedAt)
-		if len(candidates) == 0 {
-			return nil, fmt.Errorf("seq %d: no #dimo_org key in force at %s", c.Seq, c.CommittedAt.Format(time.RFC3339Nano))
-		}
-		var sigErr error
-		for _, didKey := range candidates {
-			pub, ok := decoded[didKey]
-			if !ok {
-				var err error
-				if pub, err = dimocrypto.DecodeDIDKey(didKey); err != nil {
-					return nil, fmt.Errorf("seq %d: decode did:key: %w", c.Seq, err)
-				}
-				decoded[didKey] = pub
-			}
-			if sigErr = verify(&c.Commit, pub); sigErr == nil {
-				break
-			}
-		}
-		if sigErr != nil {
-			return nil, fmt.Errorf("seq %d: %w", c.Seq, sigErr)
-		}
-		cid, err := c.Commit.CID()
+		cid, err := VerifyNext(did, seq, prev, c, keys)
 		if err != nil {
-			return nil, fmt.Errorf("seq %d: %w", c.Seq, err)
+			return nil, err
 		}
-		if c.CID != "" && c.CID != cid {
-			return nil, fmt.Errorf("seq %d: served CID %s does not match content %s", c.Seq, c.CID, cid)
-		}
-
 		key := c.Collection + "/" + c.RKey
 		head, exists := heads[key]
 		switch c.Op {
@@ -87,39 +40,96 @@ func VerifyLog(did string, log []Committed, keys KeySchedule) (map[string]Head, 
 			if exists && head.Live {
 				return nil, fmt.Errorf("seq %d: create over live record %s", c.Seq, key)
 			}
-			if len(c.Record) == 0 {
-				return nil, fmt.Errorf("seq %d: create without a record", c.Seq)
-			}
 			heads[key] = Head{Seq: c.Seq, Live: true}
 		case OpUpdate:
 			if !exists || !head.Live {
 				return nil, fmt.Errorf("seq %d: update of %s, which is not live", c.Seq, key)
-			}
-			if len(c.Record) == 0 {
-				return nil, fmt.Errorf("seq %d: update without a record", c.Seq)
 			}
 			heads[key] = Head{Seq: c.Seq, Live: true}
 		case OpTombstone:
 			if !exists || !head.Live {
 				return nil, fmt.Errorf("seq %d: tombstone of %s, which is not live", c.Seq, key)
 			}
-			if len(c.Record) != 0 {
-				return nil, fmt.Errorf("seq %d: tombstone carries a record", c.Seq)
-			}
 			heads[key] = Head{Seq: head.Seq, Live: false, TombstoneSeq: c.Seq}
-		default:
-			return nil, fmt.Errorf("seq %d: unknown op %q", c.Seq, c.Op)
-		}
-		if len(c.Record) != 0 {
-			canon, err := Canonical(c.Record)
-			if err != nil {
-				return nil, fmt.Errorf("seq %d: record: %w", c.Seq, err)
-			}
-			if string(canon) != string(c.Record) {
-				return nil, fmt.Errorf("seq %d: record is not in canonical form", c.Seq)
-			}
 		}
 		seq, prev = c.Seq, cid
 	}
 	return heads, nil
+}
+
+// VerifyNext checks c as the commit that follows seq and prevCID in did's log
+// (0 and "" for the first): it is did's, its seq is the next one and its prev
+// names prevCID, its signature verifies against the #dimo_org key in force at
+// its committedAt (keys, so a rotation does not invalidate what the old key
+// signed), it hashes to the CID it is served with, its record key is
+// addressable, and its operation has the shape its op says, with the record in
+// canonical form. It returns c's CID.
+//
+// It does not replay: whether a create lands where nothing is live needs the
+// log before it, which VerifyLog has and a follower of an org's feed does not.
+func VerifyNext(did string, seq int64, prevCID string, c *Committed, keys KeySchedule) (string, error) {
+	if c.DID != did {
+		return "", fmt.Errorf("seq %d: commit belongs to %s, not %s", c.Seq, c.DID, did)
+	}
+	if c.Seq != seq+1 {
+		return "", fmt.Errorf("seq %d follows seq %d", c.Seq, seq)
+	}
+	if c.Prev != prevCID {
+		return "", fmt.Errorf("seq %d: prev is %q, want %q", c.Seq, c.Prev, prevCID)
+	}
+	if err := ValidateTID(c.Rev); err != nil {
+		return "", fmt.Errorf("seq %d: %w", c.Seq, err)
+	}
+	if c.Collection == "" {
+		return "", fmt.Errorf("seq %d: collection is empty", c.Seq)
+	}
+	if err := delegation.ValidateRKey(c.RKey); err != nil {
+		return "", fmt.Errorf("seq %d: %w", c.Seq, err)
+	}
+	candidates := keys.At(c.CommittedAt)
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("seq %d: no #dimo_org key in force at %s", c.Seq, c.CommittedAt.Format(time.RFC3339Nano))
+	}
+	var sigErr error
+	for _, didKey := range candidates {
+		pub, err := dimocrypto.DecodeDIDKey(didKey)
+		if err != nil {
+			return "", fmt.Errorf("seq %d: decode did:key: %w", c.Seq, err)
+		}
+		if sigErr = verify(&c.Commit, pub); sigErr == nil {
+			break
+		}
+	}
+	if sigErr != nil {
+		return "", fmt.Errorf("seq %d: %w", c.Seq, sigErr)
+	}
+	cid, err := c.Commit.CID()
+	if err != nil {
+		return "", fmt.Errorf("seq %d: %w", c.Seq, err)
+	}
+	if c.CID != "" && c.CID != cid {
+		return "", fmt.Errorf("seq %d: served CID %s does not match content %s", c.Seq, c.CID, cid)
+	}
+	switch c.Op {
+	case OpCreate, OpUpdate:
+		if len(c.Record) == 0 {
+			return "", fmt.Errorf("seq %d: %s without a record", c.Seq, c.Op)
+		}
+	case OpTombstone:
+		if len(c.Record) != 0 {
+			return "", fmt.Errorf("seq %d: tombstone carries a record", c.Seq)
+		}
+	default:
+		return "", fmt.Errorf("seq %d: unknown op %q", c.Seq, c.Op)
+	}
+	if len(c.Record) != 0 {
+		canon, err := Canonical(c.Record)
+		if err != nil {
+			return "", fmt.Errorf("seq %d: record: %w", c.Seq, err)
+		}
+		if string(canon) != string(c.Record) {
+			return "", fmt.Errorf("seq %d: record is not in canonical form", c.Seq)
+		}
+	}
+	return cid, nil
 }

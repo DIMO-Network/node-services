@@ -43,6 +43,11 @@ type Opening struct {
 	Controller string `json:"controller"`
 	Era        uint64 `json:"era"`
 	Salt       string `json:"salt"` // base64url, no padding
+	// Public is the controller's choice to let this opening travel whole on
+	// the org commit feed. Without it the feed carries the opening redacted
+	// to its place in the log (did-directory spec 2026-12-02, decision 47).
+	// The commitment does not bind it.
+	Public bool `json:"public,omitempty"`
 }
 
 // Era is one control interval of a controlled DID. Start is nil for the genesis

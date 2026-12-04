@@ -101,3 +101,22 @@ CONTROL_CACHE_TTL: ""
 ISSUER_DIDS: []
 ADMIN_DIDS: []
 PAGE_SIZE: 100
+
+# The commit feed (spec 2026-12-02 §5). With NATS_URL set, every commit is
+# published to the ORG_COVERAGE stream, exactly as the org signed it, under
+# coverage.<FEED_HOST_ID>.<org>.<collection>. DIMO's cloud and a node point it
+# at their own NATS; a self-hosted host dials DIMO's hub (tls://...) with
+# NATS_CREDS for an account that may publish only under coverage.<id>.> and
+# receive its acks. Only the hub's own host, or a single install, creates the
+# stream (FEED_CREATE_STREAM). Commits wait in the store while NATS is
+# unreachable and go out once it is back; FEED_SWEEP_INTERVAL (default 30s)
+# is how often every org is checked.
+NATS_URL: ""
+NATS_CREDS: ""
+NATS_JS_DOMAIN: ""
+FEED_HOST_ID: ""
+FEED_CREATE_STREAM: false
+FEED_SWEEP_INTERVAL: ""
+# DIDs that may read any org's commit log here, to fill a feed follower's
+# gaps, and nothing else. Comma-separated when given in the environment.
+FEED_READER_DIDS: []

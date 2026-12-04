@@ -17,8 +17,10 @@ import (
 	"github.com/DIMO-Network/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/did-directory/pkg/agreement"
 	"github.com/DIMO-Network/did-directory/pkg/client"
+	"github.com/DIMO-Network/did-directory/pkg/orgfeed"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 )
 
@@ -165,6 +167,47 @@ func main() {
 	log.Info().Str("signer", cfg.Signer).Bool("kms_client", signers.KMS != nil).Bool("local_signer", signers.Local != nil).
 		Msg("New orgs register with this signer; existing orgs keep the backend their row names")
 	repo := &orghost.Repository{Store: st, Signer: signers.Signer}
+
+	// The commit feed (spec 2026-12-02 §5): every commit goes to the
+	// ORG_COVERAGE stream as the org signed it. The store is the outbox, so a
+	// NATS that is down at start or later delays the feed and loses nothing.
+	feed, err := cfg.Feed()
+	if err != nil {
+		log.Fatal().Err(err).Msg("Bad commit feed settings")
+	}
+	if feed != nil {
+		nc, js, err := orgfeed.Connect(feed.URL, feed.Creds, "", "org-host "+feed.HostID)
+		if err != nil {
+			log.Fatal().Err(err).Msg("Failed to connect to NATS")
+		}
+		defer func() { _ = nc.Drain() }()
+		if feed.CreateStream {
+			streamJS := js
+			if feed.Domain != "" {
+				if streamJS, err = jetstream.NewWithDomain(nc, feed.Domain); err != nil {
+					log.Fatal().Err(err).Msg("Bad NATS_JS_DOMAIN")
+				}
+			}
+			// In the background: a NATS that is down at start only delays the
+			// feed, and the publisher's sweep catches up once the stream exists.
+			go func() {
+				err := orgfeed.EnsureStreamRetrying(ctx, streamJS, 10*time.Second, func(err error) {
+					log.Warn().Err(err).Str("stream", orgfeed.Stream).Msg("Commit feed stream not created yet; retrying")
+				})
+				if err == nil {
+					log.Info().Str("stream", orgfeed.Stream).Msg("Commit feed stream ready")
+				}
+			}()
+		}
+		publisher := &orghost.Publisher{Store: st, Sink: &orgfeed.JetStreamSink{JS: js}, HostID: feed.HostID, Sweep: feed.Sweep, Log: log}
+		repo.OnAppend = publisher.Notify
+		go publisher.Run(ctx)
+		log.Info().Str("host_id", feed.HostID).Bool("create_stream", feed.CreateStream).Dur("sweep", feed.Sweep).
+			Msg("Publishing every commit to the commit feed")
+	} else {
+		log.Info().Msg("No NATS_URL: commits are not published to the commit feed")
+	}
+
 	directory := client.New(cfg.DirectoryURL)
 	app := orghost.New(orghost.Options{
 		Repo:                               repo,
@@ -178,6 +221,7 @@ func main() {
 		RegisterAttemptsPerCallerPerMinute: cfg.RegisterAttemptsPerCallerPerMinute,
 		Issuers:                            cfg.IssuerDIDs,
 		Admins:                             cfg.AdminDIDs,
+		FeedReaders:                        cfg.FeedReaderDIDs,
 		Policies:                           policies,
 		PageSize:                           cfg.PageSize,
 		ControlCacheTTL:                    controlTTL,

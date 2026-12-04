@@ -732,3 +732,35 @@ func TestStore_OrgNeedsExactlyOneKey(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "orgs_one_signing_key")
 }
+
+// The feed publisher keeps, per org, how far its log has been published, and
+// sweeps every org on the host for what is left.
+func TestStore_Published(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			did := newOrg(t, s)
+
+			seq, err := s.PublishedSeq(ctx, did)
+			require.NoError(t, err)
+			assert.Zero(t, seq)
+
+			require.NoError(t, s.SetPublishedSeq(ctx, did, 5))
+			// Replicas publish concurrently; a slower one never moves it back.
+			require.NoError(t, s.SetPublishedSeq(ctx, did, 3))
+			seq, err = s.PublishedSeq(ctx, did)
+			require.NoError(t, err)
+			assert.Equal(t, int64(5), seq)
+
+			_, err = s.PublishedSeq(ctx, "did:dimo:nobody")
+			assert.True(t, IsNotFound(err))
+			assert.True(t, IsNotFound(s.SetPublishedSeq(ctx, "did:dimo:nobody", 1)))
+
+			other := newOrg(t, s)
+			orgs, err := s.OrgDIDs(ctx)
+			require.NoError(t, err)
+			assert.Contains(t, orgs, did)
+			assert.Contains(t, orgs, other)
+		})
+	}
+}

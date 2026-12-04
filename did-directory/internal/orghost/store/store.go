@@ -143,6 +143,16 @@ type Store interface {
 	// every replica sharing its database: the register daily cap.
 	CountOrgsSince(ctx context.Context, since time.Time) (int, error)
 
+	// OrgDIDs returns the DID of every org on this host.
+	OrgDIDs(ctx context.Context) ([]string, error)
+	// PublishedSeq returns how far the org's log has been published to the
+	// commit feed (spec 2026-12-02 §5): every commit up to it is on the stream.
+	// ErrNotFound for an org not on this host.
+	PublishedSeq(ctx context.Context, org string) (int64, error)
+	// SetPublishedSeq records that the org's log is published up to seq. It
+	// never moves backwards, since replicas publish concurrently.
+	SetPublishedSeq(ctx context.Context, org string, seq int64) error
+
 	// Head returns the org's log head, or ErrNotFound for an org not on this host.
 	Head(ctx context.Context, org string) (Head, error)
 

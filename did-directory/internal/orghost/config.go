@@ -7,7 +7,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/DIMO-Network/did-directory/pkg/orgfeed"
 	"gopkg.in/yaml.v3"
 )
 
@@ -81,6 +83,54 @@ type Settings struct {
 	// 30s); empty means DefaultControlCacheTTL. A demo against a directory on
 	// the same machine sets it low so a transfer shows at once.
 	ControlCacheTTL string `yaml:"CONTROL_CACHE_TTL"`
+
+	// The commit feed (spec 2026-12-02 §5). NATSURL turns it on: every commit
+	// is published to the ORG_COVERAGE stream. In DIMO's cloud and on a node
+	// it is the local NATS; a self-hosted host dials DIMO's hub directly, with
+	// NATSCreds for an account that may publish only under its FeedHostID.
+	NATSURL   string `yaml:"NATS_URL"`
+	NATSCreds string `yaml:"NATS_CREDS"`
+	// NATSDomain is the JetStream domain the stream lives in, when it is not
+	// the local one (the hub's, from a node). Only stream creation needs it.
+	NATSDomain string `yaml:"NATS_JS_DOMAIN"`
+	// FeedHostID names this host in subjects: coverage.<id>.<org>.<collection>.
+	FeedHostID string `yaml:"FEED_HOST_ID"`
+	// FeedCreateStream creates or updates the stream at start: for the hub's
+	// own host and a single install, never for a self-hosted host.
+	FeedCreateStream bool `yaml:"FEED_CREATE_STREAM"`
+	// FeedSweepInterval is how often every org is checked for commits not yet
+	// published (a Go duration); empty means DefaultFeedSweep.
+	FeedSweepInterval string `yaml:"FEED_SWEEP_INTERVAL"`
+	// FeedReaderDIDs may read any org's commit log here, to fill feed
+	// followers' gaps (orgfeed.HostSource).
+	FeedReaderDIDs []string `yaml:"FEED_READER_DIDS"`
+}
+
+// FeedSettings is the commit feed's configuration, checked.
+type FeedSettings struct {
+	URL, Creds, Domain, HostID string
+	CreateStream               bool
+	Sweep                      time.Duration
+}
+
+// Feed returns the commit feed's settings, or nil when NATS_URL is not set.
+func (s *Settings) Feed() (*FeedSettings, error) {
+	if s.NATSURL == "" {
+		return nil, nil
+	}
+	if _, err := orgfeed.HostSubjects(s.FeedHostID); err != nil {
+		return nil, fmt.Errorf("FEED_HOST_ID is required with NATS_URL: %w", err)
+	}
+	f := &FeedSettings{URL: s.NATSURL, Creds: s.NATSCreds, Domain: s.NATSDomain, HostID: s.FeedHostID,
+		CreateStream: s.FeedCreateStream, Sweep: DefaultFeedSweep}
+	if s.FeedSweepInterval != "" {
+		d, err := time.ParseDuration(s.FeedSweepInterval)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("FEED_SWEEP_INTERVAL must be a positive duration: %q", s.FeedSweepInterval)
+		}
+		f.Sweep = d
+	}
+	return f, nil
 }
 
 // LoadSettings reads path, then applies environment overrides.
@@ -111,6 +161,21 @@ func LoadSettings(path string) (*Settings, error) {
 	env("PUBLIC_URL", &s.PublicURL)
 	env("DIRECTORY_URL", &s.DirectoryURL)
 	env("CONTROL_CACHE_TTL", &s.ControlCacheTTL)
+	env("NATS_URL", &s.NATSURL)
+	env("NATS_CREDS", &s.NATSCreds)
+	env("NATS_JS_DOMAIN", &s.NATSDomain)
+	env("FEED_HOST_ID", &s.FeedHostID)
+	env("FEED_SWEEP_INTERVAL", &s.FeedSweepInterval)
+	if v := os.Getenv("FEED_CREATE_STREAM"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("FEED_CREATE_STREAM must be true or false, not %q", v)
+		}
+		s.FeedCreateStream = b
+	}
+	if v := os.Getenv("FEED_READER_DIDS"); v != "" {
+		s.FeedReaderDIDs = splitList(v)
+	}
 	// Comma-separated in the environment.
 	if v := os.Getenv("ISSUER_DIDS"); v != "" {
 		s.IssuerDIDs = splitList(v)

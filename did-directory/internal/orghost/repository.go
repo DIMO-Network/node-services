@@ -38,6 +38,9 @@ type Repository struct {
 	Signer repo.Signer
 	// Now is the host clock; nil means time.Now.
 	Now func() time.Time
+	// OnAppend, when set, is told the org after every append: the feed
+	// publisher's cue (Publisher.Notify). It must not block.
+	OnAppend func(org string)
 
 	// locks serialises writers to one org within this process. The store's head
 	// check is what keeps the chain correct; the lock is what keeps it fair, since
@@ -193,6 +196,7 @@ func (r *Repository) DeleteAll(ctx context.Context, org string, keys []Key, comm
 		if err != nil {
 			return nil, err
 		}
+		r.appended(org)
 		out := make([]*Result, len(commits))
 		for i := range commits {
 			c := &commits[i]
@@ -243,9 +247,16 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 		if err != nil {
 			return nil, err
 		}
+		r.appended(org)
 		return &Result{URI: c.URI(), CID: c.CID, Rev: c.Rev, Seq: c.Seq, Op: c.Op}, nil
 	}
 	return nil, ErrContended
+}
+
+func (r *Repository) appended(org string) {
+	if r.OnAppend != nil {
+		r.OnAppend(org)
+	}
 }
 
 // commit builds and signs the commit that follows head.

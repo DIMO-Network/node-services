@@ -48,6 +48,8 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
 		ALTER TABLE orgs ADD COLUMN IF NOT EXISTS signing_key_ref TEXT;
+		-- How far each org's log is on the commit feed (spec 2026-12-02 §5).
+		ALTER TABLE orgs ADD COLUMN IF NOT EXISTS published_seq BIGINT NOT NULL DEFAULT 0;
 		ALTER TABLE orgs ALTER COLUMN signing_key_enc DROP NOT NULL;
 		-- The register daily cap counts the orgs created in the last day.
 		CREATE INDEX IF NOT EXISTS orgs_created_at_idx ON orgs (created_at);
@@ -265,6 +267,37 @@ func (s *PostgresStore) GetOrg(ctx context.Context, did string) (*Org, error) {
 	}
 	org.CreatedAt = org.CreatedAt.UTC()
 	return &org, nil
+}
+
+func (s *PostgresStore) OrgDIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT did FROM orgs ORDER BY did`)
+	if err != nil {
+		return nil, fmt.Errorf("query orgs: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *PostgresStore) PublishedSeq(ctx context.Context, org string) (int64, error) {
+	var seq int64
+	err := s.pool.QueryRow(ctx, `SELECT published_seq FROM orgs WHERE did = $1`, org).Scan(&seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("query published seq: %w", err)
+	}
+	return seq, nil
+}
+
+func (s *PostgresStore) SetPublishedSeq(ctx context.Context, org string, seq int64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE orgs SET published_seq = GREATEST(published_seq, $2) WHERE did = $1`, org, seq)
+	if err != nil {
+		return fmt.Errorf("set published seq: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) Head(ctx context.Context, org string) (Head, error) {

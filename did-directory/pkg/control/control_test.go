@@ -99,3 +99,15 @@ func TestEra_Revoked(t *testing.T) {
 	assert.True(t, e.Revoked(to), "a grant racing the revocation fails closed")
 	assert.False(t, e.Revoked(to.Add(time.Second)), "grants after the revocation was issued are valid again")
 }
+
+// Whether an opening may travel whole on the commit feed is the controller's
+// choice, recorded on the opening; it is no part of what the commitment binds.
+func TestCommit_IgnoresPublic(t *testing.T) {
+	salt, err := NewSalt()
+	require.NoError(t, err)
+	private, err := Commit(Opening{Controller: "did:dimo:org", Era: 2, Salt: salt})
+	require.NoError(t, err)
+	public, err := Commit(Opening{Controller: "did:dimo:org", Era: 2, Salt: salt, Public: true})
+	require.NoError(t, err)
+	assert.Equal(t, private, public)
+}

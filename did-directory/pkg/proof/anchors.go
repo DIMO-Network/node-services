@@ -35,20 +35,9 @@ func DirectoryAnchors(ctx context.Context, dir Directory, p *Proof) (Anchors, er
 		orgs[p.Commits[i].DID] = true
 	}
 	for org := range orgs {
-		entries, err := dir.AuditLog(ctx, org)
+		schedule, err := OrgKeys(ctx, dir, org)
 		if err != nil {
-			return Anchors{}, fmt.Errorf("audit log of %s: %w", org, err)
-		}
-		schedule, deactivated, err := keySchedule(entries)
-		if err != nil {
-			return Anchors{}, fmt.Errorf("audit log of %s: %w", org, err)
-		}
-		if deactivated {
-			// As before key schedules, when resolving the org answered 410.
-			return Anchors{}, fmt.Errorf("%s is deactivated: it vouches for nothing", org)
-		}
-		if len(schedule) == 0 {
-			return Anchors{}, fmt.Errorf("%s publishes no #%s key", org, OrgKeyID)
+			return Anchors{}, err
 		}
 		a.Keys[org] = schedule
 	}
@@ -58,6 +47,33 @@ func DirectoryAnchors(ctx context.Context, dir Directory, p *Proof) (Anchors, er
 	}
 	a.Control = state
 	return a, nil
+}
+
+// AuditLog reads a DID's operation log from the directory, oldest first:
+// pkg/client.Client satisfies it.
+type AuditLog interface {
+	AuditLog(ctx context.Context, did string) ([]json.RawMessage, error)
+}
+
+// OrgKeys returns org's #dimo_org keys over time, from its audit log in the
+// directory. An org that never published one is an error.
+func OrgKeys(ctx context.Context, dir AuditLog, org string) (repo.KeySchedule, error) {
+	entries, err := dir.AuditLog(ctx, org)
+	if err != nil {
+		return nil, fmt.Errorf("audit log of %s: %w", org, err)
+	}
+	schedule, deactivated, err := keySchedule(entries)
+	if err != nil {
+		return nil, fmt.Errorf("audit log of %s: %w", org, err)
+	}
+	if deactivated {
+		// As before key schedules, when resolving the org answered 410.
+		return nil, fmt.Errorf("%s is deactivated: it vouches for nothing", org)
+	}
+	if len(schedule) == 0 {
+		return nil, fmt.Errorf("%s publishes no #%s key", org, OrgKeyID)
+	}
+	return schedule, nil
 }
 
 // OrgKey returns the #dimo_org key of a DID document as a did:key.

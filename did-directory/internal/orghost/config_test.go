@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,4 +125,58 @@ func TestSettings_ValidateRefusesNonNormalURLs(t *testing.T) {
 	for _, raw := range []string{"https://orghost.test", "http://localhost:8081", "https://api.example/Org-Host", "https://orghost.test:8443"} {
 		assert.NoError(t, (&Settings{IdentityAudience: raw}).Validate(), raw)
 	}
+}
+
+// The commit feed is off without NATS_URL. With it, the host must say which
+// host it is in subjects, and a self-hosted host leaves the stream alone.
+func TestLoadSettings_Feed(t *testing.T) {
+	s, err := LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	feed, err := s.Feed()
+	require.NoError(t, err)
+	assert.Nil(t, feed, "no NATS_URL, no feed")
+
+	t.Setenv("NATS_URL", "tls://hub.dimo.example:4222")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	_, err = s.Feed()
+	assert.ErrorContains(t, err, "FEED_HOST_ID")
+
+	t.Setenv("FEED_HOST_ID", "Acme.Fleet")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	_, err = s.Feed()
+	assert.ErrorContains(t, err, "FEED_HOST_ID")
+
+	t.Setenv("FEED_HOST_ID", "acme-fleet")
+	t.Setenv("NATS_CREDS", "/etc/nats/acme.creds")
+	t.Setenv("FEED_READER_DIDS", "did:dimo:a, did:dimo:b")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	feed, err = s.Feed()
+	require.NoError(t, err)
+	assert.Equal(t, &FeedSettings{URL: "tls://hub.dimo.example:4222", Creds: "/etc/nats/acme.creds", HostID: "acme-fleet",
+		Sweep: DefaultFeedSweep}, feed, "a self-hosted host publishes and does not create the stream")
+	assert.Equal(t, []string{"did:dimo:a", "did:dimo:b"}, s.FeedReaderDIDs)
+
+	t.Setenv("FEED_CREATE_STREAM", "yes")
+	_, err = LoadSettings("/nonexistent")
+	assert.ErrorContains(t, err, "FEED_CREATE_STREAM", "a value it cannot read is an error, not false")
+
+	t.Setenv("FEED_CREATE_STREAM", "true")
+	t.Setenv("NATS_JS_DOMAIN", "hub")
+	t.Setenv("FEED_SWEEP_INTERVAL", "10s")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	feed, err = s.Feed()
+	require.NoError(t, err)
+	assert.True(t, feed.CreateStream)
+	assert.Equal(t, "hub", feed.Domain)
+	assert.Equal(t, 10*time.Second, feed.Sweep)
+
+	t.Setenv("FEED_SWEEP_INTERVAL", "soon")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	_, err = s.Feed()
+	assert.ErrorContains(t, err, "FEED_SWEEP_INTERVAL")
 }
