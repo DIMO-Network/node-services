@@ -6,7 +6,7 @@
 | [2026-10-01-identity-explorer.md](2026-10-01-identity-explorer.md) | What replaces the identity-api: the directory as it is for public data, the org host read with each caller's own token for private data, and the routes to add first. |
 | `eras-tags-and-grants.html` | Visual explainer for the controller-of-record and delegation model: today's on-chain permission stack next to the new one, where records live, coverage over time, narrowing chains, token issuance, and the RentalCo case study. Open it in a browser. |
 
-Design spec: `superpowers/specs/2026-09-16-dimo-orgs-fleets-delegation-design.md`. Org host plan: `superpowers/plans/2026-09-22-org-host-plan.md`.
+Design spec: `superpowers/specs/2026-09-16-dimo-orgs-fleets-delegation-design.md`. Org host plan: `superpowers/plans/2026-09-22-org-host-plan.md`. Pushed revocation, NATS feeds, acceptance, inbox notices and host moves (draft, from the atproto Spaces beta): `superpowers/specs/2026-12-02-spaces-beta-lessons-design.md`.
 
 ## Org host
 

@@ -32,7 +32,9 @@ The prototype can't express any of this at scale.
 
 ## 2. Why atproto Spaces is not the permission model
 
-Per atproto Spaces (proposal 0016), a space is `(authority DID, type, key)`. The authority decides membership and mints a 2-hour credential bound to a key the app holds (DPoP). Read access is **all or nothing for the whole space**, with no roles, no nesting, no owner consent and no time scoping. Immediate revocation means deleting the space.
+Per atproto Spaces (proposal 0016, public beta since 2026-12-01), a space is `(authority DID, type, key)`. The authority decides membership and mints a short-lived credential (10 minutes by default, 60 at most), bound to a key the app holds through HTTP Message Signatures rather than DPoP. Read access is **all or nothing for the whole space**, with no roles, no nesting, no owner consent and no time scoping. The beta's `managedspace` policy hands the decision to an app, but the answer is still read and/or write per account for the whole space. Revocation is credential expiry, which the authority can speed up by pushing revoked credential ids to repo hosts.
+
+**Corrected 2026-12-02** against the beta: this section said 2-hour DPoP-bound credentials and revocation by deleting the space. What else we take from the beta is in `2026-12-02-spaces-beta-lessons-design.md`.
 
 That model fits a private shared room. Our problem is authority over assets that other parties control. From Spaces we take:
 
@@ -40,7 +42,8 @@ That model fits a private shared room. Our problem is authority over assets that
 - **Authority signing key and host in the DID document:** fields `#dimo_org` and `#dimo_org_host`, so DIMO can host by default and large orgs can self-host.
 - **App allowlist:** an org can restrict which client apps may use its delegations.
 - **Dissolve notice:** anyone holding synced data purges it when an agreement or org ends.
-- **Spaces themselves, for private records:** each org's repository (§6) lives in a Space. Agreements can open shared Spaces for co-authored records such as inspections, damage reports and rental agreements. That is what Spaces is built for.
+
+We do **not** take Spaces themselves, for the org repository or for co-authored records such as inspections, damage reports and rental agreements. Space repositories carry an HMAC over a set-hash digest, not signed commits, so a third party cannot verify them, and coverage proofs (§11.3) need exactly that. A space's authority must also resolve as an atproto account (did:plc or did:web), which a did:dimo does not. (Until 2026-12-02 this bullet said each org's repository would live in a Space.)
 
 ## 3. Principles
 
@@ -177,7 +180,7 @@ A child delegation *C* with basis *P* is valid at time *t* only if **all** of th
 ### 6.2 Signing and storage
 
 - **Commits.** Every write is a commit signed by the org's `#dimo_org` key. v1 uses a hash-chained commit log per repository (same design as the v2 receipt chain). An MST replaces it when efficient partial sync is needed, as v2 already defers.
-- **Visibility.** The repository is one Space with authority = org DID, readable only by org members holding `org:admin` or a scoped read role. Grantees never read the repository directly. They get **coverage proofs** (§11.3) for their own delegations.
+- **Visibility.** The repository is private to its org host, readable only by org members holding `org:admin` or a scoped read role (decision 29). It is not an atproto Space (§2). Grantees never read the repository directly. They get **coverage proofs** (§11.3) for their own delegations.
 - **Hosting.** DIMO hosts by default through the org host service, found via the `#dimo_org_host` service entry. Self-hosting is supported.
 - **Revocation.** A revocation is a tombstone commit. A deleted record stays in the log, so disputes can prove what existed and when.
 
