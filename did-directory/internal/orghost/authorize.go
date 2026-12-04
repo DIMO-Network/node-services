@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/did-directory/pkg/control"
 	"github.com/DIMO-Network/did-directory/pkg/delegation"
 	"github.com/gofiber/fiber/v2"
 )
@@ -33,10 +34,55 @@ type AuthorizeRequest struct {
 }
 
 // AuthorizeResponse is delegation.Coverage plus the time it was evaluated at,
-// which is what the issuer sets a token's lifetime from.
+// which is what the issuer sets a token's lifetime from, and the vehicle's
+// control era in force at that time.
+//
+// The issuer binds each grant to Era, and the data service refuses a grant
+// whose era is no longer in force, so a token minted before a sale stops
+// reading the car once it changes hands (spec 2026-12-02 decision 46). Era is
+// absent when no era is in force, as once a tombstone takes effect. It is a pointer
+// because the genesis era is number 0, which must not read as absent.
 type AuthorizeResponse struct {
 	*delegation.Coverage
-	At time.Time `json:"at"`
+	At  time.Time `json:"at"`
+	Era *uint64   `json:"era,omitempty"`
+}
+
+// controlWitness pins the first control state an evaluation reads for its
+// vehicle: every later read of that vehicle in the same request gets the same
+// state, and the answer's era is that state's. One request then evaluates
+// against one state, so a cache that expires mid-request cannot pair the
+// seller's coverage with the buyer's era (which the data service would accept),
+// nor one attempt of an anyGrant search with another's.
+type controlWitness struct {
+	delegation.Resolver
+	vehicle string
+	state   *control.State
+}
+
+func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
+	if vehicle == w.vehicle && w.state != nil {
+		return w.state, nil
+	}
+	st, err := w.Resolver.ControlState(ctx, vehicle)
+	if err == nil && vehicle == w.vehicle {
+		w.state = st
+	}
+	return st, err
+}
+
+// eraAt is the number of the era in force at at, or nil when none is. It is
+// EraAt and not Current, because a transfer may take effect a few minutes
+// after the directory accepts it, and until then the seller still holds the
+// car. A tombstone likewise closes the final era only at its effectiveAt, and
+// until then the evaluator answers from that era, so the answer must name it.
+func eraAt(st *control.State, at time.Time) *uint64 {
+	e := st.EraAt(at)
+	if e == nil {
+		return nil
+	}
+	n := e.Number
+	return &n
 }
 
 // Refusal codes on a 403 from /authorize. They are the evaluator's errors by
@@ -94,7 +140,8 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	req.own()
 
 	at := s.repo.now()
-	ev := &delegation.Evaluator{Resolver: s.resolver}
+	witness := &controlWitness{Resolver: s.resolver, vehicle: req.Vehicle}
+	ev := &delegation.Evaluator{Resolver: witness}
 	var cov *delegation.Coverage
 	var err error
 	switch {
@@ -115,7 +162,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		log = log.Bool("recoveryUsed", true)
 	}
 	log.Msg("authorized")
-	return c.JSON(AuthorizeResponse{Coverage: cov, At: at})
+	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.state, at)})
 }
 
 // authorizeController answers a request that names no delegation: the caller
