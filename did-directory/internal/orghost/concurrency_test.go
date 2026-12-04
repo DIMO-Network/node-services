@@ -176,7 +176,7 @@ func TestDeleteAllIsOneAppend(t *testing.T) {
 			require.NoError(t, err)
 			key, err := a.repo.Signer.PublicKey(t.Context(), a.org)
 			require.NoError(t, err)
-			_, err = repo.VerifyLog(a.org, commits, key)
+			_, err = repo.VerifyLog(a.org, commits, repo.SingleKey(key))
 			require.NoError(t, err, "the batch chains like any other commits")
 		})
 	}

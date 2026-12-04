@@ -95,11 +95,21 @@ func TestTID(t *testing.T) {
 	}
 }
 
+// logStart is when signedLog's first commit is made; commit i follows it by i
+// minutes.
+var logStart = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+
 func signedLog(t *testing.T, key *ecdsa.PrivateKey, did string) []Committed {
 	t.Helper()
+	return signedLogKeys(t, did, key, key, key, key, key)
+}
+
+// signedLogKeys is signedLog with commit i signed by keys[i], as an org's log
+// reads across rotations of its #dimo_org key.
+func signedLogKeys(t *testing.T, did string, keys ...*ecdsa.PrivateKey) []Committed {
+	t.Helper()
 	ctx := context.Background()
-	signer := keySigner{key}
-	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	now := logStart
 	steps := []struct {
 		op, coll, rkey string
 		record         string
@@ -111,9 +121,11 @@ func signedLog(t *testing.T, key *ecdsa.PrivateKey, did string) []Committed {
 		{OpTombstone, "network.dimo.delegation", "3jzfcijpj2z2a", "", "did:dimo:bob"},
 		{OpCreate, "network.dimo.delegation", "3jzfcijpj2z2a", `{"$type":"network.dimo.delegation","from":"did:dimo:org","v":2}`, "did:dimo:alice"},
 	}
+	require.Len(t, keys, len(steps), "one key per commit")
 	var log []Committed
 	prev := ""
 	for i, s := range steps {
+		signer := keySigner{keys[i]}
 		c := Commit{
 			DID: did, Seq: int64(i + 1), Prev: prev, Rev: NewTID(), Op: s.op,
 			Collection: s.coll, RKey: s.rkey, CommittedBy: s.by,
@@ -136,7 +148,7 @@ func TestVerifyLog(t *testing.T) {
 	const did = "did:dimo:org"
 	log := signedLog(t, key, did)
 
-	heads, err := VerifyLog(did, log, didKeyOf(t, key))
+	heads, err := VerifyLog(did, log, SingleKey(didKeyOf(t, key)))
 	require.NoError(t, err)
 	assert.Equal(t, Head{Seq: 3, Live: true}, heads["network.dimo.org.tag/fleet"])
 	assert.Equal(t, Head{Seq: 5, Live: true}, heads["network.dimo.delegation/3jzfcijpj2z2a"])
@@ -147,17 +159,17 @@ func TestVerifyLog(t *testing.T) {
 	require.NoError(t, err)
 	var decoded []Committed
 	require.NoError(t, json.Unmarshal(data, &decoded))
-	_, err = VerifyLog(did, decoded, didKeyOf(t, key))
+	_, err = VerifyLog(did, decoded, SingleKey(didKeyOf(t, key)))
 	require.NoError(t, err)
 
 	// Another key does not verify it.
-	_, err = VerifyLog(did, log, didKeyOf(t, newKey(t)))
+	_, err = VerifyLog(did, log, SingleKey(didKeyOf(t, newKey(t))))
 	assert.ErrorContains(t, err, "invalid signature")
 
 	tamper := func(name string, f func(l []Committed) []Committed, want string) {
 		t.Run(name, func(t *testing.T) {
 			l := append([]Committed(nil), signedLog(t, key, did)...)
-			_, err := VerifyLog(did, f(l), didKeyOf(t, key))
+			_, err := VerifyLog(did, f(l), SingleKey(didKeyOf(t, key)))
 			assert.ErrorContains(t, err, want)
 		})
 	}
@@ -199,7 +211,7 @@ func TestVerifyLog(t *testing.T) {
 	}, "not in canonical form")
 
 	// A log for another DID, however well signed, is not this org's.
-	_, err = VerifyLog("did:dimo:other", log, didKeyOf(t, key))
+	_, err = VerifyLog("did:dimo:other", log, SingleKey(didKeyOf(t, key)))
 	assert.ErrorContains(t, err, "belongs to")
 
 	// Replay contradictions: a create over a live record, an update of a dead one.
@@ -211,19 +223,19 @@ func TestVerifyLog(t *testing.T) {
 		return Committed{Commit: c, CID: cid}
 	}
 	dup := resign(log[0].Commit, log[len(log)-1].CID, 6)
-	_, err = VerifyLog(did, append(append([]Committed(nil), log...), dup), didKeyOf(t, key))
+	_, err = VerifyLog(did, append(append([]Committed(nil), log...), dup), SingleKey(didKeyOf(t, key)))
 	assert.ErrorContains(t, err, "create over live record")
 
 	upd := log[2].Commit
 	upd.Collection, upd.RKey = "network.dimo.delegation", "3jzfcijpj2z2a"
 	l := append([]Committed(nil), log[:4]...)
 	l = append(l, resign(upd, log[3].CID, 5))
-	_, err = VerifyLog(did, l, didKeyOf(t, key))
+	_, err = VerifyLog(did, l, SingleKey(didKeyOf(t, key)))
 	assert.ErrorContains(t, err, "which is not live")
 
 	// The head map lists every key touched, tombstoned ones included.
 	l = append([]Committed(nil), log[:4]...)
-	heads, err = VerifyLog(did, l, didKeyOf(t, key))
+	heads, err = VerifyLog(did, l, SingleKey(didKeyOf(t, key)))
 	require.NoError(t, err)
 	keys := make([]string, 0, len(heads))
 	for k := range heads {

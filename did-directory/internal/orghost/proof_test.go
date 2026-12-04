@@ -119,7 +119,7 @@ func TestCoverageProofVerifiesWithTheHostDown(t *testing.T) {
 			assert.Equal(t, []string{historyURI}, cov.Chain)
 
 			// Against what the directory publishes, not what the host said.
-			anchors := proof.Anchors{Keys: map[string]string{org: orgKey}, Control: h.directory.states[car]}
+			anchors := proof.Anchors{Keys: map[string]repo.KeySchedule{org: repo.SingleKey(orgKey)}, Control: h.directory.states[car]}
 			_, err = proof.Verify(t.Context(), p, anchors)
 			require.NoError(t, err)
 

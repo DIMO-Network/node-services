@@ -161,7 +161,7 @@ func TestProofVerifies(t *testing.T) {
 	assert.Empty(t, cov.Live)
 
 	// Against anchors the verifier fetched itself.
-	_, err = Verify(ctx, p, Anchors{Keys: map[string]string{org: f.log.key}, Control: f.state})
+	_, err = Verify(ctx, p, Anchors{Keys: map[string]repo.KeySchedule{org: repo.SingleKey(f.log.key)}, Control: f.state})
 	require.NoError(t, err)
 }
 
@@ -187,7 +187,7 @@ func TestProofRefusesTampering(t *testing.T) {
 	t.Run("wrong org key", func(t *testing.T) {
 		p := roundTrip(t, f.proof)
 		other := newLog(t, org)
-		_, err := Verify(ctx, p, Anchors{Keys: map[string]string{org: other.key}, Control: f.state})
+		_, err := Verify(ctx, p, Anchors{Keys: map[string]repo.KeySchedule{org: repo.SingleKey(other.key)}, Control: f.state})
 		assert.ErrorIs(t, err, ErrInvalid)
 	})
 

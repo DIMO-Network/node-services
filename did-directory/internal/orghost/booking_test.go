@@ -240,7 +240,7 @@ func TestBookingServiceDrivesTheHost(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, body)
 			log, err := h.repo.Log(ctx, org, 0, 0)
 			require.NoError(t, err)
-			_, err = repo.VerifyLog(org, log, body["key"].(string))
+			_, err = repo.VerifyLog(org, log, repo.SingleKey(body["key"].(string)))
 			require.NoError(t, err)
 		})
 	}

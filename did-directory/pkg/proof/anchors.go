@@ -2,11 +2,14 @@ package proof
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/DIMO-Network/did-directory/internal/did"
 	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/DIMO-Network/did-directory/pkg/repo"
 )
 
 // OrgKeyID is the verification method fragment that carries an org's commit
@@ -16,34 +19,38 @@ const OrgKeyID = "dimo_org"
 // Directory is what DirectoryAnchors reads from the DID directory:
 // pkg/client.Client satisfies it.
 type Directory interface {
-	Resolve(ctx context.Context, did string) (*did.DIDDocument, error)
+	AuditLog(ctx context.Context, did string) ([]json.RawMessage, error)
 	Control(ctx context.Context, did string) (*control.State, error)
 }
 
 // DirectoryAnchors resolves the anchors for p from the directory: each org's
-// current #dimo_org key from its DID document, and the vehicle's era log. It
-// is what a verifier who does not take the host's word for either uses; the
-// proof then verifies against what the directory says today.
-//
-// v1 orgs have one commit key at a time and the directory does not serve its
-// history, so a proof whose commits predate a rotation of #dimo_org fails to
-// verify against the directory until it does.
+// #dimo_org keys over time, from its audit log, and the vehicle's era log. It
+// is what a verifier who does not take the host's word for either uses. Each
+// commit then verifies against the key the directory says was in force when
+// it was made, so a proof stays valid across a rotation of #dimo_org.
 func DirectoryAnchors(ctx context.Context, dir Directory, p *Proof) (Anchors, error) {
-	a := Anchors{Keys: map[string]string{}}
+	a := Anchors{Keys: map[string]repo.KeySchedule{}}
 	orgs := map[string]bool{}
 	for i := range p.Commits {
 		orgs[p.Commits[i].DID] = true
 	}
 	for org := range orgs {
-		doc, err := dir.Resolve(ctx, org)
+		entries, err := dir.AuditLog(ctx, org)
 		if err != nil {
-			return Anchors{}, fmt.Errorf("resolve %s: %w", org, err)
+			return Anchors{}, fmt.Errorf("audit log of %s: %w", org, err)
 		}
-		key, ok := OrgKey(doc)
-		if !ok {
+		schedule, deactivated, err := keySchedule(entries)
+		if err != nil {
+			return Anchors{}, fmt.Errorf("audit log of %s: %w", org, err)
+		}
+		if deactivated {
+			// As before key schedules, when resolving the org answered 410.
+			return Anchors{}, fmt.Errorf("%s is deactivated: it vouches for nothing", org)
+		}
+		if len(schedule) == 0 {
 			return Anchors{}, fmt.Errorf("%s publishes no #%s key", org, OrgKeyID)
 		}
-		a.Keys[org] = key
+		a.Keys[org] = schedule
 	}
 	state, err := dir.Control(ctx, p.Vehicle)
 	if err != nil {
@@ -61,4 +68,37 @@ func OrgKey(doc *did.DIDDocument) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// keySchedule reads an org's #dimo_org keys over time from its audit log, the
+// registry's GET /:did/log/audit, oldest first. Every operation carries the
+// whole DID state, so the key after each is the one it names. A period starts
+// when the registry accepted the operation that changed the key; a tombstone,
+// or an operation that drops the key, starts a period with none in force.
+//
+// deactivated reports that the last operation is a tombstone.
+func keySchedule(entries []json.RawMessage) (s repo.KeySchedule, deactivated bool, err error) {
+	for i, raw := range entries {
+		var e struct {
+			Operation did.Operation `json:"operation"`
+			CreatedAt time.Time     `json:"createdAt"`
+		}
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, false, fmt.Errorf("entry %d: %w", i, err)
+		}
+		deactivated = e.Operation.Type == did.OpTypeTombstone
+		key := ""
+		if e.Operation.Type != did.OpTypeTombstone {
+			key = e.Operation.VerificationMethods[OrgKeyID]
+		}
+		switch n := len(s); {
+		case n == 0 && key == "":
+			// Nothing published yet.
+		case n > 0 && s[n-1].Key == key:
+			// An update that keeps the key.
+		default:
+			s = append(s, repo.KeyPeriod{Key: key, From: e.CreatedAt})
+		}
+	}
+	return s, deactivated, nil
 }

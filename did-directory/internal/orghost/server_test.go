@@ -478,7 +478,7 @@ func TestRepositoryFlow(t *testing.T) {
 			var log []repo.Committed
 			require.NoError(t, json.Unmarshal(raw, &log))
 			require.Len(t, log, 10)
-			heads, err := repo.VerifyLog(org, log, orgKey)
+			heads, err := repo.VerifyLog(org, log, repo.SingleKey(orgKey))
 			require.NoError(t, err)
 			assert.Equal(t, repo.Head{Seq: 4, Live: true}, heads["network.dimo.org.tag/fleet"])
 			assert.Equal(t, repo.Head{Seq: 10, Live: true}, heads["network.dimo.delegation/booking:42:renter"])
@@ -603,7 +603,7 @@ func TestRegisterWithSuppliedKey(t *testing.T) {
 	raw, _ := json.Marshal(body["commits"])
 	var log []repo.Committed
 	require.NoError(t, json.Unmarshal(raw, &log))
-	_, err = repo.VerifyLog(org, log, want)
+	_, err = repo.VerifyLog(org, log, repo.SingleKey(want))
 	require.NoError(t, err)
 
 	status, body = h.do(http.MethodPost, "/orgs/"+newOrgDID(), "did:dimo:x", map[string]string{"privateKey": "nope"})
@@ -680,7 +680,7 @@ func TestConcurrentWritesKeepOneChain(t *testing.T) {
 			log, err := h.repo.Log(t.Context(), org, 0, 0)
 			require.NoError(t, err)
 			require.Len(t, log, writers*perWriter+1)
-			heads, err := repo.VerifyLog(org, log, orgKey)
+			heads, err := repo.VerifyLog(org, log, repo.SingleKey(orgKey))
 			require.NoError(t, err)
 			assert.Len(t, heads, writers*perWriter+1)
 		})

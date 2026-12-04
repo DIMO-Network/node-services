@@ -124,8 +124,12 @@ func (p Party) Delegation() delegation.Party {
 // A nil field is taken from the proof itself, which then shows only that the
 // bundle is consistent with what the host said the directory held.
 type Anchors struct {
-	// Keys maps org DID to its #dimo_org did:key.
-	Keys map[string]string
+	// Keys maps org DID to its #dimo_org keys over time. Each commit verifies
+	// against the key in force at its committedAt, so a rotation does not
+	// invalidate what the old key signed (spec 2026-12-02 decision 42). A
+	// retired key can still sign backdated commits; repo.KeySchedule says why
+	// that is accepted.
+	Keys map[string]repo.KeySchedule
 	// Control is the vehicle's era log.
 	Control *control.State
 }
@@ -169,7 +173,13 @@ func Evaluate(ctx context.Context, p *Proof, anchors Anchors) (*delegation.Cover
 	}
 	keys := anchors.Keys
 	if keys == nil {
-		keys = p.Keys
+		// The bundle names one key per org, the one the host signs with now,
+		// so a proof whose commits span a rotation verifies only against
+		// the directory (DirectoryAnchors).
+		keys = make(map[string]repo.KeySchedule, len(p.Keys))
+		for org, key := range p.Keys {
+			keys[org] = repo.SingleKey(key)
+		}
 	}
 	state := anchors.Control
 	if state == nil {
@@ -233,7 +243,7 @@ type bundle struct {
 }
 
 // newBundle verifies every commit and replays them into record states.
-func newBundle(p *Proof, keys map[string]string, state *control.State) (*bundle, error) {
+func newBundle(p *Proof, keys map[string]repo.KeySchedule, state *control.State) (*bundle, error) {
 	commits := slices.Clone(p.Commits)
 	sort.SliceStable(commits, func(i, j int) bool {
 		if commits[i].DID != commits[j].DID {
@@ -285,14 +295,24 @@ func newBundle(p *Proof, keys map[string]string, state *control.State) (*bundle,
 
 // checkCommit verifies one commit against its org's key: signature, CID,
 // record key, operation shape and canonical form.
-func checkCommit(c *repo.Committed, keys map[string]string) error {
-	key, ok := keys[c.DID]
-	if !ok {
+func checkCommit(c *repo.Committed, keys map[string]repo.KeySchedule) error {
+	schedule, ok := keys[c.DID]
+	if !ok || len(schedule) == 0 {
 		return fmt.Errorf("%w: no #dimo_org key for %s", ErrIncomplete, c.DID)
 	}
 	where := fmt.Sprintf("%s seq %d", c.DID, c.Seq)
-	if err := repo.Verify(&c.Commit, key); err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrInvalid, where, err)
+	candidates := schedule.At(c.CommittedAt)
+	if len(candidates) == 0 {
+		return fmt.Errorf("%w: %s: no #dimo_org key in force at %s", ErrInvalid, where, c.CommittedAt.Format(time.RFC3339Nano))
+	}
+	var sigErr error
+	for _, key := range candidates {
+		if sigErr = repo.Verify(&c.Commit, key); sigErr == nil {
+			break
+		}
+	}
+	if sigErr != nil {
+		return fmt.Errorf("%w: %s: %v", ErrInvalid, where, sigErr)
 	}
 	cid, err := c.Commit.CID()
 	if err != nil {

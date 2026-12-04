@@ -56,7 +56,7 @@ func runVerifyProof(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("Proof verifies: %s over %s at %s\n", p.Delegation, p.Vehicle, p.At.Format("2006-01-02T15:04:05Z07:00"))
-	fmt.Printf("Commits checked: %d, signed by %d org key(s)\n", len(p.Commits), len(p.Keys))
+	fmt.Printf("Commits checked: %d, from %d org(s)\n", len(p.Commits), len(p.Keys))
 	out, err := json.MarshalIndent(cov, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
