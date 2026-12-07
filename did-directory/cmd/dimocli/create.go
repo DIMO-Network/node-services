@@ -39,6 +39,8 @@ type createOptions struct {
 	OrgHost string
 	// Dauth is where the new org signs in to register on OrgHost.
 	Dauth string
+	// PublicOpening marks the control opening public (decision 47).
+	PublicOpening bool
 }
 
 // createPlan is a genesis operation ready to sign, plus the private material
@@ -83,7 +85,7 @@ func buildCreate(opts createOptions, rotationKey string) (*createPlan, error) {
 		if !did.IsValidDID(opts.Controller) {
 			return nil, fmt.Errorf("invalid --controller: %s", opts.Controller)
 		}
-		o, commitment, err := newCommitment(opts.Controller, 0)
+		o, commitment, err := newCommitment(opts.Controller, 0, opts.PublicOpening)
 		if err != nil {
 			return nil, fmt.Errorf("create control commitment: %w", err)
 		}
@@ -121,6 +123,7 @@ func runCreate(args []string) {
 	orgKey := fs.String("org-key", "", "did:key to publish as #dimo_org when the org host already holds the private half (implies --org)")
 	orgHost := fs.String("org-host", "", "org host URL, published as the #dimo_org_host service entry; without --org-key the new org then signs in to --dauth, registers there, and publishes the #dimo_org key the host makes (implies --org)")
 	dauth := fs.String("dauth", defaultDauth(), "dauth base URL, where a new org signs in to register on --org-host")
+	publicOpening := fs.Bool("public-opening", false, publicOpeningUsage)
 	tk := bindTurnkeyFlags(fs)
 	fs.Func("turnkey-index", "create the Turnkey account at m/44'/60'/0'/0/<i> rather than after the wallet's highest, which takes a listing of the wallet", func(v string) error {
 		i, err := strconv.ParseUint(v, 10, 31)
@@ -141,12 +144,13 @@ func runCreate(args []string) {
 	}
 
 	opts := createOptions{
-		Services:   map[string]did.Service{},
-		Controller: *controller,
-		Org:        *org,
-		OrgKey:     *orgKey,
-		OrgHost:    *orgHost,
-		Dauth:      *dauth,
+		Services:      map[string]did.Service{},
+		Controller:    *controller,
+		Org:           *org,
+		OrgKey:        *orgKey,
+		OrgHost:       *orgHost,
+		Dauth:         *dauth,
+		PublicOpening: *publicOpening,
 	}
 	if err := parseServices(*service, opts.Services); err != nil {
 		fatal(err)

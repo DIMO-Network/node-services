@@ -24,6 +24,7 @@ func runTransfer(args []string) {
 	to := fs.String("to", "", "new controller of record DID (required)")
 	newCustodyKey := fs.String("new-custody-key", "", "did:key of the custody key the new controller supplies; required with Turnkey, else one is generated and stored locally")
 	newCustodyProof := fs.String("new-custody-proof", "", "the new controller's acceptance, signed with --new-custody-key over the car, --to and the next era (dimocli custody-proof); required with --new-custody-key")
+	publicOpening := fs.Bool("public-opening", false, publicOpeningUsage)
 	tk := bindTurnkeyFlags(fs)
 	fs.Parse(args)
 
@@ -44,7 +45,7 @@ func runTransfer(args []string) {
 
 	c := client.New(*server)
 	c.SetVerbose(isVerbose())
-	if err := executeTransfer(context.Background(), c, tk, *didStr, *to, *newCustodyKey, *newCustodyProof, os.Stdout); err != nil {
+	if err := executeTransfer(context.Background(), c, tk, *didStr, *to, *newCustodyKey, *newCustodyProof, *publicOpening, os.Stdout); err != nil {
 		fatal(err)
 	}
 }
@@ -55,7 +56,7 @@ func runTransfer(args []string) {
 // both checked before anything is signed; an empty newKey means generate one
 // into the keystore, which Turnkey signing refuses: the key must be the
 // buyer's, not one created in the seller's wallet.
-func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, didStr, to, newKey, proof string, out io.Writer) error {
+func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, didStr, to, newKey, proof string, public bool, out io.Writer) error {
 	if tk.enabled() && newKey == "" {
 		return errors.New("a Turnkey transfer needs --new-custody-key from the new controller")
 	}
@@ -97,7 +98,7 @@ func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, di
 			return err
 		}
 	}
-	opening, commitment, err := newCommitment(to, nextEra)
+	opening, commitment, err := newCommitment(to, nextEra, public)
 	if err != nil {
 		return fmt.Errorf("creating control commitment: %w", err)
 	}

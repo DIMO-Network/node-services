@@ -24,7 +24,7 @@ const carDID = "did:dimo:car1"
 // rotationKey, and records submitted operations.
 func carDirectory(t *testing.T, rotationKey string) (*client.Client, *[]*did.Operation) {
 	t.Helper()
-	_, commitment, err := newCommitment("did:dimo:fleet", 0)
+	_, commitment, err := newCommitment("did:dimo:fleet", 0, false)
 	require.NoError(t, err)
 	current := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{rotationKey}, ControlCommitment: &commitment}
 	var ops []*did.Operation
@@ -56,7 +56,7 @@ func TestTransfer_TurnkeyNeedsTheNewControllersKey(t *testing.T) {
 	f := newFakeTurnkey(t, 0)
 	c, ops := carDirectory(t, f.didKeyAt(t, "m/44'/60'/0'/0/0"))
 
-	err := executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", "", "", &bytes.Buffer{})
+	err := executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", "", "", false, &bytes.Buffer{})
 	require.Error(t, err)
 	assert.Equal(t, "a Turnkey transfer needs --new-custody-key from the new controller", err.Error())
 	assert.Empty(t, *ops)
@@ -73,7 +73,7 @@ func TestTransfer_TurnkeyUsesTheGivenKeyAndCreatesNoAccount(t *testing.T) {
 	buyerKey := buyer.DIDKey()
 	proof := custodyProofBy(t, buyer, carDID, "did:dimo:buyer", 1)
 
-	require.NoError(t, executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", buyerKey, proof, &bytes.Buffer{}))
+	require.NoError(t, executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", buyerKey, proof, false, &bytes.Buffer{}))
 	require.Len(t, *ops, 1)
 	op := (*ops)[0]
 	assert.Equal(t, []string{buyerKey}, op.RotationKeys)
@@ -89,7 +89,7 @@ func TestTransfer_FilePathStillGeneratesAKeyAndAcceptsAGivenOne(t *testing.T) {
 	require.NoError(t, SaveKey(carDID, cur.key))
 	c, ops := carDirectory(t, cur.DIDKey())
 
-	require.NoError(t, executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", "", "", &bytes.Buffer{}))
+	require.NoError(t, executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", "", "", false, &bytes.Buffer{}))
 	generated := (*ops)[0].RotationKeys[0]
 	assert.NotEqual(t, cur.DIDKey(), generated)
 	saved, err := LoadKey(carDID)
@@ -104,7 +104,7 @@ func TestTransfer_FilePathStillGeneratesAKeyAndAcceptsAGivenOne(t *testing.T) {
 	buyer, err := newFileSignerNew()
 	require.NoError(t, err)
 	require.NoError(t, executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", buyer.DIDKey(),
-		custodyProofBy(t, buyer, carDID, "did:dimo:buyer", 1), &bytes.Buffer{}))
+		custodyProofBy(t, buyer, carDID, "did:dimo:buyer", 1), false, &bytes.Buffer{}))
 	assert.Equal(t, []string{buyer.DIDKey()}, (*ops)[0].RotationKeys)
 }
 
@@ -169,7 +169,7 @@ func TestTransfer_NewCustodyKeyNeedsItsHoldersProof(t *testing.T) {
 		"garbage":         {buyer.DIDKey(), "not-a-signature", "custody proof"},
 	} {
 		c, ops := carDirectory(t, cur.DIDKey())
-		err := executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", tc.key, tc.proof, &bytes.Buffer{})
+		err := executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", tc.key, tc.proof, false, &bytes.Buffer{})
 		require.Error(t, err, name)
 		assert.Contains(t, err.Error(), tc.want, name)
 		assert.Empty(t, *ops, "%s: nothing submitted", name)
@@ -178,7 +178,7 @@ func TestTransfer_NewCustodyKeyNeedsItsHoldersProof(t *testing.T) {
 	// Through Turnkey too, and before Turnkey signs anything.
 	f := newFakeTurnkey(t, 0)
 	c, ops := carDirectory(t, f.didKeyAt(t, "m/44'/60'/0'/0/0"))
-	err = executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", buyer.DIDKey(), "", &bytes.Buffer{})
+	err = executeTransfer(context.Background(), c, tkFlags(f, false), carDID, "did:dimo:buyer", buyer.DIDKey(), "", false, &bytes.Buffer{})
 	require.Error(t, err)
 	assert.Empty(t, *ops)
 	assert.Zero(t, f.signed, "the custody key never signed")
@@ -195,7 +195,7 @@ func TestTransfer_ResolvesTo(t *testing.T) {
 		"did:dimo:gone":   "deactivated",
 	} {
 		c, ops := carDirectory(t, cur.DIDKey())
-		err := executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, to, "", "", &bytes.Buffer{})
+		err := executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, to, "", "", false, &bytes.Buffer{})
 		require.Error(t, err, to)
 		assert.Contains(t, err.Error(), want, to)
 		assert.Empty(t, *ops, to)
@@ -239,6 +239,6 @@ func TestCustodyProof_FromAKeyFile(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, SaveKey(carDID, cur.key))
 	c, ops := carDirectory(t, cur.DIDKey())
-	require.NoError(t, executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", got, proof3, &bytes.Buffer{}))
+	require.NoError(t, executeTransfer(context.Background(), c, &turnkeyFlags{}, carDID, "did:dimo:buyer", got, proof3, false, &bytes.Buffer{}))
 	assert.Equal(t, []string{got}, (*ops)[0].RotationKeys)
 }

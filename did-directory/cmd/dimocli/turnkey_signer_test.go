@@ -753,7 +753,7 @@ func orgOp(rotationKey string) did.Operation {
 // carOp is a car DID's operation: controlled, no verification methods.
 func carOp(t *testing.T, rotationKey string) did.Operation {
 	t.Helper()
-	_, commitment, err := newCommitment("did:dimo:fleet", 0)
+	_, commitment, err := newCommitment("did:dimo:fleet", 0, false)
 	require.NoError(t, err)
 	return did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{rotationKey}, ControlCommitment: &commitment}
 }

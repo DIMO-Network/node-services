@@ -19,6 +19,7 @@ func runRevokeSince(args []string) {
 	server := fs.String("server", defaultServer(), "directory server URL")
 	didStr := fs.String("did", "", "controlled DID (required)")
 	since := fs.String("since", "", "start of the compromise window (RFC3339, required)")
+	publicOpening := fs.Bool("public-opening", false, publicOpeningUsage)
 	tk := bindTurnkeyFlags(fs)
 	fs.Parse(args)
 
@@ -74,7 +75,7 @@ func runRevokeSince(args []string) {
 		fatal(err)
 	}
 	nextEra := cur.Number + 1
-	newOpening, commitment, err := newCommitment(oldOpening.Controller, nextEra)
+	newOpening, commitment, err := newCommitment(oldOpening.Controller, nextEra, *publicOpening)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating control commitment: %v\n", err)
 		os.Exit(1)

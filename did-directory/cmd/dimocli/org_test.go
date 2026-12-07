@@ -169,7 +169,7 @@ func TestBuildUpdate_SetsOrgKeyAndHostAndKeepsTheRest(t *testing.T) {
 func TestBuildUpdate_ControlledDIDCannotCarryOrgKey(t *testing.T) {
 	_, rot, err := newKey()
 	require.NoError(t, err)
-	_, commitment, err := newCommitment("did:dimo:avis", 0)
+	_, commitment, err := newCommitment("did:dimo:avis", 0, false)
 	require.NoError(t, err)
 	current := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{rot}, ControlCommitment: &commitment}
 
@@ -204,7 +204,7 @@ func TestBuildRotate_KeepsOrgKey(t *testing.T) {
 	assert.Equal(t, current.Services, op.Services)
 	assert.Equal(t, orgKey, current.VerificationMethods[OrgKeyID], "the current operation is not mutated")
 
-	_, commitment, err := newCommitment("did:dimo:avis", 0)
+	_, commitment, err := newCommitment("did:dimo:avis", 0, false)
 	require.NoError(t, err)
 	controlled := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{rot}, ControlCommitment: &commitment}
 	assert.Nil(t, buildRotate(controlled, "cid1", next).VerificationMethods)

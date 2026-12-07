@@ -64,12 +64,13 @@ func newKey() (*ecdsa.PrivateKey, string, error) {
 }
 
 // newCommitment creates a fresh opening and commitment for controller at era.
-func newCommitment(controller string, era uint64) (control.Opening, string, error) {
+// public marks the opening public (decision 47); it is not part of the commitment.
+func newCommitment(controller string, era uint64, public bool) (control.Opening, string, error) {
 	salt, err := control.NewSalt()
 	if err != nil {
 		return control.Opening{}, "", err
 	}
-	opening := control.Opening{Controller: controller, Era: era, Salt: salt}
+	opening := control.Opening{Controller: controller, Era: era, Salt: salt, Public: public}
 	commitment, err := control.Commit(opening)
 	if err != nil {
 		return control.Opening{}, "", err
@@ -90,3 +91,7 @@ func currentEra(ctx context.Context, c *client.Client, didStr string) (*control.
 	}
 	return cur, nil
 }
+
+// publicOpeningUsage is the help text of --public-opening on create, transfer
+// and revoke-since.
+const publicOpeningUsage = "mark the control opening public, so the org feed carries it whole (decision 47)"
