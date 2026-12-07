@@ -321,7 +321,7 @@ directory does not hold or will not serve (404, 400, 410, 422) is
 
 One grant per (subject, window set): historical abilities carry the
 data-timestamp windows the host computed, live abilities carry none. Suspended
-abilities (somebody else holds custody) are left out. Lifetime is 15 minutes
+abilities (somebody else holds custody) are left out. Lifetime is 5 minutes
 when any live ability is present, 2 hours otherwise. A resource server checks
 the signature against `…/exchange/keys`, verifies the request's DPoP proof
 (with `ath`) and compares its thumbprint to `cnf.jkt`, then reads `grants`;
@@ -353,7 +353,7 @@ arithmetic.
 | `ORG_HOST_URL` | | | Org host that answers `/authorize`. Unset disables `/exchange` (see below) |
 | `ORG_HOST_TIMEOUT` | | `10s` | Per-call timeout |
 | `DAUTH_DID` | with `ORG_HOST_URL` | | DID dauth presents to the host |
-| `EXCHANGE_LIVE_TTL`, `EXCHANGE_HISTORICAL_TTL` | | `15m`, `2h` | Access token lifetimes |
+| `EXCHANGE_LIVE_TTL`, `EXCHANGE_HISTORICAL_TTL` | | `5m`, `2h` | Access token lifetimes |
 | `HTTP_ADDRESS`, `OPS_ADDRESS` | | `:8080`, `:8081` | Listeners |
 | `ENABLE_PPROF`, `LOG_LEVEL` | | | Ops |
 

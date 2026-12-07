@@ -146,3 +146,16 @@ func TestClampOpen(t *testing.T) {
 
 	assert.Empty(t, Windows{{Start: ts("2026-01-01T00:00:00Z"), End: ts("2026-02-01T00:00:00Z")}}.ClampOpen(ts("2026-02-01T00:00:00Z"), nil))
 }
+
+func TestGrantEraEncoding(t *testing.T) {
+	zero := uint64(0)
+	b, err := json.Marshal(Grant{Subject: "did:dimo:car", Abilities: []string{"command:unlock"}, Era: &zero})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"era":0`)
+	b, _ = json.Marshal(Grant{Subject: "did:dimo:car", Abilities: []string{"command:unlock"}})
+	assert.NotContains(t, string(b), `"era"`)
+	var g Grant
+	require.NoError(t, json.Unmarshal([]byte(`{"subject":"did:dimo:car","abilities":["x"],"era":0}`), &g))
+	require.NotNil(t, g.Era)
+	assert.Equal(t, uint64(0), *g.Era)
+}

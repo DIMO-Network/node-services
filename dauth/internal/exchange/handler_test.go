@@ -28,6 +28,7 @@ import (
 	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/did-directory/pkg/dpop"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -181,7 +182,7 @@ func newEnv(t *testing.T) *env {
 	signin := token.NewIssuer(token.Config{Keys: signinKeys, Issuer: signinIssuer, Audience: []string{"dimo"}, TTL: time.Hour})
 	cfg := Config{
 		Issuer: exchangeIssuer, Audience: []string{"dq", "din"}, DauthDID: "did:dimo:dauth",
-		LiveTTL: 15 * time.Minute, HistoricalTTL: 2 * time.Hour,
+		LiveTTL: 5 * time.Minute, HistoricalTTL: 2 * time.Hour,
 	}
 	h := &Handler{
 		Config: cfg, Keys: exchangeKeys,
@@ -318,7 +319,7 @@ func TestExchangeMintsGrantsFromCoverage(t *testing.T) {
 	status, body := e.exchange(t, e.identity(t, callerDID), true, request)
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Equal(t, "DPoP", body["token_type"])
-	assert.EqualValues(t, 900, body["expires_in"], "a live ability makes it a 15 minute token")
+	assert.EqualValues(t, 300, body["expires_in"], "a live ability makes it a 5 minute token")
 
 	claims := e.parse(t, body["token"].(string))
 	assert.Equal(t, callerDID, claims.Subject)
@@ -630,4 +631,89 @@ func TestExchangeJWKS(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func eraPtr(n uint64) *uint64 { return &n }
+
+func TestExchangeStampsEraOnEveryGrant(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle": vehicleDID,
+		"historical": map[string]any{
+			"telemetry:read":   [][]any{{"2026-09-01T00:00:00Z", "2026-09-08T00:00:00Z"}},
+			"location:precise": [][]any{{"2026-09-10T00:00:00Z", nil}},
+		},
+		"live":  []string{"command:unlock"},
+		"chain": []string{grantURI},
+		"era":   eraPtr(2),
+		"at":    e.now,
+	}
+	status, body := e.exchange(t, e.identity(t, callerDID), true, request)
+	require.Equal(t, http.StatusOK, status, body)
+	claims := e.parse(t, body["token"].(string))
+	require.Len(t, claims.Grants, 3)
+	for _, g := range claims.Grants {
+		require.NotNil(t, g.Era, g.Abilities)
+		assert.Equal(t, uint64(2), *g.Era, g.Abilities)
+	}
+}
+
+// dq decides what a missing era means, not dauth.
+func TestExchangeWithoutEra(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle":    vehicleDID,
+		"historical": map[string]any{"telemetry:read": [][]any{{nil, nil}}},
+		"live":       []string{"command:unlock"},
+		"chain":      []string{grantURI},
+		"at":         e.now,
+	}
+	status, body := e.exchange(t, e.identity(t, callerDID), true, request)
+	require.Equal(t, http.StatusOK, status, body)
+	claims := e.parse(t, body["token"].(string))
+	require.Len(t, claims.Grants, 2)
+	for _, g := range claims.Grants {
+		assert.Nil(t, g.Era, g.Abilities)
+	}
+}
+
+func TestLiveTokenLastsFiveMinutes(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle":    vehicleDID,
+		"historical": map[string]any{"telemetry:read": [][]any{{nil, nil}}},
+		"live":       []string{"command:unlock"},
+		"chain":      []string{grantURI},
+		"era":        eraPtr(0),
+		"at":         e.now,
+	}
+	lifetime := func(abilities ...string) int64 {
+		req := map[string]any{"grant": grantURI, "vehicle": vehicleDID, "abilities": abilities}
+		status, body := e.exchange(t, e.identity(t, callerDID), true, req)
+		require.Equal(t, http.StatusOK, status, body)
+		claims := e.parse(t, body["token"].(string))
+		return claims.ExpiresAt.Unix() - claims.IssuedAt.Unix()
+	}
+	assert.EqualValues(t, 300, lifetime("telemetry:read", "command:unlock"))
+	assert.EqualValues(t, 7200, lifetime("telemetry:read"))
+}
+
+func TestExchangeCountsLifetimes(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle":    vehicleDID,
+		"historical": map[string]any{"telemetry:read": [][]any{{nil, nil}}},
+		"live":       []string{"command:unlock"},
+		"chain":      []string{grantURI},
+		"at":         e.now,
+	}
+	live0 := testutil.ToFloat64(exchangeTokens.WithLabelValues("live"))
+	history0 := testutil.ToFloat64(exchangeTokens.WithLabelValues("history"))
+	for _, abilities := range [][]string{{"command:unlock"}, {"telemetry:read"}} {
+		req := map[string]any{"grant": grantURI, "vehicle": vehicleDID, "abilities": abilities}
+		status, body := e.exchange(t, e.identity(t, callerDID), true, req)
+		require.Equal(t, http.StatusOK, status, body)
+	}
+	assert.Equal(t, 1.0, testutil.ToFloat64(exchangeTokens.WithLabelValues("live"))-live0)
+	assert.Equal(t, 1.0, testutil.ToFloat64(exchangeTokens.WithLabelValues("history"))-history0)
 }

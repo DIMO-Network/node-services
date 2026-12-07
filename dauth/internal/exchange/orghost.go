@@ -33,7 +33,10 @@ type Coverage struct {
 	Suspended    []string                       `json:"suspended"`
 	RecoveryUsed bool                           `json:"recoveryUsed"`
 	Chain        []string                       `json:"chain"`
-	At           time.Time                      `json:"at"`
+	// Era is the vehicle's control era the host evaluated in; nil when the
+	// host did not say. Era 0 is the genesis era.
+	Era *uint64   `json:"era,omitempty"`
+	At  time.Time `json:"at"`
 }
 
 // Refusal is the host declining to authorize: a 403 with a code naming the

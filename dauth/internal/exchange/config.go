@@ -33,7 +33,7 @@ type Config struct {
 	DauthDID string
 
 	// LiveTTL and HistoricalTTL are the access token lifetimes (spec §11.1):
-	// 15 minutes when the token carries any live ability, 2 hours otherwise.
+	// 5 minutes when the token carries any live ability, 2 hours otherwise.
 	LiveTTL       time.Duration
 	HistoricalTTL time.Duration
 
@@ -93,7 +93,7 @@ func Load() (Config, error) {
 	if c.OrgHostTimeout, err = envx.Duration("ORG_HOST_TIMEOUT", 10*time.Second); err != nil {
 		return c, err
 	}
-	if c.LiveTTL, err = envx.Duration("EXCHANGE_LIVE_TTL", 15*time.Minute); err != nil {
+	if c.LiveTTL, err = envx.Duration("EXCHANGE_LIVE_TTL", 5*time.Minute); err != nil {
 		return c, err
 	}
 	if c.HistoricalTTL, err = envx.Duration("EXCHANGE_HISTORICAL_TTL", 2*time.Hour); err != nil {

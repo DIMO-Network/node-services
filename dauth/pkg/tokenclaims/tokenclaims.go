@@ -46,6 +46,10 @@ type Grant struct {
 	// Chain is the delegation chain the grant was evaluated from, record URIs
 	// from the exercised delegation to its root.
 	Chain []string `json:"chain,omitempty"`
+	// Era is the vehicle's control era the org host evaluated this grant in;
+	// dq refuses the token once the vehicle's era has moved. A pointer so era
+	// 0 (genesis) stays distinct from no era.
+	Era *uint64 `json:"era,omitempty"`
 }
 
 // Validate implements the structural checks a validator applies before

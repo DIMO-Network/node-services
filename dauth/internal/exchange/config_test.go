@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -97,6 +98,8 @@ func TestEnabledConfigIsComplete(t *testing.T) {
 	assert.Equal(t, testIssuer, c.Issuer)
 	assert.Equal(t, testOrg, c.OrgHostURL)
 	assert.Equal(t, []string{testKey}, c.SigningKeys)
+	assert.Equal(t, 5*time.Minute, c.LiveTTL)
+	assert.Equal(t, 2*time.Hour, c.HistoricalTTL)
 }
 
 // EXCHANGE_CORS_ORIGINS lists the browser origins that may call /exchange (the

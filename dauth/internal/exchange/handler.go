@@ -199,9 +199,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "not_covered", "the delegation covers none of the requested abilities")
 		return
 	}
-	ttl := h.Config.HistoricalTTL
+	ttl, lifetime := h.Config.HistoricalTTL, "history"
 	if len(cov.Live) > 0 {
-		ttl = h.Config.LiveTTL
+		ttl, lifetime = h.Config.LiveTTL, "live"
 	}
 	now := h.now().UTC()
 	exp := now.Add(ttl)
@@ -239,6 +239,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log = log.Bool("recoveryUsed", true)
 	}
 	log.Msg("access token issued")
+	exchangeTokens.WithLabelValues(lifetime).Inc()
 	writeJSON(w, http.StatusOK, Response{Token: signed, TokenType: dpop.TokenType, ExpiresIn: int(ttl.Seconds()), ExpiresAt: exp})
 }
 
@@ -293,7 +294,7 @@ func grantsFor(cov *Coverage) []tokenclaims.Grant {
 	for _, abilities := range byWindows {
 		sort.Strings(abilities)
 		grants = append(grants, tokenclaims.Grant{
-			Subject: cov.Vehicle, Abilities: abilities, Windows: cov.Historical[abilities[0]], Chain: cov.Chain,
+			Subject: cov.Vehicle, Abilities: abilities, Windows: cov.Historical[abilities[0]], Chain: cov.Chain, Era: cov.Era,
 		})
 	}
 	// Earliest window first, a bounded window before an unbounded one that
@@ -312,7 +313,7 @@ func grantsFor(cov *Coverage) []tokenclaims.Grant {
 	if len(cov.Live) > 0 {
 		live := slices.Clone(cov.Live)
 		sort.Strings(live)
-		grants = append(grants, tokenclaims.Grant{Subject: cov.Vehicle, Abilities: live, Chain: cov.Chain})
+		grants = append(grants, tokenclaims.Grant{Subject: cov.Vehicle, Abilities: live, Chain: cov.Chain, Era: cov.Era})
 	}
 	return grants
 }
