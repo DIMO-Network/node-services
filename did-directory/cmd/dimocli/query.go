@@ -10,7 +10,9 @@ import (
 )
 
 // runQuery is a data consumer in one command: it mints an access token for
-// one delegation over one vehicle (as exchange does), then sends a GraphQL
+// one delegation over one vehicle (as exchange does), or takes one saved
+// earlier with --token (skipping dauth, so a token that has since gone stale
+// can be shown to dq), then sends a GraphQL
 // query to dq with that token and a DPoP proof for the request, signed by the
 // same key the token is bound to. dq clamps the query to the windows the
 // token carries (spec §11.4), so what comes back is what the delegation
@@ -23,6 +25,7 @@ func runQuery(args []string) {
 	grant := fs.String("grant", "", "at:// URI of the delegation to exercise; omit to act as the vehicle's controller")
 	vehicle := fs.String("vehicle", "", "vehicle DID")
 	abilities := fs.String("abilities", "", "abilities to request (comma-separated)")
+	token := fs.String("token", "", "an access token saved from exchange; skips dauth and signs the DPoP proof with the key the caller's tokens are bound to")
 	client := fs.String("client", "", "app DID to attest as client_assertion (its key must be in the keystore)")
 	query := fs.String("query", "", "GraphQL query; $subject is bound to the vehicle DID")
 	variables := fs.String("variables", "", "extra GraphQL variables as a JSON object")
@@ -41,12 +44,23 @@ func runQuery(args []string) {
 	}
 	vars["subject"] = *vehicle
 
-	access, err := mintAccessToken(*dauth, exchangeRequest{
-		Caller: *didFlag, Grant: *grant, Vehicle: *vehicle, Abilities: strings.Split(*abilities, ","), Client: *client,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	var access *accessToken
+	if *token != "" {
+		priv, err := callerDPoPKey(*didFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		access = &accessToken{Token: *token, key: priv}
+	} else {
+		var err error
+		access, err = mintAccessToken(*dauth, exchangeRequest{
+			Caller: *didFlag, Grant: *grant, Vehicle: *vehicle, Abilities: strings.Split(*abilities, ","), Client: *client,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	}
 
 	queryURL := strings.TrimRight(*dq, "/") + "/query"

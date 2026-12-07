@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -91,7 +92,7 @@ type accessToken struct {
 // proof for POST /exchange, and returns the access token dauth minted. The
 // DPoP key is the caller's #signing key from the keystore.
 func mintAccessToken(dauth string, req exchangeRequest) (*accessToken, error) {
-	priv, err := LoadKey(req.Caller)
+	local, err := loadSigner(req.Caller)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +101,19 @@ func mintAccessToken(dauth string, req exchangeRequest) (*accessToken, error) {
 	exchangeURL := base + "/exchange"
 
 	// The identity token is addressed to the exchange, which refuses one
-	// addressed anywhere else.
-	identity, _, err := signIn(base, req.Caller, priv, "signing", []string{exchangeURL}, "read")
+	// addressed anywhere else. A P-256 keystore key is the DPoP key too; a
+	// secp256k1 root (a local org's) signs the challenge and the token is bound
+	// to the P-256 key sign-in stored beside it.
+	priv := local.key
+	var identity string
+	if priv != nil {
+		identity, _, err = signIn(base, req.Caller, priv, "signing", []string{exchangeURL}, "read")
+	} else {
+		identity, _, err = signInBound(context.Background(), base, req.Caller, "signing", []string{exchangeURL}, "read", local.Sign)
+		if err == nil {
+			priv, err = LoadDPoPKey(req.Caller)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("sign in as %s: %w", req.Caller, err)
 	}
@@ -249,4 +261,18 @@ func jwtClaims(token string) ([]byte, error) {
 		return nil, fmt.Errorf("parse claims: %w", err)
 	}
 	return json.MarshalIndent(claims, "", "  ")
+}
+
+// callerDPoPKey is the key a caller's access tokens are bound to: its
+// keystore key when that is P-256, else the P-256 key sign-in stored beside a
+// secp256k1 root.
+func callerDPoPKey(did string) (*ecdsa.PrivateKey, error) {
+	local, err := loadSigner(did)
+	if err != nil {
+		return nil, err
+	}
+	if local.key != nil {
+		return local.key, nil
+	}
+	return LoadDPoPKey(did)
 }

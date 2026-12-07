@@ -402,6 +402,29 @@ refuse() {
     success "refused: $(echo "$body" | jq -r '[.error, .error_description] | map(select(. != null and . != "")) | join(" — ")')"
 }
 
+# save_token VAR DESCRIPTION CALLER GRANT-URI VEHICLE ABILITIES — mints a token
+# the way mint does, keeps it in the variable VAR for a later query_stale, and
+# shows the control era dauth stamped on each grant. GRANT-URI is empty for the
+# vehicle's controller.
+save_token() {
+    local var=$1 desc=$2 caller=$3 uri=$4 vehicle=$5 abilities=$6
+    local args=(--dauth "$DAUTH_URL" --did "$caller" --vehicle "$vehicle" --abilities "$abilities")
+    [ -n "$uri" ] && args+=(--grant "$uri")
+    step "$desc"
+    local token claims
+    token=$("$DIMOCLI" exchange "${args[@]}" 2>"$CLI_ERR") || die "expected a token: $(cat "$CLI_ERR")"
+    verbose_log
+    # The era shown is the one in the token just saved: its payload, decoded here.
+    claims=$(echo "$token" | jq -R 'split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson') || die "could not read the token's claims"
+    # dq refuses a grant with no era as token_stale too (REQUIRE_GRANT_ERA), so
+    # a later query_stale proves the era check only if every grant carries one.
+    echo "$claims" | jq -e '(.grants | length > 0) and ([.grants[].era] | all(type == "number"))' >/dev/null \
+        || die "expected a numeric era on every grant: $(echo "$claims" | jq -c '[.grants[] | {abilities, era}]')"
+    printf -v "$var" '%s' "$token"
+    success "token saved, for era $(echo "$claims" | jq -r '[.grants[].era] | unique | join(", ")')"
+    echo "$claims" | jq '{sub, grants: [.grants[] | {abilities, era, chain}]}' | show
+}
+
 SIGNALS_QUERY='query($subject:String!,$from:Time!,$to:Time!){ signals(subject:$subject, interval:"5m", from:$from, to:$to){ timestamp speed(agg:MAX) } }'
 LATEST_QUERY='query($subject:String!){ signalsLatest(subject:$subject){ lastSeen speed{ timestamp value } } }'
 
@@ -437,6 +460,23 @@ query_refused() {
         *) die "expected dq to refuse with \"$want\", got: $(cat "$CLI_ERR")" ;;
     esac
     success "refused: $reason"
+}
+
+# query_stale DESCRIPTION CALLER TOKEN VEHICLE QUERY [VARIABLES-JSON] — sends a
+# token saved before the sale to dq, which must refuse it as token_stale: the
+# vehicle's control era has moved since dauth minted it. Any other outcome
+# stops the demo.
+query_stale() {
+    local desc=$1 caller=$2 token=$3 vehicle=$4 q=$5 vars=${6:-}
+    local args=(--dq "$DQ_URL" --did "$caller" --vehicle "$vehicle" --abilities telemetry:read --token "$token" --query "$q")
+    [ -n "$vars" ] && args+=(--variables "$vars")
+    step "$desc"
+    local out
+    if out=$("$DIMOCLI" query "${args[@]}" 2>"$CLI_ERR"); then
+        die "expected dq to refuse the old token, got: $out"
+    fi
+    grep -q token_stale "$CLI_ERR" || die "expected dq to refuse with token_stale, got: $(cat "$CLI_ERR")"
+    success "refused: $(grep -o 'token_stale' "$CLI_ERR" | head -1) — $(grep -o '{.*}' "$CLI_ERR" | tail -1 | jq -r '.error_description // .message // empty' 2>/dev/null || true)"
 }
 
 # ── Step 0: Prerequisites ────────────────────────────────────────────────
@@ -672,14 +712,15 @@ echo ""
 step "FinancialCo's lien, over financed..."
 info "Revocable only by the lender and dropped on transfer. Only an attested"
 info "operator may issue such a record, and it waits for a second approval:"
-info "the org writes it, Carol approves. The lender could not approve its own."
+info "the org writes it, Carol approves. The lender cannot approve its own: the"
+info "host does not show it a pending write it holds no role over."
 REC=$(grant "$RENTAL_CO" "$FINANCIAL_CO" "{\"tag\":\"$FINANCED\"}" "location:precise,health:read" lien \
         '{"dimo:revocableBy":"to","dimo:afterTransfer":"drop"}')
 host PUT "/orgs/$RENTAL_CO/network.dimo.delegation/financialco" "$RENTAL_CO_TOKEN" "$REC"
 expect 202 "lien parked: $(echo "$BODY" | jq -r '.reasons | join(", ")')"
 PENDING=$(echo "$BODY" | jq -r .pending)
 host POST "/orgs/$RENTAL_CO/pending/$PENDING/approve" "$(signin "$FINANCIAL_CO" approve)"
-expect 403 "the lender may not approve it: $(echo "$BODY" | jq -r .error)"
+expect 404 "the lender may not approve it, and cannot even see it: $(echo "$BODY" | jq -r .error)"
 approve "$RENTAL_CO" "$PENDING" "$CAROL" "Carol approves the lien"
 FINANCIAL_CO_URI="at://$RENTAL_CO/network.dimo.delegation/financialco"
 
@@ -817,6 +858,10 @@ info "era's data window and nothing after it."
 
 BUYER=$(create --alias "bob.example")
 created "Buyer" "$BUYER"
+info "Before the sale, the insurer and RentalCo each take a token for car 1 and"
+info "keep it. Both are stamped with the control era they were minted in."
+save_token INSURER_PRESALE_TOKEN "The insurer's token, under RentalCo's grant" "$INSURER" "$INSURER_URI" "$CAR1" "telemetry:read"
+save_token SELLER_PRESALE_TOKEN "RentalCo's token, as the car's controller" "$RENTAL_CO" "" "$CAR1" "telemetry:read"
 "$DIMOCLI" transfer -server "$DIRECTORY_URL" --did "$CAR1" --to "$BUYER" | show
 SALE_EPOCH=$(date +%s)
 sleep "$CONTROL_SETTLE"
@@ -902,6 +947,7 @@ info "It verifies tokens against dauth's exchange keys and expects audience dq."
 DUCKLAKE_CATALOG_DSN="$LAKE/catalog.ducklake" DUCKLAKE_DATA_PATH="$LAKE/data" BLOB_BUCKET="$LAKE/blobs" \
     MATERIALIZER_ENABLED=true MATERIALIZER_POLL_INTERVAL=1s LATEST_KV_READ_MODE=off LAKE_ROLLUP_DAILY_SERVING=true \
     PORT="$DQ_PORT" GRPC_PORT="$DQ_GRPC_PORT" MON_PORT="$DQ_MON_PORT" DIMO_REGISTRY_CHAIN_ID=137 LOG_LEVEL=info \
+    DIRECTORY_URL="$DIRECTORY_URL" REQUIRE_GRANT_ERA=true \
     PUBLIC_BASE_URL="$DQ_URL" TOKEN_EXCHANGE_JWK_KEY_SET_URL="$DAUTH_URL/exchange/keys" \
     TOKEN_EXCHANGE_ISSUER_URL="$DAUTH_URL/exchange" TOKEN_AUDIENCE=dq \
     "$BIN/dq" -settings /dev/null >"$DEMO_DIR/dq.log" 2>&1 &
@@ -925,6 +971,21 @@ info "Everyone asks for the same range, a day before the run to an hour after, i
 info "five-minute buckets of maximum speed. The data runs from $VALID_FROM."
 info "The drive was $PICKUP to $RETURN; the sale was at $(iso "$SALE_EPOCH")."
 echo ""
+if [ "$REMOTE" = 1 ]; then
+    info "Remote run: the stale-token check runs only locally, where this script starts dq."
+else
+    echo ""
+    info "The tokens saved before the sale are still inside their lifetime, but the"
+    info "car's control era has moved on. dq checks the era in each token against the"
+    info "directory and refuses both."
+    query_stale "The insurer replays its pre-sale token" \
+        "$INSURER" "$INSURER_PRESALE_TOKEN" "$CAR1" "$SIGNALS_QUERY" "$RANGE"
+    query_stale "RentalCo replays its pre-sale token" \
+        "$RENTAL_CO" "$SELLER_PRESALE_TOKEN" "$CAR1" "$SIGNALS_QUERY" "$RANGE"
+    info "The insurer's fresh token under the same grant is served below, with"
+    info "history up to the sale."
+    echo ""
+fi
 query "The renter, under the history grant: only the drive's buckets come back" \
     "$RENTER" "$HISTORY_URI" "$CAR1" "telemetry:read" "$SIGNALS_QUERY" "$RANGE"
 query_refused "not covered" "The renter asks for the latest reading: the window closed at return" \
