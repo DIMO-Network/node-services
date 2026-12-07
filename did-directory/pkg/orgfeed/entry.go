@@ -20,6 +20,23 @@ type Entry struct {
 	Redacted bool `json:"redacted,omitempty"`
 }
 
+// MarshalJSON encodes a redacted entry as exactly its place in the log: did,
+// seq, prev, collection, cid and redacted. Any other entry encodes as the
+// commit it carries. Decoding is the default.
+func (e Entry) MarshalJSON() ([]byte, error) {
+	if !e.Redacted {
+		return json.Marshal(e.Committed)
+	}
+	return json.Marshal(struct {
+		DID        string `json:"did"`
+		Seq        int64  `json:"seq"`
+		Prev       string `json:"prev"`
+		Collection string `json:"collection"`
+		CID        string `json:"cid"`
+		Redacted   bool   `json:"redacted"`
+	}{e.DID, e.Seq, e.Prev, e.Collection, e.CID, true})
+}
+
 // Redacts reports whether a collection's commits may go on the stream
 // redacted: control openings, which name the vehicle in their record key and
 // carry the salt that opens the vehicle's control commitment (design decision
