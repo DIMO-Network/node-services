@@ -1,11 +1,10 @@
-# One replica: register rate limits and DPoP replay counters are per process.
 replicaCount: 1
 fullnameOverride: org-host-dev
 image:
   repository: dimozone/org-host
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: 7ac6f1e
+  tag: a99515c
 imagePullSecrets: []
 nameOverride: ''
 serviceAccount:
@@ -26,19 +25,15 @@ env:
   PORT: 8081
   LOG_LEVEL: info
   ORG_SIGNER: local
-  # dauth must call the host at this public URL: DPoP htu and token aud are
-  # checked against it.
   PUBLIC_URL: https://org-host.dev.dimo.zone
   IDENTITY_JWKS_URL: https://dauth.dev.dimo.zone/signin/keys
   IDENTITY_ISSUER: https://dauth.dev.dimo.zone/signin
   IDENTITY_AUDIENCE: https://org-host.dev.dimo.zone
   DIRECTORY_URL: http://did-directory-dev:8080
-  # PLACEHOLDER: prerequisite P5 replaces this with dauth dev's DID (the same
-  # value as DAUTH_DID in dauth's values). Comma-separated for several.
   ISSUER_DIDS: did:dimo:REPLACE_WITH_DAUTH_DID
   NATS_URL: nats://nats-dev:4222
   FEED_HOST_ID: dimo-dev
-  FEED_CREATE_STREAM: "true"
+  FEED_CREATE_STREAM: 'true'
 service:
   type: ClusterIP
   ports:
