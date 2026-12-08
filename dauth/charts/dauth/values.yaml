@@ -37,7 +37,7 @@ env:
   CHALLENGE_TTL: 5m
   EXCHANGE_ISSUER: https://dauth.dev.dimo.zone/exchange
   EXCHANGE_AUDIENCE: dq
-  ORG_HOST_URL: http://org-host-dev:8081
+  ORG_HOST_URL: https://org-host.dev.dimo.zone
   DAUTH_DID: did:dimo:REPLACE_WITH_DAUTH_DID
   ENABLE_PPROF: 'false'
 postgres:
