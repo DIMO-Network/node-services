@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/DIMO-Network/did-directory/pkg/app"
 	"github.com/DIMO-Network/did-directory/pkg/client"
 	"github.com/DIMO-Network/did-directory/pkg/didkey"
 )
@@ -32,7 +34,16 @@ type VerificationMethod struct {
 	PublicKeyMultibase string
 }
 
-// Directory answers which keys a DID currently publishes.
+// Service is one service entry a DID document publishes.
+type Service struct {
+	// ID is the entry's id as the document gives it: did-directory writes
+	// "#<fragment>"; "<did>#<fragment>" is the absolute form.
+	ID       string
+	Type     string
+	Endpoint string
+}
+
+// Directory answers which keys and services a DID currently publishes.
 type Directory interface {
 	// VerificationMethods resolves did and returns its verification methods.
 	// It returns ErrDIDNotFound for a DID the directory does not hold (404),
@@ -40,6 +51,13 @@ type Directory interface {
 	// that is not a valid DID (isDID; no request is made), and
 	// wraps ErrDirectory for any other failure, which a retry may get past.
 	VerificationMethods(ctx context.Context, did string) ([]VerificationMethod, error)
+	// AppProfile resolves did and returns the app profile its document
+	// carries, read with did-directory's own rules (package app): nil when
+	// the document has no #dimo_app service. It returns the errors of
+	// VerificationMethods, wraps ErrDIDUnusable for a document whose id is not
+	// did, and wraps ErrAppProfile for a profile that breaks the rules or sits
+	// on a controlled (car) DID.
+	AppProfile(ctx context.Context, did string) (*app.Profile, error)
 	// RotationKeys returns the rotation keys of did's head operation, as
 	// did:key strings: the keys that may sign the DID's next operation. It
 	// wraps ErrDIDUnusable for a DID that is not valid (no request is made)
@@ -52,6 +70,10 @@ type Directory interface {
 // (400, 422), or the DID is not syntactically valid and was never sent.
 // Retrying cannot help, so the sign-in is refused.
 var ErrDIDUnusable = errors.New("DID not usable")
+
+// ErrAppProfile means the document carries an app profile that breaks
+// did-directory's rules, or carries one while being a controlled (car) DID.
+var ErrAppProfile = errors.New("invalid app profile")
 
 // resolveTimeout bounds one directory resolve.
 const resolveTimeout = 5 * time.Second
@@ -73,25 +95,75 @@ func (d *DirectoryClient) VerificationMethods(ctx context.Context, did string) (
 	defer cancel()
 	doc, err := d.Client.Resolve(ctx, did)
 	if err != nil {
-		// Only answers that say the DID itself is the problem are terminal.
-		// Everything else (a timeout, 408, 429, any other 4xx, a 5xx) is the
-		// directory failing to answer, which a retry may get past.
-		var se *client.StatusError
-		switch {
-		case errors.Is(err, client.ErrNotFound):
-			return nil, ErrDIDNotFound
-		case errors.Is(err, client.ErrGone):
-			return nil, fmt.Errorf("%w: %v", ErrDIDUnusable, err)
-		case errors.As(err, &se) && (se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity):
-			return nil, fmt.Errorf("%w: directory answered %d", ErrDIDUnusable, se.Status)
-		}
-		return nil, fmt.Errorf("%w: %v", ErrDirectory, err)
+		return nil, resolveError(err)
 	}
 	out := make([]VerificationMethod, 0, len(doc.VerificationMethod))
 	for _, vm := range doc.VerificationMethod {
 		out = append(out, VerificationMethod{ID: vm.ID, PublicKeyMultibase: vm.PublicKeyMultibase})
 	}
 	return out, nil
+}
+
+// AppProfile implements Directory. It resolves the same document as
+// VerificationMethods, with the same refusal of an invalid DID and the same
+// error mapping.
+func (d *DirectoryClient) AppProfile(ctx context.Context, did string) (*app.Profile, error) {
+	if !isDID(did) {
+		return nil, fmt.Errorf("%w: not a valid DID", ErrDIDUnusable)
+	}
+	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
+	defer cancel()
+	doc, err := d.Client.Resolve(ctx, did)
+	if err != nil {
+		return nil, resolveError(err)
+	}
+	services := make([]Service, 0, len(doc.Service))
+	for _, s := range doc.Service {
+		services = append(services, Service{ID: s.ID, Type: s.Type, Endpoint: s.ServiceEndpoint})
+	}
+	return profileOf(did, doc.ID, services, doc.DimoControl != nil)
+}
+
+// profileOf reads the app profile of the document docID, which was resolved
+// for did, with did-directory's rules. A document that is not did's is
+// unusable, a terminal answer, not a directory failure. controlled is whether
+// the document has dimoControl.
+func profileOf(did, docID string, services []Service, controlled bool) (*app.Profile, error) {
+	if docID != did {
+		return nil, fmt.Errorf("%w: the document is not the requested DID's", ErrDIDUnusable)
+	}
+	in := make([]app.Service, 0, len(services))
+	for _, s := range services {
+		// The absolute form of this DID's own service ids, "<did>#id", is the
+		// relative one, "#id". Nothing else is rewritten.
+		id := s.ID
+		if strings.HasPrefix(id, did+"#") {
+			id = id[len(did):]
+		}
+		in = append(in, app.Service{ID: id, Type: s.Type, Endpoint: s.Endpoint})
+	}
+	p, err := app.ReadProfile(in, controlled)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrAppProfile, err)
+	}
+	return p, nil
+}
+
+// resolveError maps a failed resolve. Only answers that say the DID itself is
+// the problem are terminal: ErrDIDNotFound for 404, ErrDIDUnusable for 410,
+// 400 and 422. Everything else (a timeout, 408, 429, any other 4xx, a 5xx) is
+// the directory failing to answer, which a retry may get past: ErrDirectory.
+func resolveError(err error) error {
+	var se *client.StatusError
+	switch {
+	case errors.Is(err, client.ErrNotFound):
+		return ErrDIDNotFound
+	case errors.Is(err, client.ErrGone):
+		return fmt.Errorf("%w: %v", ErrDIDUnusable, err)
+	case errors.As(err, &se) && (se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity):
+		return fmt.Errorf("%w: directory answered %d", ErrDIDUnusable, se.Status)
+	}
+	return fmt.Errorf("%w: %v", ErrDirectory, err)
 }
 
 // RotationKeys implements Directory. The DID document does not carry

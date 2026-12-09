@@ -21,17 +21,20 @@ env:
   CHALLENGE_TTL: 5m
   # --- Exchange surface (/exchange) ---
   EXCHANGE_ISSUER: https://dauth.dimo.zone/exchange
-  # Prod's org host and dauth DID are not known yet. null deletes the dev values
-  # this file would otherwise inherit from values.yaml (org-host-dev and the
-  # REPLACE_WITH placeholder), and requireExchangeConfig below makes rendering
-  # fail until both are set here. EXCHANGE_AUDIENCE inherits dev's dq, which
-  # is also the code default.
+  # Prod runs without /exchange for now (no org host in prod yet): ORG_HOST_URL
+  # unset disables it, and /signin serves alone. null deletes the dev values this
+  # file would otherwise inherit from values.yaml (org-host-dev and the
+  # REPLACE_WITH placeholder). To turn /exchange on, set both here and set
+  # requireExchangeConfig back to true. EXCHANGE_AUDIENCE inherits dev's dq,
+  # which is also the code default.
   ORG_HOST_URL: null
   DAUTH_DID: null
   ENABLE_PPROF: "false"
 
-# Fail rendering unless env.ORG_HOST_URL and env.DAUTH_DID are real values.
-requireExchangeConfig: true
+# Off: prod renders with /exchange disabled, and the ExternalSecret omits the
+# exchange signing key. True would fail rendering unless env.ORG_HOST_URL and
+# env.DAUTH_DID are real values.
+requireExchangeConfig: false
 
 # Postgres-backed challenge store. When enabled, raise replicaCount above 1 and
 # provision the dauth/database_url secret (a postgres:// connection URL) in AWS

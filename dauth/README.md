@@ -95,12 +95,47 @@ the DPoP key the token will be bound to. An unknown scope is
 `audience` names the service the token is for, and every service that takes
 these tokens checks it: the exchange accepts only `<PUBLIC_BASE_URL>/exchange`,
 the org host only its own URL. Those two may always be requested; anything
-else must be on `SIGNIN_ALLOWED_AUDIENCES`. At most 10 values, none repeated
+else must be on `SIGNIN_ALLOWED_AUDIENCES`, or be one app DID (see App sign-in
+audiences below). At most 10 values, none repeated
 (`invalid_request` otherwise); they are kept in the order sent, and the
 challenge's `For:` line lists them in that order. Omitted, the token carries
 `JWT_AUDIENCE`, which neither the exchange nor the org host accepts. The
 audience is fixed when the challenge is issued: the token's `aud` is exactly
 the `For:` line. Returns `{ challenge, nonce, expires_at }`.
+
+### App sign-in audiences
+
+A third-party app is a `did:dimo` DID that publishes an app profile: the
+service `#dimo_app`, of type `DimoApp`, whose endpoint is the app's name. To
+sign a person in to an app, the login asks for a challenge for the person's
+DID with `audience` = `[<app DID>]`, `scope` = `read` and `jkt` = the
+thumbprint of the app's DPoP key, and the person signs it. The app redeems it
+at `/signin/token` with a proof from its key. `/signin/token` handles it like
+any other challenge: single-use, and only with a proof from the named key.
+The token has `sub` = the person's DID, `aud` = `[<app DID>]`, `scope` =
+`read` and `cnf.jkt` = the app's key.
+
+An `audience` value that is not on the static list is allowed when it is a
+valid `did:dimo` DID whose current document carries a valid app profile.
+dauth checks the profile against did-directory's own rules (`pkg/app`): the
+`#dimo_app` service is there, the name and redirect URIs obey the rules, and
+the document is not a car's (a document with `dimoControl`). It also checks
+that the document's `id` is the DID asked for. It does not check that `jkt` is
+the app's key: the profile publishes no key, so the `jkt` is the app's own
+claim. With an app DID in the audience:
+
+- it must be the only value, or the answer is 400 `invalid_request`;
+- the scope must be exactly `read`, or the answer is 400 `invalid_scope`;
+- a DID with no valid profile (none, one that breaks the rules, or a car's),
+  a document whose `id` is another DID, or one the directory does not hold
+  (404) or will not serve (400, 410, 422), is 400 `invalid_request`;
+- a directory that does not answer (a timeout, 408, 429, any other 4xx, a
+  5xx) is 503 `server_error` with `Retry-After: 1`: ask for the challenge
+  again.
+
+dauth reads the app's document once per challenge, after the rest of the
+request has been checked, and not again at `/signin/token`. A value on the
+static list is never resolved, even when it is a DID.
 
 ### `POST /signin/token`
 
@@ -436,16 +471,16 @@ client IP (`remote`) next to the DID (`did`). Together they link a person's
 DID to a network address, so treat these logs as personal data in retention
 and access.
 
-`values-prod.yaml` sets `requireExchangeConfig: true`: rendering fails unless
-`env.ORG_HOST_URL` and `env.DAUTH_DID` are set to real values (no
-`REPLACE_WITH` placeholder). It also sets both to `null`, so prod never
-inherits dev's values from `values.yaml` through Helm's merge.
-
-Setting `requireExchangeConfig: false` with no `env.ORG_HOST_URL` renders a
-release with `/exchange` disabled; the ExternalSecret then omits
+Prod runs without `/exchange` for now: `values-prod.yaml` sets
+`env.ORG_HOST_URL` and `env.DAUTH_DID` to `null`, so prod never inherits dev's
+values from `values.yaml` through Helm's merge, and `requireExchangeConfig:
+false`, so it renders with `/exchange` disabled. The ExternalSecret then omits
 `EXCHANGE_SIGNING_KEY_1`, so that secret need not exist. CI renders prod values
-this way to keep it working. Prod stays at `true` until running without
-`/exchange` is decided.
+this way.
+
+To turn `/exchange` on in prod, set both values and `requireExchangeConfig:
+true`. Rendering then fails unless both are real values (no `REPLACE_WITH`
+placeholder); CI keeps that guard working too.
 
 Prod's image is promoted by PR. `buildpushdev` writes each main push's SHA to
 `values.yaml`'s `image.tag` only, for dev. `values-prod.yaml` sets an empty

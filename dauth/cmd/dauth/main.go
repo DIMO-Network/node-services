@@ -308,10 +308,11 @@ func newAssertionVerifier(keys exchange.KeyVerifier, audience string) *exchange.
 	}
 }
 
-// relyingParties is the audiences a sign-in may ask for: those configured,
+// relyingParties is the static audiences a sign-in may ask for: those configured,
 // plus, when the exchange is enabled, the two dauth itself knows need identity
 // tokens of their own, the exchange and the org host. Each checks aud, so a token is only ever good
-// where its holder asked for it to be.
+// where its holder asked for it to be. A sign-in may also name one app DID, which
+// is checked against the directory instead (server.Handlers.Challenge).
 func relyingParties(cfg config.Config, ecfg exchange.Config) []string {
 	aud := slices.Clone(cfg.AllowedAudiences)
 	if ecfg.Enabled() {

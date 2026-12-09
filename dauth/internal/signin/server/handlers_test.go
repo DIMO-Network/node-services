@@ -29,6 +29,7 @@ import (
 	"github.com/DIMO-Network/dauth/internal/oidc"
 	"github.com/DIMO-Network/dauth/internal/signin/nonce"
 	"github.com/DIMO-Network/dauth/internal/signin/token"
+	"github.com/DIMO-Network/did-directory/pkg/app"
 	"github.com/DIMO-Network/did-directory/pkg/client"
 	"github.com/DIMO-Network/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/did-directory/pkg/dpop"
@@ -56,9 +57,35 @@ type fakeDirectory struct {
 	rotation map[string][]string
 	headErr  error
 	heads    atomic.Int32
+	// services is each DID's service entries; serviceResolves counts
+	// AppProfile calls. A DID is held when it is in docs. controlled marks
+	// the DIDs whose document has dimoControl (cars); docIDs overrides the
+	// id a DID's document carries (default: the DID itself).
+	services        map[string][]Service
+	controlled      map[string]bool
+	docIDs          map[string]string
+	serviceResolves atomic.Int32
 }
 
-// Both lookups fail on a cancelled context the way DirectoryClient does: the
+func (d *fakeDirectory) AppProfile(ctx context.Context, did string) (*app.Profile, error) {
+	d.serviceResolves.Add(1)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrDirectory, err)
+	}
+	if d.err != nil {
+		return nil, d.err
+	}
+	if _, ok := d.docs[did]; !ok {
+		return nil, ErrDIDNotFound
+	}
+	docID, ok := d.docIDs[did]
+	if !ok {
+		docID = did
+	}
+	return profileOf(did, docID, d.services[did], d.controlled[did])
+}
+
+// All three lookups fail on a cancelled context the way DirectoryClient does: the
 // HTTP call fails, which is ErrDirectory.
 
 func (d *fakeDirectory) RotationKeys(ctx context.Context, did string) ([]string, error) {

@@ -24,10 +24,22 @@ jobs:
           prod_set="--set env.ORG_HOST_URL=https://org-host.invalid --set env.DAUTH_DID=did:dimo:ci-placeholder --set image.tag=ci-placeholder"
           helm lint charts/dauth -f charts/dauth/values-prod.yaml $prod_set
           helm template charts/dauth -f charts/dauth/values-prod.yaml $prod_set > /dev/null
-      # The tag is set here so that only the exchange config is missing.
-      - name: Prod values without exchange config must not render
+      # Prod runs with /exchange disabled: its values render with no exchange
+      # config at all, and the ExternalSecret must not ask for the exchange
+      # signing key. The tag is set here so that only the exchange config is
+      # absent.
+      - name: Prod values render with /exchange disabled
         run: |
-          if helm template charts/dauth -f charts/dauth/values-prod.yaml --set image.tag=ci-placeholder > /dev/null 2> render.err; then
+          helm template charts/dauth -f charts/dauth/values-prod.yaml --set image.tag=ci-placeholder > rendered.yaml
+          if grep -q "ORG_HOST_URL\|DAUTH_DID\|EXCHANGE_SIGNING_KEY_1" rendered.yaml; then
+            echo "exchange config rendered although it is unset" >&2
+            exit 1
+          fi
+      # The guard prod will need once /exchange is turned on there:
+      # requireExchangeConfig true refuses to render without real exchange values.
+      - name: requireExchangeConfig refuses prod values without exchange config
+        run: |
+          if helm template charts/dauth -f charts/dauth/values-prod.yaml --set requireExchangeConfig=true --set image.tag=ci-placeholder > /dev/null 2> render.err; then
             echo "values-prod.yaml rendered without ORG_HOST_URL and DAUTH_DID; requireExchangeConfig is not enforced" >&2
             exit 1
           fi
@@ -36,18 +48,6 @@ jobs:
           if ! grep -q "requireExchangeConfig is true" render.err; then
             echo "values-prod.yaml failed to render for another reason:" >&2
             cat render.err >&2
-            exit 1
-          fi
-      # With requireExchangeConfig off, prod values render with no exchange
-      # config at all: dauth then runs with /exchange disabled. The flag stays
-      # true in values-prod.yaml until that is decided; this only proves the
-      # chart handles the absent values. The ExternalSecret must then not ask
-      # for the exchange signing key.
-      - name: Prod values render without exchange config when not required
-        run: |
-          helm template charts/dauth -f charts/dauth/values-prod.yaml --set requireExchangeConfig=false --set image.tag=ci-placeholder > rendered.yaml
-          if grep -q "ORG_HOST_URL\|DAUTH_DID\|EXCHANGE_SIGNING_KEY_1" rendered.yaml; then
-            echo "exchange config rendered although it is unset" >&2
             exit 1
           fi
       # The exchange config is set here so that only the image tag is missing.

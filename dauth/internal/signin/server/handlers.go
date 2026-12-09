@@ -79,9 +79,9 @@ type Handlers struct {
 	Domain       string // shown in the challenge text
 	ChallengeTTL time.Duration
 
-	// AllowedAudiences is the allow-list of non-default `aud` values a caller may
-	// request on POST /challenge. A requested audience is honored only if every
-	// value is in this list; empty means no override is permitted. When a caller
+	// AllowedAudiences is the static allow-list of non-default `aud` values a
+	// caller may request on POST /challenge. Besides these, a challenge may
+	// name one app DID as its only audience (see Challenge). When a caller
 	// omits `audience`, the issuer's configured default audience is used.
 	AllowedAudiences []string
 
@@ -102,9 +102,10 @@ type challengeRequest struct {
 	DID string `json:"did"`
 	// Audience optionally requests a specific `aud` for the issued token. Every
 	// value must be on the server's allow-list (SIGNIN_ALLOWED_AUDIENCES), at
-	// most maxAudiences and none twice, or the challenge is rejected. The order
-	// is kept as sent: the challenge text names the values in it. Omit it to
-	// receive the configured default audience.
+	// most maxAudiences and none twice, or the challenge is rejected; or it is
+	// a single app DID, with scope read only. The order is kept as sent: the
+	// challenge text names the values in it. Omit it to receive the configured
+	// default audience.
 	Audience []string `json:"audience,omitempty"`
 	// Scope is what the token may do: space-separated, one or more of read,
 	// write and approve (did-directory pkg/identity). Required.
@@ -158,12 +159,12 @@ func (h *Handlers) Challenge() http.Handler {
 			return
 		}
 
-		// Validate any requested audience against the allow-list and bind it to
-		// the nonce now, so the `aud` is fixed at challenge time and cannot be
-		// swapped at /token. An empty Audience falls through to the issuer's
-		// default. Reject before a nonce is created so a disallowed request never
-		// yields a usable challenge. The list is never reordered or deduplicated:
-		// clients check the challenge's "For:" line against what they sent.
+		// Validate any requested audience and bind it to the nonce now, so the
+		// `aud` is fixed at challenge time and cannot be swapped at /token. An
+		// empty Audience falls through to the issuer's default. Reject before a
+		// nonce is created so a disallowed request never yields a usable
+		// challenge. The list is never reordered or deduplicated: clients check
+		// the challenge's "For:" line against what they sent.
 		if len(req.Audience) > maxAudiences {
 			writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("at most %d audiences may be requested", maxAudiences))
 			return
@@ -172,7 +173,8 @@ func (h *Handlers) Challenge() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_request", "audience lists a value more than once")
 			return
 		}
-		if !h.audienceAllowed(req.Audience) {
+		apps, ok := h.appCandidates(req.Audience)
+		if !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "requested audience is not allowed")
 			return
 		}
@@ -181,8 +183,25 @@ func (h *Handlers) Challenge() http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_scope", err.Error())
 			return
 		}
+		// A sign-in to an app gives the app the person's identity and
+		// nothing more: the app is the token's only audience, and it reads.
+		if len(apps) > 0 {
+			if len(req.Audience) != 1 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "an app DID must be the only audience")
+				return
+			}
+			if len(scopes) != 1 || scopes[0] != identity.ScopeRead {
+				writeError(w, http.StatusBadRequest, "invalid_scope", "an app DID audience takes scope read only")
+				return
+			}
+		}
 		if !jktPattern.MatchString(req.JKT) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "jkt must be the base64url SHA-256 thumbprint of the DPoP key")
+			return
+		}
+		// The app's document is read last, once the request is otherwise
+		// good, so a challenge costs at most one directory resolve.
+		if len(apps) == 1 && !h.checkApp(w, r, apps[0]) {
 			return
 		}
 
@@ -454,18 +473,45 @@ func hasDuplicate(list []string) bool {
 	return false
 }
 
-// audienceAllowed reports whether a requested audience may be honored. An empty
-// request is always allowed (the issuer falls back to its default audience); a
-// non-empty request is allowed only if every value appears on the configured
-// allow-list. With no allow-list configured, only the empty (default) request
-// passes.
-func (h *Handlers) audienceAllowed(requested []string) bool {
+// appCandidates sorts a requested audience against the static allow-list. It
+// returns the values not on the list, each of which may only be an app DID,
+// and ok false when one of them is not a valid did:dimo DID, so cannot be. An
+// empty request is always allowed (the issuer falls back to its default
+// audience). A value on the list is honored as before, even a DID: it is not
+// resolved and not held to the app rules.
+func (h *Handlers) appCandidates(requested []string) (apps []string, ok bool) {
 	for _, want := range requested {
-		if !contains(h.AllowedAudiences, want) {
-			return false
+		switch {
+		case contains(h.AllowedAudiences, want):
+		case isAppDID(want):
+			apps = append(apps, want)
+		default:
+			return nil, false
 		}
 	}
-	return true
+	return apps, true
+}
+
+// checkApp reports whether app's current document carries a valid app profile,
+// answering the request itself when it does not: 400 invalid_request for a
+// DID the directory does not hold, will not serve, or that has no valid profile,
+// and a retryable 503 when the directory does not answer.
+func (h *Handlers) checkApp(w http.ResponseWriter, r *http.Request, app string) bool {
+	ok, err := h.Verifier.IsApp(r.Context(), app)
+	switch {
+	case err == nil && ok:
+		return true
+	case err == nil:
+		writeError(w, http.StatusBadRequest, "invalid_request", "the audience DID has no valid app profile")
+	case errors.Is(err, ErrDIDNotFound):
+		writeError(w, http.StatusBadRequest, "invalid_request", "the audience DID is not in the directory")
+	case errors.Is(err, ErrDIDUnusable):
+		writeError(w, http.StatusBadRequest, "invalid_request", "the directory will not serve the audience DID")
+	default:
+		h.Log.Warn().Err(err).Str("audience", app).Msg("directory unavailable resolving an app audience")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "could not resolve the audience DID, retry shortly")
+	}
+	return false
 }
 
 func contains(haystack []string, needle string) bool {
