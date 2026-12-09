@@ -42,7 +42,7 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	acc, err := h.validator.Check(ctx, didParam, &op, time.Now().UTC())
+	acc, err := h.validator.CheckSubmission(ctx, didParam, &op, time.Now().UTC())
 	if rej, ok := IsRejection(err); ok {
 		return c.Status(rej.Status).JSON(rej.Body)
 	}

@@ -12,10 +12,19 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// Validator decides whether the directory accepts an operation: every check
-// POST /:did runs before it appends, without the HTTP. A mirror runs the same
-// checks on every operation it replicates, so it accepts exactly what the
-// central registry accepts.
+// Validator decides whether the directory accepts an operation, without the
+// HTTP. It has two entry points, and every caller picks one:
+//
+//   - CheckSubmission is what POST /:did runs before it appends a new
+//     operation: every rule, the app profile (package app) and the car delete
+//     marker (control.DeleteServiceID) included.
+//   - CheckReplay is what a mirror runs on every operation it replicates from
+//     the central registry's export: every rule stored history is held to,
+//     which is all of them except the rules for new operations. An operation
+//     the registry accepted before such a rule existed must replay, or every
+//     new mirror would halt on it for good; readers check the app profile when
+//     they read it, and resolution reads a marker the rules refuse as a plain
+//     tombstone.
 type Validator struct {
 	store  store.Store
 	maxOps int
@@ -76,25 +85,45 @@ func invalid(kind string, err error) *Rejection {
 	return reject(status, fmt.Sprintf("invalid %s operation: %v", kind, err))
 }
 
-// Check runs every check on op for didStr against the stored log. now is the
-// clock that time-bound fields (effectiveAt) are held to: the directory's
-// clock for a submit, and the time the central registry accepted the
-// operation for a mirror replaying it. It returns a *Rejection for an
+// CheckSubmission runs every check on a new operation op for didStr against
+// the stored log, as POST /:did does. now is the directory's clock, which
+// time-bound fields (effectiveAt) are held to. It returns a *Rejection for an
 // operation the directory refuses, and any other error for a store failure.
-func (v *Validator) Check(ctx context.Context, didStr string, op *did.Operation, now time.Time) (*Accepted, error) {
+func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.Operation, now time.Time) (*Accepted, error) {
+	return v.check(ctx, didStr, op, now, true)
+}
+
+// CheckReplay runs the checks stored history is held to on op, an operation
+// the central registry accepted at acceptedAt, which is the clock time-bound
+// fields are held to. It is CheckSubmission without the rules that apply only
+// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker).
+func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, acceptedAt time.Time) (*Accepted, error) {
+	return v.check(ctx, didStr, op, acceptedAt, false)
+}
+
+// check runs the checks; submission adds the rules for new operations.
+func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation, now time.Time, submission bool) (*Accepted, error) {
 	exists, err := v.store.Exists(ctx, didStr)
 	if err != nil {
 		return nil, fmt.Errorf("check DID existence: %w", err)
 	}
 	if !exists {
-		return v.checkCreate(didStr, op)
+		return v.checkCreate(didStr, op, submission)
 	}
-	return v.checkUpdate(ctx, didStr, op, now)
+	return v.checkUpdate(ctx, didStr, op, now, submission)
 }
 
-func (v *Validator) checkCreate(didStr string, op *did.Operation) (*Accepted, error) {
+func (v *Validator) checkCreate(didStr string, op *did.Operation, submission bool) (*Accepted, error) {
 	if err := did.ValidateCreate(op); err != nil {
 		return nil, invalid("create", err)
+	}
+	if submission {
+		if err := did.ValidateAppProfile(op); err != nil {
+			return nil, invalid("create", err)
+		}
+		if err := did.ValidateDeleteMarker(op, nil); err != nil {
+			return nil, invalid("create", err)
+		}
 	}
 
 	// Derive the DID from the genesis operation and verify it matches the URL.
@@ -119,9 +148,14 @@ func (v *Validator) checkCreate(didStr string, op *did.Operation) (*Accepted, er
 	return &Accepted{Genesis: true, CID: cid}, nil
 }
 
-func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, now time.Time) (*Accepted, error) {
+func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, now time.Time, submission bool) (*Accepted, error) {
 	if err := did.ValidateUpdate(op); err != nil {
 		return nil, invalid("update", err)
+	}
+	if submission {
+		if err := did.ValidateAppProfile(op); err != nil {
+			return nil, invalid("update", err)
+		}
 	}
 
 	// The head alone decides every check an unauthenticated caller can reach:
@@ -134,6 +168,14 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 
 	if head.Operation.IsTombstone() {
 		return nil, reject(fiber.StatusBadRequest, "invalid transition: DID has been deactivated")
+	}
+
+	// The delete marker is a car's alone, and whether this is a car is the
+	// head's to say: a tombstone carries no commitment of its own.
+	if submission {
+		if err := did.ValidateDeleteMarker(op, &head.Operation); err != nil {
+			return nil, invalid("update", err)
+		}
 	}
 
 	// The prev field must reference the CID of the current latest operation.

@@ -28,6 +28,8 @@ func main() {
 	switch cmd {
 	case "create":
 		runCreate(args)
+	case "app":
+		runApp(args)
 	case "resolve":
 		runResolve(args)
 	case "update":
@@ -76,6 +78,9 @@ Commands:
                --org for an org with a #dimo_org commit key and --org-host)
   register     Register an org DID on the org host its #dimo_org_host names and publish
                the key the host makes (finishes a create --org-host that failed)
+  app          app create --name <n> --redirect <uri>...: create an app DID that publishes
+               its name and redirect URIs; app set <did> [--name <n>] [--redirect <uri>...]:
+               replace them (every other service and key stays)
   resolve      Resolve a DID to its document
   update       Update a DID's service endpoints, #dimo_org key or #dimo_org_host
   rotate       Rotate a DID's keys

@@ -69,14 +69,10 @@ func runBooking(args []string) {
 		}
 	}
 
-	priv, err := LoadKey(*didFlag)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
 	// The token is addressed to the host, which refuses one addressed elsewhere.
-	// It reads what is live and writes what changed, so it asks for both.
-	token, _, err := signIn(*dauth, *didFlag, priv, "signing", []string{strings.TrimRight(*host, "/")}, "read write")
+	// It reads what is live and writes what changed, so it asks for both. A
+	// secp256k1 root binds it to the P-256 key signin keeps beside it.
+	token, _, priv, err := signInKeystore(ctx, *dauth, *didFlag, "signing", []string{strings.TrimRight(*host, "/")}, "read write")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: sign in as %s: %v\n", *didFlag, err)
 		os.Exit(1)

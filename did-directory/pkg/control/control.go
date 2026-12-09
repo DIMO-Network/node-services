@@ -34,6 +34,31 @@ const (
 	domainSeparator = "dimo-control-commitment-v1"
 )
 
+// The delete marker: the service a car's plc_tombstone may carry to say how
+// its controller deleted it,
+//
+//	"dimo_delete": {"type": "DimoDeleteMode", "endpoint": "soft" | "hard"}
+//
+// A tombstone with no marker is soft. Soft closes the final era and keeps its
+// history for the grants that retain history, as a sale does. Hard refuses
+// everything inside the final era, the final controller included; the eras
+// before it are untouched, so a buyer's hard delete never reaches the seller's
+// history. The record format is unchanged: a tombstone's services are signed
+// and hashed like any operation's.
+//
+// The directory accepts the marker only alone, on the tombstone of a DID with
+// a control commitment, with one of the two endpoints, and refuses its id and
+// type on every other operation. It checks this only for new operations;
+// resolution reads hard only from exactly that shape (State.HardDeleted), so a
+// marker the rules would refuse, replayed from older history, is a plain
+// tombstone.
+const (
+	DeleteServiceID   = "dimo_delete"
+	DeleteServiceType = "DimoDeleteMode"
+	DeleteModeSoft    = "soft"
+	DeleteModeHard    = "hard"
+)
+
 var b64 = base64.RawURLEncoding
 
 // Opening is the private data that opens a commitment. Controllers store it in
@@ -88,6 +113,34 @@ type State struct {
 	// consumer of control state fails closed on a scrapped or stolen asset
 	// without having to know about tombstones.
 	Deactivated bool `json:"deactivated,omitempty"`
+	// HardDeleted reports that the tombstone carries the hard delete marker
+	// (DeleteServiceID with DeleteModeHard). It applies to the final era only,
+	// the one the tombstone closes: coverage inside it is refused for everybody,
+	// its controller included, and the eras before it are read as after a sale.
+	HardDeleted bool `json:"hardDeleted,omitempty"`
+	// HardDeletedFrom is the start of the final era when HardDeleted: data at
+	// or after it is the deleted car's. It is nil, as that era's Start is, when
+	// the final era is the genesis era, which is open at the front: then the
+	// whole history is the deleted era's.
+	HardDeletedFrom *time.Time `json:"hardDeletedFrom,omitempty"`
+}
+
+// FinalEra returns the last era whether or not the DID is deactivated, or nil
+// if it has none. For a deactivated DID it is the era the tombstone closed.
+func (s *State) FinalEra() *Era {
+	if s == nil || len(s.Eras) == 0 {
+		return nil
+	}
+	return &s.Eras[len(s.Eras)-1]
+}
+
+// HardDeletedEra returns the era a hard delete refuses, the final one, or nil
+// when the DID was not hard-deleted.
+func (s *State) HardDeletedEra() *Era {
+	if s == nil || !s.HardDeleted {
+		return nil
+	}
+	return s.FinalEra()
 }
 
 // Current returns the current era, or nil if the DID is not controlled or has

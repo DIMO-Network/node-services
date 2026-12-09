@@ -12,6 +12,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
 	"github.com/DIMO-Network/did-directory/internal/did"
+	"github.com/DIMO-Network/did-directory/pkg/app"
 )
 
 const (
@@ -74,3 +75,15 @@ func CID(op *Operation) (string, error) { return did.ComputeCID(op) }
 
 // ValidDID reports whether s is a did:dimo DID.
 func ValidDID(s string) bool { return did.IsValidDID(s) }
+
+// AppProfile reads the app profile of a resolved document: nil when it has no
+// #dimo_app service, an error when the profile is present and breaks the
+// rules of package app, when a service id is listed twice, or when the
+// document is a controlled DID's (it has dimoControl).
+func AppProfile(doc *Document) (*app.Profile, error) {
+	services := make([]app.Service, len(doc.Service))
+	for i, s := range doc.Service {
+		services[i] = app.Service{ID: s.ID, Type: s.Type, Endpoint: s.ServiceEndpoint}
+	}
+	return app.ReadProfile(services, doc.DimoControl != nil)
+}

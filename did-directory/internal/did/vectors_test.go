@@ -26,7 +26,7 @@ func TestVectorsUpToDate(t *testing.T) {
 	got, err := GenerateVectors()
 	require.NoError(t, err)
 	want := readVectorFile(t, "../../testdata/vectors/did-ops.json")
-	require.Len(t, want.Cases, 13)
+	require.Len(t, want.Cases, 20)
 	assert.Equal(t, want, got)
 }
 

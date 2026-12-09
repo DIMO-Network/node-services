@@ -111,7 +111,7 @@ func TestGenerateDocument_EmptyAliases(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: nil,
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 
 	doc, err := GenerateDocument("did:dimo:testidentifier12345678", op, nil)
@@ -134,7 +134,7 @@ func TestGenerateDocument_MultipleVerificationMethods(t *testing.T) {
 			"encryption": didKey2,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 
 	doc, err := GenerateDocument("did:dimo:testidentifier12345678", op, nil)
@@ -142,4 +142,3 @@ func TestGenerateDocument_MultipleVerificationMethods(t *testing.T) {
 
 	assert.Len(t, doc.VerificationMethod, 2)
 }
-

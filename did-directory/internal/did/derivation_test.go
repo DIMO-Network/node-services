@@ -34,9 +34,9 @@ func TestDeriveFromGenesis(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
-		Prev:         nil,
-		Sig:          "placeholder",
+		Services:    map[string]Service{},
+		Prev:        nil,
+		Sig:         "placeholder",
 	}
 
 	derived, err := DeriveFromGenesis(op)
@@ -61,9 +61,9 @@ func TestDeriveFromGenesis_Deterministic(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
-		Prev:         nil,
-		Sig:          "placeholder",
+		Services:    map[string]Service{},
+		Prev:        nil,
+		Sig:         "placeholder",
 	}
 
 	did1, err := DeriveFromGenesis(op)
@@ -86,7 +86,7 @@ func TestDeriveFromGenesis_DifferentOps(t *testing.T) {
 			"signing": didKey1,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 
 	op2 := &Operation{
@@ -96,7 +96,7 @@ func TestDeriveFromGenesis_DifferentOps(t *testing.T) {
 			"signing": didKey2,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 
 	did1, err := DeriveFromGenesis(op1)
@@ -118,8 +118,8 @@ func TestComputeCID(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
-		Sig:          "sig",
+		Services:    map[string]Service{},
+		Sig:         "sig",
 	}
 
 	cid, err := ComputeCID(op)

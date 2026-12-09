@@ -40,9 +40,13 @@ type central struct {
 	srv *httptest.Server
 }
 
-func newCentral(t *testing.T) *central {
+func newCentral(t *testing.T) *central { return newCentralOn(t, store.NewMemoryStore()) }
+
+// newCentralOn serves a central registry over st, so a test can put in it
+// what an older registry accepted.
+func newCentralOn(t *testing.T, st store.Store) *central {
 	t.Helper()
-	app := server.New(&config.Settings{ExportPageSize: 3}, store.NewMemoryStore(), zerolog.Nop())
+	app := server.New(&config.Settings{ExportPageSize: 3}, st, zerolog.Nop())
 	srv := httptest.NewServer(adaptor.FiberApp(app))
 	t.Cleanup(srv.Close)
 	return &central{t: t, srv: srv}
@@ -590,6 +594,65 @@ func TestMirrorReplaysTimeBoundOperationsAtTheirAcceptanceTime(t *testing.T) {
 	mi.sync()
 	assert.Nil(t, mi.m.Halted())
 	assert.Equal(t, int64(2), mi.m.Applied())
+}
+
+// An operation the central registry accepted before the app profile rules
+// existed replays: the rules apply when the directory accepts a new
+// operation, never to stored history, or every new mirror would halt on it
+// for good. The registry still refuses the same operation as a submission.
+func TestMirrorReplaysAnOperationFromBeforeTheAppProfileRules(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemoryStore()
+	c := newCentralOn(t, st)
+	before := story(t, c)
+
+	var preRule []string
+	for _, services := range []map[string]did.Service{
+		{"dimo_app": {Type: "Other", Endpoint: "Fleet"}},
+		{
+			"dimo_app":        {Type: "DimoApp", Endpoint: "Fleet"},
+			"dimo_redirect_1": {Type: "DimoRedirectUri", Endpoint: "http://example.com/cb"},
+		},
+	} {
+		k := newKey(t)
+		op := sign(t, k, &did.Operation{
+			Type: did.OpTypeCreate, RotationKeys: []string{k.did},
+			VerificationMethods: map[string]string{"signing": k.did},
+			AlsoKnownAs:         []string{}, Services: services,
+		})
+		d, err := did.DeriveFromGenesis(op)
+		require.NoError(t, err)
+
+		body, err := json.Marshal(op)
+		require.NoError(t, err)
+		resp, err := http.Post(c.srv.URL+"/"+d, "application/json", bytes.NewReader(body))
+		require.NoError(t, err)
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "a new submission is refused: %s", raw)
+
+		// What a registry from before the rules accepted and stored.
+		cid, err := did.ComputeCID(op)
+		require.NoError(t, err)
+		_, err = st.AppendAfter(ctx, d, "", cid, op)
+		require.NoError(t, err)
+		preRule = append(preRule, d)
+	}
+	// History goes on after them.
+	k := newKey(t)
+	after, d := personGenesis(t, k)
+	c.submit(d, after)
+
+	mi := newMirror(t, c.srv.URL, nil)
+	mi.sync()
+	assert.Nil(t, mi.m.Halted())
+	head, err := st.HeadSeq(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, head, mi.m.Applied(), "everything replayed")
+	for _, d := range append(append(before, preRule...), d) {
+		assert.Equal(t, c.get("/"+d+"/log/audit").body, mi.get("/"+d+"/log/audit").body, d)
+	}
+	assert.Contains(t, mi.get("/"+preRule[0]).body, `"type":"Other"`, "served as stored; readers check the profile")
 }
 
 // Run keeps the mirror caught up on its own.

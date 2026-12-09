@@ -33,8 +33,8 @@ func TestValidateCreate_Valid(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
-		Prev:         nil,
+		Services:    map[string]Service{},
+		Prev:        nil,
 	}
 	op.Sig = signOperation(t, key, op)
 
@@ -128,7 +128,7 @@ func TestVerifyOperationSignature(t *testing.T) {
 			"signing": didKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 	op.Sig = signOperation(t, key, op)
 
@@ -147,7 +147,7 @@ func TestVerifyOperationSignature_WrongKey(t *testing.T) {
 			"signing": otherDIDKey,
 		},
 		AlsoKnownAs: []string{},
-		Services:     map[string]Service{},
+		Services:    map[string]Service{},
 	}
 	op.Sig = signOperation(t, key, op)
 
@@ -201,4 +201,3 @@ func TestOperation_ToUnsigned(t *testing.T) {
 	assert.NotContains(t, string(data), `"sig":`)
 	assert.NotContains(t, string(data), "should-be-stripped")
 }
-

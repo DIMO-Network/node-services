@@ -29,6 +29,13 @@ var (
 	// is malformed, is not a delegation, or was authored by somebody who could
 	// not have written it.
 	ErrInvalidRecord = errors.New("invalid record")
+	// ErrDeleted is a vehicle whose final controller hard-deleted it
+	// (control.State.HardDeleted): nothing inside its final era is covered,
+	// for anybody, that controller included. The eras before it are evaluated
+	// as after a sale, so a grant or a former controller that still reads one
+	// of them is answered as usual, and ErrDeleted is returned only when the
+	// final era was all a root had.
+	ErrDeleted = errors.New("vehicle has been deleted")
 )
 
 // refusals are the errors that mean an evaluation said no, as opposed to the
@@ -36,7 +43,7 @@ var (
 var refusals = []error{
 	ErrNotCovered, ErrRevoked, ErrNotValid, ErrNotNarrowing, ErrUnauthorized,
 	ErrClientNotAllowed, ErrChainTooDeep, ErrLienNotAllowed, ErrSelfDealing,
-	ErrExclusiveHold, ErrExceedsRole, ErrInvalidRecord,
+	ErrExclusiveHold, ErrExceedsRole, ErrInvalidRecord, ErrDeleted,
 }
 
 // isRefusal reports whether err is an evaluation's answer rather than a
@@ -745,6 +752,14 @@ func (e *Evaluator) membership(ctx context.Context, rec *Record, vehicle string,
 
 // root computes authority for a delegation with no basis: from must be the
 // controller of record, proven by an opening, in each era counted.
+//
+// A hard delete (control.State.HardDeleted) takes the final era out of every
+// root's authority, its own controller's included, from the moment the
+// directory accepts the tombstone, before its effectiveAt as after. Every
+// grant, redelegation and controller coverage derives from a root, so
+// nothing reads that era. The eras before it are counted as they always
+// were: a seller keeps the history of the years it owned the car. A root that
+// had only the deleted era is refused with ErrDeleted.
 func (e *Evaluator) root(ctx context.Context, s *Stored, vehicle string, at time.Time) (map[string]Set, map[string]bool, error) {
 	rec := &s.Record
 	state, err := e.Resolver.ControlState(ctx, vehicle)
@@ -779,9 +794,15 @@ func (e *Evaluator) root(ctx context.Context, s *Stored, vehicle string, at time
 		}
 	}
 
+	deleted := state.HardDeletedEra()
+	refused := false
 	var eras Set
 	liveEra := false
 	for _, era := range controlled {
+		if deleted != nil && era.Number == deleted.Number {
+			refused = true
+			continue
+		}
 		ended := era.End != nil && !era.End.After(at)
 		if ended && rec.afterTransfer() == Drop {
 			continue
@@ -793,6 +814,9 @@ func (e *Evaluator) root(ctx context.Context, s *Stored, vehicle string, at time
 		}
 	}
 	if eras.IsEmpty() {
+		if refused {
+			return nil, nil, fmt.Errorf("%w: %s hard-deleted %s in its era %d", ErrDeleted, rec.From, vehicle, deleted.Number)
+		}
 		return nil, nil, fmt.Errorf("%w: %s is not the controller of record", ErrNotCovered, rec.From)
 	}
 

@@ -8,10 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/did-directory/pkg/dpop"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +102,58 @@ func TestJWTClaims(t *testing.T) {
 
 	_, err = jwtClaims("not.a-jwt")
 	assert.Error(t, err)
+}
+
+// An org's local root is secp256k1, which cannot make ES256 proofs. exchange
+// signs in as signin does, binding the identity token to the P-256 key kept
+// beside the root, and proves that key to /exchange, so the access token comes
+// back bound to it and dq takes proofs from it. An app's assertion names the
+// same key.
+func TestExchange_LocalSecp256k1Root(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root, err := newFileSignerK1()
+	require.NoError(t, err)
+	require.NoError(t, saveSigner(orgDID, root))
+	pub, err := didkey.Decode(root.DIDKey())
+	require.NoError(t, err)
+	app, err := newFileSignerNew()
+	require.NoError(t, err)
+	require.NoError(t, SaveKey("did:dimo:app", app.key))
+	dauth := fakeDauth(t, pub)
+
+	for _, client := range []string{"", "did:dimo:app"} {
+		access, err := mintAccessToken(dauth, exchangeRequest{
+			Caller: orgDID, Grant: "at://" + orgDID + "/network.dimo.delegation/g", Vehicle: "did:dimo:car",
+			Abilities: []string{"command:lock"}, Client: client,
+		})
+		require.NoError(t, err, "client %q", client)
+		stored, err := LoadDPoPKey(orgDID)
+		require.NoError(t, err)
+		assert.True(t, stored.Equal(access.key), "the access token is bound to the key signin keeps for the root")
+		jwk, err := publicJWK(&stored.PublicKey)
+		require.NoError(t, err)
+		assert.Equal(t, jwkThumbprint(jwk), tokenJKT(t, access.Token))
+
+		proof, err := dpopProof(access.key, "POST", "https://dq.test/query", access.Token, time.Now())
+		require.NoError(t, err)
+		jkt, err := dpop.NewVerifier().Verify(proof, "POST", "https://dq.test/query", access.Token)
+		require.NoError(t, err)
+		assert.Equal(t, tokenJKT(t, access.Token), jkt, "a request to dq proves the token's key")
+	}
+}
+
+// A P-256 key is its own DPoP key, as before: no second key is made.
+func TestExchange_P256KeyIsItsOwnDPoPKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sg, err := newFileSignerNew()
+	require.NoError(t, err)
+	require.NoError(t, SaveKey(orgDID, sg.key))
+	pub, err := didkey.Decode(sg.DIDKey())
+	require.NoError(t, err)
+
+	access, err := mintAccessToken(fakeDauth(t, pub), exchangeRequest{Caller: orgDID, Vehicle: "did:dimo:car", Abilities: []string{"telemetry:read"}})
+	require.NoError(t, err)
+	assert.True(t, sg.key.Equal(access.key))
+	_, err = LoadDPoPKey(orgDID)
+	assert.ErrorIs(t, err, os.ErrNotExist, "no DPoP key beside a P-256 root")
 }

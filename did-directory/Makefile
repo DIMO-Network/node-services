@@ -21,7 +21,7 @@ test-postgres:
 	ORG_HOST_TEST_DATABASE_URL="postgres://localhost:5432/org_host_test?sslmode=disable" go test -race -count=1 ./internal/orghost/...
 
 vectors:
-	go run ./cmd/didvectors -out testdata/vectors/did-ops.json -control-out testdata/vectors/control.json -odrl-out testdata/vectors/odrl.json
+	go run ./cmd/didvectors -out testdata/vectors/did-ops.json -control-out testdata/vectors/control.json -odrl-out testdata/vectors/odrl.json -control-state-out testdata/vectors/control-state.json
 
 lint:
 	golangci-lint run ./...

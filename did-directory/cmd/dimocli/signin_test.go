@@ -37,7 +37,10 @@ func orgDirectory(t *testing.T, rootKey string) *client.Client {
 }
 
 // fakeDauth issues dauth's sign-in text, checks the challenge signature
-// against pub and the DPoP proof, and answers a token bound to the challenge's key.
+// against pub and the DPoP proof, and answers a token bound to the challenge's
+// key. Its /exchange holds to dauth's rules: the proof must come from the key
+// the identity token is bound to, and so must a client assertion's cnf.jkt;
+// the access token is bound to that key.
 func fakeDauth(t *testing.T, pub *didkey.PublicKey) string {
 	t.Helper()
 	var jkt, text string
@@ -46,10 +49,17 @@ func fakeDauth(t *testing.T, pub *didkey.PublicKey) string {
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/signin/challenge":
-			var req struct{ DID, Scope, JKT string }
+			var req struct {
+				DID, Scope, JKT string
+				Audience        []string
+			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			jkt = req.JKT
-			text = fmt.Sprintf("dauth.test wants you to sign in as\n%s\n\nFor: https://accounts.test\nScope: %s\nKey: %s\n\nNonce: n1\nIssued At: 2026-11-22T00:00:00Z\nExpiration Time: 2026-11-22T00:05:00Z", req.DID, req.Scope, req.JKT)
+			aud := "https://accounts.test"
+			if len(req.Audience) > 0 {
+				aud = strings.Join(req.Audience, ", ")
+			}
+			text = fmt.Sprintf("dauth.test wants you to sign in as\n%s\n\nFor: %s\nScope: %s\nKey: %s\n\nNonce: n1\nIssued At: 2026-11-22T00:00:00Z\nExpiration Time: 2026-11-22T00:05:00Z", req.DID, aud, req.Scope, req.JKT)
 			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": text, "nonce": "n1"})
 		case "/signin/token":
 			var body struct{ Nonce, Signature string }
@@ -62,12 +72,42 @@ func fakeDauth(t *testing.T, pub *didkey.PublicKey) string {
 			claims, _ := json.Marshal(map[string]any{"sub": orgDID, "cnf": map[string]string{"jkt": jkt}})
 			tok := "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".sig"
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "token_type": "DPoP", "expires_in": 600})
+		case "/exchange":
+			identity := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+			got, err := verifier.Verify(r.Header.Get(dpop.HeaderName), http.MethodPost, srv.URL+"/exchange", identity)
+			if err != nil || got != tokenJKT(t, identity) {
+				http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
+				return
+			}
+			var body struct {
+				ClientAssertion string `json:"client_assertion"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.ClientAssertion != "" && tokenJKT(t, body.ClientAssertion) != got {
+				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+				return
+			}
+			claims, _ := json.Marshal(map[string]any{"sub": orgDID, "cnf": map[string]string{"jkt": got}})
+			tok := "e30." + base64.RawURLEncoding.EncodeToString(claims) + ".sig"
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": tok, "token_type": "DPoP", "expires_in": 900})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
+}
+
+// tokenJKT is the cnf.jkt of a JWT, unverified: "" when it has none.
+func tokenJKT(t *testing.T, token string) string {
+	t.Helper()
+	raw, err := jwtClaims(token)
+	if err != nil {
+		return ""
+	}
+	var c struct{ Cnf struct{ Jkt string } }
+	_ = json.Unmarshal(raw, &c)
+	return c.Cnf.Jkt
 }
 
 func TestSignin_TurnkeyRootedOrgSignsInAndProvesTheTokenKey(t *testing.T) {

@@ -2,8 +2,10 @@
 // central registry.
 //
 // A mirror pulls the central registry's GET /export in seq order and runs
-// every operation through the same checks POST /:did runs (handlers.Validator)
-// before it stores it, at the central registry's seq and createdAt. Registry
+// every operation through the checks stored history is held to
+// (handlers.Validator.CheckReplay: what POST /:did runs, less the rules that
+// apply only to a new operation, such as the app profile) before it stores
+// it, at the central registry's seq and createdAt. Registry
 // operations are self-certifying, so a mirror can fall behind or stop, but
 // it cannot be made to serve an operation the central registry could not
 // have accepted. On the first operation that fails a check it halts: it
@@ -293,11 +295,13 @@ func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
 		return m.stop(rec, fmt.Sprintf("createdAt %q is not an RFC 3339 time", rec.CreatedAt))
 	}
 
-	// The checks POST /:did runs, held to the time the central registry
+	// The checks stored history is held to, at the time the central registry
 	// accepted the operation: a transfer's effectiveAt was within the clock
-	// skew of then, not of now.
+	// skew of then, not of now. The rules for new operations (the app
+	// profile) are not among them: an operation accepted before such a rule
+	// existed must not halt the mirror.
 	op := rec.Operation
-	acc, err := m.check.Check(ctx, rec.DID, &op, createdAt)
+	acc, err := m.check.CheckReplay(ctx, rec.DID, &op, createdAt)
 	if rej, ok := handlers.IsRejection(err); ok {
 		return m.stop(rec, fmt.Sprintf("the registry's checks refuse it (%d): %v", rej.Status, rej.Body["error"]))
 	}

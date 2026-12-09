@@ -40,8 +40,9 @@ type AuthorizeRequest struct {
 // The issuer binds each grant to Era, and the data service refuses a grant
 // whose era is no longer in force, so a token minted before a sale stops
 // reading the car once it changes hands (spec 2026-12-02 decision 46). Era is
-// absent when no era is in force, as once a tombstone takes effect. It is a pointer
-// because the genesis era is number 0, which must not read as absent.
+// absent when no era is in force, as once a tombstone takes effect, and on a
+// hard-deleted vehicle while its final era is still in force (eraAt). It is a
+// pointer because the genesis era is number 0, which must not read as absent.
 type AuthorizeResponse struct {
 	*delegation.Coverage
 	At  time.Time `json:"at"`
@@ -76,9 +77,20 @@ func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*con
 // after the directory accepts it, and until then the seller still holds the
 // car. A tombstone likewise closes the final era only at its effectiveAt, and
 // until then the evaluator answers from that era, so the answer must name it.
+//
+// A hard delete is the exception: the evaluator refuses the final era from the
+// moment the directory accepts the tombstone, so anything it still answers is
+// an earlier era's history. Naming the final era there would bind a seller's
+// grant to the era the data service refuses outright, until the tombstone took
+// effect. The tombstone is terminal, so the binding protects nothing: the
+// answer carries no era, and the data service clips an era-less grant at
+// hardDeletedFrom.
 func eraAt(st *control.State, at time.Time) *uint64 {
 	e := st.EraAt(at)
 	if e == nil {
+		return nil
+	}
+	if deleted := st.HardDeletedEra(); deleted != nil && e.Number == deleted.Number {
 		return nil
 	}
 	n := e.Number
@@ -100,6 +112,8 @@ const (
 	CodeLienNotAllowed   = "lien_not_allowed"
 	CodeSelfDealing      = "self_dealing"
 	CodeExceedsRole      = "exceeds_role"
+	// CodeDeleted is a hard-deleted vehicle's final era (delegation.ErrDeleted).
+	CodeDeleted = "deleted"
 	// CodeDenied is any other evaluation refusal: an invalid record in the
 	// chain, an author who lacked authority, a cycle.
 	CodeDenied = "denied"
@@ -120,6 +134,7 @@ var refusalCodes = []struct {
 	{delegation.ErrLienNotAllowed, CodeLienNotAllowed},
 	{delegation.ErrSelfDealing, CodeSelfDealing},
 	{delegation.ErrExceedsRole, CodeExceedsRole},
+	{delegation.ErrDeleted, CodeDeleted},
 }
 
 // authorize runs the evaluator for the issuer (plan §1 decision A). The caller
@@ -202,21 +217,25 @@ func (s *Server) actingFor(ctx context.Context, caller string) ([]string, error)
 // says which one did.
 //
 // When none does, the refusal is the one that says the most about the vehicle
-// rather than about any one grant: somebody holding it exclusively, and
-// otherwise not_covered. A caller with many grants would learn nothing from
-// hearing that one of them, picked by order, was revoked.
+// rather than about any one grant: somebody holding it exclusively, then its
+// hard delete (deleted, which reaches the caller only through a root in the
+// deleted era), and otherwise not_covered. A caller with many grants would
+// learn nothing from hearing that one of them, picked by order, was revoked.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	orgs, err := s.actingFor(ctx, req.Caller)
 	if err != nil {
 		return nil, err
 	}
-	var hold error
+	var hold, deleted error
 	cov, err := ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
 	switch {
 	case err == nil:
 		return cov, nil
 	case errors.Is(err, delegation.ErrExclusiveHold):
 		hold = err
+	case errors.Is(err, delegation.ErrDeleted):
+		// A grant from an earlier era's controller may still cover.
+		deleted = err
 	case !errors.Is(err, delegation.ErrNotCovered):
 		return nil, err
 	}
@@ -234,11 +253,16 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 				return nil, err
 			case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
 				hold = err
+			case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
+				deleted = err
 			}
 		}
 	}
 	if hold != nil {
 		return nil, hold
+	}
+	if deleted != nil {
+		return nil, deleted
 	}
 	return nil, delegation.ErrNotCovered
 }
@@ -294,6 +318,11 @@ func codeOf(err error) string {
 // refuse maps an evaluation error to a response: 404 for a record that is not
 // here, 500 when the host could not read what it needed, and otherwise 403
 // with a code the issuer can act on.
+//
+// A hard delete is answered with ErrDeleted's own text and nothing more. The
+// evaluator's error names the controller who deleted the vehicle, often a
+// person, and the issuer passes a refusal on to whoever asked; that detail is
+// the host's log line, never the refused party's to read.
 func (s *Server) refuse(c *fiber.Ctx, uri string, err error) error {
 	switch {
 	case store.IsNotFound(err):
@@ -303,11 +332,16 @@ func (s *Server) refuse(c *fiber.Ctx, uri string, err error) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 	body := fiber.Map{"error": err.Error(), "code": codeOf(err)}
+	log := s.log.Info().Str("uri", uri).Str("path", c.Path())
+	if errors.Is(err, delegation.ErrDeleted) {
+		body["error"] = delegation.ErrDeleted.Error()
+		log = log.Str("detail", err.Error())
+	}
 	var hold *delegation.ExclusiveHoldError
 	if errors.As(err, &hold) {
 		body["suspended"] = hold.Suspended
 	}
-	s.log.Info().Str("uri", uri).Str("path", c.Path()).Str("code", body["code"].(string)).Msg("evaluation refused")
+	log.Str("code", body["code"].(string)).Msg("evaluation refused")
 	return c.Status(fiber.StatusForbidden).JSON(body)
 }
 

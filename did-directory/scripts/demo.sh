@@ -23,7 +23,9 @@ set -euo pipefail
 # driving, roadside gets a location for the length of a breakdown, and at
 # return the renter keeps the history of the days they drove. Then RentalCo sells
 # the car: a new era starts, the lender and the partner lose the car, the
-# insurer and the renter keep their history, and the buyer starts clean. At
+# insurer and the renter keep their history, and the buyer starts clean. The
+# buyer's key is stolen and used to grant the car away: revoke-since voids what
+# was granted inside the compromise window and nothing from before it. At
 # every step a party asks dauth for a token and we show what it carries, and
 # at the end the same car's telemetry is queried under three grants — the
 # renter's, the insurer's from RentalCo and the insurer's from the buyer — and
@@ -70,7 +72,7 @@ DQ_MON_PORT="${DQ_MON_PORT:-18889}"
 # services here: set DIRECTORY_URL, ORG_HOST_URL, DAUTH_URL and DQ_URL to its
 # public URLs and DEMO_ADMIN_DID to a DID the node's org host lists in
 # ADMIN_DIDS (its key must be in ~/.dimo/keys). Nothing seeds telemetry there,
-# so step 6 only shows that dq accepts and refuses the right tokens, and step 7
+# so step 7 only shows that dq accepts and refuses the right tokens, and step 8
 # verifies the proof with the host still up.
 REMOTE="${DEMO_REMOTE:-0}"
 DIRECTORY_URL="${DIRECTORY_URL:-http://localhost:$DIRECTORY_PORT}"
@@ -918,9 +920,49 @@ mint "The insurer, through the claims app" \
 refuse client_not_allowed "The insurer, directly: no app attested, so the allowlist refuses" \
     "$INSURER" "at://$BUYER/network.dimo.delegation/claims" "$CAR1" "telemetry:read"
 
-# ── Step 6: The data ──────────────────────────────────────────────────────
+# ── Step 6: A stolen key ──────────────────────────────────────────────────
 
-header "Step 6: The same car, three grants"
+header "Step 6: The buyer's key is stolen: revoke-since"
+info "Somebody who took the buyer's phone signs in as the buyer and grants"
+info "themselves car 1's location. The buyer, who keeps the car's custody key"
+info "apart from the phone, records the compromise in the directory: one"
+info "revoke-since operation names when it began, ends the era and starts a new"
+info "one under the same controller. Every grant rooted in the buyer's control"
+info "and committed inside the window is void for good; what was granted before"
+info "it, and everything from RentalCo's era, stands (spec §8)."
+
+THIEF=$(create --alias "thief.example")
+created "Thief" "$THIEF"
+# Commit times are compared with the window's whole seconds: a second either
+# side keeps the insurer's consent before it and the thief's grant inside it.
+sleep 1
+COMPROMISED_SINCE=$(iso "$(date +%s)")
+sleep 1
+REC=$(grant "$BUYER" "$THIEF" "{\"vehicle\":\"$CAR1\"}" "location:precise" personal)
+host PUT "/orgs/$BUYER/network.dimo.delegation/tracker" "$(signin "$BUYER")" "$REC"
+expect 201 "a grant to the thief, written with the buyer's stolen key"
+THIEF_URI="at://$BUYER/network.dimo.delegation/tracker"
+mint "The thief locates car 1: the grant is as good as any other, for now" \
+    "$THIEF" "$THIEF_URI" "$CAR1" "location:precise"
+sleep 1
+
+pause
+echo ""
+step "The buyer records the compromise, from $COMPROMISED_SINCE, with the car's custody key..."
+"$DIMOCLI" revoke-since -server "$DIRECTORY_URL" --did "$CAR1" --since "$COMPROMISED_SINCE" | show
+sleep "$CONTROL_SETTLE"
+step "Car 1's eras now: era 1 ended, carrying the window, and era 2 under the buyer again:"
+curl -s "$DIRECTORY_URL/$CAR1/control" | jq '.eras | map({number, start, end, revocations})' | show
+host PUT "/orgs/$BUYER/network.dimo.org.vehicleControl/$CAR1" "$(signin "$BUYER")" "$(cat "$KEYS/${CAR1#did:dimo:}.control.json")"
+expect 200 "era-2 opening committed to the buyer's repository"
+refuse not_covered "The thief's grant was committed inside the window: void" \
+    "$THIEF" "$THIEF_URI" "$CAR1" "location:precise"
+mint "The insurer's consent predates the window: it stands, and runs on into era 2" \
+    "$INSURER" "at://$BUYER/network.dimo.delegation/insurance" "$CAR1" "telemetry:read"
+
+# ── Step 7: The data ──────────────────────────────────────────────────────
+
+header "Step 7: The same car, three grants"
 info "dq serves telemetry from a DuckLake catalog that din normally fills. Here"
 info "a seed tool plays din: a speed reading every two seconds for car 1 over the"
 info "last hour, decoded into the lake before dq starts, since the file catalog"
@@ -995,9 +1037,9 @@ query "The insurer under RentalCo's grant: the whole hour up to the sale, nothin
 query "The insurer under the buyer's consent: only since the sale" \
     "$INSURER" "$BUYER_CONSENT_URI" "$CAR1" "telemetry:read" "$SIGNALS_QUERY" "$RANGE"
 
-# ── Step 7: A proof that survives the host ────────────────────────────────
+# ── Step 8: A proof that survives the host ────────────────────────────────
 
-header "Step 7: The renter's proof, with the host down"
+header "Step 8: The renter's proof, with the host down"
 info "A coverage proof is the transcript of one evaluation: every commit it read,"
 info "signed by its org's #dimo_org key, plus the era log. Anyone can replay it"
 info "against the keys the directory publishes. The host does not have to exist."
@@ -1006,7 +1048,7 @@ RENTER_TOKEN=$(signin "$RENTER")
 host GET "/orgs/$RENTAL_CO/delegations/$BOOKING:rental:history/proof?vehicle=$CAR1" "$RENTER_TOKEN"
 expect 200 "proof fetched ($(echo "$BODY" | jq '.commits | length') commits)"
 echo "$BODY" >"$DEMO_DIR/proof.json"
-echo "$BODY" | jq '{delegation, at, keys, commits: [.commits[] | "\(.collection)/\(.rkey) \(.op) by \(.committedBy // "the org")"]}' | show
+echo "$BODY" | jq '{delegation, at, keys, commits: [.commits[] | "\(.collection)/\(.rkey) \(.op) by \(if (.committedBy // "") == "" then "the org" else .committedBy end)"]}' | show
 
 pause
 if [ "$REMOTE" = 1 ]; then
@@ -1046,7 +1088,8 @@ echo -e "    4. Three partner grants, one redelegated through a second repositor
 echo -e "    5. A booking compiled into grants: exclusive custody, roadside for an incident, history kept"
 echo -e "    6. A sale: one directory operation, and every grant's own policy decided what it kept"
 echo -e "    7. A consumer consent on the same records, and a proof that verifies with the host gone"
-echo -e "    8. One car's telemetry queried under three grants, and dq clamped each to its windows"
+echo -e "    8. A stolen key: revoke-since voided the grant made inside the window, and only that"
+echo -e "    9. One car's telemetry queried under three grants, and dq clamped each to its windows"
 echo ""
 echo -e "  ${BOLD}Every token came from dauth's /exchange, DPoP-bound, carrying what the host computed,${NC}"
 echo -e "  ${BOLD}and dq served exactly that.${NC}"

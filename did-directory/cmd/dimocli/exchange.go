@@ -24,8 +24,9 @@ import (
 // exchanges the identity token for a token carrying the coverage the org host
 // computed for one delegation over one vehicle (spec §11.1). The DPoP key is
 // the caller's own #signing key, so the token is bound to what the keystore
-// already holds; a resource server such as dq will want a proof from the same
-// key on every request.
+// already holds, or for a secp256k1 root the P-256 key signin keeps beside it;
+// a resource server such as dq will want a proof from the same key on every
+// request.
 func runExchange(args []string) {
 	fs := flag.NewFlagSet("exchange", flag.ExitOnError)
 	dauth := fs.String("dauth", defaultDauth(), "dauth base URL, as dauth publishes it (its PUBLIC_BASE_URL)")
@@ -90,30 +91,17 @@ type accessToken struct {
 
 // mintAccessToken signs in as the caller, proves the caller's key with a DPoP
 // proof for POST /exchange, and returns the access token dauth minted. The
-// DPoP key is the caller's #signing key from the keystore.
+// DPoP key is the one sign-in bound the identity token to: the caller's
+// #signing key when it is P-256, or for a secp256k1 root (a local org's) the
+// P-256 key signin keeps beside it, since ES256 proofs need P-256.
 func mintAccessToken(dauth string, req exchangeRequest) (*accessToken, error) {
-	local, err := loadSigner(req.Caller)
-	if err != nil {
-		return nil, err
-	}
 	base := strings.TrimRight(dauth, "/")
 
 	exchangeURL := base + "/exchange"
 
 	// The identity token is addressed to the exchange, which refuses one
-	// addressed anywhere else. A P-256 keystore key is the DPoP key too; a
-	// secp256k1 root (a local org's) signs the challenge and the token is bound
-	// to the P-256 key sign-in stored beside it.
-	priv := local.key
-	var identity string
-	if priv != nil {
-		identity, _, err = signIn(base, req.Caller, priv, "signing", []string{exchangeURL}, "read")
-	} else {
-		identity, _, err = signInBound(context.Background(), base, req.Caller, "signing", []string{exchangeURL}, "read", local.Sign)
-		if err == nil {
-			priv, err = LoadDPoPKey(req.Caller)
-		}
-	}
+	// addressed anywhere else.
+	identity, _, priv, err := signInKeystore(context.Background(), base, req.Caller, "signing", []string{exchangeURL}, "read")
 	if err != nil {
 		return nil, fmt.Errorf("sign in as %s: %w", req.Caller, err)
 	}

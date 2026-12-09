@@ -70,16 +70,8 @@ func runSignin(args []string) {
 // a keystore P-256 key does both, as before.
 func executeSignin(ctx context.Context, dauth, didStr, key string, aud []string, scope string, tk *turnkeyFlags, c *client.Client) (string, int, error) {
 	if !tk.enabled() {
-		local, err := loadSigner(didStr)
-		if err != nil {
-			return "", 0, err
-		}
-		if local.key != nil {
-			return signIn(dauth, didStr, local.key, key, aud, scope)
-		}
-		// A secp256k1 root (a local org's) cannot make ES256 proofs, so the
-		// token is bound to a fresh P-256 key, as for a Turnkey root.
-		return signInBound(ctx, dauth, didStr, key, aud, scope, local.Sign)
+		token, expiresIn, _, err := signInKeystore(ctx, dauth, didStr, key, aud, scope)
+		return token, expiresIn, err
 	}
 	if err := tk.refuseOnboarding(errOnboardingSignin); err != nil {
 		return "", 0, err
@@ -96,36 +88,56 @@ func executeSignin(ctx context.Context, dauth, didStr, key string, aud []string,
 	if err != nil {
 		return "", 0, err
 	}
-	return signInBound(ctx, dauth, didStr, key, aud, scope, signer.Sign)
+	token, expiresIn, _, err := signInBound(ctx, dauth, didStr, key, aud, scope, signer.Sign)
+	return token, expiresIn, err
+}
+
+// signInKeystore signs in as didStr with its keystore key and returns the
+// identity token, its lifetime in seconds, and the P-256 key the token is
+// bound to, which must prove every request that presents it. A P-256 key is
+// its own DPoP key. A secp256k1 root (a local org's) cannot make ES256
+// proofs, so it signs the challenge and the token is bound to the P-256 key
+// kept as <did>.dpop.json, as for a Turnkey root.
+func signInKeystore(ctx context.Context, dauth, didStr, key string, aud []string, scope string) (string, int, *ecdsa.PrivateKey, error) {
+	local, err := loadSigner(didStr)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	if local.key != nil {
+		token, expiresIn, err := signIn(dauth, didStr, local.key, key, aud, scope)
+		return token, expiresIn, local.key, err
+	}
+	return signInBound(ctx, dauth, didStr, key, aud, scope, local.Sign)
 }
 
 // signInBound signs in as didStr with sign signing the challenge, and binds
 // the token to the P-256 DPoP key stored as <did>.dpop.json, making and
-// storing one on the first sign-in. Every token is bound to the same key, so
-// dimocli dpop proves any of them, as it does for a keystore P-256 root.
-func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, sign func(context.Context, []byte) (string, error)) (string, int, error) {
+// storing one on the first sign-in; it returns that key with the token. Every
+// token is bound to the same key, so dimocli dpop proves any of them, as it
+// does for a keystore P-256 root.
+func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, sign func(context.Context, []byte) (string, error)) (string, int, *ecdsa.PrivateKey, error) {
 	dpopKey, err := LoadDPoPKey(didStr)
 	fresh := errors.Is(err, os.ErrNotExist)
 	switch {
 	case fresh:
 		if dpopKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return "", 0, err
+			return "", 0, nil, err
 		}
 	case err != nil:
-		return "", 0, fmt.Errorf("DPoP key: %w", err)
+		return "", 0, nil, fmt.Errorf("DPoP key: %w", err)
 	}
 	t, err := signin.SignIn(ctx, signin.Request{
 		Dauth: dauth, DID: didStr, Signer: sign, DPoPKey: dpopKey, KeyFragment: key, Audience: aud, Scope: scope,
 	})
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 	if fresh {
 		if err := SaveDPoPKey(didStr, dpopKey); err != nil {
-			return "", 0, fmt.Errorf("save DPoP key: %w", err)
+			return "", 0, nil, fmt.Errorf("save DPoP key: %w", err)
 		}
 	}
-	return t.Token, t.ExpiresIn, nil
+	return t.Token, t.ExpiresIn, dpopKey, nil
 }
 
 // signIn runs dauth's challenge and token round trip for did with priv, the
