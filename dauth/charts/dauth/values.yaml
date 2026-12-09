@@ -3,7 +3,7 @@ image:
   repository: dimozone/dauth
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: 7a88b9d
+  tag: 17af0fc
 imagePullSecrets: []
 nameOverride: ''
 fullnameOverride: ''
