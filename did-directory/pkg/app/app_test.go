@@ -96,7 +96,7 @@ func TestValidateRedirectURI(t *testing.T) {
 		"http://[::1]:3000/cb",
 		"http://[::1]/cb",
 		"https://localhost/cb",
-		"https://" + strings.Repeat("a", 512-len("https://")),
+		"https://fleet.example/" + strings.Repeat("a", 512-len("https://fleet.example/")),
 	}
 	for _, v := range ok {
 		t.Run("accepts "+v, func(t *testing.T) { assert.NoError(t, ValidateRedirectURI(v)) })
@@ -126,7 +126,7 @@ func TestValidateRedirectURI(t *testing.T) {
 		"newline":                 "https://fleet.example/cb\n",
 		"backslash":               "https://fleet.example\\@evil.example/cb",
 		"non-ascii":               "https://fleet.example/é",
-		"513 bytes":               "https://" + strings.Repeat("a", 513-len("https://")),
+		"513 bytes":               "https://fleet.example/" + strings.Repeat("a", 513-len("https://fleet.example/")),
 		"bad port":                "https://fleet.example:abc/cb",
 	}
 	for name, v := range bad {

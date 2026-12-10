@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -47,6 +48,9 @@ func buildAppCreate(name string, redirects []string) (createOptions, error) {
 	if name == "" {
 		return createOptions{}, errors.New("--name is required")
 	}
+	if len(redirects) > app.MaxRedirectURIs {
+		return createOptions{}, fmt.Errorf("at most %d --redirect flags, got %d", app.MaxRedirectURIs, len(redirects))
+	}
 	services := appServices(name, redirects)
 	if err := checkProfile(services, false); err != nil {
 		return createOptions{}, err
@@ -58,20 +62,83 @@ func buildAppCreate(name string, redirects []string) (createOptions, error) {
 // carries OrgKeyID. Neither may take an app profile: an app is its own DID.
 const walletKeyID = "wallet"
 
-// checkAppHead refuses a head that cannot take an app profile, as the SDK's
-// buildAppUpdate does. It must be an app already (it has dimo_app and passes
-// checkAppDID), or a plain DID: a live plc_operation with no control
-// commitment, no services at all, and no #wallet (a person's) or #dimo_org
-// (an org's, or a person's repository) key, so never a car, a person or an
-// org.
-func checkAppHead(head *did.Operation) error {
-	if _, ok := head.Services[app.ServiceID]; ok {
-		return checkAppDID(head)
+var redirectishID = regexp.MustCompile(`^dimo_redirect_[0-9]+$`)
+
+// isAppish reports whether a service is part of an app profile, or looks like
+// it: the id dimo_app, an id dimo_redirect_<digits>, or an app service type.
+func isAppish(id string, s did.Service) bool {
+	return id == app.ServiceID || redirectishID.MatchString(id) ||
+		s.Type == app.ServiceType || s.Type == app.RedirectServiceType
+}
+
+// keptRedirects is the current redirect URIs, renumbered from 1 in their
+// numeric order, when every one can stay: each is under an id dimo_redirect_1
+// to _10 with the right type, valid, and none repeats.
+func keptRedirects(services map[string]did.Service) ([]string, error) {
+	errBroken := errors.New("a current redirect URI breaks the rules; pass --redirect or --clear-redirects")
+	var kept []string
+	seen := map[string]struct{}{}
+	for n := 1; n <= app.MaxRedirectURIs; n++ {
+		s, ok := services[app.RedirectServiceID(n)]
+		if !ok {
+			continue
+		}
+		if s.Type != app.RedirectServiceType || app.ValidateRedirectURI(s.Endpoint) != nil {
+			return nil, errBroken
+		}
+		if _, dup := seen[s.Endpoint]; dup {
+			return nil, errors.New("current redirect URIs repeat; pass --redirect or --clear-redirects")
+		}
+		seen[s.Endpoint] = struct{}{}
+		kept = append(kept, s.Endpoint)
 	}
-	switch {
-	case head.IsTombstone():
+	for id, s := range services {
+		if !app.IsRedirectServiceID(id) && (redirectishID.MatchString(id) || s.Type == app.RedirectServiceType) {
+			return nil, errBroken
+		}
+	}
+	return kept, nil
+}
+
+// hasAppService reports whether services carry an app service, of any
+// validity: dimo_app or one of dimo_redirect_1 to _10.
+func hasAppService(services map[string]did.Service) bool {
+	for id := range services {
+		if id == app.ServiceID || app.IsRedirectServiceID(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkAppHead refuses a head that cannot take an app profile, as the SDK's
+// buildAppUpdate does, without validating the profile it carries: an app
+// published before the rules, or under a looser rule, must be repairable.
+//   - A head with any app service (dimo_app or dimo_redirect_N, of any
+//     validity) is an app: only the structural checks of the app-DID policy
+//     apply (plc_operation, not controlled, a rotation key, a verification
+//     method). It may carry #wallet or #dimo_org, as assertAppDid allows.
+//   - Otherwise it must be a plain DID: a live plc_operation with no control
+//     commitment, no services at all, and no #wallet (a person's) or
+//     #dimo_org (an org's) key, so never a car, a person or an org.
+func checkAppHead(head *did.Operation) error {
+	if head.IsTombstone() {
 		return errors.New("a deactivated DID cannot take an app profile")
-	case head.IsControlled() || head.Type != did.OpTypeCreate:
+	}
+	if hasAppService(head.Services) {
+		switch {
+		case head.Type != did.OpTypeCreate:
+			return errors.New("an app DID operation must be a plc_operation")
+		case head.IsControlled():
+			return errors.New("a controlled DID cannot carry an app profile")
+		case len(head.RotationKeys) == 0:
+			return errors.New("an app DID needs a rotation key")
+		case len(head.VerificationMethods) == 0:
+			return errors.New("an app DID needs at least one verification method")
+		}
+		return nil
+	}
+	if head.IsControlled() || head.Type != did.OpTypeCreate {
 		return errors.New("a controlled DID cannot carry an app profile")
 	}
 	for _, fragment := range []string{walletKeyID, OrgKeyID} {
@@ -112,41 +179,58 @@ func checkAppDID(op *did.Operation) error {
 // buildAppSet is a plc update of current (at prevCID) that replaces the
 // profile and keeps every other service, the verification methods, the
 // rotation keys and the aliases. current must be able to take a profile
-// (checkAppHead). A nil name keeps the current name. redirects replace every
-// redirect URI; none keeps the current ones, unless clearRedirects removes
-// them all.
+// (checkAppHead); its own profile is not validated, so an app that breaks
+// today's rules can be repaired. Replacing the profile removes every app-ish
+// service (the id dimo_app, an id dimo_redirect_<digits>, or the type DimoApp
+// or DimoRedirectUri) and keeps every other service. A nil name keeps the
+// current name, only if it is valid and typed DimoApp. redirects replace
+// every redirect URI; none keeps the current ones, renumbered from 1 in
+// numeric order, only if every one is valid, correctly typed, under an id
+// dimo_redirect_1 to _10 and not repeated (a DimoRedirectUri-typed service
+// under any other id makes keeping refuse), unless clearRedirects removes
+// them all. Only the new profile is validated.
 func buildAppSet(current *did.Operation, prevCID string, name *string, redirects []string, clearRedirects bool) (*did.UnsignedOperation, error) {
 	if err := checkAppHead(current); err != nil {
 		return nil, err
 	}
-	if clearRedirects && len(redirects) > 0 {
+	switch {
+	case clearRedirects && len(redirects) > 0:
 		return nil, errors.New("--clear-redirects and --redirect cannot be given together")
+	case len(redirects) > app.MaxRedirectURIs:
+		return nil, fmt.Errorf("at most %d --redirect flags, got %d", app.MaxRedirectURIs, len(redirects))
+	case name != nil && *name == "":
+		return nil, errors.New("--name must not be empty")
 	}
+	// Every app-ish service goes: the id dimo_app, any id dimo_redirect_<digits>
+	// (out-of-range ones too), or the type DimoApp or DimoRedirectUri. The new
+	// profile is written in their place; every other service stays.
 	services := make(map[string]did.Service, len(current.Services)+len(redirects))
-	var currentRedirects []string
 	for id, s := range current.Services {
-		if id == app.ServiceID || app.IsRedirectServiceID(id) {
-			continue
-		}
-		services[id] = s
-	}
-	for n := 1; n <= app.MaxRedirectURIs; n++ {
-		if s, ok := current.Services[app.RedirectServiceID(n)]; ok {
-			currentRedirects = append(currentRedirects, s.Endpoint)
+		if !isAppish(id, s) {
+			services[id] = s
 		}
 	}
-	newName := ""
-	if cur, ok := current.Services[app.ServiceID]; ok {
-		newName = cur.Endpoint
-	}
+	var newName string
 	if name != nil {
 		newName = *name
-	}
-	if newName == "" {
-		return nil, errors.New("--name is required: this DID has no app profile yet")
+	} else {
+		cur, ok := current.Services[app.ServiceID]
+		switch {
+		case !ok && hasAppService(current.Services):
+			return nil, errors.New("--name is required: this app has redirect URIs but no #" + app.ServiceID + " name")
+		case !ok:
+			return nil, errors.New("--name is required: this DID has no app profile yet")
+		case cur.Type != app.ServiceType || app.ValidateAppName(cur.Endpoint) != nil:
+			return nil, errors.New("the current name breaks the rules; pass --name")
+		}
+		newName = cur.Endpoint
 	}
 	if len(redirects) == 0 && !clearRedirects {
-		redirects = currentRedirects
+		kept, err := keptRedirects(current.Services)
+		if err != nil {
+			return nil, err
+		}
+		redirects = kept
 	}
 	for id, s := range appServices(newName, redirects) {
 		services[id] = s
@@ -217,7 +301,7 @@ func (r *repeated) Set(v string) error { *r = append(*r, v); return nil }
 
 func runApp(args []string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: dimocli app create --name <name> --redirect <uri> [--redirect <uri>...]\n       dimocli app set <did> [--name <name>] [--redirect <uri>... | --clear-redirects]")
+		fmt.Fprintln(os.Stderr, "Usage: dimocli app create --name <name> [--redirect <uri>...]\n       dimocli app set <did> [--name <name>] [--redirect <uri>... | --clear-redirects]")
 		os.Exit(1)
 	}
 	switch args[0] {

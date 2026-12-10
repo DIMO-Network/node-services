@@ -18,9 +18,9 @@ package app
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -123,47 +123,199 @@ func ValidateAppName(name string) error {
 	return nil
 }
 
-// ValidateRedirectURI returns nil for a valid redirect URI: an absolute URL
-// with a host, scheme https (or http when the host is exactly localhost,
-// 127.0.0.1 or [::1]), no userinfo, no '#', at most 512 bytes. The login
-// compares the string exactly, so nothing is normalized: the scheme must be
-// written in lower case, and the URI is printable ASCII (a non-ASCII host or
-// path is written in its escaped form).
+// ValidateRedirectURI returns nil for a valid redirect URI. The grammar is
+// strict, not "whatever url.Parse accepts", because the login compares the
+// string exactly and a browser then navigates to it, so a registered URI must
+// be one a browser accepts, and one whose scheme and host it never rewrites. (A
+// browser may still drop a default port, resolve dot segments, add '/' to an
+// empty path, or percent-encode ' in the query; the login compares the raw
+// string the app sends with the published one, so none of that matters.)
+//
+//		<scheme>://<host>[:<port>][<path>][?<query>]
+//
+//	  - 1 to 512 bytes, no fragment, no userinfo.
+//	  - scheme is https, or http only when the host is localhost, 127.0.0.1 or
+//	    [::1]; lower case.
+//	  - host is a lower-case DNS name (labels of [a-z0-9-], 1 to 63 characters,
+//	    not starting or ending with '-', 1 to 253 characters in all, no empty
+//	    label, no trailing dot, last label neither all digits nor 0x followed
+//	    by zero or more hex digits, since a browser reads such a host as
+//	    IPv4), or an IPv4 address (four decimal octets 0 to 255, no leading
+//	    zeros), or exactly [::1].
+//	  - port is 1 to 5 digits, no leading zero, 1 to 65535.
+//	  - path is empty, or '/' then characters from A-Z a-z 0-9 - . _ ~ ! $ & ' (
+//	    ) * + , ; = : @ / or %HH.
+//	  - query is '?' then the path characters plus '?', or %HH.
+//
+// An xn-- label is not checked for valid Punycode: a browser refuses an
+// invalid one, so such a URI can be registered but never used, which fails
+// closed. A non-ASCII host or path is written in its escaped form. The SDK's
+// validateRedirectUri applies the same rule; testdata/redirect_uris.json is
+// the vector file both run.
 func ValidateRedirectURI(uri string) error {
 	if len(uri) == 0 || len(uri) > MaxRedirectURIBytes {
 		return fmt.Errorf("redirect URI must be 1 to %d bytes, got %d", MaxRedirectURIBytes, len(uri))
 	}
-	for i := 0; i < len(uri); i++ {
-		if c := uri[i]; c <= 0x20 || c >= 0x7f || c == '\\' {
-			return errors.New("redirect URI must be printable ASCII with no space or backslash")
-		}
-	}
-	if strings.Contains(uri, "#") {
-		return errors.New("redirect URI must not contain a fragment")
-	}
+	var rest string
 	var plain bool
 	switch {
 	case strings.HasPrefix(uri, "https://"):
+		rest = uri[len("https://"):]
 	case strings.HasPrefix(uri, "http://"):
-		plain = true
+		rest, plain = uri[len("http://"):], true
 	default:
-		return errors.New("redirect URI must be an absolute https URL (or http on localhost, 127.0.0.1 or [::1])")
+		return errors.New("redirect URI scheme must be lower-case https (or http on localhost, 127.0.0.1 or [::1]) followed by ://")
 	}
-	u, err := url.Parse(uri)
-	if err != nil {
-		return fmt.Errorf("redirect URI does not parse: %w", err)
+	// The authority ends at the first '/' or '?'. Anything else that does not
+	// belong in a host (a '#', '@', '\\', a space) fails the host check.
+	end := strings.IndexAny(rest, "/?")
+	if end < 0 {
+		end = len(rest)
 	}
-	if u.User != nil {
-		return errors.New("redirect URI must not have userinfo")
+	authority, tail := rest[:end], rest[end:]
+
+	host, port, hasPort := authority, "", false
+	if strings.HasPrefix(authority, "[") {
+		i := strings.Index(authority, "]")
+		if i < 0 {
+			return errors.New("redirect URI host has an unclosed '['")
+		}
+		host = authority[:i+1]
+		after := authority[i+1:]
+		if after != "" {
+			if after[0] != ':' {
+				return errors.New("redirect URI host must be followed by a port or a path")
+			}
+			port, hasPort = after[1:], true
+		}
+	} else if i := strings.IndexByte(authority, ':'); i >= 0 {
+		host, port, hasPort = authority[:i], authority[i+1:], true
 	}
-	host := u.Hostname()
-	if host == "" {
-		return errors.New("redirect URI must have a host")
+	if err := validateRedirectHost(host); err != nil {
+		return err
 	}
-	if plain && host != "localhost" && host != "127.0.0.1" && host != "::1" {
+	if plain && host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
 		return errors.New("redirect URI may use http only on localhost, 127.0.0.1 or [::1]")
 	}
+	if hasPort {
+		if err := validateRedirectPort(port); err != nil {
+			return err
+		}
+	}
+	return validateRedirectTail(tail)
+}
+
+func validateRedirectHost(host string) error {
+	switch {
+	case host == "":
+		return errors.New("redirect URI must have a host")
+	case host == "[::1]":
+		return nil
+	case strings.HasPrefix(host, "["):
+		return errors.New("redirect URI may use only [::1] as an IPv6 host")
+	case len(host) > 253:
+		return errors.New("redirect URI host must be at most 253 characters")
+	}
+	labels := strings.Split(host, ".")
+	last := labels[len(labels)-1]
+	for _, l := range labels {
+		if l == "" {
+			return errors.New("redirect URI host must not have an empty label or a trailing dot")
+		}
+		if len(l) > 63 {
+			return errors.New("redirect URI host labels must be at most 63 characters")
+		}
+		if l[0] == '-' || l[len(l)-1] == '-' {
+			return errors.New("redirect URI host labels must not start or end with '-'")
+		}
+		for i := 0; i < len(l); i++ {
+			if c := l[i]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return errors.New("redirect URI host must be lower-case letters, digits, '-' and '.' only")
+			}
+		}
+	}
+	if isHexNumber(last) {
+		return errors.New("redirect URI host's last label must not be 0x followed by hex digits: a browser reads it as an IPv4 address")
+	}
+	if !allDigits(last) {
+		return nil
+	}
+	// A numeric last label makes the host an IPv4 address.
+	if len(labels) != 4 {
+		return errors.New("redirect URI host must be a DNS name, a dotted IPv4 address or [::1]")
+	}
+	for _, l := range labels {
+		if !allDigits(l) || len(l) > 3 || (len(l) > 1 && l[0] == '0') {
+			return errors.New("redirect URI IPv4 host must be four decimal octets with no leading zeros")
+		}
+		if n, _ := strconv.Atoi(l); n > 255 {
+			return errors.New("redirect URI IPv4 octets must be 0 to 255")
+		}
+	}
 	return nil
+}
+
+// isHexNumber reports whether a lower-case label is 0x followed by zero or
+// more hex digits, which a browser's "ends in a number" check takes for IPv4.
+func isHexNumber(l string) bool {
+	if !strings.HasPrefix(l, "0x") {
+		return false
+	}
+	for i := 2; i < len(l); i++ {
+		if c := l[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func validateRedirectPort(port string) error {
+	if !allDigits(port) || len(port) > 5 || port[0] == '0' {
+		return errors.New("redirect URI port must be 1 to 5 digits with no leading zero")
+	}
+	if n, _ := strconv.Atoi(port); n > 65535 {
+		return errors.New("redirect URI port must be 1 to 65535")
+	}
+	return nil
+}
+
+// validateRedirectTail checks the path and query: tail is empty, or starts
+// with '/' or '?'. A '#' is no allowed character, and gets its own message.
+func validateRedirectTail(tail string) error {
+	inQuery := false
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		switch {
+		case c == '#':
+			return errors.New("redirect URI must not contain a fragment")
+		case c == '?' && !inQuery:
+			inQuery = true
+		case c == '?' && inQuery:
+		case c == '%':
+			if i+2 >= len(tail) || !isHex(tail[i+1]) || !isHex(tail[i+2]) {
+				return errors.New("redirect URI has a '%' that is not followed by two hex digits")
+			}
+			i += 2
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
+			strings.IndexByte("-._~!$&'()*+,;=:@/", c) >= 0:
+		default:
+			return errors.New("redirect URI path or query has a character that is not allowed; escape it as %HH")
+		}
+	}
+	return nil
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // ValidateServices checks the app services among services against the
