@@ -1,5 +1,5 @@
-github.com/DIMO-Network/did-directory v0.0.0-20261209175339-419b7d5fd8cb h1:BfmMl3lOm1Qp5lFPsrjF+aOP79VoDtbBphoR9ihIwU4=
-github.com/DIMO-Network/did-directory v0.0.0-20261209175339-419b7d5fd8cb/go.mod h1:nxkcH5JVMqx2WREMlqlV0gUCq6Dib93RXJT2HllpSS0=
+github.com/DIMO-Network/did-directory v0.0.0-20261210183647-f7ebfc98e7ef h1:++cW27LD5Z93Fnnuwpx2GRSQEwAQt/6MlXK5nsj2hnM=
+github.com/DIMO-Network/did-directory v0.0.0-20261210183647-f7ebfc98e7ef/go.mod h1:nxkcH5JVMqx2WREMlqlV0gUCq6Dib93RXJT2HllpSS0=
 github.com/MicahParks/jwkset v0.11.0 h1:yc0zG+jCvZpWgFDFmvs8/8jqqVBG9oyIbmBtmjOhoyQ=
 github.com/MicahParks/jwkset v0.11.0/go.mod h1:U2oRhRaLgDCLjtpGL2GseNKGmZtLs/3O7p+OZaL5vo0=
 github.com/MicahParks/keyfunc/v3 v3.8.0 h1:Hx2dgIjAXGk9slakM6rV9BOeaWDPEXXZ4Us8guNBfds=

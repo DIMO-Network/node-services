@@ -3,7 +3,7 @@ module github.com/DIMO-Network/dauth
 go 1.27
 
 require (
-	github.com/DIMO-Network/did-directory v0.0.0-20261209175339-419b7d5fd8cb
+	github.com/DIMO-Network/did-directory v0.0.0-20261210183647-f7ebfc98e7ef
 	github.com/MicahParks/keyfunc/v3 v3.8.0
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
