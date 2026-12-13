@@ -45,21 +45,14 @@ ports:
   - name: http
     containerPort: 8081
     protocol: TCP
-ingress:
+# Public entry on the shared Gateway (templates/httproute.yaml).
+route:
   enabled: true
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/auth-tls-secret: ingress/cf-origin-ca
-    nginx.ingress.kubernetes.io/auth-tls-verify-client: 'on'
-    nginx.ingress.kubernetes.io/limit-rps: '20'
-    nginx.ingress.kubernetes.io/limit-burst-multiplier: '2'
-    external-dns.alpha.kubernetes.io/hostname: org-host.dev.dimo.zone
-  hosts:
-    - host: org-host.dev.dimo.zone
-      paths:
-        - path: /
-          pathType: ImplementationSpecific
-  tls: []
+  hostnames:
+  - org-host.dev.dimo.zone
+  paths:
+  - path: /
+    type: PathPrefix
 resources:
   limits:
     cpu: 250m
