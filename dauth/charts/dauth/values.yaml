@@ -80,22 +80,16 @@ service:
       port: 8081
       targetPort: ops
       protocol: TCP
-ingress:
+# Public entry on the shared Gateway (templates/httproute.yaml).
+route:
   enabled: true
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/backend-protocol: HTTP
-    external-dns.alpha.kubernetes.io/cloudflare-proxied: 'false'
-  hosts:
-    - host: dauth.dev.dimo.zone
-      paths:
-        - path: /
-          pathType: Prefix
-          port: 8080
-  tls:
-    - hosts:
-        - dauth.dev.dimo.zone
-      secretName: dauth-tls
+  hostnames:
+  - dauth.dev.dimo.zone
+  paths:
+  - path: /
+    type: PathPrefix
+  dns:
+    proxied: false
 serviceMonitor:
   enabled: true
   port: ops

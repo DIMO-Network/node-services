@@ -50,19 +50,7 @@ resources:
     cpu: 250m
     memory: 128Mi
 
-ingress:
-  enabled: true
-  className: nginx
-  annotations:
-    nginx.ingress.kubernetes.io/backend-protocol: HTTP
-    external-dns.alpha.kubernetes.io/cloudflare-proxied: "false"
-  hosts:
-    - host: dauth.dimo.zone
-      paths:
-        - path: /
-          pathType: Prefix
-          port: 8080
-  tls:
-    - hosts:
-        - dauth.dimo.zone
-      secretName: dauth-tls
+# Public entry on the shared Gateway (templates/httproute.yaml).
+route:
+  hostnames:
+  - dauth.dimo.zone
