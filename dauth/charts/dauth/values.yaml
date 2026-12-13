@@ -3,7 +3,7 @@ image:
   repository: dimozone/dauth
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: cf0002a
+  tag: 6a118a3
 imagePullSecrets: []
 nameOverride: ''
 fullnameOverride: ''
@@ -80,14 +80,13 @@ service:
       port: 8081
       targetPort: ops
       protocol: TCP
-# Public entry on the shared Gateway (templates/httproute.yaml).
 route:
   enabled: true
   hostnames:
-  - dauth.dev.dimo.zone
+    - dauth.dev.dimo.zone
   paths:
-  - path: /
-    type: PathPrefix
+    - path: /
+      type: PathPrefix
   dns:
     proxied: false
 serviceMonitor:
