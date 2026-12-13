@@ -4,7 +4,7 @@ image:
   repository: dimozone/org-host
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: f7ebfc9
+  tag: d0d1516
 imagePullSecrets: []
 nameOverride: ''
 serviceAccount:
@@ -45,14 +45,13 @@ ports:
   - name: http
     containerPort: 8081
     protocol: TCP
-# Public entry on the shared Gateway (templates/httproute.yaml).
 route:
   enabled: true
   hostnames:
-  - org-host.dev.dimo.zone
+    - org-host.dev.dimo.zone
   paths:
-  - path: /
-    type: PathPrefix
+    - path: /
+      type: PathPrefix
 resources:
   limits:
     cpu: 250m
