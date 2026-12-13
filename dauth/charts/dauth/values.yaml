@@ -87,8 +87,6 @@ route:
   paths:
     - path: /
       type: PathPrefix
-  dns:
-    proxied: false
 serviceMonitor:
   enabled: true
   port: ops
