@@ -4,7 +4,7 @@ image:
   repository: dimozone/did-directory
   pullPolicy: IfNotPresent
   requireTag: false
-  tag: f7ebfc9
+  tag: d0d1516
 imagePullSecrets: []
 nameOverride: ''
 serviceAccount:
@@ -38,14 +38,13 @@ ports:
   - name: http
     containerPort: 8080
     protocol: TCP
-# Public entry on the shared Gateway (templates/httproute.yaml).
 route:
   enabled: true
   hostnames:
-  - did.dev.dimo.zone
+    - did.dev.dimo.zone
   paths:
-  - path: /
-    type: PathPrefix
+    - path: /
+      type: PathPrefix
 resources:
   limits:
     cpu: 250m
