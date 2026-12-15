@@ -1,0 +1,12 @@
+output = "internal/db/models"
+no-tests = true
+
+[psql]
+dbname = "vt"
+blacklist = ["migrations"]
+host   = "localhost"
+port   = 5432
+user   = "dimo"
+pass   = "dimo"
+schema = "vt"
+sslmode= "disable"

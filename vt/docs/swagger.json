@@ -1,0 +1,951 @@
+{
+    "swagger": "2.0",
+    "info": {
+        "title": "vt",
+        "contact": {},
+        "version": "1.0"
+    },
+    "paths": {
+        "/v1/webhooks": {
+            "get": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Retrieves all registered webhooks for the developer.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "List all webhooks",
+                "responses": {
+                    "200": {
+                        "description": "List of webhooks",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_controllers_webhook.WebhookView"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Registers a new webhook with the specified configuration. The target URI is validated to ensure it is a valid URL, responds with 200 within a timeout, and returns a verification token.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Register a new webhook",
+                "parameters": [
+                    {
+                        "description": "Webhook configuration",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.RegisterWebhookRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Webhook registered successfully",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.RegisterWebhookResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request payload or target URI"
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/signals": {
+            "get": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Fetches the list of signal names available for the data field.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Get signal names",
+                "responses": {
+                    "200": {
+                        "description": "List of signal names",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_DIMO-Network_vt_internal_signals.SignalDefinition"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/vehicles/{assetDID}": {
+            "get": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Retrieves all webhook subscriptions for a given vehicle.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "List subscriptions for a vehicle",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Asset DID",
+                        "name": "assetDID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_controllers_webhook.SubscriptionView"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}": {
+            "get": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Returns every vehicle currently subscribed.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "List all vehicles subscribed to a webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Updates the configuration of a webhook by its ID. Only the fields provided are changed. The failure count is reset to 0 when updating a webhook.\nChanging targetURL requires verificationToken: the new URL is verified exactly as during registration (a POST that must return 200 with the token as the body) before the change is saved. Sending the current targetURL unchanged needs no token.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Update a webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Webhook configuration",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.UpdateWebhookRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Webhook updated successfully",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.UpdateWebhookResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid request payload or target URL, missing verificationToken for a targetURL change, or failed verification"
+                    },
+                    "404": {
+                        "description": "Webhook not found"
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            },
+            "delete": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Deletes a webhook by its ID.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Delete a webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Webhook deleted successfully",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Webhook not found"
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/rotate-secret": {
+            "post": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Generates and persists a new HMAC-SHA256 signing secret for\nthe webhook. The new secret is returned exactly once - store\nit on the receiver side before the response leaves the wire.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Rotate a webhook signing secret",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "New signing secret",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.RotateSigningSecretResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Webhook not found"
+                    },
+                    "500": {
+                        "description": "Internal server error"
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/subscribe/list": {
+            "post": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Subscribes each assetDID to the webhook.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Assign multiple vehicles to a webhook from a list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Count of subscribed vehicles",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/subscribe/{assetDID}": {
+            "post": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Associates a vehicle with a specific event webhook.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Assign a vehicle to a webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Asset DID",
+                        "name": "assetDID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Vehicle assigned",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/all": {
+            "delete": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Removes every shared vehicle subscription for this webhook.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Unsubscribe all shared vehicles",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Count of unsubscribed vehicles",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/list": {
+            "delete": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Unsubscribes each assetDID from the webhook.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Unsubscribe multiple vehicles from a webhook using a list",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Count of unsubscribed vehicles",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/{assetDID}": {
+            "delete": {
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ],
+                "description": "Removes a vehicle's subscription.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Unsubscribe a vehicle from a webhook",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Asset DID",
+                        "name": "assetDID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Vehicle removed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "github_com_DIMO-Network_vt_internal_signals.SignalDefinition": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "description": "Description briefly explains what the signal represents.",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "Name is the JSON-safe name of the signal.",
+                    "type": "string"
+                },
+                "permissions": {
+                    "description": "Permissions is the abilities a webhook's owner needs over a vehicle to\nbe sent the signal.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "unit": {
+                    "description": "Unit is the unit of measurement for the signal value (if any).",
+                    "type": "string"
+                },
+                "valueType": {
+                    "description": "ValueType is the data type for the value field e.g. \"float64\" or \"string\"",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.GenericResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "description": "Message provides a brief status message for the operation.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.RegisterWebhookRequest": {
+            "type": "object",
+            "required": [
+                "condition",
+                "coolDownPeriod",
+                "metricName",
+                "service",
+                "targetURL",
+                "verificationToken"
+            ],
+            "properties": {
+                "condition": {
+                    "description": "Condition is a CEL expression evaluated against the metric to decide when to fire.",
+                    "type": "string",
+                    "example": "valueNumber \u003e 55"
+                },
+                "coolDownPeriod": {
+                    "description": "CoolDownPeriod is the minimum number of seconds between successive firings.",
+                    "type": "integer",
+                    "example": 30
+                },
+                "description": {
+                    "description": "Description is an optional human-friendly explanation of the webhook.",
+                    "type": "string",
+                    "example": "This webhook is used to notify when the speed of the vehicle exceeds 55 mph."
+                },
+                "displayName": {
+                    "description": "DisplayName is a user-friendly unique name per owner.\nif not provided, it will be set the to the Id of the webhook.",
+                    "type": "string",
+                    "example": "Speed Alert"
+                },
+                "metricName": {
+                    "description": "MetricName is the fully qualified event/signal to monitor (e.g. \"vss.speed\" for signals, \"behavior.harshBraking\" for events).\nThis field can not be updated after the webhook is created.",
+                    "type": "string",
+                    "example": "vss.speed"
+                },
+                "service": {
+                    "description": "Service is the subsystem producing the metric: \"signals\" or \"events\".\nThis field can not be updated after the webhook is created.",
+                    "type": "string",
+                    "example": "signals"
+                },
+                "status": {
+                    "description": "Status sets the initial state for the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "type": "string",
+                    "example": "enabled"
+                },
+                "targetURL": {
+                    "description": "TargetURL is the HTTPS endpoint that will receive webhook callbacks.",
+                    "type": "string",
+                    "example": "https://example.com/webhook"
+                },
+                "verificationToken": {
+                    "description": "VerificationToken is the expected token that your endpoint must echo back during verification.",
+                    "type": "string",
+                    "example": "1234567890"
+                }
+            }
+        },
+        "internal_controllers_webhook.RegisterWebhookResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID is the unique identifier of the created webhook.",
+                    "type": "string"
+                },
+                "message": {
+                    "description": "Message provides a brief status message for the operation.",
+                    "type": "string"
+                },
+                "signatureAlgorithm": {
+                    "description": "SignatureAlgorithm describes how to verify the signature header:\nX-DIMO-Signature = hex(HMAC-SHA256(SigningSecret, X-DIMO-Timestamp + \".\" + body))",
+                    "type": "string"
+                },
+                "signingSecret": {
+                    "description": "SigningSecret is the per-trigger HMAC-SHA256 key used to sign outbound\nwebhook bodies. Returned ONCE at registration time - store it on the\nreceiver side and verify the X-DIMO-Signature header on every webhook.\nThe server does not surface this value again; rotation is delete +\nrecreate.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.RotateSigningSecretResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "signatureAlgorithm": {
+                    "type": "string"
+                },
+                "signingSecret": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.SubscriptionView": {
+            "type": "object",
+            "properties": {
+                "assetDid": {
+                    "description": "AssetDid is the DID of the asset tied to the subscription.",
+                    "type": "string"
+                },
+                "createdAt": {
+                    "description": "CreatedAt is when the subscription was created.",
+                    "type": "string"
+                },
+                "description": {
+                    "description": "Description is the optional description from the webhook trigger.",
+                    "type": "string"
+                },
+                "webhookId": {
+                    "description": "webhookID is the identifier of the webhook trigger.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.UpdateWebhookRequest": {
+            "type": "object",
+            "properties": {
+                "condition": {
+                    "description": "Condition updates the CEL expression used to decide when to fire.",
+                    "type": "string"
+                },
+                "coolDownPeriod": {
+                    "description": "CoolDownPeriod updates the minimum number of seconds between firings.",
+                    "type": "integer"
+                },
+                "description": {
+                    "description": "Description updates the optional human-friendly explanation of the webhook.",
+                    "type": "string"
+                },
+                "displayName": {
+                    "description": "DisplayName updates the user-friendly unique name per owner.",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status updates the current state of the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "type": "string"
+                },
+                "targetURL": {
+                    "description": "TargetURL updates the HTTPS endpoint that will receive callbacks.\nChanging it requires VerificationToken: the new endpoint is verified\nthe same way as during registration before the change is saved.",
+                    "type": "string"
+                },
+                "verificationToken": {
+                    "description": "VerificationToken is the token the new TargetURL must echo back during verification.\nRequired when TargetURL differs from the current target URL; ignored otherwise.",
+                    "type": "string",
+                    "example": "1234567890"
+                }
+            }
+        },
+        "internal_controllers_webhook.UpdateWebhookResponse": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID is the unique identifier of the updated webhook.",
+                    "type": "string"
+                },
+                "message": {
+                    "description": "Message provides a brief status message for the operation.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.WebhookView": {
+            "type": "object",
+            "properties": {
+                "condition": {
+                    "description": "Condition is the CEL expression evaluated to decide when to fire.",
+                    "type": "string"
+                },
+                "coolDownPeriod": {
+                    "description": "CoolDownPeriod is the minimum number of seconds between successive firings.",
+                    "type": "integer"
+                },
+                "createdAt": {
+                    "description": "CreatedAt is when the webhook was created.",
+                    "type": "string"
+                },
+                "description": {
+                    "description": "Description is an optional human-friendly explanation of the webhook.",
+                    "type": "string"
+                },
+                "displayName": {
+                    "description": "DisplayName is the user-friendly unique name per owner.",
+                    "type": "string"
+                },
+                "failureCount": {
+                    "description": "FailureCount counts consecutive delivery failures for observability.",
+                    "type": "integer"
+                },
+                "id": {
+                    "description": "ID is the unique identifier of the webhook.",
+                    "type": "string"
+                },
+                "metricName": {
+                    "description": "MetricName is the fully qualified signal/metric monitored by the webhook.",
+                    "type": "string"
+                },
+                "service": {
+                    "description": "Service is the subsystem producing the metric: \"signals\" or \"events\".",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status is the current state of the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "type": "string"
+                },
+                "targetURL": {
+                    "description": "TargetURL is the HTTPS endpoint that receives webhook callbacks.",
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "description": "UpdatedAt is when the webhook was last modified.",
+                    "type": "string"
+                }
+            }
+        }
+    },
+    "securityDefinitions": {
+        "DPoPAuth": {
+            "description": "A dauth identity token for this service under the DPoP scheme: \"DPoP {token}\". Each request also carries a DPoP header, a proof for that request from the key the token is bound to.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
+        }
+    }
+}

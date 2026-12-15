@@ -1,0 +1,146 @@
+replicaCount: 1
+image:
+  repository: dimozone/vt
+  pullPolicy: IfNotPresent
+  tag: 3e3f014
+imagePullSecrets: []
+command:
+  - /app
+  - '-migrations=up -v'
+nameOverride: ''
+fullnameOverride: ''
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ''
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1001
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - all
+env:
+  ENVIRONMENT: dev
+  PORT: 8080
+  MON_PORT: 8888
+  ENABLE_PPROF: false
+  LOG_LEVEL: debug
+  DB_PORT: '5432'
+  DB_NAME: vt
+  DB_SSL_MODE: require
+  DB_MAX_OPEN_CONNECTIONS: '10'
+  DB_MAX_IDLE_CONNECTIONS: '3'
+  SERVICE_NAME: vt
+  PUBLIC_URL: https://vt.dev.dimo.zone
+  IDENTITY_ISSUER: https://dauth.dev.dimo.zone/signin
+  IDENTITY_JWKS_URL: https://dauth.dev.dimo.zone/signin/keys
+  ORG_HOST_URL: https://org-host.dev.dimo.zone
+  DAUTH_URL: https://dauth.dev.dimo.zone
+  VT_DID: did:dimo:REPLACE_WITH_VT_DID
+  VT_KEY_FILE: /etc/vt/identity/key.pem
+  MAX_WEBHOOK_FAILURE_COUNT: 5
+  MAX_IN_FLIGHT: 50
+  CACHE_DEBOUNCE_TIME: 5s
+  GRANT_CACHE_TTL: 1m
+  REFUSAL_CACHE_TTL: 10s
+  NATS_MODE: 'off'
+  NATS_URL: nats://nats-dev.dimo-platform.svc.cluster.local:4222
+  NATS_NAME: vt
+  NATS_SIGNALS_STREAM: DIMO_SIGNALS
+  NATS_EVENTS_STREAM: DIMO_EVENTS
+  NATS_AUDIT_STREAM: DIMO_TRIGGER_AUDIT
+  NATS_DLQ_STREAM: DIMO_TRIGGER_DLQ
+  NATS_SIGNALS_SUBJECT: dimo.signals.>
+  NATS_EVENTS_SUBJECT: dimo.events.>
+  NATS_AUDIT_SUBJECT: dimo.trigger.fired.>
+  NATS_DLQ_SUBJECT: dimo.dlq.>
+  NATS_SIGNALS_DURABLE: triggers-signals
+  NATS_EVENTS_DURABLE: triggers-events
+  NATS_STREAM_REPLICAS: '3'
+  NATS_ACK_WAIT: 45s
+  NATS_MAX_DELIVER: '5'
+  NATS_MAX_ACK_PENDING: '5000'
+  NATS_FETCH_BATCH: '100'
+  NATS_PUBLISH_ASYNC_MAX_PENDING: '4000'
+  NATS_DLQ_MAX_AGE: 168h
+  NATS_TRIGGER_STATE_BUCKET: trigger_state
+  NATS_SIGNAL_HISTORY_BUCKET: signal_history
+  NATS_TRIGGER_STATE_TTL: 1512h
+  MAX_ALLOWED_COOLDOWN_PERIOD: '2592000'
+terminationGracePeriodSeconds: 120
+nats:
+  credsEnabled: false
+  credsSecretKey: dev/vt/nats/creds
+  credsMountPath: /etc/nats
+identity:
+  keySecretKey: dev/vt/identity/key
+  keyMountPath: /etc/vt/identity
+backup:
+  enabled: false
+  schedule: 0 6 * * *
+  image: natsio/nats-box:latest
+  s3Bucket: ''
+  s3Prefix: vt/jetstream
+service:
+  type: ClusterIP
+  ports:
+    mon-http:
+      port: 8888
+      targetPort: mon-http
+      protocol: TCP
+    http:
+      port: 8080
+      targetPort: http
+      protocol: TCP
+    grpc:
+      port: 8086
+      targetPort: grpc
+      protocol: TCP
+ports:
+  - name: mon-http
+    containerPort: 8888
+    protocol: TCP
+  - name: http
+    containerPort: 8080
+    protocol: TCP
+  - name: grpc
+    containerPort: 8086
+    protocol: TCP
+route:
+  enabled: true
+  hostnames:
+    - vt.dev.dimo.zone
+  paths:
+    - path: /
+      type: PathPrefix
+  cors:
+    allowOrigins:
+      - '*'
+    allowCredentials: false
+resources:
+  limits:
+    cpu: 250m
+    memory: 384Mi
+  requests:
+    cpu: 5m
+    memory: 32Mi
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 100
+  targetCPUUtilizationPercentage: 80
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podDisruptionBudget:
+  minAvailable: 0
+serviceMonitor:
+  enabled: false
+  path: /metrics
+  port: mon-http
+  interval: 30s
+  alertsEnabled: false
