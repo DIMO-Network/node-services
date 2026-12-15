@@ -55,8 +55,8 @@ const (
 
 const (
 	// maxLineBytes bounds one export line: an operation is at most
-	// did.MaxOperationBytes, with room for escaping, and the line wraps it in
-	// a few short fields.
+	// did.MaxOperationBytes, embedded as an object (not re-escaped), and the
+	// line wraps it in a few short fields. The 4x is generous margin.
 	maxLineBytes = 4*did.MaxOperationBytes + 4<<10
 	// maxForwardBytes bounds a read forwarded to the upstream. The largest is
 	// an audit log at MAX_OPERATIONS_PER_DID full-size operations.

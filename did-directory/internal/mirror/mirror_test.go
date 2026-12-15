@@ -1,6 +1,7 @@
 package mirror_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -670,4 +671,24 @@ func TestRunFollowsTheCentralRegistry(t *testing.T) {
 	gen, d := personGenesis(t, newKey(t))
 	c.submit(d, gen)
 	require.Eventually(t, func() bool { return m.Applied() == 9 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A line much longer than the largest the registry can emit is read by the
+// export scanner. Operations are embedded in a line as JSON objects, so a line
+// is the operation's own encoding (at most did.MaxOperationBytes) plus a few
+// short fields; this test uses 4x that as a deliberately generous margin.
+func TestScannerAcceptsMaxOperationLine(t *testing.T) {
+	// seq 0 makes the mirror stop at that line, after it was read whole.
+	line := `{"seq":0,"pad":"` + strings.Repeat(`\"`, (4*did.MaxOperationBytes)/2-10) + `"}`
+	require.GreaterOrEqual(t, len(line), 4*did.MaxOperationBytes-16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, line+"\n")
+	}))
+	t.Cleanup(srv.Close)
+
+	mi := newMirror(t, srv.URL, nil)
+	_, err := mi.m.SyncPage(context.Background())
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, bufio.ErrTooLong)
+	assert.Contains(t, err.Error(), "carries no seq")
 }

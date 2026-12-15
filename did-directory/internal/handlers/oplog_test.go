@@ -7,10 +7,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
@@ -75,7 +77,60 @@ func TestSubmit_OperationCapEnforced(t *testing.T) {
 	assert.Len(t, log, 4)
 }
 
-// R3-F2: an operation's stored (JSON) encoding is capped at 16 KiB, on a
+// A 20 KiB classical operation is under the replay cap but over the 16 KiB
+// submission cap: the registry refuses it and names the cap.
+func TestSubmit_OperationOverSubmissionCapRefused(t *testing.T) {
+	f := newFixture(t)
+	mid := "at://" + strings.Repeat("a", 20<<10)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	require.NoError(t, err)
+	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
+		AlsoKnownAs: []string{mid}, Services: map[string]did.Service{}}
+	data, err := json.Marshal(gen.ToUnsigned())
+	require.NoError(t, err)
+	gen.Sig, err = dimocrypto.SignOperation(key, data)
+	require.NoError(t, err)
+	id, err := did.DeriveFromGenesis(gen)
+	require.NoError(t, err)
+	raw, err := json.Marshal(gen)
+	require.NoError(t, err)
+	require.Less(t, len(raw), did.MaxOperationBytes)
+	status, body := f.post("/"+id, raw)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
+	assert.Contains(t, string(body), "at most 16384 bytes (16 KiB)")
+
+	o := f.ownedDID()
+	status, body = o.submit(f, plainUpdate(o, mid))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
+	assert.Contains(t, string(body), "16 KiB")
+}
+
+// Mirror replay holds stored history to the 64 KiB cap only: a 20 KiB
+// operation is refused on submission and accepted on replay.
+func TestValidator_SubmissionSizeCapNotOnReplay(t *testing.T) {
+	v := NewValidator(store.NewMemoryStore(), 0)
+	k := newAppKey(t)
+	op, _ := k.genesis(t, map[string]did.Service{})
+	op.AlsoKnownAs = []string{"at://" + strings.Repeat("a", 20<<10)}
+	k.sign(t, op)
+	d, err := did.DeriveFromGenesis(op)
+	require.NoError(t, err)
+
+	_, err = v.CheckSubmission(context.Background(), d, op, time.Now())
+	rej, ok := IsRejection(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, rej.Status)
+	assert.Contains(t, rej.Body["error"], "at most 16384 bytes (16 KiB)")
+
+	acc, err := v.CheckReplay(context.Background(), d, op, time.Now())
+	require.NoError(t, err)
+	assert.True(t, acc.Genesis)
+}
+
+// R3-F2: an operation's stored (JSON) encoding is capped at 64 KiB, on a
 // genesis and on an update, so no log row can be large.
 func TestSubmit_OperationSizeCapped(t *testing.T) {
 	f := newFixture(t)
@@ -97,7 +152,7 @@ func TestSubmit_OperationSizeCapped(t *testing.T) {
 	require.NoError(t, err)
 	status, body := f.post("/"+id, raw)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
-	assert.Contains(t, string(body), "16384")
+	assert.Contains(t, string(body), strconv.Itoa(did.MaxOperationBytes))
 
 	o := f.ownedDID()
 	status, body = o.submit(f, plainUpdate(o, big))

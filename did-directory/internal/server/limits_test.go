@@ -127,9 +127,9 @@ func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
 	assert.Contains(t, text, "at most 5 rotation keys")
 }
 
-// The limit is 64 KiB: a valid genesis padded with whitespace to just under it
+// The limit is maxBodyBytes (4x the operation cap): a valid genesis padded with whitespace to just under it
 // is read and accepted, and one byte over is refused.
-func TestSubmit_BodyLimitIs64KiB(t *testing.T) {
+func TestSubmit_BodyLimit(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
@@ -145,11 +145,11 @@ func TestSubmit_BodyLimitIs64KiB(t *testing.T) {
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 
-	over := append(bytes.Repeat([]byte(" "), 64<<10+1-len(raw)), raw...)
+	over := append(bytes.Repeat([]byte(" "), maxBodyBytes+1-len(raw)), raw...)
 	_, _, err = postRaw(t, store.NewMemoryStore(), "/"+id, over)
 	assert.ErrorContains(t, err, errBodyTooLarge)
 
-	at := append(bytes.Repeat([]byte(" "), 64<<10-len(raw)), raw...)
+	at := append(bytes.Repeat([]byte(" "), maxBodyBytes-len(raw)), raw...)
 	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, at)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status, text)
@@ -164,7 +164,7 @@ func TestSubmit_OversizedBodyIs413OnTheWire(t *testing.T) {
 	go func() { _ = app.Listener(ln) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
 
-	for _, length := range []int{64<<10 + 1, 1_000_138} {
+	for _, length := range []int{maxBodyBytes + 1, 1_000_138} {
 		t.Run(fmt.Sprint(length), func(t *testing.T) {
 			conn, err := net.Dial("tcp", ln.Addr().String())
 			require.NoError(t, err)
@@ -214,4 +214,37 @@ func TestServer_MaxOperationsPerDIDFromConfig(t *testing.T) {
 	var entries []map[string]any
 	require.Equal(t, http.StatusOK, f.get("/"+id+"/log/audit", &entries))
 	assert.Len(t, entries, 3)
+}
+
+// The edge limit does not cap the operation limit: a genesis whose canonical
+// encoding is exactly MaxSubmittedOperationBytes, padded with whitespace past it, is
+// read whole and reaches the validator.
+func TestSubmit_MaxOperationWithPaddingReachesValidator(t *testing.T) {
+	require.GreaterOrEqual(t, maxBodyBytes, 2*did.MaxOperationBytes)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	require.NoError(t, err)
+	build := func(pad int) (*did.Operation, []byte) {
+		op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
+			AlsoKnownAs: []string{strings.Repeat("a", pad)}, Services: map[string]did.Service{}}
+		data, err := json.Marshal(op.ToUnsigned())
+		require.NoError(t, err)
+		op.Sig, err = dimocrypto.SignOperation(key, data)
+		require.NoError(t, err)
+		raw, err := json.Marshal(op)
+		require.NoError(t, err)
+		return op, raw
+	}
+	_, raw := build(0)
+	pad := did.MaxSubmittedOperationBytes - len(raw)
+	op, raw := build(pad)
+	require.Len(t, raw, did.MaxSubmittedOperationBytes)
+	id, err := did.DeriveFromGenesis(op)
+	require.NoError(t, err)
+
+	body := append(bytes.Repeat([]byte(" "), did.MaxOperationBytes), raw...)
+	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status, text)
 }

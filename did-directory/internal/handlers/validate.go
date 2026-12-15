@@ -118,6 +118,9 @@ func (v *Validator) checkCreate(didStr string, op *did.Operation, submission boo
 		return nil, invalid("create", err)
 	}
 	if submission {
+		if err := did.ValidateSubmissionSize(op); err != nil {
+			return nil, invalid("create", err)
+		}
 		if err := did.ValidateAppProfile(op); err != nil {
 			return nil, invalid("create", err)
 		}
@@ -153,6 +156,9 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, invalid("update", err)
 	}
 	if submission {
+		if err := did.ValidateSubmissionSize(op); err != nil {
+			return nil, invalid("update", err)
+		}
 		if err := did.ValidateAppProfile(op); err != nil {
 			return nil, invalid("update", err)
 		}

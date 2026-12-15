@@ -26,8 +26,9 @@ const (
 	vectorPersonDID = "did:dimo:bzpy22ybsc6kc2rnb2ts5sg5"
 
 	// vectorMaxControllerLen is the longest controller the vectors carry, the
-	// did:key limit (didkey.MaxLength). Commit length-prefixes the controller, so
-	// the SDK must not assume a short DID.
+	// pre-ML-DSA did:key limit (the value stays so the vectors stay
+	// byte-stable). Commit length-prefixes the controller, so the
+	// SDK must not assume a short DID.
 	vectorMaxControllerLen = 128
 )
 

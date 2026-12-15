@@ -259,8 +259,10 @@ func verifyOne(ctx context.Context, keys Keys, party string, input []byte, jws s
 	}
 	// The algorithm must be the key's, or a header could pick how its own
 	// signature is checked.
-	want := map[multicodec.Code]string{multicodec.P256Pub: "ES256", multicodec.Secp256k1Pub: "ES256K"}[pub.Codec()]
-	if hdr.Alg != want {
+	// A key type with no entry (ML-DSA until M3) is refused outright: an empty
+	// alg must not match an empty want.
+	want, known := map[multicodec.Code]string{multicodec.P256Pub: "ES256", multicodec.Secp256k1Pub: "ES256K"}[pub.Codec()]
+	if !known || hdr.Alg != want {
 		return "", fmt.Errorf("%w: alg %q for a %s key", ErrBadSignature, hdr.Alg, pub.Codec())
 	}
 	if err := pub.Verify(jwsInput(protected, input), sig); err != nil {
