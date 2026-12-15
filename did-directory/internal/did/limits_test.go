@@ -77,7 +77,7 @@ func TestValidateCreate_LimitsBeforeDecoding(t *testing.T) {
 			VerificationMethods: junkMethods(1), Sig: "sig"}
 		err := ValidateCreate(op)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "rotation key [1] is longer than 128 bytes")
+		assert.Contains(t, err.Error(), fmt.Sprintf("rotation key [1] is longer than %d bytes", MaxDIDKeyBytes))
 	})
 	t.Run("long verification method", func(t *testing.T) {
 		vms := junkMethods(1)
@@ -85,7 +85,7 @@ func TestValidateCreate_LimitsBeforeDecoding(t *testing.T) {
 		op := &Operation{Type: OpTypeCreate, RotationKeys: junkKeys(1), VerificationMethods: vms, Sig: "sig"}
 		err := ValidateCreate(op)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `verification method "signing" is longer than 128 bytes`)
+		assert.Contains(t, err.Error(), fmt.Sprintf(`verification method "signing" is longer than %d bytes`, MaxDIDKeyBytes))
 	})
 }
 
@@ -129,7 +129,7 @@ func TestValidateUpdate_LimitsBeforeDecoding(t *testing.T) {
 			op.RotationKeys = []string{"did:key:z" + strings.Repeat("2", 1_000_000)}
 			err = ValidateUpdate(op)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "rotation key [0] is longer than 128 bytes")
+			assert.Contains(t, err.Error(), fmt.Sprintf("rotation key [0] is longer than %d bytes", MaxDIDKeyBytes))
 		})
 	}
 }
@@ -168,7 +168,7 @@ func TestValidateUpdate_DecodesKeysOfStateCarryingTypes(t *testing.T) {
 	assert.NoError(t, ValidateUpdate(tomb))
 }
 
-// R3-F2: the stored encoding of an operation is at most 16 KiB, on a genesis
+// R3-F2: the stored encoding of an operation is at most 64 KiB, on a genesis
 // and on every update type. The boundary is exact.
 func TestValidate_OperationSize(t *testing.T) {
 	_, dk := generateTestKey(t)
@@ -186,7 +186,7 @@ func TestValidate_OperationSize(t *testing.T) {
 	assert.NoError(t, ValidateCreate(sized(MaxOperationBytes)))
 	err := ValidateCreate(sized(MaxOperationBytes + 1))
 	require.ErrorIs(t, err, ErrOperationTooLarge)
-	assert.Contains(t, err.Error(), "16385 bytes encoded, at most 16384")
+	assert.Contains(t, err.Error(), fmt.Sprintf("%d bytes encoded, at most %d", MaxOperationBytes+1, MaxOperationBytes))
 
 	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeTombstone} {
 		op := updateOfType(t, typ)

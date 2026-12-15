@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
@@ -16,10 +17,12 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// maxBodyBytes bounds a request body. A DID operation is far smaller, and
-// Fiber's 4 MiB default let one anonymous POST cost seconds of CPU. A larger
-// body is answered 413 before any handler reads it.
-const maxBodyBytes = 64 << 10
+// maxBodyBytes bounds a request body. It is derived from the operation cap:
+// the validator caps the re-marshalled operation at did.MaxOperationBytes,
+// and the body may carry whitespace or non-canonical escapes on top, so it
+// gets 4x that. Fiber's 4 MiB default let one anonymous POST cost seconds of
+// CPU. A larger body is answered 413 before any handler reads it.
+const maxBodyBytes = 4 * did.MaxOperationBytes
 
 // Option configures New.
 type Option func(*options)

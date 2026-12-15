@@ -4,8 +4,9 @@ import (
 	"fmt"
 )
 
-// VerifySignature verifies a base64url r||s signature over the SHA-256 hash
-// of data against pub.
+// VerifySignature verifies a base64url signature over data against pub: r||s
+// over the SHA-256 hash of data for P-256 and secp256k1, and the raw ML-DSA
+// signature over data for ML-DSA keys.
 func VerifySignature(pub *PublicKey, data []byte, sig string) error {
 	return pub.Verify(data, sig)
 }

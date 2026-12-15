@@ -22,5 +22,6 @@ func FromSecp256k1(pub *secp256k1.PublicKey) *PublicKey { return didkey.FromSecp
 // EncodeDIDKey encodes a standard library P-256 public key as did:key.
 func EncodeDIDKey(pub *ecdsa.PublicKey) (string, error) { return didkey.Encode(pub) }
 
-// DecodeDIDKey decodes a did:key string. P-256 and secp256k1 are supported.
+// DecodeDIDKey decodes a did:key string. P-256, secp256k1, ML-DSA-65 and
+// ML-DSA-87 are supported; whether a key type may be used is up to the caller.
 func DecodeDIDKey(s string) (*PublicKey, error) { return didkey.Decode(s) }
