@@ -1,0 +1,218 @@
+{{- if .Values.prometheusRule.enabled }}
+# Alerts on the maintenance Deployment's health gauges. Previously din shipped
+# no PrometheusRule at all, so a wedged or crashed maintainer was invisible —
+# its first downstream symptom is dq's cursor resetting past expired snapshots
+# (silent data loss), hours later (SR-14).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "din.fullname" . }}-alerts
+  labels:
+    {{- include "din.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: din-maintenance
+      rules:
+        - alert: DinMaintenanceErrors
+          expr: increase(din_lake_maintenance_errors_total[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: lake maintenance cycle is erroring
+            description: >-
+              The din maintainer is failing merge/expire/cleanup steps. Small
+              files accumulate (per-query S3 GET cost) and snapshot expiry may
+              stall; investigate before the consumer floor or retention drift.
+        - alert: DinMaintenanceStalled
+          expr: time() - max(din_lake_last_successful_cycle_timestamp_seconds) > {{ .Values.prometheusRule.maintenanceStalledSeconds }}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: lake maintenance has not completed a cycle recently
+            description: >-
+              No successful maintenance cycle within the alert window — the
+              maintainer is crashed or wedged. Snapshot expiry has stopped;
+              once a consumer (dq) lags past LAKE_SNAPSHOT_RETENTION its cursor
+              resets and un-decoded raw events are skipped. Restart the
+              maintenance Deployment.
+{{- if .Values.maintenance.enabled }}
+        - alert: DinMaintenanceDown
+          # absent_over_time catches what DinMaintenanceStalled cannot: when the
+          # maintenance pod is down / CrashLooping / unscraped, its gauges are
+          # ABSENT, so `time() - max(absent)` returns no data and never fires.
+          # This alerts on the absence itself. Rendered only when the dedicated
+          # maintenance Deployment is enabled (its sole scrape target).
+          expr: absent_over_time(din_lake_last_successful_cycle_timestamp_seconds[15m])
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: lake maintenance is not reporting (down, CrashLooping, or unscraped)
+            description: >-
+              No maintenance metric has been scraped for 15m — the maintenance
+              Deployment is not running, so snapshot expiry has stopped and the
+              expiry / floor / dropped-consumer alerts are all blind. Restart it
+              before a consumer (dq) lags past LAKE_SNAPSHOT_RETENTION and resets
+              its cursor (silent data loss).
+{{- end }}
+        - alert: DinSnapshotAgeNearRetention
+          expr: max(din_lake_oldest_unexpired_snapshot_age_seconds) > {{ .Values.prometheusRule.snapshotAgeAlertSeconds }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: oldest unexpired snapshot is approaching retention
+            description: >-
+              The change-feed window is close to LAKE_SNAPSHOT_RETENTION. A
+              consumer that lags further will have its cursor range expired.
+              Raise retention or speed up the slow consumer.
+        - alert: DinExpiryFloorBinding
+          # `for` MUST stay well below LAKE_CONSUMER_STALENESS (default 1h):
+          # a consumer can bind the floor and then be dropped as stale before a
+          # longer `for` ever elapses, so the alert would never fire (SR review
+          # #2 nit). 15m gives early warning while the floor is still binding.
+          expr: max(din_lake_expiry_floor_binding) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: a slow consumer is holding back snapshot expiry
+            description: >-
+              Snapshot expiry is pinned to a downstream consumer's reported
+              floor (dq) rather than the time window. dq is lagging — expect
+              growing storage and, if it falls past LAKE_CONSUMER_STALENESS, a
+              cursor reset and data loss (DinConsumerDropped).
+        - alert: DinConsumerStale
+          expr: max(din_lake_stale_consumers) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: a known consumer is unprotected by the expiry floor
+            description: >-
+              A consumer has a progress row but has not reported within
+              LAKE_CONSUMER_STALENESS, so the floor no longer protects it. If it
+              falls past retention its un-consumed snapshots are reclaimed
+              (DinConsumerDropped). Restore the consumer or reduce its lag.
+        - alert: DinConsumerDropped
+          # The actual data-loss event. The floor-binding gauge flips 1→0 here,
+          # so DinExpiryFloorBinding *resolves* and reads as recovery — this
+          # counter is the signal that the loss is happening (SR review #2, F1).
+          expr: increase(din_lake_consumer_dropped_total[1h]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: a dropped consumer's un-consumed snapshots are being expired (data loss)
+            description: >-
+              A stale consumer was dropped from the expiry floor and din is
+              reclaiming snapshots it never consumed — permanent change-feed
+              loss for that consumer (e.g. dq). Backfill the skipped snapshot
+              range, then restore the consumer and raise retention or decode
+              throughput.
+        # Small-file backlog (load review #10): din_lake_data_files is the
+        # DuckLake data-file count per table. A sustained rise means compaction
+        # (merge_adjacent_files) is falling behind ingest — small files inflate
+        # the per-query S3 GET cost and, if the merge step keeps timing out or
+        # spending its whole per-cycle budget, never recover. Fire only when the
+        # count is both HIGH (above a floor, so a tiny lake or a brief
+        # post-ingest spike doesn't page) and NET-GROWING over the window.
+        - alert: DinLakeSmallFileBacklogGrowing
+          expr: max by (table) (din_lake_data_files) > {{ .Values.prometheusRule.dataFilesBacklogThreshold }} and max by (table) (delta(din_lake_data_files[2h])) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: lake small-file backlog is growing ({{ "{{ $labels.table }}" }})
+            description: >-
+              DuckLake data files for this table are above the backlog floor and
+              still growing — compaction is not keeping up with ingest. Small
+              files inflate per-query S3 GET cost. Check the merge step in
+              din_lake_maintenance_step_seconds and din_lake_maintenance_errors_total,
+              whether the merge budget is spent every cycle, and the maintenance
+              pod's CPU/memory sizing.
+    - name: din-ingest
+      rules:
+        - alert: DinSinkPoisonRows
+          expr: increase(din_sink_poison_rows_total[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: ingest is dropping un-writable rows (data loss)
+            description: >-
+              The sink terminated rows it could not persist (bad encoding, schema
+              drift) to avoid wedging a WAL partition — those events never reach
+              the lake. A sustained rate is a producer/schema regression silently
+              discarding customer data; inspect the source.
+        - alert: DinSinkRedeliveriesHigh
+          expr: rate(din_sink_redeliveries_total[5m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: sink redeliveries sustained — writer/catalog distress
+            description: >-
+              The sink is repeatedly failing to commit bundles (NATS redelivery),
+              an early indicator of catalog Postgres / S3 trouble before the WAL
+              backs up. Check the lake writer and catalog connectivity.
+        # The direct PER-POD write-health signal (H15/C5): a replica committing
+        # NOTHING while its commits keep failing is durably broken (poisoned pinned
+        # conn after a catalog failover, dead S3 path). Per-pod, NOT fleet-wide sums:
+        # one wedged replica must not hide behind a healthy one committing for it.
+        # `A unless B` keeps every pod with a failure rate >0 (A) that has no matching
+        # pod with a commit rate >0 (B) — i.e. failing AND committing nothing. A pod
+        # that has never committed exports no commits series at all, so `unless` still
+        # keeps it: exactly the wedged case. The in-process backstop restarts a pod
+        # after CommitFailureWindow; this fires if a replica keeps cycling through it.
+        - alert: DinSinkZeroCommits
+          expr: sum by (pod) (rate(din_sink_commit_failures_total[15m])) > 0 unless sum by (pod) (rate(din_sink_commits_total[15m])) > 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: a sink replica is committing NOTHING while writes keep failing ({{ "{{ $labels.pod }}" }})
+            description: >-
+              Every bundle commit is failing on this pod and no data is reaching
+              the lake from it — the WAL absorbs its ingest (DiscardNew rejects
+              publishes once NATS_STREAM_MAX_BYTES is hit). Check catalog Postgres
+              health/failover state and S3; the pod self-restarts every
+              CommitFailureWindow to re-pin connections.
+        # WAL backlog (H3): NumPending = events JetStream accepted that the
+        # sink has not consumed yet. Sustained growth means ingest outruns the
+        # lake writer; the DiscardNew MaxBytes backstop eventually turns this
+        # into publish rejections (503s to devices).
+        - alert: DinWALBacklogHigh
+          expr: max by (sink) (din_wal_pending_messages) > 100000
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: WAL backlog over 100k messages ({{ "{{ $labels.sink }}" }})
+            description: >-
+              The sink is not keeping up with ingest; buffered events are
+              accumulating in the NATS WAL. Check din_sink_commit latency /
+              failures and lake writer throughput before the stream MaxBytes
+              backstop starts rejecting publishes.
+        # The decodestream bridge retries transient NATS fetch errors with backoff; a
+        # sustained rate means it is flapping (and silently restarts every ~60s when the
+        # backstop trips), stalling vehicle-triggers downstream.
+        - alert: DinDecodestreamFetchErrors
+          expr: rate(din_decodestream_fetch_errors_total[5m]) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: decodestream bridge fetch errors sustained
+            description: The decoded-stream bridge is repeatedly failing to fetch from JetStream (NATS distress); triggers downstream may be stalling.
+        # A recovered HTTP handler panic (returned as 500). Any sustained rate is a bug.
+        - alert: DinHTTPHandlerPanics
+          expr: increase(din_http_handler_panics_total[1h]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: din recovered from an HTTP handler panic
+            description: An ingest HTTP handler panicked and was recovered as a 500. Investigate the offending request path.
+{{- end }}

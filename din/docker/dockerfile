@@ -1,0 +1,32 @@
+# Build context is the din repo itself (cloudevent is a published public module now —
+# no sibling checkout, no replace). Build from the repo root:
+#   docker build -f docker/dockerfile .
+FROM golang:1.27 AS build
+WORKDIR /src
+# Resolve modules first so the dep layer caches across source changes (cloudevent is
+# public — no auth needed to fetch it).
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . ./
+# CGO for the embedded DuckDB (duckdb-go ships prebuilt static bindings).
+RUN CGO_ENABLED=1 go build -o /din ./cmd/din
+# Bake DuckDB extensions into the image so pods never download them.
+RUN /din install-duckdb-extensions /duckdb-extensions
+
+# distroless/cc (not static): the DuckDB bindings link libstdc++.
+FROM gcr.io/distroless/cc-debian13:nonroot AS final
+
+# The :nonroot base defaults to /home/nonroot (0700, uid 65532); the chart runs as
+# uid 1000, which cannot enter it. Work from / like the previous base image did.
+WORKDIR /
+LABEL maintainer="DIMO <hello@dimo.zone>"
+USER nonroot:nonroot
+COPY --from=build --chown=nonroot:nonroot /din /
+COPY --from=build --chown=nonroot:nonroot /duckdb-extensions /duckdb-extensions
+ENV DUCKDB_EXTENSION_DIR=/duckdb-extensions
+# Listening ports (see internal/config/config.go):
+#   9443 — mTLS connection/ingest server (DIS_CONNECTION_ADDRESS)
+#   9442 — attestation server           (DIS_ATTESTATION_ADDRESS)
+#   8080 — ops server: health + metrics (OPS_ADDRESS)
+EXPOSE 9443 9442 8080
+ENTRYPOINT ["/din"]
