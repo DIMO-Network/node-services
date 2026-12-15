@@ -180,29 +180,80 @@ func TestHardDeleteRevocationWindowStillVoids(t *testing.T) {
 	assert.Equal(t, Span(tp(day(3)), tp(day(10))), cov.Historical["telemetry:read"], "era 0 only")
 }
 
-// revoke_since, then a hard delete: the owner's era before the rotation is
-// not the final era, so it survives, as any earlier era does. This is the
-// documented residual of the per-era rule: the registry cannot tell that the
-// same controller held both eras.
-func TestHardDeleteAfterRevokeSinceKeepsPreRotationEra(t *testing.T) {
+// deleteCarFrom is a hard delete whose HardDeletedFrom the resolver walk
+// (control.ResolveControlState) would have set: from, or nil for the whole
+// history.
+func (m *memResolver) deleteCarFrom(vehicle string, at time.Time, from *time.Time) {
+	m.deleteCar(vehicle, at, true)
+	m.states[vehicle].HardDeletedFrom = from
+}
+
+// sold is Avis's car sold to the buyer on day 10 and hard-deleted by the
+// buyer on day 20, with the seller's grant retaining history. erasable says
+// whether the seller consented in the transfer (the walk reaches era 0 and
+// HardDeletedFrom is nil) or not (the walk stops at the buyer's era).
+func soldAndDeleted(t *testing.T, erasable bool) (*Evaluator, string) {
+	r, e, u := avisFleet(t)
+	r.addEra(t, car, buyer, tp(day(10)))
+	if erasable {
+		r.deleteCarFrom(car, day(20), nil)
+	} else {
+		r.deleteCarFrom(car, day(20), tp(day(10)))
+	}
+	return e, u
+}
+
+func TestRoot_ErasableSaleHardDeleteRefusesSellerEra(t *testing.T) {
+	e, u := soldAndDeleted(t, true)
+	_, err := e.Coverage(ctx, u, car, day(21))
+	require.ErrorIs(t, err, ErrDeleted, "the seller's grant")
+	assert.ErrorContains(t, err, "era 0", "names the refused era")
+	_, err = e.AuthorizeController(ctx, avis, nil, car, []string{"telemetry:read"}, day(21))
+	assert.ErrorIs(t, err, ErrDeleted, "the seller's controller root")
+}
+
+func TestRoot_ProtectedSaleHardDeleteKeepsSellerEra(t *testing.T) {
+	e, u := soldAndDeleted(t, false)
+	cov, err := e.Coverage(ctx, u, car, day(21))
+	require.NoError(t, err)
+	assert.Equal(t, Span(tp(day(3)), tp(day(10))), cov.Historical["telemetry:read"])
+	cov, err = e.AuthorizeController(ctx, avis, nil, car, []string{"telemetry:read"}, day(21))
+	require.NoError(t, err)
+	assert.Equal(t, Span(nil, tp(day(10))), cov.Historical["telemetry:read"])
+	_, err = e.AuthorizeController(ctx, buyer, nil, car, []string{"telemetry:read"}, day(21))
+	assert.ErrorIs(t, err, ErrDeleted, "the buyer's own era")
+}
+
+// revoke_since, then a hard delete: the walk reaches back over the era the
+// rotation opened, because the same controller held the era before, so the
+// owner's pre-rotation era is refused too. A protected sale in between
+// stops the walk and the seller's era survives.
+func TestHardDeleteAfterRevokeSinceRefusesPreRotationEra(t *testing.T) {
 	r, e, u := avisFleet(t)
 	r.addEra(t, car, avis, tp(day(10)))
 	w := control.Revocation{From: day(8), To: day(10)}
 	r.states[car].Eras[0].Revocations = []control.Revocation{w}
 	r.states[car].Eras[1].Revocations = []control.Revocation{w}
-	r.deleteCar(car, day(20), true)
-	require.Equal(t, day(10), *r.states[car].HardDeletedFrom, "the rotation")
+	r.deleteCarFrom(car, day(20), nil) // the walk reaches genesis
+
+	_, err := e.Coverage(ctx, u, car, day(21))
+	assert.ErrorIs(t, err, ErrDeleted, "the pre-rotation era is refused too")
+	_, err = e.AuthorizeController(ctx, avis, nil, car, []string{"telemetry:read"}, day(21))
+	assert.ErrorIs(t, err, ErrDeleted, "the controller's too")
+}
+
+func TestHardDeleteAfterProtectedSaleKeepsSellerEraBeforeRotation(t *testing.T) {
+	r, e, u := avisFleet(t)
+	r.addEra(t, car, buyer, tp(day(10)))
+	r.addEra(t, car, buyer, tp(day(15)))
+	w := control.Revocation{From: day(13), To: day(15)}
+	r.states[car].Eras[1].Revocations = []control.Revocation{w}
+	r.states[car].Eras[2].Revocations = []control.Revocation{w}
+	r.deleteCarFrom(car, day(20), tp(day(10))) // stops at the protected sale
 
 	cov, err := e.Coverage(ctx, u, car, day(21))
 	require.NoError(t, err)
-	assert.Equal(t, Span(tp(day(3)), tp(day(10))), cov.Historical["telemetry:read"], "the pre-rotation era survives")
-	assert.Empty(t, cov.Live)
-
-	cov, err = e.AuthorizeController(ctx, avis, nil, car, []string{"telemetry:read"}, day(21))
-	require.NoError(t, err)
-	assert.Equal(t, Span(nil, tp(day(10))), cov.Historical["telemetry:read"], "the controller's too")
-
-	r.records[u].CommittedAt = day(9)
-	_, err = e.Coverage(ctx, u, car, day(21))
-	assert.ErrorIs(t, err, ErrNotCovered, "a root from inside the window stays void")
+	assert.Equal(t, Span(tp(day(3)), tp(day(10))), cov.Historical["telemetry:read"], "the seller's era survives")
+	_, err = e.AuthorizeController(ctx, buyer, nil, car, []string{"telemetry:read"}, day(21))
+	assert.ErrorIs(t, err, ErrDeleted)
 }

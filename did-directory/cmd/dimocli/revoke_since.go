@@ -82,17 +82,7 @@ func runRevokeSince(args []string) {
 	}
 	issued := time.Now().UTC().Format(time.RFC3339)
 
-	op, err := signOpWith(ctx, custodySigner, &did.UnsignedOperation{
-		Type:                did.OpTypeRevokeSince,
-		RotationKeys:        []string{newCustodyDIDKey},
-		VerificationMethods: currentOp.VerificationMethods,
-		AlsoKnownAs:         currentOp.AlsoKnownAs,
-		Services:            currentOp.Services,
-		ControlCommitment:   &commitment,
-		RevokeSince:         since,
-		EffectiveAt:         &issued,
-		Prev:                &prevCID,
-	})
+	op, err := signOpWith(ctx, custodySigner, buildRevokeSince(currentOp, prevCID, newCustodyDIDKey, commitment, *since, issued))
 	if err != nil {
 		fatal(err)
 	}
@@ -114,4 +104,22 @@ func runRevokeSince(args []string) {
 	fmt.Printf("Compromise window: [%s, %s]\n", *since, issued)
 	fmt.Printf("New era: %d (starts %s) — grants rooted in its control and committed inside the window are void; earlier ones stand\n", nextEra, issued)
 	fmt.Printf("Custody key rotated. CID: %s\n", resp.CID)
+}
+
+// buildRevokeSince ends the current era at issued with the compromise window
+// from since, rotates custody to newDIDKey and re-commits control as
+// commitment. The rest of the state stays, but the prior-era marker, which
+// only a transfer carries: the directory refuses it here.
+func buildRevokeSince(current *did.Operation, prevCID, newDIDKey, commitment, since, issued string) *did.UnsignedOperation {
+	return &did.UnsignedOperation{
+		Type:                did.OpTypeRevokeSince,
+		RotationKeys:        []string{newDIDKey},
+		VerificationMethods: current.VerificationMethods,
+		AlsoKnownAs:         current.AlsoKnownAs,
+		Services:            withoutPriorEra(current.Services),
+		ControlCommitment:   &commitment,
+		RevokeSince:         &since,
+		EffectiveAt:         &issued,
+		Prev:                &prevCID,
+	}
 }

@@ -25,11 +25,13 @@ set -euo pipefail
 # the car: a new era starts, the lender and the partner lose the car, the
 # insurer and the renter keep their history, and the buyer starts clean. The
 # buyer's key is stolen and used to grant the car away: revoke-since voids what
-# was granted inside the compromise window and nothing from before it. At
-# every step a party asks dauth for a token and we show what it carries, and
-# at the end the same car's telemetry is queried under three grants — the
-# renter's, the insurer's from RentalCo and the insurer's from the buyer — and
-# each gets the slice its delegation allows.
+# was granted inside the compromise window and nothing from before it. RentalCo
+# moves car 3 to another account of its own, which takes the same era and the
+# whole history, and sells car 2 with its consent, signed into the sale, that
+# the buyer may delete the RentalCo era. At every step a party asks dauth for a
+# token and we show what it carries, and at the end the same car's telemetry
+# is queried under three grants — the renter's, the insurer's from RentalCo and
+# the insurer's from the buyer — and each gets the slice its delegation allows.
 #
 # Nothing here touches a chain. Every authorization is a signed record in an
 # org's repository, evaluated by the host, checkable offline.
@@ -72,7 +74,7 @@ DQ_MON_PORT="${DQ_MON_PORT:-18889}"
 # services here: set DIRECTORY_URL, ORG_HOST_URL, DAUTH_URL and DQ_URL to its
 # public URLs and DEMO_ADMIN_DID to a DID the node's org host lists in
 # ADMIN_DIDS (its key must be in ~/.dimo/keys). Nothing seeds telemetry there,
-# so step 7 only shows that dq accepts and refuses the right tokens, and step 8
+# so step 8 only shows that dq accepts and refuses the right tokens, and step 9
 # verifies the proof with the host still up.
 REMOTE="${DEMO_REMOTE:-0}"
 DIRECTORY_URL="${DIRECTORY_URL:-http://localhost:$DIRECTORY_PORT}"
@@ -960,9 +962,89 @@ refuse not_covered "The thief's grant was committed inside the window: void" \
 mint "The insurer's consent predates the window: it stands, and runs on into era 2" \
     "$INSURER" "at://$BUYER/network.dimo.delegation/insurance" "$CAR1" "telemetry:read"
 
-# ── Step 7: The data ──────────────────────────────────────────────────────
+# ── Step 7: A move, and the seller's choice ───────────────────────────────
 
-header "Step 7: The same car, three grants"
+header "Step 7: A move between RentalCo's accounts, and the seller's choice at a sale"
+info "A car changes hands in two ways. A move is between two accounts of the same"
+info "owner: one dimo_move operation re-commits the current era to the new account"
+info "and hands it the custody key. No new era starts and the history stays whole."
+info "A sale starts a new era for the buyer, and the seller makes one choice:"
+info "\"Let the new owner delete your data from before the sale?\" The default is"
+info "\"No, keep my data\". Car 1's sale wrote that choice into the transfer:"
+curl -s "$DIRECTORY_URL/$CAR1/log/audit" | jq '[.[].operation | select(.type == "dimo_transfer") | .services]' | show
+
+echo ""
+step "RentalCo opens a second account, RentalCo-West, with a repository of its own..."
+RENTAL_WEST=$(create --org --org-host "$ORG_HOST_URL" --dauth "$DAUTH_URL" --alias "west.rentalco.example")
+created "RentalCo-West" "$RENTAL_WEST"
+
+step "RentalCo-West makes a custody key and its own opening for car 3's current era, and accepts the move..."
+info "Its acceptance (v2) signs the car, the account, the era, the kind (move) and"
+info "the commitment of the opening it keeps. It commits the opening to its own"
+info "repository before the move lands."
+OUT=$("$DIMOCLI" custody-proof -server "$DIRECTORY_URL" --car "$CAR3" --to "$RENTAL_WEST" --kind move \
+    --key-file "$DEMO_DIR/west-car3.json" --generate --opening-file "$DEMO_DIR/west-car3.control.json")
+echo "$OUT" | show
+MOVE_KEY=$(echo "$OUT" | sed -n 's/^New custody key: //p')
+MOVE_PROOF=$(echo "$OUT" | sed -n 's/^Custody proof: //p')
+MOVE_COMMITMENT=$(echo "$OUT" | sed -n 's/^Commitment: //p')
+[ -n "$MOVE_KEY" ] && [ -n "$MOVE_PROOF" ] && [ -n "$MOVE_COMMITMENT" ] || die "custody-proof printed no key, proof or commitment"
+host PUT "/orgs/$RENTAL_WEST/network.dimo.org.vehicleControl/$CAR3" "$(signin "$RENTAL_WEST")" "$(cat "$DEMO_DIR/west-car3.control.json")"
+expect 201 "era-0 opening committed to RentalCo-West's repository"
+
+step "RentalCo signs the move with car 3's custody key..."
+ERA_BEFORE=$(curl -s "$DIRECTORY_URL/$CAR3/control" | jq -c '.eras | map({number, start, end})')
+"$DIMOCLI" move -server "$DIRECTORY_URL" --car "$CAR3" --to "$RENTAL_WEST" \
+    --new-custody-key "$MOVE_KEY" --proof "$MOVE_PROOF" --commitment "$MOVE_COMMITMENT" | show
+sleep "$CONTROL_SETTLE"
+step "Car 3's eras now: still era 0, from the start, under the new account's commitment:"
+curl -s "$DIRECTORY_URL/$CAR3/control" | jq '.eras | map({number, start, end, controlCommitment})' | show
+if [ "$(curl -s "$DIRECTORY_URL/$CAR3/control" | jq -c '.eras | map({number, start, end})')" = "$ERA_BEFORE" ] \
+    && [ "$(curl -s "$DIRECTORY_URL/$CAR3/control" | jq -r '.eras[-1].controlCommitment')" = "$MOVE_COMMITMENT" ]; then
+    success "same era, same start; only the commitment changed"
+else
+    die "the move changed more than the commitment"
+fi
+mint "RentalCo-West acts as car 3's controller, over the whole history" "$RENTAL_WEST" "" "$CAR3" "telemetry:read"
+refuse not_covered "RentalCo no longer controls car 3" "$RENTAL_CO" "" "$CAR3" "telemetry:read"
+refuse not_covered "The insurer's grant from RentalCo no longer reaches car 3: RentalCo-West re-issues the shares it keeps" \
+    "$INSURER" "$INSURER_URI" "$CAR3" "telemetry:read"
+
+pause
+echo ""
+step "RentalCo sells car 2, and this time lets the buyer delete its data from before the sale..."
+info "\"Let the new owner delete your data from before the sale?\" RentalCo answers"
+info "\"Yes, they can delete it\": dimocli transfer --erasable signs that consent into"
+info "the sale. A later hard delete by the buyer reaches back through every era an"
+info "erasable sale opened; car 1's protected sale stops the buyer's delete at era 1."
+BUYER2=$(create --alias "dana.example")
+created "Buyer-2" "$BUYER2"
+step "The buyer makes a custody key and its own era-1 opening, and accepts the sale..."
+OUT=$("$DIMOCLI" custody-proof -server "$DIRECTORY_URL" --car "$CAR2" --to "$BUYER2" \
+    --key-file "$DEMO_DIR/buyer2-car2.json" --generate --opening-file "$DEMO_DIR/buyer2-car2.control.json")
+echo "$OUT" | show
+SALE_KEY=$(echo "$OUT" | sed -n 's/^New custody key: //p')
+SALE_PROOF=$(echo "$OUT" | sed -n 's/^Custody proof: //p')
+SALE_COMMITMENT=$(echo "$OUT" | sed -n 's/^Commitment: //p')
+[ -n "$SALE_KEY" ] && [ -n "$SALE_PROOF" ] && [ -n "$SALE_COMMITMENT" ] || die "custody-proof printed no key, proof or commitment"
+step "RentalCo checks the acceptance and signs the sale, erasable..."
+"$DIMOCLI" transfer -server "$DIRECTORY_URL" --did "$CAR2" --to "$BUYER2" --erasable \
+    --new-custody-key "$SALE_KEY" --new-custody-proof "$SALE_PROOF" --commitment "$SALE_COMMITMENT" | show
+sleep "$CONTROL_SETTLE"
+step "The sale in car 2's log carries the seller's choice, and era 1 starts under the buyer's commitment:"
+curl -s "$DIRECTORY_URL/$CAR2/log/audit" | jq '.[-1].operation | {type, services, controlCommitment}' | show
+curl -s "$DIRECTORY_URL/$CAR2/control" | jq '.eras | map({number, start, end})' | show
+[ "$(curl -s "$DIRECTORY_URL/$CAR2/log/audit" | jq -r '.[-1].operation.services.dimo_prior_era.endpoint')" = erasable ] \
+    || die "car 2's sale does not carry the erasable marker"
+[ "$(jq -r .controller "$KEYS/${CAR2#did:dimo:}.control.json")" = "$RENTAL_CO" ] \
+    || die "the seller's keystore should still hold only its own era-0 opening for car 2"
+success "the buyer keeps its opening; RentalCo's keystore still holds only its own, for era 0"
+refuse not_covered "FinancialCo's lien on car 2 dropped with the sale" "$FINANCIAL_CO" "$FINANCIAL_CO_URI" "$CAR2" "location:precise"
+mint "The insurer keeps car 2's RentalCo-era history, as it did car 1's" "$INSURER" "$INSURER_URI" "$CAR2" "telemetry:read"
+
+# ── Step 8: The data ──────────────────────────────────────────────────────
+
+header "Step 8: The same car, three grants"
 info "dq serves telemetry from a DuckLake catalog that din normally fills. Here"
 info "a seed tool plays din: a speed reading every two seconds for car 1 over the"
 info "last hour, decoded into the lake before dq starts, since the file catalog"
@@ -1037,9 +1119,9 @@ query "The insurer under RentalCo's grant: the whole hour up to the sale, nothin
 query "The insurer under the buyer's consent: only since the sale" \
     "$INSURER" "$BUYER_CONSENT_URI" "$CAR1" "telemetry:read" "$SIGNALS_QUERY" "$RANGE"
 
-# ── Step 8: A proof that survives the host ────────────────────────────────
+# ── Step 9: A proof that survives the host ────────────────────────────────
 
-header "Step 8: The renter's proof, with the host down"
+header "Step 9: The renter's proof, with the host down"
 info "A coverage proof is the transcript of one evaluation: every commit it read,"
 info "signed by its org's #dimo_org key, plus the era log. Anyone can replay it"
 info "against the keys the directory publishes. The host does not have to exist."
@@ -1073,8 +1155,8 @@ header "Demo complete"
 echo -e "  ${DIM}The identifiers behind the names:${NC}"
 echo -e "  ${GREEN}RentalCo:${NC}     $RENTAL_CO"
 echo -e "  ${GREEN}Cars:${NC}         $CAR1 (sold to $BUYER)"
-echo -e "                $CAR2"
-echo -e "                $CAR3"
+echo -e "                $CAR2 (sold to $BUYER2, erasable)"
+echo -e "                $CAR3 (moved to $RENTAL_WEST)"
 echo -e "  ${GREEN}Insurer:${NC}      $INSURER"
 echo -e "  ${GREEN}FinancialCo:${NC} $FINANCIAL_CO"
 echo -e "  ${GREEN}FleetCo:${NC}     $FLEET_CO  →  $INTEGRATOR"
@@ -1089,7 +1171,8 @@ echo -e "    5. A booking compiled into grants: exclusive custody, roadside for 
 echo -e "    6. A sale: one directory operation, and every grant's own policy decided what it kept"
 echo -e "    7. A consumer consent on the same records, and a proof that verifies with the host gone"
 echo -e "    8. A stolen key: revoke-since voided the grant made inside the window, and only that"
-echo -e "    9. One car's telemetry queried under three grants, and dq clamped each to its windows"
+echo -e "    9. A move to RentalCo's second account (same era, whole history) and an erasable sale"
+echo -e "   10. One car's telemetry queried under three grants, and dq clamped each to its windows"
 echo ""
 echo -e "  ${BOLD}Every token came from dauth's /exchange, DPoP-bound, carrying what the host computed,${NC}"
 echo -e "  ${BOLD}and dq served exactly that.${NC}"

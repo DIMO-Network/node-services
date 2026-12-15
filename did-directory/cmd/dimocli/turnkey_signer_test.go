@@ -592,6 +592,7 @@ func TestTransferAndRevokeSince_RefuseTheOnboardingCredential(t *testing.T) {
 	for _, cmd := range [][]string{
 		append([]string{"transfer", "--did", "did:dimo:v", "--to", "did:dimo:b"}, tk...),
 		append([]string{"revoke-since", "--did", "did:dimo:v", "--since", "2026-01-01T00:00:00Z"}, tk...),
+		append([]string{"move", "--car", "did:dimo:v", "--to", "did:dimo:b"}, tk...),
 	} {
 		stderr, code := runDimocli(t, cmd...)
 		assert.Equal(t, 1, code, cmd[0])

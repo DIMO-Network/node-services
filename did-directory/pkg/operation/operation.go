@@ -19,6 +19,7 @@ const (
 	TypeCreate      = did.OpTypeCreate
 	TypeTransfer    = did.OpTypeTransfer
 	TypeRevokeSince = did.OpTypeRevokeSince
+	TypeMove        = did.OpTypeMove
 	TypeTombstone   = did.OpTypeTombstone
 )
 

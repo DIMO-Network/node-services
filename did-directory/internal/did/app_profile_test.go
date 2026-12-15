@@ -128,7 +128,8 @@ func TestAppProfile_PlcUpdate(t *testing.T) {
 }
 
 // An app profile on a controlled DID (a car) is refused in a create, in a
-// plc update and in a transfer, and a revoke_since cannot smuggle one in.
+// plc update and in a transfer, and a revoke_since or a move cannot smuggle
+// one in.
 func TestAppProfile_RefusedOnControlledDID(t *testing.T) {
 	car := controlledGenesis(t)
 	car.Services = appServices()
@@ -149,8 +150,8 @@ func TestAppProfile_RefusedOnControlledDID(t *testing.T) {
 	upd.Services = map[string]Service{}
 	assert.NoError(t, acceptUpdate(upd), "the same update with no app services is fine")
 
-	// A transfer.
-	for _, typ := range []string{OpTypeTransfer, OpTypeRevokeSince} {
+	// A transfer, a revoke_since and a move.
+	for _, typ := range []string{OpTypeTransfer, OpTypeRevokeSince, OpTypeMove} {
 		op := updateOfType(t, typ)
 		op.RotationKeys = []string{didKey}
 		op.Services = appServices()

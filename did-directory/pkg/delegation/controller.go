@@ -28,9 +28,12 @@ func ControlURI(org, vehicle string) string {
 // suspends any grant the holder's chain does not derive from (§12.2). Admin
 // abilities are not data and are never in a coverage.
 //
-// A hard delete refuses the final era to its controller too (ErrDeleted).
-// That party's refusal does not end the search: another party the caller acts
-// for may have held an earlier era, which a buyer's delete does not reach.
+// A hard delete refuses every era it covers to its controller too
+// (ErrDeleted). That party's refusal does not end the search: another party
+// the caller acts for may have held an earlier era the delete does not
+// reach, one before the latest era a protected sale opened. A buyer's delete
+// reaches a seller's eras only through an erasable sale (or the seller's own
+// revoke-since before it).
 // ErrDeleted is the answer only when no party covers anything.
 func (e *Evaluator) AuthorizeController(ctx context.Context, caller string, acting []string, vehicle string, abilities []string, at time.Time) (*Coverage, error) {
 	parties := append([]string{caller}, acting...)

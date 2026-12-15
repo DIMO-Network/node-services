@@ -41,10 +41,14 @@ const (
 //
 // A tombstone with no marker is soft. Soft closes the final era and keeps its
 // history for the grants that retain history, as a sale does. Hard refuses
-// everything inside the final era, the final controller included; the eras
-// before it are untouched, so a buyer's hard delete never reaches the seller's
-// history. The record format is unchanged: a tombstone's services are signed
-// and hashed like any operation's.
+// everything inside the final era, the final controller included, and inside
+// each earlier era it walks back to: across a dimo_revoke_since, which keeps
+// the controller, and across a sale whose seller consented (the prior-era
+// marker below). State.HardDeletedFrom is where the deleted history starts. A
+// sale without that consent stops the walk, so a buyer's hard delete reaches
+// the seller's history only with the seller's consent. The record format is
+// unchanged: a tombstone's services are signed and hashed like any
+// operation's.
 //
 // The directory accepts the marker only alone, on the tombstone of a DID with
 // a control commitment, with one of the two endpoints, and refuses its id and
@@ -57,6 +61,29 @@ const (
 	DeleteServiceType = "DimoDeleteMode"
 	DeleteModeSoft    = "soft"
 	DeleteModeHard    = "hard"
+)
+
+// The prior-era marker: the service a car's dimo_transfer may carry to record
+// the seller's choice about the eras before the sale,
+//
+//	"dimo_prior_era": {"type": "DimoPriorEraMode", "endpoint": "protected" | "erasable"}
+//
+// A transfer with no marker is protected. Protected keeps the seller's eras
+// out of the buyer's hard delete. Erasable is the seller's consent, signed
+// into the sale, that a later hard delete also erases and refuses them: the
+// walk that sets State.HardDeletedFrom continues through an era an erasable
+// transfer opened, and stops at one a protected transfer or the genesis
+// opened.
+//
+// Resolution reads erasable only from the marker alone on the transfer
+// operation itself, its id, type and endpoint equal byte for byte; a marker in
+// any other shape, replayed from older history, reads as protected. It is
+// never read from a DID's state.
+const (
+	PriorEraServiceID   = "dimo_prior_era"
+	PriorEraServiceType = "DimoPriorEraMode"
+	PriorEraProtected   = "protected"
+	PriorEraErasable    = "erasable"
 )
 
 var b64 = base64.RawURLEncoding
@@ -77,6 +104,12 @@ type Opening struct {
 
 // Era is one control interval of a controlled DID. Start is nil for the genesis
 // era (unbounded past); End is nil for the current era.
+//
+// Commitment is the era's latest commitment. A dimo_move replaces it inside
+// the era, handing the whole era to another controller of record without
+// changing its number, start, end or revocations; an opening of the replaced
+// commitment no longer verifies, and never will again, as the directory
+// refuses a move to any commitment the DID's log has held.
 type Era struct {
 	Number      uint64       `json:"number"`
 	Start       *time.Time   `json:"start"`
@@ -114,14 +147,21 @@ type State struct {
 	// without having to know about tombstones.
 	Deactivated bool `json:"deactivated,omitempty"`
 	// HardDeleted reports that the tombstone carries the hard delete marker
-	// (DeleteServiceID with DeleteModeHard). It applies to the final era only,
-	// the one the tombstone closes: coverage inside it is refused for everybody,
-	// its controller included, and the eras before it are read as after a sale.
+	// (DeleteServiceID with DeleteModeHard). It applies to the final era, the
+	// one the tombstone closes, and to the eras before it back to
+	// HardDeletedFrom (EraHardDeleted): coverage inside them is refused for
+	// everybody, their controllers included, and the eras before
+	// HardDeletedFrom are read as after a sale.
 	HardDeleted bool `json:"hardDeleted,omitempty"`
-	// HardDeletedFrom is the start of the final era when HardDeleted: data at
-	// or after it is the deleted car's. It is nil, as that era's Start is, when
-	// the final era is the genesis era, which is open at the front: then the
-	// whole history is the deleted era's.
+	// HardDeletedFrom is where the deleted history starts when HardDeleted:
+	// data at or after it is the deleted car's. Resolution walks back from the
+	// final era while the era was opened by a dimo_revoke_since (the same
+	// controller held the era before) or by a dimo_transfer with the erasable
+	// prior-era marker (the seller consented), and takes the start of the era
+	// it stops at: the latest era a protected transfer opened or, when there
+	// is none, the genesis era, which is open at the front. Then
+	// HardDeletedFrom is nil, as that era's Start is, and the whole history is
+	// deleted.
 	HardDeletedFrom *time.Time `json:"hardDeletedFrom,omitempty"`
 }
 
@@ -134,13 +174,38 @@ func (s *State) FinalEra() *Era {
 	return &s.Eras[len(s.Eras)-1]
 }
 
-// HardDeletedEra returns the era a hard delete refuses, the final one, or nil
-// when the DID was not hard-deleted.
+// HardDeletedEra returns the final era when the DID was hard-deleted, or nil
+// when it was not. It is the legacy, final-era-only reading: a hard delete
+// can reach earlier eras too, so use EraHardDeleted to ask about any era.
 func (s *State) HardDeletedEra() *Era {
 	if s == nil || !s.HardDeleted {
 		return nil
 	}
 	return s.FinalEra()
+}
+
+// EraHardDeleted reports whether the hard delete refuses era n: the DID was
+// hard-deleted and either HardDeletedFrom is nil (the whole history) or era n
+// has a start that is not before HardDeletedFrom. The genesis era, open at
+// the front, is deleted only with the whole history.
+//
+// On a hard-deleted DID an era the state does not hold is refused too,
+// whatever HardDeletedFrom says: nothing can show it lies before the deleted
+// history, so the answer fails safe. dq's era checker keeps a copy of this
+// rule, branch for branch.
+func (s *State) EraHardDeleted(n uint64) bool {
+	if s == nil || !s.HardDeleted {
+		return false
+	}
+	if s.HardDeletedFrom == nil {
+		return true
+	}
+	for i := range s.Eras {
+		if e := &s.Eras[i]; e.Number == n {
+			return e.Start != nil && !e.Start.Before(*s.HardDeletedFrom)
+		}
+	}
+	return true
 }
 
 // Current returns the current era, or nil if the DID is not controlled or has

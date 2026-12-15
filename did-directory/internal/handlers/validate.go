@@ -96,7 +96,7 @@ func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.
 // CheckReplay runs the checks stored history is held to on op, an operation
 // the central registry accepted at acceptedAt, which is the clock time-bound
 // fields are held to. It is CheckSubmission without the rules that apply only
-// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker).
+// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker, did.ValidateTransferMarker).
 func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, acceptedAt time.Time) (*Accepted, error) {
 	return v.check(ctx, didStr, op, acceptedAt, false)
 }
@@ -122,6 +122,9 @@ func (v *Validator) checkCreate(didStr string, op *did.Operation, submission boo
 			return nil, invalid("create", err)
 		}
 		if err := did.ValidateDeleteMarker(op, nil); err != nil {
+			return nil, invalid("create", err)
+		}
+		if err := did.ValidateTransferMarker(op, nil); err != nil {
 			return nil, invalid("create", err)
 		}
 	}
@@ -174,6 +177,9 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	// head's to say: a tombstone carries no commitment of its own.
 	if submission {
 		if err := did.ValidateDeleteMarker(op, &head.Operation); err != nil {
+			return nil, invalid("update", err)
+		}
+		if err := did.ValidateTransferMarker(op, &head.Operation); err != nil {
 			return nil, invalid("update", err)
 		}
 	}
@@ -230,6 +236,10 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	state := did.ResolveControlState(didStr, ops)
 
 	if err := did.ValidateTransition(&current.Operation, state, op, now); err != nil {
+		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid transition: %v", err))
+	}
+	// A move's commitment is held to the whole log, not only the era's.
+	if err := did.ValidateMoveCommitment(ops, op); err != nil {
 		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid transition: %v", err))
 	}
 

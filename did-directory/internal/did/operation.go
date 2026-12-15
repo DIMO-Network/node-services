@@ -38,6 +38,24 @@ const (
 	// and may rotate the custody keys at the same time; nothing else about the DID
 	// state may change.
 	OpTypeRevokeSince = "dimo_revoke_since"
+
+	// OpTypeMove hands the current era of a controlled DID to another
+	// controller of record without starting a new one: moving a car between
+	// two accounts of the same person keeps its whole history readable from
+	// the new account. Only the era's commitment changes; its number, start,
+	// end and revocation windows stay, and so does what opened it, so a later
+	// hard delete walks back exactly as it would have before the move.
+	//
+	// The head's custody key signs it, and it may rotate the custody keys to
+	// the new account's; nothing else about the DID state may change. The
+	// directory cannot tell that both accounts are the same person, as the
+	// commitment hides the controller: the new account's custody proof is the
+	// client's check. An opening of the replaced commitment stops verifying
+	// as soon as a reader has this operation, and never verifies again: no
+	// later move may commit to a commitment the log has held
+	// (ValidateMoveCommitment). Readers that cache control state, such as the
+	// org host (30 s), see it on their next read.
+	OpTypeMove = "dimo_move"
 )
 
 // MaxClockSkew bounds how far signed timestamps (effectiveAt, revokeSince) may
@@ -227,7 +245,7 @@ func validateStateShape(op *Operation) error {
 
 // ValidateAppProfile checks the app profile services of op (package app), the
 // directory's first service rules: the same on a create, a plc update, a
-// transfer and a revoke_since, and a controlled DID may carry none. A
+// transfer, a revoke_since and a move, and a controlled DID may carry none. A
 // tombstone carries no state and passes.
 //
 // It applies only when the directory accepts a new operation, never to stored
@@ -286,6 +304,47 @@ func ValidateDeleteMarker(op, head *Operation) error {
 	return nil
 }
 
+// ValidateTransferMarker checks the prior-era marker (control.PriorEraServiceID)
+// on op. The marker is allowed only on a dimo_transfer, and only as its only
+// service, with endpoint protected or erasable; no other operation may use its
+// id or its type, and nothing may use the type under another id.
+//
+// Like ValidateDeleteMarker it applies only when the directory accepts a new
+// operation, never to stored history a mirror replays: resolution reads a
+// marker in any other shape as protected.
+//
+// head is not read: a transfer already needs a controlled head
+// (ValidateTransition), so the marker needs nothing of its own from it. The
+// parameter keeps ValidateDeleteMarker's signature, so callers run the two
+// marker rules the same way, nil for a genesis.
+func ValidateTransferMarker(op, head *Operation) error {
+	marked := false
+	for id, s := range op.Services {
+		if id == control.PriorEraServiceID || s.Type == control.PriorEraServiceType {
+			marked = true
+			break
+		}
+	}
+	if !marked {
+		return nil
+	}
+	if op.Type != OpTypeTransfer {
+		return fmt.Errorf("service %q (type %q) records the seller's prior-era choice: it is allowed only on a %s",
+			control.PriorEraServiceID, control.PriorEraServiceType, OpTypeTransfer)
+	}
+	if len(op.Services) != 1 {
+		return fmt.Errorf("a %s with service %q carries no other service", OpTypeTransfer, control.PriorEraServiceID)
+	}
+	s, ok := op.Services[control.PriorEraServiceID]
+	if !ok || s.Type != control.PriorEraServiceType {
+		return fmt.Errorf("the prior-era marker is service %q of type %q", control.PriorEraServiceID, control.PriorEraServiceType)
+	}
+	if s.Endpoint != control.PriorEraProtected && s.Endpoint != control.PriorEraErasable {
+		return fmt.Errorf("service %q endpoint must be %q or %q", control.PriorEraServiceID, control.PriorEraProtected, control.PriorEraErasable)
+	}
+	return nil
+}
+
 // hardDeleteMarker reports whether op carries the hard delete marker exactly as
 // ValidateDeleteMarker accepts it: the only service, its id, type and endpoint
 // equal byte for byte. Whether the DID is controlled is the caller's to check.
@@ -295,6 +354,38 @@ func (o *Operation) hardDeleteMarker() bool {
 	}
 	s, ok := o.Services[control.DeleteServiceID]
 	return ok && s.Type == control.DeleteServiceType && s.Endpoint == control.DeleteModeHard
+}
+
+// priorEraErasable reports whether op is a transfer carrying the prior-era
+// marker with endpoint erasable, read strictly: the marker is the only
+// service, its id, type and endpoint equal byte for byte. A transfer with no
+// marker, the protected marker, or a marker in any other shape replayed from
+// older history is protected.
+func (o *Operation) priorEraErasable() bool {
+	if o.Type != OpTypeTransfer || len(o.Services) != 1 {
+		return false
+	}
+	s, ok := o.Services[control.PriorEraServiceID]
+	return ok && s.Type == control.PriorEraServiceType && s.Endpoint == control.PriorEraErasable
+}
+
+// eraOpening is what opened a control era. A hard delete walks back through
+// the eras a revoke_since or an erasable transfer opened, and stops at the
+// genesis era or one a protected transfer opened.
+type eraOpening int
+
+const (
+	openedByGenesis eraOpening = iota
+	openedByRevokeSince
+	openedByProtectedTransfer
+	openedByErasableTransfer
+)
+
+// joinsHardDelete reports whether a hard delete that covers an era opened this
+// way also covers the era before it: the same controller held that one too
+// (revoke_since), or its controller consented at the sale (erasable transfer).
+func (o eraOpening) joinsHardDelete() bool {
+	return o == openedByRevokeSince || o == openedByErasableTransfer
 }
 
 // ValidateUpdate checks that an update operation is well-formed on its own,
@@ -353,6 +444,20 @@ func ValidateUpdate(op *Operation) error {
 			return errors.New("revokeSince must be before effectiveAt")
 		}
 		return validateState(op)
+	case OpTypeMove:
+		if len(op.RotationKeys) == 0 {
+			return errors.New("dimo_move must set the new controller's rotation keys")
+		}
+		if op.ControlCommitment == nil {
+			return errors.New("dimo_move must set the new controlCommitment")
+		}
+		if op.RevokeSince != nil {
+			return errors.New("dimo_move must not set revokeSince")
+		}
+		if _, err := parseTimestamp(op.EffectiveAt, "effectiveAt"); err != nil {
+			return err
+		}
+		return validateState(op)
 	case OpTypeTombstone:
 		if op.RevokeSince != nil {
 			return errors.New("tombstone must not set revokeSince")
@@ -378,7 +483,7 @@ func ValidateTransition(head *Operation, state *control.State, op *Operation, no
 	switch op.Type {
 	case OpTypeCreate:
 		if !equalCommitment(head.ControlCommitment, op.ControlCommitment) {
-			return errors.New("controlCommitment can only change through dimo_transfer")
+			return errors.New("controlCommitment can only change through dimo_transfer, dimo_revoke_since or dimo_move")
 		}
 		return nil
 
@@ -420,6 +525,29 @@ func ValidateTransition(head *Operation, state *control.State, op *Operation, no
 		}
 		return nil
 
+	case OpTypeMove:
+		cur := state.Current()
+		if cur == nil || !head.IsControlled() {
+			return errors.New("dimo_move requires a controlled DID with a current era")
+		}
+		// Before the commitment is read: this also refuses a move that drops it.
+		if !sameStateExceptCustody(head, op) {
+			return errors.New("dimo_move may only rotate rotationKeys and re-commit control")
+		}
+		// The era's commitment is the one resolution replaces; the head's is the
+		// same one unless the store holds a row resolution skipped.
+		if *op.ControlCommitment == cur.Commitment || *op.ControlCommitment == *head.ControlCommitment {
+			return errors.New("dimo_move must set a different controlCommitment")
+		}
+		at, _ := parseTimestamp(op.EffectiveAt, "effectiveAt")
+		if err := withinSkew(at, now, "effectiveAt"); err != nil {
+			return err
+		}
+		if cur.Start != nil && !at.After(*cur.Start) {
+			return fmt.Errorf("effectiveAt must be after the current era start %s", cur.Start.Format(time.RFC3339))
+		}
+		return nil
+
 	case OpTypeTombstone:
 		// A controlled DID must timestamp its deactivation, so that resolution can
 		// close the final era. Without an end the era reads as live forever, and
@@ -444,16 +572,43 @@ func ValidateTransition(head *Operation, state *control.State, op *Operation, no
 	}
 }
 
+// ValidateMoveCommitment checks a dimo_move against log, the DID's whole
+// operation log oldest first: its controlCommitment must be one no operation
+// in the log has carried. ValidateTransition sees only the current era and the
+// head, and a move may replace an era's commitment more than once, so without
+// this a move back to an era's earlier commitment would make an opening its
+// old holder still keeps verify again, with no acceptance signed for it, and
+// revive the grants rooted in that opening. Another era's commitment is
+// refused too: the log never needs it again. Other operation types, and a
+// move without a commitment (ValidateUpdate's to refuse), pass.
+//
+// Submission and replay both run it: the rule shipped with dimo_move, so
+// no stored history breaks it.
+func ValidateMoveCommitment(log []Operation, op *Operation) error {
+	if op.Type != OpTypeMove || op.ControlCommitment == nil {
+		return nil
+	}
+	for i := range log {
+		if c := log[i].ControlCommitment; c != nil && *c == *op.ControlCommitment {
+			return errors.New("dimo_move must set a controlCommitment the DID has never held: this one was already held, and an opening of it would verify again")
+		}
+	}
+	return nil
+}
+
 // ResolveControlState derives the control era history from an operation log.
 // Operations are assumed to have been validated on submission.
 func ResolveControlState(didStr string, ops []Operation) *control.State {
 	state := &control.State{DID: didStr, Eras: []control.Era{}}
+	// opened[k] is what opened state.Eras[k]; the two grow together.
+	var opened []eraOpening
 	for i := range ops {
 		op := &ops[i]
 		switch op.Type {
 		case OpTypeCreate:
 			if op.IsGenesis() && op.ControlCommitment != nil {
 				state.Eras = append(state.Eras, control.Era{Number: 0, Commitment: *op.ControlCommitment})
+				opened = append(opened, openedByGenesis)
 			}
 		case OpTypeTransfer:
 			cur := state.Current()
@@ -470,6 +625,11 @@ func ResolveControlState(didStr string, ops []Operation) *control.State {
 				Start:      &at,
 				Commitment: *op.ControlCommitment,
 			})
+			if op.priorEraErasable() {
+				opened = append(opened, openedByErasableTransfer)
+			} else {
+				opened = append(opened, openedByProtectedTransfer)
+			}
 		case OpTypeRevokeSince:
 			cur := state.Current()
 			since, err1 := parseTimestamp(op.RevokeSince, "revokeSince")
@@ -489,6 +649,18 @@ func ResolveControlState(didStr string, ops []Operation) *control.State {
 				Commitment:  *op.ControlCommitment,
 				Revocations: slices.Clone(cur.Revocations),
 			})
+			opened = append(opened, openedByRevokeSince)
+		case OpTypeMove:
+			// The current era passes to another controller of record: its
+			// commitment is replaced and nothing else is. It opens no era, so
+			// what opened this one, which a hard delete walks by, stays. The
+			// time is not used, but a row whose effectiveAt does not parse is
+			// skipped, as a transfer's or a revoke_since's is.
+			cur := state.Current()
+			if _, err := parseTimestamp(op.EffectiveAt, "effectiveAt"); cur == nil || err != nil || op.ControlCommitment == nil {
+				continue
+			}
+			cur.Commitment = *op.ControlCommitment
 		case OpTypeTombstone:
 			// Deactivation is terminal: close the final era so nothing reads as
 			// live, and mark the state so State.Current reports no controller.
@@ -499,13 +671,20 @@ func ResolveControlState(didStr string, ops []Operation) *control.State {
 					}
 				}
 				// A hard delete (control.DeleteModeHard) covers the era this
-				// tombstone closes and no other: the eras before it belong to
-				// earlier controllers, or to this one before a revoke_since, and
-				// the registry cannot tell which.
+				// tombstone closes and walks back from it: across a revoke_since,
+				// which keeps the controller, and across an erasable transfer,
+				// whose seller consented. It stops at the latest era a protected
+				// transfer opened, or at the genesis era, and the deleted history
+				// starts where that era does. The genesis era has no Start, so
+				// reaching it deletes the whole history: HardDeletedFrom stays nil.
 				if op.hardDeleteMarker() {
 					state.HardDeleted = true
-					if cur.Start != nil {
-						from := *cur.Start
+					k := len(state.Eras) - 1
+					for k > 0 && opened[k].joinsHardDelete() {
+						k--
+					}
+					if start := state.Eras[k].Start; start != nil {
+						from := *start
 						state.HardDeletedFrom = &from
 					}
 				}
@@ -572,10 +751,22 @@ func equalCommitment(a, b *string) bool {
 
 // sameStateExceptCustody reports whether two operations describe the same DID
 // state apart from the custody material — the rotation keys and the control
-// commitment — which dimo_revoke_since is allowed to replace.
+// commitment — which dimo_revoke_since and dimo_move are allowed to replace.
 func sameStateExceptCustody(a, b *Operation) bool {
 	return maps.Equal(a.VerificationMethods, b.VerificationMethods) &&
 		slices.Equal(a.AlsoKnownAs, b.AlsoKnownAs) &&
-		maps.Equal(a.Services, b.Services) &&
+		maps.Equal(withoutPriorEra(a.Services), withoutPriorEra(b.Services)) &&
 		(a.ControlCommitment == nil) == (b.ControlCommitment == nil)
+}
+
+// withoutPriorEra returns services without the prior-era marker: a transfer
+// carries it, the operation after it must not, and neither is a change of
+// state. The input is not modified.
+func withoutPriorEra(services map[string]Service) map[string]Service {
+	if _, ok := services[control.PriorEraServiceID]; !ok {
+		return services
+	}
+	out := maps.Clone(services)
+	delete(out, control.PriorEraServiceID)
+	return out
 }
