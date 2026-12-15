@@ -37,7 +37,7 @@ Each grant also carries `era`, the vehicle's control era the org host evaluated 
 
 A deleted car's tombstone ends its final era. dq reads the control state for grants without an era too, and applies the deletion, in this order:
 
-1. **Hard delete** (`hardDeleted`): a grant in the final era is `token_stale`, whatever `REQUIRE_GRANT_ERA` says. A grant without an era keeps only its windows before `hardDeletedFrom`, the final era's start, and loses its live abilities, so earlier owners' history is still served; with no `hardDeletedFrom` (hard from the genesis era) it is `token_stale`.
+1. **Hard delete** (`hardDeleted`): a grant in any era the delete covers is `token_stale`, whatever `REQUIRE_GRANT_ERA` says: the final era, and the eras back to `hardDeletedFrom` that a revoke-since or an erasable sale opened. A grant without an era keeps only its windows before `hardDeletedFrom`, where the deleted history starts, and loses its live abilities, so earlier owners' history is still served; with no `hardDeletedFrom` (hard from the genesis era) it is `token_stale`.
 2. **A grant with an era:** the era check above.
 3. **Soft delete:** a grant without an era, on a deactivated car with no era in force, in a token issued at or after the final era's end, keeps its windows up to that end and loses its live abilities.
 4. **Otherwise** a grant without an era is `token_stale` under `REQUIRE_GRANT_ERA`, and served unchecked without it.
@@ -87,6 +87,15 @@ The queries `indexes` and `latestIndex` have been removed. If a client does not 
 The service reads from a DuckLake catalog: decoded signals/events in `lake.signals`/`lake.events` and raw cloudevents in `lake.raw_events`, written by din and the materializer. DuckLake is the only backend — there is no query-backend switch.
 
 Configure the catalog with `DUCKLAKE_CATALOG_DSN` (a Postgres DSN in prod for concurrent writers, or a local catalog-file path for single-node/tests) and `DUCKLAKE_DATA_PATH` (where parquet data files live — an `s3://` prefix in prod, a local directory in tests). `BLOB_BUCKET` is the bucket the fetch path presigns/downloads externalized cloudevent payloads from.
+
+### Erasure of hard-deleted cars
+
+din records each car the DIMO directory hard-deletes in `meta.din_erasures` and deletes its raw rows. The materializer follows that table when it exists; a missing table means nothing to erase. A car's final era is its rows with payload `timestamp >= hard_deleted_from`, or its whole history when `hard_deleted_from` is NULL.
+
+- From the moment a car is listed, the materializer stops decoding its final-era rows.
+- Once din sets `lake_done_at`, the materializer's next caught-up pass deletes the car's final-era rows from `lake.signals` and `lake.events` and recounts them, because a DELETE racing din's compaction can remove nothing. It then recomputes the car's `signals_latest` rows (bounded at the daily watermark) and `events_latest` rows, rebuilds `raw_types_latest`, and checks that none of those rollups still holds an erased-era or duplicate row for the car (their DELETEs can lose the same race). Only then does it delete and refold the car's signals-latest KV key from the recomputed rollup, so negative serving still answers the car's earlier era. Last, it writes `meta.dq_erasures (subject, hard_deleted_from, done_at)`. din rewrites the data files once `done_at` is set. A failed attempt is redone from the start about a minute later. A pass takes on at most 8 cars, so a bulk hard-delete is worked off over several passes, and the KV half of a pass gets one 30 s budget that its first failure ends.
+
+`dq_materializer_erase_pending` counts the cars din has finished with that dq has not. `DQErasureStalled` fires when it stays above zero for an hour.
 
 ### Seeding a local catalog
 
