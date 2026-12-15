@@ -34,6 +34,18 @@ Run **exactly one** maintenance process per catalog:
 - single-node: `LAKE_MAINTENANCE_ENABLED=true` in the service (runs every `LAKE_MAINTENANCE_INTERVAL`, default 15m), or
 - multi-replica: the chart's `maintenance.enabled` runs a dedicated single-replica Deployment (`din maintain`) — long-lived, so its health gauge `din_lake_oldest_unexpired_snapshot_age_seconds` stays scrapable. Alert when it approaches `LAKE_SNAPSHOT_RETENTION`.
 
+### Erasure on hard delete
+
+With `ERASE_DIRECTORY_URL` set, the maintenance process tails did-directory's `/export` feed. A tombstone counts only when `/control` confirms `hardDeleted`; a soft delete or an unconfirmed line erases nothing. Progress lives in `meta.din_erasures`, so a restart resumes.
+
+- **What is erased:** the car's final era, meaning raw rows whose envelope `time` is at or after `HardDeletedFrom`. When `HardDeletedFrom` is absent, the car was hard-deleted from genesis and everything under its DID goes. The car's WAL messages go first, then its blobs by the exact keys read from the rows (`data_index_key`), then the rows. A row DELETE only removes rows whose blob key was just deleted (or that have none), so a row that commits mid-pass keeps its blob reachable for the next pass.
+- **Time bounds:** serving stops at once (org host, dq). Tables, blobs and WAL clear within about 15 minutes: a second pass runs `ERASE_SETTLE` after the first to catch rows the sink still held in memory, and `lake_done_at` waits for a recount of zero. After that, every tick recounts the car's raw rows until it is physically done: rows that land late (a slow sink commit, events admitted after the WAL purge) are deleted again, and if they land after the rewrite, the rewrite runs again. The Parquet bytes go once the rewrite finishes (after dq is done too) and the replaced files age out past snapshot expiry (`LAKE_SNAPSHOT_RETENTION` + `LAKE_CLEANUP_GRACE` after the last rewrite; the release checks don't run before that).
+- **What stays:** data under legacy `did:erc721:` subjects (not linked to the car's `did:dimo` DID), catalog PITR backups and noncurrent bucket versions until their retention ends, and any copy a grantee already downloaded.
+- **Permissions:** the blob bucket role needs `s3:DeleteObject` (GCS: object delete).
+- **Alerts:** `DinErasureStalled` fires when a car's raw rows are not verified gone 2h after confirmation (`din_erase_oldest_unsettled_seconds`). `DinErasurePhysicalOverdue` fires when an erasure is not physically done past `LAKE_SNAPSHOT_RETENTION` + `LAKE_CLEANUP_GRACE` + 8h (80.5h by default). `DinErasureFeedFailing` fires when the export feed has kept failing for 1h: a failing line holds the cursor, so every later hard delete waits behind it.
+
+`din maintain` refuses `NATS_MODE=embedded` while the eraser is on, because the embedded WAL is reachable only in-process. In single-node mode the in-process maintainer runs the eraser too.
+
 ### Consumer progress floor
 
 Retention alone is a soft contract — expire a snapshot a consumer hasn't read and its change feed truncates. To make that safe, a downstream consumer (the dq materializer) reports how far it has consumed, and expiry never drops a snapshot at or past the slowest **live** consumer's cursor. A consumer that stops reporting for longer than `LAKE_CONSUMER_STALENESS` (default 1h) is presumed dead and dropped from the floor, so a crashed consumer can't wedge the lake — the tradeoff is it must rescan if it returns after its snapshots have expired. `din_lake_expiry_floor_binding` goes to 1 when a live consumer is holding expiry back below retention; alert on it.
@@ -107,6 +119,8 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |
 | `LAKE_CONSUMER_STALENESS` | no | default 1h; a consumer quiet this long is dropped from the expiry floor |
+| `ERASE_DIRECTORY_URL` | no | did-directory base URL (a trailing `/` is trimmed); setting it turns on [erasure on hard delete](#erasure-on-hard-delete). Unset (default) = off. Needs `NATS_MODE=external` for `din maintain` |
+| `ERASE_POLL_INTERVAL` / `ERASE_SETTLE` | no | defaults 30s / 10m; settle must be at least `SINK_MAX_AGE_HARD` + the sink flush timeout `min(5m, SINK_MAX_AGE_HARD+2m)`, and at least `SINK_MAX_AGE_HARD` + 3m: 10m at the default 5m hard cap |
 | `LAKE_ENCRYPTION_ENABLED` | no | default false; DuckLake `ENCRYPTED` (per-file keys in the catalog, so read [docs/catalog-backup-restore.md](docs/catalog-backup-restore.md) first). Fixed at catalog creation. din also pins `hive_file_pattern=true` so DuckDB 1.5.x can compact the catalog; object keys then show partition values (event type and date for din's tables, `subject_bucket` and date for dq's). A catalog that already mixes path styles still fails merge on 1.5.x: din logs one explanation and the maintainer restarts after 4 failed cycles |
 | `DUCKDB_MEMORY_LIMIT` / `DUCKDB_THREADS` / `LAKE_TARGET_FILE_SIZE` | no | DuckDB/DuckLake tuning (e.g. `1GB`, `4`, `512MB`) |
 | `LAKE_COMPRESSION` | no | parquet codec: `snappy` (default — fastest write) \| `zstd` (~1.6× smaller, ~30% slower) \| `lz4` \| `uncompressed` |

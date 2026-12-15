@@ -147,6 +147,16 @@ type Settings struct {
 	// File contents stay encrypted. See lake.Config.Encrypted.
 	LakeEncryptionEnabled bool // LAKE_ENCRYPTION_ENABLED
 
+	// Erasure on hard delete (internal/erase). Off unless EraseDirectoryURL is
+	// set; there is no other switch. Runs in the maintenance process.
+	EraseDirectoryURL string        // ERASE_DIRECTORY_URL: did-directory base URL (export feed + /control)
+	EraseInterval     time.Duration // ERASE_POLL_INTERVAL, default 30s
+	// EraseSettle is how long after the first lake pass the second runs. It
+	// must outlast the sink's fetch-to-commit window: SINK_MAX_AGE_HARD plus
+	// the flush timeout min(5m, SINK_MAX_AGE_HARD+2m), and at least
+	// SINK_MAX_AGE_HARD + 3m. Default 10m (the floor at the 5m hard cap).
+	EraseSettle time.Duration // ERASE_SETTLE
+
 	// Lake maintenance (compaction, snapshot expiry, file cleanup).
 	// Run exactly one maintenance process per catalog. SnapshotKeep
 	// must exceed the slowest downstream consumer's lag: expiring a
@@ -417,6 +427,9 @@ func Load() (Settings, error) {
 	if err := s.loadDocuments(); err != nil {
 		return s, err
 	}
+	if err := s.loadErase(); err != nil {
+		return s, err
+	}
 	skew := env("ALLOWABLE_TIME_SKEW", "5m")
 	if s.AllowableTimeSkew, err = time.ParseDuration(skew); err != nil {
 		return s, fmt.Errorf("parsing ALLOWABLE_TIME_SKEW: %w", err)
@@ -496,6 +509,57 @@ func (s *Settings) loadDocuments() error {
 		if !isAbsoluteURL(o) {
 			return fmt.Errorf("DOCUMENTS_CORS_ORIGINS must list origins such as https://login.dev.dimo.org, got %q", o)
 		}
+	}
+	return nil
+}
+
+// defaultSinkMaxAgeHard mirrors sink.DefaultMaxAgeHard, used when
+// SINK_MAX_AGE_HARD is unset.
+const defaultSinkMaxAgeHard = 5 * time.Minute
+
+// eraseSettleAckMargin is the AckWait margin above SINK_MAX_AGE_HARD (the
+// floor before the flush timeout was counted); the floor never drops below it.
+const eraseSettleAckMargin = 3 * time.Minute
+
+// eraseSettleFloor is the shortest ERASE_SETTLE din accepts: the sink's worst
+// case from fetch to commit, SINK_MAX_AGE_HARD plus its flush timeout
+// (min(5m, SINK_MAX_AGE_HARD+2m), as cmd/din derives it), and never less than
+// SINK_MAX_AGE_HARD + 3m. 10m at the 5m default. No settle is provably enough
+// (a bundle can wait behind slow commits), so the eraser also rechecks the raw
+// rows after the settle pass.
+func eraseSettleFloor(hard time.Duration) time.Duration {
+	if hard <= 0 {
+		hard = defaultSinkMaxAgeHard
+	}
+	flush := min(5*time.Minute, hard+2*time.Minute)
+	return hard + max(flush, eraseSettleAckMargin)
+}
+
+// loadErase reads the erasure settings. ERASE_DIRECTORY_URL empty leaves the
+// eraser off and the other two unchecked. Needs SinkMaxAgeHard loaded first.
+func (s *Settings) loadErase() error {
+	dirURL := os.Getenv("ERASE_DIRECTORY_URL")
+	var err error
+	if s.EraseInterval, err = envDuration("ERASE_POLL_INTERVAL", 30*time.Second); err != nil {
+		return err
+	}
+	if s.EraseSettle, err = envDuration("ERASE_SETTLE", 10*time.Minute); err != nil {
+		return err
+	}
+	if dirURL == "" {
+		return nil
+	}
+	if !isAbsoluteURL(dirURL) {
+		return fmt.Errorf("ERASE_DIRECTORY_URL must be an absolute http(s) URL: %q", dirURL)
+	}
+	// The directory client appends "/<did>/control": a trailing slash would
+	// give "//<did>/control", a 404 on every tombstone.
+	s.EraseDirectoryURL = strings.TrimRight(dirURL, "/")
+	if s.EraseInterval <= 0 {
+		return fmt.Errorf("ERASE_POLL_INTERVAL must be positive: %s", s.EraseInterval)
+	}
+	if floor := eraseSettleFloor(s.SinkMaxAgeHard); s.EraseSettle < floor {
+		return fmt.Errorf("ERASE_SETTLE (%s) must be at least SINK_MAX_AGE_HARD + the sink flush timeout min(5m, SINK_MAX_AGE_HARD+2m), and at least SINK_MAX_AGE_HARD + 3m (%s): rows the sink still holds would land after the second pass", s.EraseSettle, floor)
 	}
 	return nil
 }
