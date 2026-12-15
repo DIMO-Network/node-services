@@ -47,7 +47,13 @@ Prometheus namespace: `vt`.
 
 ## Daily JetStream backup (Helm)
 
-Set in `values.yaml`:
+> The CronJob described here was part of vt's Helm chart, which was removed when vt was
+> imported into this repository. Nothing in this repository runs the backup now. The
+> templates are in history: `git show f76652d^:vt/charts/vt/templates/backup-cronjob.yaml`
+> and `backup-script-configmap.yaml` beside it. The restore steps below still apply to a
+> backup made that way.
+
+In the chart, it was set in `values.yaml`:
 
 ```yaml
 backup:

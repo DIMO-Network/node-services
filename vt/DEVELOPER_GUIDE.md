@@ -46,7 +46,7 @@
 10. [Deployment](#deployment)
     - [Building](#building)
     - [Docker](#docker)
-    - [Helm Chart](#helm-chart)
+    - [Deployment](#deployment)
 11. [Additional Resources](#additional-resources)
 12. [Future Improvements](#future-improvements)
     - [1. Webhook Cache Optimization](#1-webhook-cache-optimization)
@@ -871,9 +871,12 @@ make build
 make docker
 ```
 
-### Helm Chart
+### Deployment
 
-Kubernetes deployment configuration is in [`charts/vt/`](charts/vt/)
+vt is deployed by dimo-node, which builds its Kubernetes objects. `make docker` builds the `vt`
+target of the `Dockerfile` at the root of this repository; every commit on `main` publishes
+`dimozone/vt` under the commit's 7-character SHA. The Helm chart vt had as its own repository
+was removed when it was imported here.
 
 ---
 

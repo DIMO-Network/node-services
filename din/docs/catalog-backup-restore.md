@@ -68,7 +68,7 @@ Order matters — step 1 before anything else:
 - Treat catalog credentials/DSN with `sslmode=verify-full` — the catalog is
   the trust root for every reader.
 - The maintenance singleton is the only process that may run the sweep;
-  see `charts/din/templates/maintenance-deployment.yaml`.
+  dimo-node deploys it as its own single-replica workload (`din maintain`).
 - Related: `docs/catalog-postgres-maintenance.md` (autovacuum/sizing),
   `LAKE_SNAPSHOT_RETENTION` (change-feed history), consumer floor
   (`meta.din_consumer_progress`).

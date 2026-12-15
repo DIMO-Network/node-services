@@ -448,44 +448,37 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out signing.pem
 
 # Deployment
 
-`charts/dauth` deploys the binary with `.Values.env` rendered into a ConfigMap
-and the signing keys and `DATABASE_URL` expected from a Secret. Probes are on
-the ops port (`/ping`, `/ready`, `/metrics`). Rendering fails when
-`replicaCount` is above 1 and `postgres.enabled` is false: the in-memory
-challenge store is per pod, so more replicas need the Postgres store. The
-in-memory store holds at most 50,000 challenges, sized to the chart's 256 MiB
-memory limit. With Postgres disabled, a rolling deploy also drops every
-challenge in flight: the new pod starts with an empty store, so a client that
-asked the old pod for a challenge gets `invalid_grant` at `/signin/token` and
-must start again. The chart's ingress sets no rate limit; the per-IP limit on
-the `/signin` POSTs is dauth's own, and the chart sets
-`SIGNIN_TRUSTED_PROXIES` to loopback and the private ranges so it sees client
-addresses. After deploying to dev, check that the `remote` field on `/signin`
-log lines (a failed sign-in logs one) shows distinct public client IPs, not
-`127.0.0.1` or one private address; if it does not, every client shares one
-bucket, so fix the client-IP path (the load balancer must preserve source
-addresses) or set `SIGNIN_RATE_LIMIT_PER_SECOND` to `0` before prod.
+dauth is deployed by dimo-node, which builds its Deployment, configuration and
+secrets. Its image, `dimozone/dauth`, is a target of the `Dockerfile` at the
+root of this repository; every commit on `main` publishes it under the
+commit's 7-character SHA. The Helm chart dauth had as its own repository was
+removed when it was imported here.
+
+What a deployment has to get right:
+
+- Probes are on the ops port (`/ping`, `/ready`, `/metrics`).
+- More than one replica needs the Postgres challenge store: the in-memory
+  store is per pod. The in-memory store holds at most 50,000 challenges, sized
+  to a 256 MiB memory limit.
+- With the in-memory store, a rolling deploy also drops every challenge in
+  flight: the new pod starts with an empty store, so a client that asked the
+  old pod for a challenge gets `invalid_grant` at `/signin/token` and must
+  start again.
+- The per-IP limit on the `/signin` POSTs is dauth's own; set
+  `SIGNIN_TRUSTED_PROXIES` to the proxies in front of it (loopback and the
+  private ranges, behind an in-cluster load balancer) so it sees client
+  addresses. After deploying, check that the `remote` field on `/signin` log
+  lines (a failed sign-in logs one) shows distinct public client IPs, not
+  `127.0.0.1` or one private address; if it does not, every client shares one
+  bucket, so fix the client-IP path (the load balancer must preserve source
+  addresses) or set `SIGNIN_RATE_LIMIT_PER_SECOND` to `0`.
+- `/exchange` is off when `ORG_HOST_URL` is unset, and dauth logs
+  `exchange disabled: ORG_HOST_URL not set` at start.
 
 Sign-in failure logs (`sign-in key not found`, `invalid signature`) record the
 client IP (`remote`) next to the DID (`did`). Together they link a person's
 DID to a network address, so treat these logs as personal data in retention
 and access.
-
-Prod runs without `/exchange` for now: `values-prod.yaml` sets
-`env.ORG_HOST_URL` and `env.DAUTH_DID` to `null`, so prod never inherits dev's
-values from `values.yaml` through Helm's merge, and `requireExchangeConfig:
-false`, so it renders with `/exchange` disabled. The ExternalSecret then omits
-`EXCHANGE_SIGNING_KEY_1`, so that secret need not exist. CI renders prod values
-this way.
-
-To turn `/exchange` on in prod, set both values and `requireExchangeConfig:
-true`. Rendering then fails unless both are real values (no `REPLACE_WITH`
-placeholder); CI keeps that guard working too.
-
-Prod's image is promoted by PR. `buildpushdev` writes each main push's SHA to
-`values.yaml`'s `image.tag` only, for dev. `values-prod.yaml` sets an empty
-`image.tag` with `image.requireTag: true`, so prod fails to render until a PR
-sets that tag to a SHA already running in dev.
 
 # Development
 
