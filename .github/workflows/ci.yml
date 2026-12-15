@@ -62,3 +62,31 @@ jobs:
           go-version-file: go.mod
       - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       - run: golangci-lint run --timeout=10m ./...
+
+  generate:
+    # Generated code must be what the generators produce from this commit. Some of it
+    # encodes the Go package path or a library version (dq's GraphQL server and protobuf
+    # code, vt's API docs), so it goes stale without anyone editing it.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: dq (GraphQL schema and server, protobuf, MCP tools, mocks)
+        run: make -C dq tools-protoc tools-protoc-plugins generate
+      - name: vt (API docs, mocks, database models)
+        run: make -C vt generate
+      - name: did-directory (test vectors)
+        run: make -C did-directory vectors
+      # Not covered: din/internal/web3/contract_login.go. Its go:generate line calls
+      # `go tool abigen`, which go.mod does not list as a tool.
+      - name: Nothing is out of date
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::Generated files are out of date. Run the step above that changed them and commit the result."
+            git status --porcelain
+            git diff --stat
+            exit 1
+          fi

@@ -27,7 +27,9 @@ dependency, and a change that spans services is one commit. din and dq share a l
 `go.mod` they cannot end up on different DuckDB versions.
 
 Some generated code depends on the Go package path or on library versions. After changing
-`dq`'s GraphQL schema or protos, or after upgrading gqlgen or protobuf, run `make -C dq generate`.
+`dq`'s GraphQL schema or protos, `vt`'s API or database schema, or after upgrading a
+generator, run `make -C dq generate` or `make -C vt generate`. CI reruns those generators and
+fails if a committed file differs.
 
 ## Images
 

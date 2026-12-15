@@ -17,11 +17,6 @@ const docTemplate = `{
     "paths": {
         "/v1/webhooks": {
             "get": {
-                "security": [
-                    {
-                        "DPoPAuth": []
-                    }
-                ],
                 "description": "Retrieves all registered webhooks for the developer.",
                 "produces": [
                     "application/json"
@@ -46,14 +41,14 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            },
-            "post": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            },
+            "post": {
                 "description": "Registers a new webhook with the specified configuration. The target URI is validated to ensure it is a valid URL, responds with 200 within a timeout, and returns a verification token.",
                 "consumes": [
                     "application/json"
@@ -89,16 +84,16 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            }
-        },
-        "/v1/webhooks/signals": {
-            "get": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/signals": {
+            "get": {
                 "description": "Fetches the list of signal names available for the data field.",
                 "produces": [
                     "application/json"
@@ -113,23 +108,23 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_DIMO-Network_vt_internal_signals.SignalDefinition"
+                                "$ref": "#/definitions/github_com_DIMO-Network_node-services_vt_internal_signals.SignalDefinition"
                             }
                         }
                     },
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            }
-        },
-        "/v1/webhooks/vehicles/{assetDID}": {
-            "get": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/vehicles/{assetDID}": {
+            "get": {
                 "description": "Retrieves all webhook subscriptions for a given vehicle.",
                 "produces": [
                     "application/json"
@@ -175,16 +170,16 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}": {
-            "get": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}": {
+            "get": {
                 "description": "Returns every vehicle currently subscribed.",
                 "produces": [
                     "application/json"
@@ -230,14 +225,14 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Updates the configuration of a webhook by its ID. Only the fields provided are changed. The failure count is reset to 0 when updating a webhook.\nChanging targetURL requires verificationToken: the new URL is verified exactly as during registration (a POST that must return 200 with the token as the body) before the change is saved. Sending the current targetURL unchanged needs no token.",
                 "consumes": [
                     "application/json"
@@ -283,14 +278,14 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            },
-            "delete": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            },
+            "delete": {
                 "description": "Deletes a webhook by its ID.",
                 "produces": [
                     "application/json"
@@ -321,16 +316,16 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/rotate-secret": {
-            "post": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/rotate-secret": {
+            "post": {
                 "description": "Generates and persists a new HMAC-SHA256 signing secret for\nthe webhook. The new secret is returned exactly once - store\nit on the receiver side before the response leaves the wire.",
                 "produces": [
                     "application/json"
@@ -361,16 +356,16 @@ const docTemplate = `{
                     "500": {
                         "description": "Internal server error"
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/subscribe/list": {
-            "post": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/subscribe/list": {
+            "post": {
                 "description": "Subscribes each assetDID to the webhook.",
                 "consumes": [
                     "application/json"
@@ -425,16 +420,16 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/subscribe/{assetDID}": {
-            "post": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/subscribe/{assetDID}": {
+            "post": {
                 "description": "Associates a vehicle with a specific event webhook.",
                 "consumes": [
                     "application/json"
@@ -496,16 +491,16 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/unsubscribe/all": {
-            "delete": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/all": {
+            "delete": {
                 "description": "Removes every shared vehicle subscription for this webhook.",
                 "produces": [
                     "application/json"
@@ -557,16 +552,16 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/unsubscribe/list": {
-            "delete": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/list": {
+            "delete": {
                 "description": "Unsubscribes each assetDID from the webhook.",
                 "consumes": [
                     "application/json"
@@ -621,16 +616,16 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
-            }
-        },
-        "/v1/webhooks/{webhookId}/unsubscribe/{assetDID}": {
-            "delete": {
+                },
                 "security": [
                     {
                         "DPoPAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/{assetDID}": {
+            "delete": {
                 "description": "Removes a vehicle's subscription.",
                 "produces": [
                     "application/json"
@@ -689,12 +684,17 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ]
             }
         }
     },
     "definitions": {
-        "github_com_DIMO-Network_vt_internal_signals.SignalDefinition": {
+        "github_com_DIMO-Network_node-services_vt_internal_signals.SignalDefinition": {
             "type": "object",
             "properties": {
                 "description": {
