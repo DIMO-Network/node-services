@@ -7,6 +7,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -32,7 +33,7 @@ func TestPurgeSubject_OnePartition(t *testing.T) {
 	t.Parallel()
 	js := newJetStream(t)
 	ctx := context.Background()
-	_, err := stream.EnsureStreams(ctx, js, stream.DefaultConfig())
+	_, err := stream.EnsureStreams(ctx, js, stream.DefaultConfig(), zerolog.Nop())
 	require.NoError(t, err)
 
 	publishFor(t, js, 1, "did:dimo:aaaa")
@@ -52,7 +53,7 @@ func TestPurgeSubject_TwoPartitions(t *testing.T) {
 	ctx := context.Background()
 	cfg := stream.DefaultConfig()
 	cfg.Partitions = 2
-	_, err := stream.EnsureStreams(ctx, js, cfg)
+	_, err := stream.EnsureStreams(ctx, js, cfg, zerolog.Nop())
 	require.NoError(t, err)
 
 	target := "did:dimo:aaaa"
@@ -98,7 +99,7 @@ func TestPurgeSubject_SanitizedSkips(t *testing.T) {
 	t.Parallel()
 	js := newJetStream(t)
 	ctx := context.Background()
-	_, err := stream.EnsureStreams(ctx, js, stream.DefaultConfig())
+	_, err := stream.EnsureStreams(ctx, js, stream.DefaultConfig(), zerolog.Nop())
 	require.NoError(t, err)
 
 	publishFor(t, js, 1, "did:web:a.b")
