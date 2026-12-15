@@ -224,7 +224,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("fetch export: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 		return false, fmt.Errorf("fetch export: upstream answered %d", resp.StatusCode)
@@ -424,7 +424,7 @@ func (m *Mirror) Read(local fiber.Handler) fiber.Handler {
 		// answer.
 		fw, err := m.forward(c)
 		if err != nil || fw.status >= 500 {
-			return nil
+			return nil //nolint:nilerr // the local 404 stands when the upstream does not answer
 		}
 		if fw.status != fiber.StatusNotFound {
 			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Msg("Read of a DID this mirror does not hold yet answered by the upstream")
@@ -483,7 +483,7 @@ func (m *Mirror) forward(c *fiber.Ctx) (*forwarded, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxForwardBytes))
 	if err != nil {
 		return nil, err

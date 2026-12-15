@@ -194,7 +194,7 @@ type tkAccount struct {
 }
 
 func (a tkAccount) account() walletAccount {
-	return walletAccount{ID: a.ID, Address: a.Address, Path: a.Path, PublicKey: a.PublicKey}
+	return walletAccount(a)
 }
 
 const (

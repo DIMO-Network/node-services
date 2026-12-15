@@ -43,7 +43,16 @@ func simulateFlood(t *testing.T, attackers, storeSize int, redeemAfter time.Dura
 	start := time.Unix(1_800_000_000, 0)
 	now := start
 	m := NewMemory(t.Context(), storeSize)
+	// The store's janitor reads the clock from its own goroutine, under m.mu,
+	// so the simulation sets and advances the clock under the same lock.
+	m.mu.Lock()
 	m.now = func() time.Time { return now }
+	m.mu.Unlock()
+	advance := func(d time.Duration) {
+		m.mu.Lock()
+		now = now.Add(d)
+		m.mu.Unlock()
+	}
 	limiters := make([]*rate.Limiter, attackers)
 	for i := range limiters {
 		limiters[i] = rate.NewLimiter(5, 10)
@@ -79,7 +88,7 @@ func simulateFlood(t *testing.T, attackers, storeSize int, redeemAfter time.Dura
 	// before it has redeemed or given up.
 	honestUntil := start.Add(10 * time.Minute)
 	end := honestUntil.Add(3*time.Second + redeemAfter)
-	for step := 10 * time.Millisecond; now.Before(end); now = now.Add(step) {
+	for step := 10 * time.Millisecond; now.Before(end); advance(step) {
 		for i, lim := range limiters {
 			if lim.AllowN(now, 1) {
 				_, _ = putCounted(fmt.Sprintf("a%d", i))

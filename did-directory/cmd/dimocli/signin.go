@@ -157,12 +157,6 @@ func defaultDauth() string {
 	return "http://localhost:8080"
 }
 
-// postJSON posts body as JSON and decodes a 2xx response into out; any other
-// status is an error carrying the response body.
-func postJSON(url string, body, out any) error {
-	return sendJSON(http.MethodPost, url, nil, body, out)
-}
-
 // sendJSON sends body as JSON with the given headers and decodes a 2xx
 // response into out; any other status is an *httpError carrying the response
 // body.

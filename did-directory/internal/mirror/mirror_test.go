@@ -58,7 +58,7 @@ func (c *central) submit(didStr string, op *did.Operation) string {
 	require.NoError(c.t, err)
 	resp, err := http.Post(c.srv.URL+"/"+didStr, "application/json", bytes.NewReader(body))
 	require.NoError(c.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	require.Equal(c.t, http.StatusOK, resp.StatusCode, string(raw))
 	var out struct {
@@ -78,7 +78,7 @@ func (c *central) get(path string) reply {
 	c.t.Helper()
 	resp, err := http.Get(c.srv.URL + path)
 	require.NoError(c.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	require.NoError(c.t, err)
 	return reply{resp.StatusCode, resp.Header, string(raw)}
@@ -139,7 +139,7 @@ func (mi *mirrored) do(method, path string, body io.Reader) reply {
 	}
 	resp, err := mi.app.Test(req, -1)
 	require.NoError(mi.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	require.NoError(mi.t, err)
 	return reply{resp.StatusCode, resp.Header, string(raw)}
@@ -315,7 +315,7 @@ func TestMirrorRefusesWrites(t *testing.T) {
 	req.Header.Set("Access-Control-Request-Method", "POST")
 	resp, err := mi.app.Test(req, -1)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 	assert.Empty(t, resp.Header.Get("Location"))
 }

@@ -111,7 +111,7 @@ func TestSubmit_AppProfile(t *testing.T) {
 
 	// A genesis with a refused profile is a 400 in the existing style.
 	k2 := newAppKey(t)
-	op2, d2 := k2.genesis(t, appServices("Fleet‮", "https://fleet.example/cb"))
+	op2, d2 := k2.genesis(t, appServices("Fleet\u202e", "https://fleet.example/cb"))
 	status, body = f.postOp("/"+d2, op2)
 	assert.Equal(t, http.StatusBadRequest, status)
 	assert.Contains(t, string(body), "invalid create operation")
@@ -136,7 +136,7 @@ func TestValidator_AppProfile(t *testing.T) {
 		"http on example.com":      appServices("Fleet", "http://example.com/cb"),
 		"fragment":                 appServices("Fleet", "https://fleet.example/cb#frag"),
 		"userinfo":                 appServices("Fleet", "https://u@fleet.example/cb"),
-		"zero-width name":          appServices("Fleet​Example", "https://fleet.example/cb"),
+		"zero-width name":          appServices("Fleet\u200bExample", "https://fleet.example/cb"),
 		"redirect, no app":         {"dimo_redirect_1": {Type: "DimoRedirectUri", Endpoint: "https://fleet.example/cb"}},
 		"dimo_app of another type": {"dimo_app": {Type: "Other", Endpoint: "Fleet"}},
 	} {

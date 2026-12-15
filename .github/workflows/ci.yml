@@ -50,10 +50,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
-      # One dauth test is skipped: its simulated clock is written by the test and read by the
-      # store's janitor goroutine without synchronization (flood_test.go), a race in the test
-      # itself. dauth did not run the race detector before the import. Remove -skip once fixed.
-      - run: go test -race -skip '^TestMemoryFloodLeavesHonestSignInsWorking$' ./...
+      - run: go test -race ./...
 
   lint:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork

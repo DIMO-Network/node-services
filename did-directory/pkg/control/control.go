@@ -238,6 +238,6 @@ func ValidateFormat(s string) error {
 func writeLenPrefixed(h interface{ Write([]byte) (int, error) }, s string) {
 	var n [4]byte
 	binary.BigEndian.PutUint32(n[:], uint32(len(s)))
-	h.Write(n[:])
-	h.Write([]byte(s))
+	_, _ = h.Write(n[:])
+	_, _ = h.Write([]byte(s))
 }

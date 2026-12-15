@@ -49,7 +49,7 @@ func main() {
 		if err != nil {
 			log.Fatal().Err(err).Msg("Failed to connect to PostgreSQL")
 		}
-		defer pgStore.Close()
+		defer func() { _ = pgStore.Close() }()
 		st = pgStore
 		log.Info().Msg("Using PostgreSQL store")
 	} else {

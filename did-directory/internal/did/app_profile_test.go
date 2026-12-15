@@ -53,9 +53,7 @@ func TestAppProfile_CreateAccepted(t *testing.T) {
 	doc, err := GenerateDocument(d, op, ResolveControlState(d, []Operation{*op}))
 	require.NoError(t, err)
 	var got []ServiceEntry
-	for _, s := range doc.Service {
-		got = append(got, s)
-	}
+	got = append(got, doc.Service...)
 	assert.Contains(t, got, ServiceEntry{ID: "#dimo_app", Type: "DimoApp", ServiceEndpoint: "Fleet Example"})
 	assert.Contains(t, got, ServiceEntry{ID: "#dimo_redirect_2", Type: "DimoRedirectUri", ServiceEndpoint: "http://localhost:8787/cb"})
 }
@@ -72,10 +70,10 @@ func TestAppProfile_CreateRefusals(t *testing.T) {
 			s["dimo_redirect_2"] = Service{Type: "DimoRedirectUri", Endpoint: "https://fleet.example/cb"}
 		}),
 		"bidi override in the name": with(func(s map[string]Service) {
-			s["dimo_app"] = Service{Type: "DimoApp", Endpoint: "Fleet‮Example"}
+			s["dimo_app"] = Service{Type: "DimoApp", Endpoint: "Fleet\u202eExample"}
 		}),
 		"zero-width space in the name": with(func(s map[string]Service) {
-			s["dimo_app"] = Service{Type: "DimoApp", Endpoint: "Fleet​Example"}
+			s["dimo_app"] = Service{Type: "DimoApp", Endpoint: "Fleet\u200bExample"}
 		}),
 		"http on example.com": with(func(s map[string]Service) {
 			s["dimo_redirect_1"] = Service{Type: "DimoRedirectUri", Endpoint: "http://example.com/cb"}

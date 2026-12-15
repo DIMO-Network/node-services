@@ -102,7 +102,7 @@ func TestHealthReportsHeadSeq(t *testing.T) {
 
 	resp, err := New(cfg, st, zerolog.Nop()).Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, 200, resp.StatusCode)
 	var out struct {
 		Status string `json:"status"`
