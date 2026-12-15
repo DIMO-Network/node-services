@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/DIMO-Network/dauth/internal/signin/token"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/dauth/internal/signin/token"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

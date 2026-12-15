@@ -6,8 +6,8 @@ import (
 	"sync"
 
 	"github.com/DIMO-Network/model-garage/pkg/vss"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/internal/signals"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/signals"
 	"github.com/google/cel-go/cel"
 	celtypes "github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
@@ -85,8 +85,8 @@ func referencesPreviousValue(ast *cel.Ast) bool {
 // construction and safe to share across goroutines, so we build one per
 // schema (signal / event) and reuse it for every Compile/Program call.
 var (
-	signalEnv     = sync.OnceValues(buildSignalEnv)
-	eventEnvOnce  = sync.OnceValues(buildEventEnv)
+	signalEnv    = sync.OnceValues(buildSignalEnv)
+	eventEnvOnce = sync.OnceValues(buildEventEnv)
 )
 
 func buildSignalEnv() (*cel.Env, error) {

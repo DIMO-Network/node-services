@@ -11,9 +11,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/tests"
 	"github.com/aarondl/sqlboiler/v4/boil"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"

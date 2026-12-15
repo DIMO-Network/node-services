@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
-	"github.com/DIMO-Network/did-directory/pkg/orgfeed"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/orgfeed"
 	"github.com/rs/zerolog"
 )
 

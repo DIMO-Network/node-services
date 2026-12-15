@@ -2,8 +2,8 @@
 package graph
 
 import (
-	"github.com/DIMO-Network/dq/internal/repositories"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 )
 
 // This file will not be regenerated automatically.

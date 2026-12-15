@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/internal/services/webhooksender"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"

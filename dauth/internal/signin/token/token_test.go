@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dauth/internal/keyset"
+	"github.com/DIMO-Network/node-services/dauth/internal/keyset"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/config"
+	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/stretchr/testify/assert"
 )
 

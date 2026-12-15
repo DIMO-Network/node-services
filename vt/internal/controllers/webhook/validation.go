@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/celcondition"
+	"github.com/DIMO-Network/node-services/vt/internal/safetransport"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/signals"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/celcondition"
-	"github.com/DIMO-Network/vt/internal/safetransport"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/internal/signals"
 	"github.com/gofiber/fiber/v2"
 )
 

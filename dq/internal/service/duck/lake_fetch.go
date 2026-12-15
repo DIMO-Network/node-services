@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/blobcrypt"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
-	"github.com/DIMO-Network/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	zlog "github.com/rs/zerolog/log"

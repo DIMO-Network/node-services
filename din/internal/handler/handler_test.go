@@ -10,10 +10,10 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/din/internal/attest"
-	"github.com/DIMO-Network/din/internal/convert"
-	"github.com/DIMO-Network/din/internal/server"
-	"github.com/DIMO-Network/din/internal/stream"
+	"github.com/DIMO-Network/node-services/din/internal/attest"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/server"
+	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/rs/zerolog"
 )
 

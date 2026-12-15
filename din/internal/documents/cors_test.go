@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DIMO-Network/din/internal/documents"
+	"github.com/DIMO-Network/node-services/din/internal/documents"
 )
 
 var origins = []string{"https://login.dev.dimo.org", "http://localhost:3000"}

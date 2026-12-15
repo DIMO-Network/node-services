@@ -8,10 +8,10 @@ import (
 	"slices"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/pkg/app"
-	"github.com/DIMO-Network/did-directory/pkg/control"
-	"github.com/DIMO-Network/did-directory/pkg/didkey"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 // Operation types.

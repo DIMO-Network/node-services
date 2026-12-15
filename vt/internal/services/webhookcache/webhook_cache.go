@@ -9,11 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/celcondition"
-	"github.com/DIMO-Network/vt/internal/config"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/internal/signals"
+	"github.com/DIMO-Network/node-services/vt/internal/celcondition"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/signals"
 	"github.com/google/cel-go/cel"
 	"github.com/rs/zerolog"
 )
@@ -68,14 +68,14 @@ func (noopNotifier) Notify(context.Context, string, string) error { return nil }
 // the easy 80% of the CPU win and avoids the cache-coherence complexity
 // of partial scoping.
 type WebhookCache struct {
-	mu          sync.RWMutex
-	webhooks    map[string]map[string][]*Webhook
-	repo        Repository
-	lastRefresh time.Time // last time the cache was refreshed
-	schedule    atomic.Bool
-	debounce    time.Duration
+	mu           sync.RWMutex
+	webhooks     map[string]map[string][]*Webhook
+	repo         Repository
+	lastRefresh  time.Time // last time the cache was refreshed
+	schedule     atomic.Bool
+	debounce     time.Duration
 	buildWorkers int
-	notifier    Notifier
+	notifier     Notifier
 
 	// compiled is the shared {trigger row, CEL program} cache keyed by
 	// trigger ID. Owned by mu (read under RLock for build-time lookup,

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/provenance"
-	"github.com/DIMO-Network/did-directory/pkg/signin"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
 // Config is what din needs to take events from sources.

@@ -28,7 +28,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // TypeAgreement is the record type of a stored agreement.

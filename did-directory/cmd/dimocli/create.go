@@ -17,13 +17,13 @@ import (
 	"strings"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/control"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/identity"
-	"github.com/DIMO-Network/did-directory/pkg/signin"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
 // createOptions is everything runCreate reads from its flags.

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/DIMO-Network/dq/internal/era"
-	"github.com/DIMO-Network/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/era"
+	"github.com/DIMO-Network/node-services/dq/internal/graph"
 )
 
 // NewEraMiddleware refuses a token whose grants were evaluated in a control

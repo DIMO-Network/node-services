@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/DIMO-Network/din/internal/web3"
+	"github.com/DIMO-Network/node-services/din/internal/web3"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 )

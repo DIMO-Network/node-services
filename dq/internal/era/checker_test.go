@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"

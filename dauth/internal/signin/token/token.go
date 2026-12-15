@@ -13,9 +13,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
 
-	"github.com/DIMO-Network/dauth/internal/keyset"
+	"github.com/DIMO-Network/node-services/dauth/internal/keyset"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )

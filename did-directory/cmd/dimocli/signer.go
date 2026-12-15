@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 

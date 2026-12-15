@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // eventNamePattern matches exactly 2 dotted segments, e.g. "behavior.harshBraking".

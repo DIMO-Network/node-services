@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/din/internal/natsembed"
+	"github.com/DIMO-Network/node-services/din/internal/natsembed"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

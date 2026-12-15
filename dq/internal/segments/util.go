@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // timeRange is a lightweight start/end pair used internally by detection and merge pipelines.

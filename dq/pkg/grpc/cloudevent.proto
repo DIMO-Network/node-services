@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package cloudevent;
 
-option go_package = "github.com/DIMO-Network/dq/pkg/grpc";
+option go_package = "github.com/DIMO-Network/node-services/dq/pkg/grpc";
 
 import "google/protobuf/timestamp.proto";
 

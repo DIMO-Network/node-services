@@ -9,7 +9,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/DIMO-Network/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/dq/internal/materializer"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

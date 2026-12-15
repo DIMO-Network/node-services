@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
-	"github.com/DIMO-Network/did-directory/pkg/orgfeed"
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/orgfeed"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"

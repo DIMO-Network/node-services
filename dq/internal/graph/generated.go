@@ -14,8 +14,8 @@ import (
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/99designs/gqlgen/graphql/introspection"
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	gqlparser "github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
 )
@@ -6237,7 +6237,7 @@ func (ec *executionContext) field_Query_availableCloudEventTypes_args(ctx contex
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6253,7 +6253,7 @@ func (ec *executionContext) field_Query_availableSignals_args(ctx context.Contex
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6274,7 +6274,7 @@ func (ec *executionContext) field_Query_cloudEvents_args(ctx context.Context, ra
 		return nil, err
 	}
 	args["limit"] = arg1
-	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6300,22 +6300,22 @@ func (ec *executionContext) field_Query_dailyActivity_args(ctx context.Context, 
 		return nil, err
 	}
 	args["to"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mechanism", ec.unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism)
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mechanism", ec.unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism)
 	if err != nil {
 		return nil, err
 	}
 	args["mechanism"] = arg3
-	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig)
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig)
 	if err != nil {
 		return nil, err
 	}
 	args["config"] = arg4
-	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "signalRequests", ec.unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ)
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "signalRequests", ec.unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ)
 	if err != nil {
 		return nil, err
 	}
 	args["signalRequests"] = arg5
-	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "eventRequests", ec.unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ)
+	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "eventRequests", ec.unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ)
 	if err != nil {
 		return nil, err
 	}
@@ -6336,7 +6336,7 @@ func (ec *executionContext) field_Query_dataSummary_args(ctx context.Context, ra
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6362,7 +6362,7 @@ func (ec *executionContext) field_Query_events_args(ctx context.Context, rawArgs
 		return nil, err
 	}
 	args["to"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventFilter)
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6383,7 +6383,7 @@ func (ec *executionContext) field_Query_latestCloudEvent_args(ctx context.Contex
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6399,7 +6399,7 @@ func (ec *executionContext) field_Query_latestSignals_args(ctx context.Context, 
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6425,22 +6425,22 @@ func (ec *executionContext) field_Query_segments_args(ctx context.Context, rawAr
 		return nil, err
 	}
 	args["to"] = arg2
-	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mechanism", ec.unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism)
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "mechanism", ec.unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism)
 	if err != nil {
 		return nil, err
 	}
 	args["mechanism"] = arg3
-	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig)
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "config", ec.unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig)
 	if err != nil {
 		return nil, err
 	}
 	args["config"] = arg4
-	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "signalRequests", ec.unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ)
+	arg5, err := graphql.ProcessArgField(ctx, rawArgs, "signalRequests", ec.unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ)
 	if err != nil {
 		return nil, err
 	}
 	args["signalRequests"] = arg5
-	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "eventRequests", ec.unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ)
+	arg6, err := graphql.ProcessArgField(ctx, rawArgs, "eventRequests", ec.unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ)
 	if err != nil {
 		return nil, err
 	}
@@ -6466,7 +6466,7 @@ func (ec *executionContext) field_Query_signalsLatest_args(ctx context.Context, 
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6482,7 +6482,7 @@ func (ec *executionContext) field_Query_signalsSnapshot_args(ctx context.Context
 		return nil, err
 	}
 	args["subject"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6513,7 +6513,7 @@ func (ec *executionContext) field_Query_signals_args(ctx context.Context, rawArg
 		return nil, err
 	}
 	args["to"] = arg3
-	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
+	arg4, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6524,12 +6524,12 @@ func (ec *executionContext) field_Query_signals_args(ctx context.Context, rawArg
 func (ec *executionContext) field_SignalAggregations_angularVelocityYaw_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6540,12 +6540,12 @@ func (ec *executionContext) field_SignalAggregations_angularVelocityYaw_args(ctx
 func (ec *executionContext) field_SignalAggregations_bodyLightsIsAirbagWarningOn_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6556,12 +6556,12 @@ func (ec *executionContext) field_SignalAggregations_bodyLightsIsAirbagWarningOn
 func (ec *executionContext) field_SignalAggregations_bodyLockIsLocked_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6572,12 +6572,12 @@ func (ec *executionContext) field_SignalAggregations_bodyLockIsLocked_args(ctx c
 func (ec *executionContext) field_SignalAggregations_bodyTrunkFrontIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6588,12 +6588,12 @@ func (ec *executionContext) field_SignalAggregations_bodyTrunkFrontIsOpen_args(c
 func (ec *executionContext) field_SignalAggregations_bodyTrunkRearIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6604,12 +6604,12 @@ func (ec *executionContext) field_SignalAggregations_bodyTrunkRearIsOpen_args(ct
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow1DriverSideIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6620,12 +6620,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow1DriverSideIsOp
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow1DriverSideWindowIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6636,12 +6636,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow1DriverSideWind
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow1PassengerSideIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6652,12 +6652,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow1PassengerSideI
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow1PassengerSideWindowIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6668,12 +6668,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow1PassengerSideW
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow2DriverSideIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6684,12 +6684,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow2DriverSideIsOp
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow2DriverSideWindowIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6700,12 +6700,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow2DriverSideWind
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow2PassengerSideIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6716,12 +6716,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow2PassengerSideI
 func (ec *executionContext) field_SignalAggregations_cabinDoorRow2PassengerSideWindowIsOpen_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6732,12 +6732,12 @@ func (ec *executionContext) field_SignalAggregations_cabinDoorRow2PassengerSideW
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow1DriverSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6748,12 +6748,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow1DriverSideIsBe
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow1PassengerSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6764,12 +6764,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow1PassengerSideI
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow2DriverSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6780,12 +6780,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow2DriverSideIsBe
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow2MiddleIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6796,12 +6796,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow2MiddleIsBelted
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow2PassengerSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6812,12 +6812,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow2PassengerSideI
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow3DriverSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6828,12 +6828,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow3DriverSideIsBe
 func (ec *executionContext) field_SignalAggregations_cabinSeatRow3PassengerSideIsBelted_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6844,12 +6844,12 @@ func (ec *executionContext) field_SignalAggregations_cabinSeatRow3PassengerSideI
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelLeftSpeed_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6860,12 +6860,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelLeftSpe
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelLeftTirePressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6876,12 +6876,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelLeftTir
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelRightSpeed_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6892,12 +6892,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelRightSp
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelRightTirePressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6908,12 +6908,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow1WheelRightTi
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow2WheelLeftTirePressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6924,12 +6924,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow2WheelLeftTir
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow2WheelRightTirePressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6940,12 +6940,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow2WheelRightTi
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow3Weight_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6956,12 +6956,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow3Weight_args(
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow4Weight_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6972,12 +6972,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow4Weight_args(
 func (ec *executionContext) field_SignalAggregations_chassisAxleRow5Weight_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -6988,12 +6988,12 @@ func (ec *executionContext) field_SignalAggregations_chassisAxleRow5Weight_args(
 func (ec *executionContext) field_SignalAggregations_chassisBrakeABSIsWarningOn_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7004,12 +7004,12 @@ func (ec *executionContext) field_SignalAggregations_chassisBrakeABSIsWarningOn_
 func (ec *executionContext) field_SignalAggregations_chassisBrakeCircuit1PressurePrimary_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7020,12 +7020,12 @@ func (ec *executionContext) field_SignalAggregations_chassisBrakeCircuit1Pressur
 func (ec *executionContext) field_SignalAggregations_chassisBrakeCircuit2PressurePrimary_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7036,12 +7036,12 @@ func (ec *executionContext) field_SignalAggregations_chassisBrakeCircuit2Pressur
 func (ec *executionContext) field_SignalAggregations_chassisBrakeIsPedalPressed_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7052,12 +7052,12 @@ func (ec *executionContext) field_SignalAggregations_chassisBrakeIsPedalPressed_
 func (ec *executionContext) field_SignalAggregations_chassisBrakePedalPosition_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7068,12 +7068,12 @@ func (ec *executionContext) field_SignalAggregations_chassisBrakePedalPosition_a
 func (ec *executionContext) field_SignalAggregations_chassisParkingBrakeIsEngaged_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7084,12 +7084,12 @@ func (ec *executionContext) field_SignalAggregations_chassisParkingBrakeIsEngage
 func (ec *executionContext) field_SignalAggregations_chassisTireSystemIsWarningOn_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7100,12 +7100,12 @@ func (ec *executionContext) field_SignalAggregations_chassisTireSystemIsWarningO
 func (ec *executionContext) field_SignalAggregations_connectivityCellularIsJammingDetected_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7116,12 +7116,12 @@ func (ec *executionContext) field_SignalAggregations_connectivityCellularIsJammi
 func (ec *executionContext) field_SignalAggregations_currentLocationAltitude_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7132,7 +7132,7 @@ func (ec *executionContext) field_SignalAggregations_currentLocationAltitude_arg
 func (ec *executionContext) field_SignalAggregations_currentLocationApproximateCoordinates_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -7143,12 +7143,12 @@ func (ec *executionContext) field_SignalAggregations_currentLocationApproximateC
 func (ec *executionContext) field_SignalAggregations_currentLocationCoordinates_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalLocationFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocationFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalLocationFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocationFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7159,12 +7159,12 @@ func (ec *executionContext) field_SignalAggregations_currentLocationCoordinates_
 func (ec *executionContext) field_SignalAggregations_currentLocationHeading_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7175,12 +7175,12 @@ func (ec *executionContext) field_SignalAggregations_currentLocationHeading_args
 func (ec *executionContext) field_SignalAggregations_exteriorAirTemperature_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7191,12 +7191,12 @@ func (ec *executionContext) field_SignalAggregations_exteriorAirTemperature_args
 func (ec *executionContext) field_SignalAggregations_isIgnitionOn_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7207,12 +7207,12 @@ func (ec *executionContext) field_SignalAggregations_isIgnitionOn_args(ctx conte
 func (ec *executionContext) field_SignalAggregations_lowVoltageBatteryCurrentVoltage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7223,12 +7223,12 @@ func (ec *executionContext) field_SignalAggregations_lowVoltageBatteryCurrentVol
 func (ec *executionContext) field_SignalAggregations_obdBarometricPressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7239,12 +7239,12 @@ func (ec *executionContext) field_SignalAggregations_obdBarometricPressure_args(
 func (ec *executionContext) field_SignalAggregations_obdCommandedEGR_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7255,12 +7255,12 @@ func (ec *executionContext) field_SignalAggregations_obdCommandedEGR_args(ctx co
 func (ec *executionContext) field_SignalAggregations_obdCommandedEVAP_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7271,7 +7271,7 @@ func (ec *executionContext) field_SignalAggregations_obdCommandedEVAP_args(ctx c
 func (ec *executionContext) field_SignalAggregations_obdDTCList_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -7282,12 +7282,12 @@ func (ec *executionContext) field_SignalAggregations_obdDTCList_args(ctx context
 func (ec *executionContext) field_SignalAggregations_obdDistanceSinceDTCClear_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7298,12 +7298,12 @@ func (ec *executionContext) field_SignalAggregations_obdDistanceSinceDTCClear_ar
 func (ec *executionContext) field_SignalAggregations_obdDistanceWithMIL_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7314,12 +7314,12 @@ func (ec *executionContext) field_SignalAggregations_obdDistanceWithMIL_args(ctx
 func (ec *executionContext) field_SignalAggregations_obdEngineLoad_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7330,12 +7330,12 @@ func (ec *executionContext) field_SignalAggregations_obdEngineLoad_args(ctx cont
 func (ec *executionContext) field_SignalAggregations_obdEthanolPercent_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7346,12 +7346,12 @@ func (ec *executionContext) field_SignalAggregations_obdEthanolPercent_args(ctx 
 func (ec *executionContext) field_SignalAggregations_obdFuelPressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7362,12 +7362,12 @@ func (ec *executionContext) field_SignalAggregations_obdFuelPressure_args(ctx co
 func (ec *executionContext) field_SignalAggregations_obdFuelRailPressure_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7378,12 +7378,12 @@ func (ec *executionContext) field_SignalAggregations_obdFuelRailPressure_args(ct
 func (ec *executionContext) field_SignalAggregations_obdFuelRate_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7394,7 +7394,7 @@ func (ec *executionContext) field_SignalAggregations_obdFuelRate_args(ctx contex
 func (ec *executionContext) field_SignalAggregations_obdFuelTypeName_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -7405,12 +7405,12 @@ func (ec *executionContext) field_SignalAggregations_obdFuelTypeName_args(ctx co
 func (ec *executionContext) field_SignalAggregations_obdIntakeTemp_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7421,12 +7421,12 @@ func (ec *executionContext) field_SignalAggregations_obdIntakeTemp_args(ctx cont
 func (ec *executionContext) field_SignalAggregations_obdIsEngineBlocked_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7437,12 +7437,12 @@ func (ec *executionContext) field_SignalAggregations_obdIsEngineBlocked_args(ctx
 func (ec *executionContext) field_SignalAggregations_obdIsPTOActive_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7453,12 +7453,12 @@ func (ec *executionContext) field_SignalAggregations_obdIsPTOActive_args(ctx con
 func (ec *executionContext) field_SignalAggregations_obdIsPluggedIn_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7469,12 +7469,12 @@ func (ec *executionContext) field_SignalAggregations_obdIsPluggedIn_args(ctx con
 func (ec *executionContext) field_SignalAggregations_obdLongTermFuelTrim1_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7485,12 +7485,12 @@ func (ec *executionContext) field_SignalAggregations_obdLongTermFuelTrim1_args(c
 func (ec *executionContext) field_SignalAggregations_obdLongTermFuelTrim2_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7501,12 +7501,12 @@ func (ec *executionContext) field_SignalAggregations_obdLongTermFuelTrim2_args(c
 func (ec *executionContext) field_SignalAggregations_obdMAP_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7517,12 +7517,12 @@ func (ec *executionContext) field_SignalAggregations_obdMAP_args(ctx context.Con
 func (ec *executionContext) field_SignalAggregations_obdMaxMAF_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7533,12 +7533,12 @@ func (ec *executionContext) field_SignalAggregations_obdMaxMAF_args(ctx context.
 func (ec *executionContext) field_SignalAggregations_obdO2WRSensor1Voltage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7549,12 +7549,12 @@ func (ec *executionContext) field_SignalAggregations_obdO2WRSensor1Voltage_args(
 func (ec *executionContext) field_SignalAggregations_obdO2WRSensor2Voltage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7565,12 +7565,12 @@ func (ec *executionContext) field_SignalAggregations_obdO2WRSensor2Voltage_args(
 func (ec *executionContext) field_SignalAggregations_obdOilTemperature_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7581,12 +7581,12 @@ func (ec *executionContext) field_SignalAggregations_obdOilTemperature_args(ctx 
 func (ec *executionContext) field_SignalAggregations_obdRunTime_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7597,12 +7597,12 @@ func (ec *executionContext) field_SignalAggregations_obdRunTime_args(ctx context
 func (ec *executionContext) field_SignalAggregations_obdShortTermFuelTrim1_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7613,12 +7613,12 @@ func (ec *executionContext) field_SignalAggregations_obdShortTermFuelTrim1_args(
 func (ec *executionContext) field_SignalAggregations_obdStatusDTCCount_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7629,12 +7629,12 @@ func (ec *executionContext) field_SignalAggregations_obdStatusDTCCount_args(ctx 
 func (ec *executionContext) field_SignalAggregations_obdThrottlePosition_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7645,12 +7645,12 @@ func (ec *executionContext) field_SignalAggregations_obdThrottlePosition_args(ct
 func (ec *executionContext) field_SignalAggregations_obdWarmupsSinceDTCClear_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7661,12 +7661,12 @@ func (ec *executionContext) field_SignalAggregations_obdWarmupsSinceDTCClear_arg
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineDieselExhaustFluidCapacity_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7677,12 +7677,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineD
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineDieselExhaustFluidLevel_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7693,12 +7693,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineD
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineECT_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7709,12 +7709,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineE
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineEOP_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7725,12 +7725,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineE
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineEOT_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7741,7 +7741,7 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineE
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineEngineOilLevel_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -7752,12 +7752,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineE
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineEngineOilRelativeLevel_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7768,12 +7768,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineE
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineMAF_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7784,12 +7784,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineM
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineSpeed_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7800,12 +7800,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineS
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineTPS_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7816,12 +7816,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineT
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineTorquePercent_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7832,12 +7832,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineT
 func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineTorque_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7848,12 +7848,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainCombustionEngineT
 func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemAbsoluteLevel_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7864,12 +7864,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemAbsolut
 func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemAccumulatedConsumption_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7880,12 +7880,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemAccumul
 func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemRelativeLevel_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7896,7 +7896,7 @@ func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemRelativ
 func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemSupportedFuelTypes_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -7907,12 +7907,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainFuelSystemSupport
 func (ec *executionContext) field_SignalAggregations_powertrainRange_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7923,12 +7923,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainRange_args(ctx co
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingAddedEnergy_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7939,12 +7939,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingChargeCurrentAC_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7955,12 +7955,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingChargeLimit_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7971,12 +7971,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingChargeVoltageUnknownType_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -7987,12 +7987,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingIsChargingCableConnected_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8003,12 +8003,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingIsCharging_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8019,12 +8019,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryChargingPower_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8035,12 +8035,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCh
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCurrentPower_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8051,12 +8051,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCu
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCurrentVoltage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8067,12 +8067,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryCu
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryGrossCapacity_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8083,12 +8083,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryGr
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryRange_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8099,12 +8099,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryRa
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryStateOfChargeCurrentEnergy_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8115,12 +8115,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatterySt
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryStateOfChargeCurrent_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8131,12 +8131,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatterySt
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryStateOfHealth_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8147,12 +8147,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatterySt
 func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryTemperatureAverage_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8163,12 +8163,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTractionBatteryTe
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionActualGearRatio_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8179,12 +8179,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionActua
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionActualGear_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8195,12 +8195,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionActua
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionCurrentGear_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8211,12 +8211,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionCurre
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionIsClutchSwitchOperated_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8227,12 +8227,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionIsClu
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionRetarderActualTorque_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8243,7 +8243,7 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionRetar
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionRetarderTorqueMode_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -8254,12 +8254,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionRetar
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionSelectedGear_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8270,12 +8270,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionSelec
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionTemperature_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8286,12 +8286,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionTempe
 func (ec *executionContext) field_SignalAggregations_powertrainTransmissionTravelledDistance_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8302,7 +8302,7 @@ func (ec *executionContext) field_SignalAggregations_powertrainTransmissionTrave
 func (ec *executionContext) field_SignalAggregations_powertrainType_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation)
 	if err != nil {
 		return nil, err
 	}
@@ -8313,12 +8313,12 @@ func (ec *executionContext) field_SignalAggregations_powertrainType_args(ctx con
 func (ec *executionContext) field_SignalAggregations_serviceDistanceToService_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8329,12 +8329,12 @@ func (ec *executionContext) field_SignalAggregations_serviceDistanceToService_ar
 func (ec *executionContext) field_SignalAggregations_serviceTimeToService_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8345,12 +8345,12 @@ func (ec *executionContext) field_SignalAggregations_serviceTimeToService_args(c
 func (ec *executionContext) field_SignalAggregations_speed_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
 	var err error
 	args := map[string]any{}
-	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "agg", ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation)
 	if err != nil {
 		return nil, err
 	}
 	args["agg"] = arg0
-	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "filter", ec.unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -8485,7 +8485,7 @@ func (ec *executionContext) _CloudEvent_data(ctx context.Context, field graphql.
 			return ec.Resolvers.CloudEvent().Data(ctx, obj)
 		},
 		nil,
-		ec.marshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐRawJSON,
+		ec.marshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐRawJSON,
 		true,
 		false,
 	)
@@ -9181,7 +9181,7 @@ func (ec *executionContext) _DailyActivity_start(ctx context.Context, field grap
 			return obj.Start, nil
 		},
 		nil,
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -9216,7 +9216,7 @@ func (ec *executionContext) _DailyActivity_end(ctx context.Context, field graphq
 			return obj.End, nil
 		},
 		nil,
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -9309,7 +9309,7 @@ func (ec *executionContext) _DailyActivity_signals(ctx context.Context, field gr
 			return obj.Signals, nil
 		},
 		nil,
-		ec.marshalNSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ,
+		ec.marshalNSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ,
 		true,
 		true,
 	)
@@ -9346,7 +9346,7 @@ func (ec *executionContext) _DailyActivity_eventCounts(ctx context.Context, fiel
 			return obj.EventCounts, nil
 		},
 		nil,
-		ec.marshalNEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ,
+		ec.marshalNEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ,
 		true,
 		true,
 	)
@@ -9497,7 +9497,7 @@ func (ec *executionContext) _DataSummary_signalDataSummary(ctx context.Context, 
 			return obj.SignalDataSummary, nil
 		},
 		nil,
-		ec.marshalNSignalDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummaryᚄ,
+		ec.marshalNSignalDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummaryᚄ,
 		true,
 		true,
 	)
@@ -9536,7 +9536,7 @@ func (ec *executionContext) _DataSummary_eventDataSummary(ctx context.Context, f
 			return obj.EventDataSummary, nil
 		},
 		nil,
-		ec.marshalNEventDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummaryᚄ,
+		ec.marshalNEventDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummaryᚄ,
 		true,
 		true,
 	)
@@ -10010,7 +10010,7 @@ func (ec *executionContext) _LatestSignal_valueLocation(ctx context.Context, fie
 			return obj.ValueLocation, nil
 		},
 		nil,
-		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
+		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
 		true,
 		false,
 	)
@@ -10077,7 +10077,7 @@ func (ec *executionContext) _LatestSignals_number(ctx context.Context, field gra
 			return ec.Resolvers.LatestSignals().Number(ctx, obj, fc.Args["name"].(string))
 		},
 		nil,
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -10124,7 +10124,7 @@ func (ec *executionContext) _LatestSignals_string(ctx context.Context, field gra
 			return ec.Resolvers.LatestSignals().String(ctx, obj, fc.Args["name"].(string))
 		},
 		nil,
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -10171,7 +10171,7 @@ func (ec *executionContext) _LatestSignals_location(ctx context.Context, field g
 			return ec.Resolvers.LatestSignals().Location(ctx, obj, fc.Args["name"].(string))
 		},
 		nil,
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -10318,7 +10318,7 @@ func (ec *executionContext) _Query_signals(ctx context.Context, field graphql.Co
 			next = directive1
 			return next
 		},
-		ec.marshalOSignalAggregations2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationsᚄ,
+		ec.marshalOSignalAggregations2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationsᚄ,
 		true,
 		false,
 	)
@@ -10610,7 +10610,7 @@ func (ec *executionContext) _Query_signalsLatest(ctx context.Context, field grap
 			next = directive1
 			return next
 		},
-		ec.marshalOSignalCollection2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalCollection,
+		ec.marshalOSignalCollection2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalCollection,
 		true,
 		false,
 	)
@@ -10956,7 +10956,7 @@ func (ec *executionContext) _Query_dataSummary(ctx context.Context, field graphq
 			next = directive1
 			return next
 		},
-		ec.marshalODataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDataSummary,
+		ec.marshalODataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDataSummary,
 		true,
 		false,
 	)
@@ -11024,7 +11024,7 @@ func (ec *executionContext) _Query_signalsSnapshot(ctx context.Context, field gr
 			next = directive1
 			return next
 		},
-		ec.marshalOSignalsSnapshotResponse2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalsSnapshotResponse,
+		ec.marshalOSignalsSnapshotResponse2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalsSnapshotResponse,
 		true,
 		false,
 	)
@@ -11071,7 +11071,7 @@ func (ec *executionContext) _Query_latestCloudEvent(ctx context.Context, field g
 			return ec.Resolvers.Query().LatestCloudEvent(ctx, fc.Args["subject"].(string), fc.Args["filter"].(*model.CloudEventFilter))
 		},
 		nil,
-		ec.marshalOCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapper,
+		ec.marshalOCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapper,
 		true,
 		false,
 	)
@@ -11122,7 +11122,7 @@ func (ec *executionContext) _Query_cloudEvents(ctx context.Context, field graphq
 			return ec.Resolvers.Query().CloudEvents(ctx, fc.Args["subject"].(string), fc.Args["limit"].(*int), fc.Args["filter"].(*model.CloudEventFilter))
 		},
 		nil,
-		ec.marshalNCloudEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapperᚄ,
+		ec.marshalNCloudEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapperᚄ,
 		true,
 		true,
 	)
@@ -11173,7 +11173,7 @@ func (ec *executionContext) _Query_availableCloudEventTypes(ctx context.Context,
 			return ec.Resolvers.Query().AvailableCloudEventTypes(ctx, fc.Args["subject"].(string), fc.Args["filter"].(*model.CloudEventFilter))
 		},
 		nil,
-		ec.marshalNCloudEventTypeSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummaryᚄ,
+		ec.marshalNCloudEventTypeSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummaryᚄ,
 		true,
 		true,
 	)
@@ -11249,7 +11249,7 @@ func (ec *executionContext) _Query_events(ctx context.Context, field graphql.Col
 			next = directive2
 			return next
 		},
-		ec.marshalOEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventᚄ,
+		ec.marshalOEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventᚄ,
 		true,
 		false,
 	)
@@ -11315,7 +11315,7 @@ func (ec *executionContext) _Query_latestSignals(ctx context.Context, field grap
 			next = directive1
 			return next
 		},
-		ec.marshalOLatestSignals2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignals,
+		ec.marshalOLatestSignals2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignals,
 		true,
 		false,
 	)
@@ -11391,7 +11391,7 @@ func (ec *executionContext) _Query_segments(ctx context.Context, field graphql.C
 			next = directive2
 			return next
 		},
-		ec.marshalNSegment2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentᚄ,
+		ec.marshalNSegment2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentᚄ,
 		true,
 		true,
 	)
@@ -11473,7 +11473,7 @@ func (ec *executionContext) _Query_dailyActivity(ctx context.Context, field grap
 			next = directive2
 			return next
 		},
-		ec.marshalNDailyActivity2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivityᚄ,
+		ec.marshalNDailyActivity2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivityᚄ,
 		true,
 		true,
 	)
@@ -11635,7 +11635,7 @@ func (ec *executionContext) _Segment_start(ctx context.Context, field graphql.Co
 			return obj.Start, nil
 		},
 		nil,
-		ec.marshalNSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalNSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		true,
 	)
@@ -11670,7 +11670,7 @@ func (ec *executionContext) _Segment_end(ctx context.Context, field graphql.Coll
 			return obj.End, nil
 		},
 		nil,
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -11792,7 +11792,7 @@ func (ec *executionContext) _Segment_signals(ctx context.Context, field graphql.
 			return obj.Signals, nil
 		},
 		nil,
-		ec.marshalOSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ,
+		ec.marshalOSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ,
 		true,
 		false,
 	)
@@ -11829,7 +11829,7 @@ func (ec *executionContext) _Segment_eventCounts(ctx context.Context, field grap
 			return obj.EventCounts, nil
 		},
 		nil,
-		ec.marshalOEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ,
+		ec.marshalOEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ,
 		true,
 		false,
 	)
@@ -12013,7 +12013,7 @@ func (ec *executionContext) _SignalAggregations_currentLocationApproximateCoordi
 			next = directive3
 			return next
 		},
-		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
+		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
 		true,
 		false,
 	)
@@ -14868,7 +14868,7 @@ func (ec *executionContext) _SignalAggregations_currentLocationCoordinates(ctx c
 			next = directive3
 			return next
 		},
-		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
+		ec.marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
 		true,
 		false,
 	)
@@ -20591,7 +20591,7 @@ func (ec *executionContext) _SignalCollection_currentLocationApproximateCoordina
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -20651,7 +20651,7 @@ func (ec *executionContext) _SignalCollection_angularVelocityYaw(ctx context.Con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -20711,7 +20711,7 @@ func (ec *executionContext) _SignalCollection_bodyLightsIsAirbagWarningOn(ctx co
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -20771,7 +20771,7 @@ func (ec *executionContext) _SignalCollection_bodyLockIsLocked(ctx context.Conte
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -20831,7 +20831,7 @@ func (ec *executionContext) _SignalCollection_bodyTrunkFrontIsOpen(ctx context.C
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -20891,7 +20891,7 @@ func (ec *executionContext) _SignalCollection_bodyTrunkRearIsOpen(ctx context.Co
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -20951,7 +20951,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow1DriverSideIsOpen(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21011,7 +21011,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow1DriverSideWindowIsOpe
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21071,7 +21071,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow1PassengerSideIsOpen(c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21131,7 +21131,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow1PassengerSideWindowIs
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21191,7 +21191,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow2DriverSideIsOpen(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21251,7 +21251,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow2DriverSideWindowIsOpe
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21311,7 +21311,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow2PassengerSideIsOpen(c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21371,7 +21371,7 @@ func (ec *executionContext) _SignalCollection_cabinDoorRow2PassengerSideWindowIs
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21431,7 +21431,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow1DriverSideIsBelted(ct
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21491,7 +21491,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow1PassengerSideIsBelted
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21551,7 +21551,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow2DriverSideIsBelted(ct
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21611,7 +21611,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow2MiddleIsBelted(ctx co
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21671,7 +21671,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow2PassengerSideIsBelted
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21731,7 +21731,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow3DriverSideIsBelted(ct
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21791,7 +21791,7 @@ func (ec *executionContext) _SignalCollection_cabinSeatRow3PassengerSideIsBelted
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21851,7 +21851,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow1WheelLeftSpeed(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21911,7 +21911,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow1WheelLeftTirePressu
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -21971,7 +21971,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow1WheelRightSpeed(ctx
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22031,7 +22031,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow1WheelRightTirePress
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22091,7 +22091,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow2WheelLeftTirePressu
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22151,7 +22151,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow2WheelRightTirePress
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22211,7 +22211,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow3Weight(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22271,7 +22271,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow4Weight(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22331,7 +22331,7 @@ func (ec *executionContext) _SignalCollection_chassisAxleRow5Weight(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22391,7 +22391,7 @@ func (ec *executionContext) _SignalCollection_chassisBrakeABSIsWarningOn(ctx con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22451,7 +22451,7 @@ func (ec *executionContext) _SignalCollection_chassisBrakeCircuit1PressurePrimar
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22511,7 +22511,7 @@ func (ec *executionContext) _SignalCollection_chassisBrakeCircuit2PressurePrimar
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22571,7 +22571,7 @@ func (ec *executionContext) _SignalCollection_chassisBrakeIsPedalPressed(ctx con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22631,7 +22631,7 @@ func (ec *executionContext) _SignalCollection_chassisBrakePedalPosition(ctx cont
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22691,7 +22691,7 @@ func (ec *executionContext) _SignalCollection_chassisParkingBrakeIsEngaged(ctx c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22751,7 +22751,7 @@ func (ec *executionContext) _SignalCollection_chassisTireSystemIsWarningOn(ctx c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22811,7 +22811,7 @@ func (ec *executionContext) _SignalCollection_connectivityCellularIsJammingDetec
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22871,7 +22871,7 @@ func (ec *executionContext) _SignalCollection_currentLocationAltitude(ctx contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -22931,7 +22931,7 @@ func (ec *executionContext) _SignalCollection_currentLocationCoordinates(ctx con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
+		ec.marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation,
 		true,
 		false,
 	)
@@ -22991,7 +22991,7 @@ func (ec *executionContext) _SignalCollection_currentLocationHeading(ctx context
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23051,7 +23051,7 @@ func (ec *executionContext) _SignalCollection_exteriorAirTemperature(ctx context
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23111,7 +23111,7 @@ func (ec *executionContext) _SignalCollection_isIgnitionOn(ctx context.Context, 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23171,7 +23171,7 @@ func (ec *executionContext) _SignalCollection_lowVoltageBatteryCurrentVoltage(ct
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23231,7 +23231,7 @@ func (ec *executionContext) _SignalCollection_obdBarometricPressure(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23291,7 +23291,7 @@ func (ec *executionContext) _SignalCollection_obdCommandedEGR(ctx context.Contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23351,7 +23351,7 @@ func (ec *executionContext) _SignalCollection_obdCommandedEVAP(ctx context.Conte
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23411,7 +23411,7 @@ func (ec *executionContext) _SignalCollection_obdDTCList(ctx context.Context, fi
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -23471,7 +23471,7 @@ func (ec *executionContext) _SignalCollection_obdDistanceSinceDTCClear(ctx conte
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23531,7 +23531,7 @@ func (ec *executionContext) _SignalCollection_obdDistanceWithMIL(ctx context.Con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23591,7 +23591,7 @@ func (ec *executionContext) _SignalCollection_obdEngineLoad(ctx context.Context,
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23651,7 +23651,7 @@ func (ec *executionContext) _SignalCollection_obdEthanolPercent(ctx context.Cont
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23711,7 +23711,7 @@ func (ec *executionContext) _SignalCollection_obdFuelPressure(ctx context.Contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23771,7 +23771,7 @@ func (ec *executionContext) _SignalCollection_obdFuelRailPressure(ctx context.Co
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23831,7 +23831,7 @@ func (ec *executionContext) _SignalCollection_obdFuelRate(ctx context.Context, f
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -23891,7 +23891,7 @@ func (ec *executionContext) _SignalCollection_obdFuelTypeName(ctx context.Contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -23951,7 +23951,7 @@ func (ec *executionContext) _SignalCollection_obdIntakeTemp(ctx context.Context,
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24011,7 +24011,7 @@ func (ec *executionContext) _SignalCollection_obdIsEngineBlocked(ctx context.Con
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24071,7 +24071,7 @@ func (ec *executionContext) _SignalCollection_obdIsPTOActive(ctx context.Context
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24131,7 +24131,7 @@ func (ec *executionContext) _SignalCollection_obdIsPluggedIn(ctx context.Context
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24191,7 +24191,7 @@ func (ec *executionContext) _SignalCollection_obdLongTermFuelTrim1(ctx context.C
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24251,7 +24251,7 @@ func (ec *executionContext) _SignalCollection_obdLongTermFuelTrim2(ctx context.C
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24311,7 +24311,7 @@ func (ec *executionContext) _SignalCollection_obdMAP(ctx context.Context, field 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24371,7 +24371,7 @@ func (ec *executionContext) _SignalCollection_obdMaxMAF(ctx context.Context, fie
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24431,7 +24431,7 @@ func (ec *executionContext) _SignalCollection_obdO2WRSensor1Voltage(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24491,7 +24491,7 @@ func (ec *executionContext) _SignalCollection_obdO2WRSensor2Voltage(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24551,7 +24551,7 @@ func (ec *executionContext) _SignalCollection_obdOilTemperature(ctx context.Cont
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24611,7 +24611,7 @@ func (ec *executionContext) _SignalCollection_obdRunTime(ctx context.Context, fi
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24671,7 +24671,7 @@ func (ec *executionContext) _SignalCollection_obdShortTermFuelTrim1(ctx context.
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24731,7 +24731,7 @@ func (ec *executionContext) _SignalCollection_obdStatusDTCCount(ctx context.Cont
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24791,7 +24791,7 @@ func (ec *executionContext) _SignalCollection_obdThrottlePosition(ctx context.Co
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24851,7 +24851,7 @@ func (ec *executionContext) _SignalCollection_obdWarmupsSinceDTCClear(ctx contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24911,7 +24911,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineDieselEx
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -24971,7 +24971,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineDieselEx
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25031,7 +25031,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineECT(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25091,7 +25091,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineEOP(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25151,7 +25151,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineEOT(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25211,7 +25211,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineEngineOi
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -25271,7 +25271,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineEngineOi
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25331,7 +25331,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineMAF(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25391,7 +25391,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineSpeed(ct
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25451,7 +25451,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineTPS(ctx 
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25511,7 +25511,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineTorque(c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25571,7 +25571,7 @@ func (ec *executionContext) _SignalCollection_powertrainCombustionEngineTorquePe
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25631,7 +25631,7 @@ func (ec *executionContext) _SignalCollection_powertrainFuelSystemAbsoluteLevel(
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25691,7 +25691,7 @@ func (ec *executionContext) _SignalCollection_powertrainFuelSystemAccumulatedCon
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25751,7 +25751,7 @@ func (ec *executionContext) _SignalCollection_powertrainFuelSystemRelativeLevel(
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25811,7 +25811,7 @@ func (ec *executionContext) _SignalCollection_powertrainFuelSystemSupportedFuelT
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -25871,7 +25871,7 @@ func (ec *executionContext) _SignalCollection_powertrainRange(ctx context.Contex
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25931,7 +25931,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingA
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -25991,7 +25991,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingC
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26051,7 +26051,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingC
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26111,7 +26111,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingC
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26171,7 +26171,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingI
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26231,7 +26231,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingI
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26291,7 +26291,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryChargingP
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26351,7 +26351,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryCurrentPo
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26411,7 +26411,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryCurrentVo
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26471,7 +26471,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryGrossCapa
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26531,7 +26531,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryRange(ctx
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26591,7 +26591,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryStateOfCh
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26651,7 +26651,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryStateOfCh
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26711,7 +26711,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryStateOfHe
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26771,7 +26771,7 @@ func (ec *executionContext) _SignalCollection_powertrainTractionBatteryTemperatu
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26831,7 +26831,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionActualGear(c
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26891,7 +26891,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionActualGearRa
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -26951,7 +26951,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionCurrentGear(
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27011,7 +27011,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionIsClutchSwit
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27071,7 +27071,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionRetarderActu
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27131,7 +27131,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionRetarderTorq
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -27191,7 +27191,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionSelectedGear
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27251,7 +27251,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionTemperature(
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27311,7 +27311,7 @@ func (ec *executionContext) _SignalCollection_powertrainTransmissionTravelledDis
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27371,7 +27371,7 @@ func (ec *executionContext) _SignalCollection_powertrainType(ctx context.Context
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
+		ec.marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString,
 		true,
 		false,
 	)
@@ -27431,7 +27431,7 @@ func (ec *executionContext) _SignalCollection_serviceDistanceToService(ctx conte
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27491,7 +27491,7 @@ func (ec *executionContext) _SignalCollection_serviceTimeToService(ctx context.C
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27551,7 +27551,7 @@ func (ec *executionContext) _SignalCollection_speed(ctx context.Context, field g
 			next = directive2
 			return next
 		},
-		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
+		ec.marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat,
 		true,
 		false,
 	)
@@ -27789,7 +27789,7 @@ func (ec *executionContext) _SignalLocation_value(ctx context.Context, field gra
 			return obj.Value, nil
 		},
 		nil,
-		ec.marshalNLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
+		ec.marshalNLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation,
 		true,
 		true,
 	)
@@ -27913,7 +27913,7 @@ func (ec *executionContext) _SignalsSnapshotResponse_signals(ctx context.Context
 			return obj.Signals, nil
 		},
 		nil,
-		ec.marshalNLatestSignal2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignalᚄ,
+		ec.marshalNLatestSignal2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignalᚄ,
 		true,
 		true,
 	)
@@ -29489,21 +29489,21 @@ func (ec *executionContext) unmarshalInputEventFilter(ctx context.Context, obj a
 		switch k {
 		case "name":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("name"))
-			data, err := ec.unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, v)
+			data, err := ec.unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, v)
 			if err != nil {
 				return it, err
 			}
 			it.Name = data
 		case "source":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("source"))
-			data, err := ec.unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, v)
+			data, err := ec.unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, v)
 			if err != nil {
 				return it, err
 			}
 			it.Source = data
 		case "tags":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("tags"))
-			data, err := ec.unmarshalOStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx, v)
+			data, err := ec.unmarshalOStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29570,7 +29570,7 @@ func (ec *executionContext) unmarshalInputInCircleFilter(ctx context.Context, ob
 		switch k {
 		case "center":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("center"))
-			data, err := ec.unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx, v)
+			data, err := ec.unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29718,7 +29718,7 @@ func (ec *executionContext) unmarshalInputSegmentSignalRequest(ctx context.Conte
 			it.Name = data
 		case "agg":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("agg"))
-			data, err := ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx, v)
+			data, err := ec.unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29834,7 +29834,7 @@ func (ec *executionContext) unmarshalInputSignalFloatFilter(ctx context.Context,
 			it.In = data
 		case "or":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("or"))
-			data, err := ec.unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilterᚄ(ctx, v)
+			data, err := ec.unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilterᚄ(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29864,14 +29864,14 @@ func (ec *executionContext) unmarshalInputSignalLocationFilter(ctx context.Conte
 		switch k {
 		case "inPolygon":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("inPolygon"))
-			data, err := ec.unmarshalOFilterLocation2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocationᚄ(ctx, v)
+			data, err := ec.unmarshalOFilterLocation2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocationᚄ(ctx, v)
 			if err != nil {
 				return it, err
 			}
 			it.InPolygon = data
 		case "inCircle":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("inCircle"))
-			data, err := ec.unmarshalOInCircleFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐInCircleFilter(ctx, v)
+			data, err := ec.unmarshalOInCircleFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐInCircleFilter(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29929,7 +29929,7 @@ func (ec *executionContext) unmarshalInputStringArrayFilter(ctx context.Context,
 			it.NotContainsAll = data
 		case "or":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("or"))
-			data, err := ec.unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilterᚄ(ctx, v)
+			data, err := ec.unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilterᚄ(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -29994,7 +29994,7 @@ func (ec *executionContext) unmarshalInputStringValueFilter(ctx context.Context,
 			it.StartsWith = data
 		case "or":
 			ctx := graphql.WithPathContext(ctx, graphql.NewPathWithField("or"))
-			data, err := ec.unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilterᚄ(ctx, v)
+			data, err := ec.unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilterᚄ(ctx, v)
 			if err != nil {
 				return it, err
 			}
@@ -36077,11 +36077,11 @@ func (ec *executionContext) marshalNBoolean2bool(ctx context.Context, sel ast.Se
 	return res
 }
 
-func (ec *executionContext) marshalNCloudEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapperᚄ(ctx context.Context, sel ast.SelectionSet, v []*CloudEventWrapper) graphql.Marshaler {
+func (ec *executionContext) marshalNCloudEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapperᚄ(ctx context.Context, sel ast.SelectionSet, v []*CloudEventWrapper) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx, sel, v[i])
+		return ec.marshalNCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36093,7 +36093,7 @@ func (ec *executionContext) marshalNCloudEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetwo
 	return ret
 }
 
-func (ec *executionContext) marshalNCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx context.Context, sel ast.SelectionSet, v *CloudEventWrapper) graphql.Marshaler {
+func (ec *executionContext) marshalNCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx context.Context, sel ast.SelectionSet, v *CloudEventWrapper) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36117,11 +36117,11 @@ func (ec *executionContext) marshalNCloudEventHeader2ᚖgithubᚗcomᚋDIMOᚑNe
 	return ec._CloudEventHeader(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNCloudEventTypeSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.CloudEventTypeSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNCloudEventTypeSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.CloudEventTypeSummary) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNCloudEventTypeSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummary(ctx, sel, v[i])
+		return ec.marshalNCloudEventTypeSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummary(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36133,7 +36133,7 @@ func (ec *executionContext) marshalNCloudEventTypeSummary2ᚕᚖgithubᚗcomᚋD
 	return ret
 }
 
-func (ec *executionContext) marshalNCloudEventTypeSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummary(ctx context.Context, sel ast.SelectionSet, v *model.CloudEventTypeSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNCloudEventTypeSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventTypeSummary(ctx context.Context, sel ast.SelectionSet, v *model.CloudEventTypeSummary) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36143,11 +36143,11 @@ func (ec *executionContext) marshalNCloudEventTypeSummary2ᚖgithubᚗcomᚋDIMO
 	return ec._CloudEventTypeSummary(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNDailyActivity2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivityᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.DailyActivity) graphql.Marshaler {
+func (ec *executionContext) marshalNDailyActivity2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivityᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.DailyActivity) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNDailyActivity2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivity(ctx, sel, v[i])
+		return ec.marshalNDailyActivity2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivity(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36159,7 +36159,7 @@ func (ec *executionContext) marshalNDailyActivity2ᚕᚖgithubᚗcomᚋDIMOᚑNe
 	return ret
 }
 
-func (ec *executionContext) marshalNDailyActivity2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivity(ctx context.Context, sel ast.SelectionSet, v *model.DailyActivity) graphql.Marshaler {
+func (ec *executionContext) marshalNDailyActivity2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDailyActivity(ctx context.Context, sel ast.SelectionSet, v *model.DailyActivity) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36169,17 +36169,17 @@ func (ec *executionContext) marshalNDailyActivity2ᚖgithubᚗcomᚋDIMOᚑNetwo
 	return ec._DailyActivity(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism(ctx context.Context, v any) (model.DetectionMechanism, error) {
+func (ec *executionContext) unmarshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism(ctx context.Context, v any) (model.DetectionMechanism, error) {
 	var res model.DetectionMechanism
 	err := res.UnmarshalGQL(v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism(ctx context.Context, sel ast.SelectionSet, v model.DetectionMechanism) graphql.Marshaler {
+func (ec *executionContext) marshalNDetectionMechanism2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDetectionMechanism(ctx context.Context, sel ast.SelectionSet, v model.DetectionMechanism) graphql.Marshaler {
 	return v
 }
 
-func (ec *executionContext) marshalNEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEvent(ctx context.Context, sel ast.SelectionSet, v *model.Event) graphql.Marshaler {
+func (ec *executionContext) marshalNEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEvent(ctx context.Context, sel ast.SelectionSet, v *model.Event) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36189,11 +36189,11 @@ func (ec *executionContext) marshalNEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdq�
 	return ec._Event(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventCount) graphql.Marshaler {
+func (ec *executionContext) marshalNEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventCount) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx, sel, v[i])
+		return ec.marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36205,7 +36205,7 @@ func (ec *executionContext) marshalNEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetwo
 	return ret
 }
 
-func (ec *executionContext) marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx context.Context, sel ast.SelectionSet, v *model.EventCount) graphql.Marshaler {
+func (ec *executionContext) marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx context.Context, sel ast.SelectionSet, v *model.EventCount) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36215,11 +36215,11 @@ func (ec *executionContext) marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetwork�
 	return ec._EventCount(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNEventDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventDataSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNEventDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventDataSummary) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNEventDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummary(ctx, sel, v[i])
+		return ec.marshalNEventDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummary(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36231,7 +36231,7 @@ func (ec *executionContext) marshalNEventDataSummary2ᚕᚖgithubᚗcomᚋDIMO�
 	return ret
 }
 
-func (ec *executionContext) marshalNEventDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.EventDataSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNEventDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.EventDataSummary) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36241,7 +36241,7 @@ func (ec *executionContext) marshalNEventDataSummary2ᚖgithubᚗcomᚋDIMOᚑNe
 	return ec._EventDataSummary(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx context.Context, v any) (*model.FilterLocation, error) {
+func (ec *executionContext) unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx context.Context, v any) (*model.FilterLocation, error) {
 	res, err := ec.unmarshalInputFilterLocation(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
@@ -36262,13 +36262,13 @@ func (ec *executionContext) marshalNFloat2float64(ctx context.Context, sel ast.S
 	return graphql.WrapContextMarshaler(ctx, res)
 }
 
-func (ec *executionContext) unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx context.Context, v any) (model.FloatAggregation, error) {
+func (ec *executionContext) unmarshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx context.Context, v any) (model.FloatAggregation, error) {
 	var res model.FloatAggregation
 	err := res.UnmarshalGQL(v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx context.Context, sel ast.SelectionSet, v model.FloatAggregation) graphql.Marshaler {
+func (ec *executionContext) marshalNFloatAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFloatAggregation(ctx context.Context, sel ast.SelectionSet, v model.FloatAggregation) graphql.Marshaler {
 	return v
 }
 
@@ -36288,11 +36288,11 @@ func (ec *executionContext) marshalNInt2int(ctx context.Context, sel ast.Selecti
 	return res
 }
 
-func (ec *executionContext) marshalNLatestSignal2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignalᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.LatestSignal) graphql.Marshaler {
+func (ec *executionContext) marshalNLatestSignal2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignalᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.LatestSignal) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNLatestSignal2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignal(ctx, sel, v[i])
+		return ec.marshalNLatestSignal2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignal(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36304,7 +36304,7 @@ func (ec *executionContext) marshalNLatestSignal2ᚕᚖgithubᚗcomᚋDIMOᚑNet
 	return ret
 }
 
-func (ec *executionContext) marshalNLatestSignal2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignal(ctx context.Context, sel ast.SelectionSet, v *model.LatestSignal) graphql.Marshaler {
+func (ec *executionContext) marshalNLatestSignal2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignal(ctx context.Context, sel ast.SelectionSet, v *model.LatestSignal) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36314,7 +36314,7 @@ func (ec *executionContext) marshalNLatestSignal2ᚖgithubᚗcomᚋDIMOᚑNetwor
 	return ec._LatestSignal(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation(ctx context.Context, sel ast.SelectionSet, v *model.Location) graphql.Marshaler {
+func (ec *executionContext) marshalNLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation(ctx context.Context, sel ast.SelectionSet, v *model.Location) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36324,13 +36324,13 @@ func (ec *executionContext) marshalNLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋ
 	return ec._Location(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation(ctx context.Context, v any) (model.LocationAggregation, error) {
+func (ec *executionContext) unmarshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation(ctx context.Context, v any) (model.LocationAggregation, error) {
 	var res model.LocationAggregation
 	err := res.UnmarshalGQL(v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation(ctx context.Context, sel ast.SelectionSet, v model.LocationAggregation) graphql.Marshaler {
+func (ec *executionContext) marshalNLocationAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocationAggregation(ctx context.Context, sel ast.SelectionSet, v model.LocationAggregation) graphql.Marshaler {
 	return v
 }
 
@@ -36397,11 +36397,11 @@ func (ec *executionContext) marshalNPrivilege2ᚕstringᚄ(ctx context.Context, 
 	return ret
 }
 
-func (ec *executionContext) marshalNSegment2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.Segment) graphql.Marshaler {
+func (ec *executionContext) marshalNSegment2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.Segment) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNSegment2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegment(ctx, sel, v[i])
+		return ec.marshalNSegment2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegment(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36413,7 +36413,7 @@ func (ec *executionContext) marshalNSegment2ᚕᚖgithubᚗcomᚋDIMOᚑNetwork�
 	return ret
 }
 
-func (ec *executionContext) marshalNSegment2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegment(ctx context.Context, sel ast.SelectionSet, v *model.Segment) graphql.Marshaler {
+func (ec *executionContext) marshalNSegment2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegment(ctx context.Context, sel ast.SelectionSet, v *model.Segment) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36423,21 +36423,21 @@ func (ec *executionContext) marshalNSegment2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋd
 	return ec._Segment(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNSegmentEventRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequest(ctx context.Context, v any) (*model.SegmentEventRequest, error) {
+func (ec *executionContext) unmarshalNSegmentEventRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequest(ctx context.Context, v any) (*model.SegmentEventRequest, error) {
 	res, err := ec.unmarshalInputSegmentEventRequest(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) unmarshalNSegmentSignalRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequest(ctx context.Context, v any) (*model.SegmentSignalRequest, error) {
+func (ec *executionContext) unmarshalNSegmentSignalRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequest(ctx context.Context, v any) (*model.SegmentSignalRequest, error) {
 	res, err := ec.unmarshalInputSegmentSignalRequest(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregationValue) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregationValue) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx, sel, v[i])
+		return ec.marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36449,7 +36449,7 @@ func (ec *executionContext) marshalNSignalAggregationValue2ᚕᚖgithubᚗcomᚋ
 	return ret
 }
 
-func (ec *executionContext) marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx context.Context, sel ast.SelectionSet, v *model.SignalAggregationValue) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx context.Context, sel ast.SelectionSet, v *model.SignalAggregationValue) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36459,7 +36459,7 @@ func (ec *executionContext) marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIM
 	return ec._SignalAggregationValue(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNSignalAggregations2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregations(ctx context.Context, sel ast.SelectionSet, v *model.SignalAggregations) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalAggregations2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregations(ctx context.Context, sel ast.SelectionSet, v *model.SignalAggregations) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36469,11 +36469,11 @@ func (ec *executionContext) marshalNSignalAggregations2ᚖgithubᚗcomᚋDIMOᚑ
 	return ec._SignalAggregations(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNSignalDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalDataSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalDataSummary2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummaryᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalDataSummary) graphql.Marshaler {
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNSignalDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummary(ctx, sel, v[i])
+		return ec.marshalNSignalDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummary(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36485,7 +36485,7 @@ func (ec *executionContext) marshalNSignalDataSummary2ᚕᚖgithubᚗcomᚋDIMO�
 	return ret
 }
 
-func (ec *executionContext) marshalNSignalDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.SignalDataSummary) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalDataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.SignalDataSummary) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36495,12 +36495,12 @@ func (ec *executionContext) marshalNSignalDataSummary2ᚖgithubᚗcomᚋDIMOᚑN
 	return ec._SignalDataSummary(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalNSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx context.Context, v any) (*model.SignalFloatFilter, error) {
+func (ec *executionContext) unmarshalNSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx context.Context, v any) (*model.SignalFloatFilter, error) {
 	res, err := ec.unmarshalInputSignalFloatFilter(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation(ctx context.Context, sel ast.SelectionSet, v *model.SignalLocation) graphql.Marshaler {
+func (ec *executionContext) marshalNSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation(ctx context.Context, sel ast.SelectionSet, v *model.SignalLocation) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
 			graphql.AddErrorf(ctx, "the requested element is null which the schema does not allow")
@@ -36556,22 +36556,22 @@ func (ec *executionContext) marshalNString2ᚕstringᚄ(ctx context.Context, sel
 	return ret
 }
 
-func (ec *executionContext) unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation(ctx context.Context, v any) (model.StringAggregation, error) {
+func (ec *executionContext) unmarshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation(ctx context.Context, v any) (model.StringAggregation, error) {
 	var res model.StringAggregation
 	err := res.UnmarshalGQL(v)
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation(ctx context.Context, sel ast.SelectionSet, v model.StringAggregation) graphql.Marshaler {
+func (ec *executionContext) marshalNStringAggregation2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringAggregation(ctx context.Context, sel ast.SelectionSet, v model.StringAggregation) graphql.Marshaler {
 	return v
 }
 
-func (ec *executionContext) unmarshalNStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx context.Context, v any) (*model.StringArrayFilter, error) {
+func (ec *executionContext) unmarshalNStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx context.Context, v any) (*model.StringArrayFilter, error) {
 	res, err := ec.unmarshalInputStringArrayFilter(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) unmarshalNStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx context.Context, v any) (*model.StringValueFilter, error) {
+func (ec *executionContext) unmarshalNStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx context.Context, v any) (*model.StringValueFilter, error) {
 	res, err := ec.unmarshalInputStringValueFilter(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
@@ -36779,14 +36779,14 @@ func (ec *executionContext) marshalOBoolean2ᚖbool(ctx context.Context, sel ast
 	return res
 }
 
-func (ec *executionContext) marshalOCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx context.Context, sel ast.SelectionSet, v *CloudEventWrapper) graphql.Marshaler {
+func (ec *executionContext) marshalOCloudEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐCloudEventWrapper(ctx context.Context, sel ast.SelectionSet, v *CloudEventWrapper) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._CloudEvent(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter(ctx context.Context, v any) (*model.CloudEventFilter, error) {
+func (ec *executionContext) unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐCloudEventFilter(ctx context.Context, v any) (*model.CloudEventFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36794,21 +36794,21 @@ func (ec *executionContext) unmarshalOCloudEventFilter2ᚖgithubᚗcomᚋDIMOᚑ
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalODataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.DataSummary) graphql.Marshaler {
+func (ec *executionContext) marshalODataSummary2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐDataSummary(ctx context.Context, sel ast.SelectionSet, v *model.DataSummary) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._DataSummary(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalOEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.Event) graphql.Marshaler {
+func (ec *executionContext) marshalOEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.Event) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEvent(ctx, sel, v[i])
+		return ec.marshalNEvent2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEvent(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36820,14 +36820,14 @@ func (ec *executionContext) marshalOEvent2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋ
 	return ret
 }
 
-func (ec *executionContext) marshalOEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventCount) graphql.Marshaler {
+func (ec *executionContext) marshalOEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCountᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.EventCount) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx, sel, v[i])
+		return ec.marshalNEventCount2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventCount(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -36839,7 +36839,7 @@ func (ec *executionContext) marshalOEventCount2ᚕᚖgithubᚗcomᚋDIMOᚑNetwo
 	return ret
 }
 
-func (ec *executionContext) unmarshalOEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐEventFilter(ctx context.Context, v any) (*model.EventFilter, error) {
+func (ec *executionContext) unmarshalOEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐEventFilter(ctx context.Context, v any) (*model.EventFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36847,7 +36847,7 @@ func (ec *executionContext) unmarshalOEventFilter2ᚖgithubᚗcomᚋDIMOᚑNetwo
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) unmarshalOFilterLocation2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocationᚄ(ctx context.Context, v any) ([]*model.FilterLocation, error) {
+func (ec *executionContext) unmarshalOFilterLocation2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocationᚄ(ctx context.Context, v any) ([]*model.FilterLocation, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36857,7 +36857,7 @@ func (ec *executionContext) unmarshalOFilterLocation2ᚕᚖgithubᚗcomᚋDIMO�
 	res := make([]*model.FilterLocation, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNFilterLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐFilterLocation(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -36918,7 +36918,7 @@ func (ec *executionContext) marshalOFloat2ᚖfloat64(ctx context.Context, sel as
 	return graphql.WrapContextMarshaler(ctx, res)
 }
 
-func (ec *executionContext) unmarshalOInCircleFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐInCircleFilter(ctx context.Context, v any) (*model.InCircleFilter, error) {
+func (ec *executionContext) unmarshalOInCircleFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐInCircleFilter(ctx context.Context, v any) (*model.InCircleFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36944,7 +36944,7 @@ func (ec *executionContext) marshalOInt2ᚖint(ctx context.Context, sel ast.Sele
 	return res
 }
 
-func (ec *executionContext) unmarshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐRawJSON(ctx context.Context, v any) (RawJSON, error) {
+func (ec *executionContext) unmarshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐRawJSON(ctx context.Context, v any) (RawJSON, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36953,28 +36953,28 @@ func (ec *executionContext) unmarshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋ
 	return res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚐRawJSON(ctx context.Context, sel ast.SelectionSet, v RawJSON) graphql.Marshaler {
+func (ec *executionContext) marshalOJSON2githubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚐRawJSON(ctx context.Context, sel ast.SelectionSet, v RawJSON) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return v
 }
 
-func (ec *executionContext) marshalOLatestSignals2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignals(ctx context.Context, sel ast.SelectionSet, v *model.LatestSignals) graphql.Marshaler {
+func (ec *executionContext) marshalOLatestSignals2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLatestSignals(ctx context.Context, sel ast.SelectionSet, v *model.LatestSignals) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._LatestSignals(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐLocation(ctx context.Context, sel ast.SelectionSet, v *model.Location) graphql.Marshaler {
+func (ec *executionContext) marshalOLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐLocation(ctx context.Context, sel ast.SelectionSet, v *model.Location) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._Location(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig(ctx context.Context, v any) (*model.SegmentConfig, error) {
+func (ec *executionContext) unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentConfig(ctx context.Context, v any) (*model.SegmentConfig, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36982,7 +36982,7 @@ func (ec *executionContext) unmarshalOSegmentConfig2ᚖgithubᚗcomᚋDIMOᚑNet
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ(ctx context.Context, v any) ([]*model.SegmentEventRequest, error) {
+func (ec *executionContext) unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequestᚄ(ctx context.Context, v any) ([]*model.SegmentEventRequest, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -36992,7 +36992,7 @@ func (ec *executionContext) unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋD
 	res := make([]*model.SegmentEventRequest, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNSegmentEventRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequest(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNSegmentEventRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentEventRequest(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -37000,7 +37000,7 @@ func (ec *executionContext) unmarshalOSegmentEventRequest2ᚕᚖgithubᚗcomᚋD
 	return res, nil
 }
 
-func (ec *executionContext) unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ(ctx context.Context, v any) ([]*model.SegmentSignalRequest, error) {
+func (ec *executionContext) unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequestᚄ(ctx context.Context, v any) ([]*model.SegmentSignalRequest, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37010,7 +37010,7 @@ func (ec *executionContext) unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋ
 	res := make([]*model.SegmentSignalRequest, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNSegmentSignalRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequest(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNSegmentSignalRequest2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSegmentSignalRequest(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -37018,14 +37018,14 @@ func (ec *executionContext) unmarshalOSegmentSignalRequest2ᚕᚖgithubᚗcomᚋ
 	return res, nil
 }
 
-func (ec *executionContext) marshalOSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregationValue) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalAggregationValue2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValueᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregationValue) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx, sel, v[i])
+		return ec.marshalNSignalAggregationValue2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationValue(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -37037,14 +37037,14 @@ func (ec *executionContext) marshalOSignalAggregationValue2ᚕᚖgithubᚗcomᚋ
 	return ret
 }
 
-func (ec *executionContext) marshalOSignalAggregations2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationsᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregations) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalAggregations2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregationsᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.SignalAggregations) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
 		fc := graphql.GetFieldContext(ctx)
 		fc.Result = &v[i]
-		return ec.marshalNSignalAggregations2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregations(ctx, sel, v[i])
+		return ec.marshalNSignalAggregations2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalAggregations(ctx, sel, v[i])
 	})
 
 	for _, e := range ret {
@@ -37056,14 +37056,14 @@ func (ec *executionContext) marshalOSignalAggregations2ᚕᚖgithubᚗcomᚋDIMO
 	return ret
 }
 
-func (ec *executionContext) marshalOSignalCollection2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalCollection(ctx context.Context, sel ast.SelectionSet, v *model.SignalCollection) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalCollection2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalCollection(ctx context.Context, sel ast.SelectionSet, v *model.SignalCollection) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._SignalCollection(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter(ctx context.Context, v any) (*model.SignalFilter, error) {
+func (ec *executionContext) unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFilter(ctx context.Context, v any) (*model.SignalFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37071,14 +37071,14 @@ func (ec *executionContext) unmarshalOSignalFilter2ᚖgithubᚗcomᚋDIMOᚑNetw
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat(ctx context.Context, sel ast.SelectionSet, v *model.SignalFloat) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalFloat2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloat(ctx context.Context, sel ast.SelectionSet, v *model.SignalFloat) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._SignalFloat(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilterᚄ(ctx context.Context, v any) ([]*model.SignalFloatFilter, error) {
+func (ec *executionContext) unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilterᚄ(ctx context.Context, v any) ([]*model.SignalFloatFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37088,7 +37088,7 @@ func (ec *executionContext) unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIM
 	res := make([]*model.SignalFloatFilter, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -37096,7 +37096,7 @@ func (ec *executionContext) unmarshalOSignalFloatFilter2ᚕᚖgithubᚗcomᚋDIM
 	return res, nil
 }
 
-func (ec *executionContext) unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx context.Context, v any) (*model.SignalFloatFilter, error) {
+func (ec *executionContext) unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalFloatFilter(ctx context.Context, v any) (*model.SignalFloatFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37104,14 +37104,14 @@ func (ec *executionContext) unmarshalOSignalFloatFilter2ᚖgithubᚗcomᚋDIMO�
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation(ctx context.Context, sel ast.SelectionSet, v *model.SignalLocation) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalLocation2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocation(ctx context.Context, sel ast.SelectionSet, v *model.SignalLocation) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._SignalLocation(ctx, sel, v)
 }
 
-func (ec *executionContext) unmarshalOSignalLocationFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocationFilter(ctx context.Context, v any) (*model.SignalLocationFilter, error) {
+func (ec *executionContext) unmarshalOSignalLocationFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalLocationFilter(ctx context.Context, v any) (*model.SignalLocationFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37119,14 +37119,14 @@ func (ec *executionContext) unmarshalOSignalLocationFilter2ᚖgithubᚗcomᚋDIM
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString(ctx context.Context, sel ast.SelectionSet, v *model.SignalString) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalString2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalString(ctx context.Context, sel ast.SelectionSet, v *model.SignalString) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
 	return ec._SignalString(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalOSignalsSnapshotResponse2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐSignalsSnapshotResponse(ctx context.Context, sel ast.SelectionSet, v *model.SignalsSnapshotResponse) graphql.Marshaler {
+func (ec *executionContext) marshalOSignalsSnapshotResponse2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐSignalsSnapshotResponse(ctx context.Context, sel ast.SelectionSet, v *model.SignalsSnapshotResponse) graphql.Marshaler {
 	if v == nil {
 		return graphql.Null
 	}
@@ -37199,7 +37199,7 @@ func (ec *executionContext) marshalOString2ᚖstring(ctx context.Context, sel as
 	return res
 }
 
-func (ec *executionContext) unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilterᚄ(ctx context.Context, v any) ([]*model.StringArrayFilter, error) {
+func (ec *executionContext) unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilterᚄ(ctx context.Context, v any) ([]*model.StringArrayFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37209,7 +37209,7 @@ func (ec *executionContext) unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIM
 	res := make([]*model.StringArrayFilter, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -37217,7 +37217,7 @@ func (ec *executionContext) unmarshalOStringArrayFilter2ᚕᚖgithubᚗcomᚋDIM
 	return res, nil
 }
 
-func (ec *executionContext) unmarshalOStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx context.Context, v any) (*model.StringArrayFilter, error) {
+func (ec *executionContext) unmarshalOStringArrayFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringArrayFilter(ctx context.Context, v any) (*model.StringArrayFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37225,7 +37225,7 @@ func (ec *executionContext) unmarshalOStringArrayFilter2ᚖgithubᚗcomᚋDIMO�
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
-func (ec *executionContext) unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilterᚄ(ctx context.Context, v any) ([]*model.StringValueFilter, error) {
+func (ec *executionContext) unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilterᚄ(ctx context.Context, v any) ([]*model.StringValueFilter, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -37235,7 +37235,7 @@ func (ec *executionContext) unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIM
 	res := make([]*model.StringValueFilter, len(vSlice))
 	for i := range vSlice {
 		ctx := graphql.WithPathContext(ctx, graphql.NewPathWithIndex(i))
-		res[i], err = ec.unmarshalNStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, vSlice[i])
+		res[i], err = ec.unmarshalNStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx, vSlice[i])
 		if err != nil {
 			return nil, err
 		}
@@ -37243,7 +37243,7 @@ func (ec *executionContext) unmarshalOStringValueFilter2ᚕᚖgithubᚗcomᚋDIM
 	return res, nil
 }
 
-func (ec *executionContext) unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx context.Context, v any) (*model.StringValueFilter, error) {
+func (ec *executionContext) unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐStringValueFilter(ctx context.Context, v any) (*model.StringValueFilter, error) {
 	if v == nil {
 		return nil, nil
 	}

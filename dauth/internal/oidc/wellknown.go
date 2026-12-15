@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/DIMO-Network/dauth/internal/keyset"
+	"github.com/DIMO-Network/node-services/dauth/internal/keyset"
 )
 
 // Config describes the discovery/JWKS surface for one issuer.

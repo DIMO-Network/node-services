@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/orgfeed"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/orgfeed"
 	"gopkg.in/yaml.v3"
 )
 

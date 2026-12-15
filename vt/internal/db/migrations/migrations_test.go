@@ -3,7 +3,7 @@ package migrations_test
 import (
 	"testing"
 
-	"github.com/DIMO-Network/vt/tests"
+	"github.com/DIMO-Network/node-services/vt/tests"
 )
 
 func TestRunGoose(t *testing.T) {

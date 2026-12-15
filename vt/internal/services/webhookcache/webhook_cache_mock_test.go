@@ -13,7 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
-	models "github.com/DIMO-Network/vt/internal/db/models"
+	models "github.com/DIMO-Network/node-services/vt/internal/db/models"
 	gomock "go.uber.org/mock/gomock"
 )
 

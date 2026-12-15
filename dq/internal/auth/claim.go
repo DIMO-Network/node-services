@@ -5,7 +5,7 @@ package auth
 import (
 	"context"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	jwtmiddleware "github.com/auth0/go-jwt-middleware/v2"
 )
 

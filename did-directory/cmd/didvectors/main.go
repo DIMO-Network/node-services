@@ -7,9 +7,9 @@ import (
 	"log"
 	"os"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/control"
-	"github.com/DIMO-Network/did-directory/pkg/odrl"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 )
 
 // vectorFile is one file didvectors writes: its flag, its default path from

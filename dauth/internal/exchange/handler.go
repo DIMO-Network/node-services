@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dauth/internal/keyset"
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/dauth/internal/keyset"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"

@@ -30,12 +30,12 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/internal/services/webhooksender"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 )

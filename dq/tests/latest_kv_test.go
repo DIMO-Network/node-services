@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/app"
-	"github.com/DIMO-Network/dq/internal/latestkv"
-	"github.com/DIMO-Network/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/dq/internal/app"
+	"github.com/DIMO-Network/node-services/dq/internal/latestkv"
+	"github.com/DIMO-Network/node-services/dq/internal/materializer"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"

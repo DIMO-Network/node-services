@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/DIMO-Network/vt/tests"
+	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/testcontainers/testcontainers-go/modules/nats"
 )
 

@@ -3,7 +3,7 @@ package segments
 import (
 	"fmt"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // NewDetector returns the SegmentDetector for a mechanism, bound to src.

@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/control"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 )
 
 // signOp signs an unsigned operation with a keystore key and returns the signed operation.

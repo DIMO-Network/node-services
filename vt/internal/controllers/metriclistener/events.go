@@ -8,11 +8,11 @@ import (
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/internal/did"
-	"github.com/DIMO-Network/vt/internal/services/triggerevaluator"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/did"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerevaluator"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 )
 
 // HandleEventPayload parses an EventCloudEvent and evaluates triggers

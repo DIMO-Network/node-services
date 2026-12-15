@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/latestkv"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/latestkv"
 	"github.com/rs/zerolog"
 )
 

@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/blobcrypt"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/prometheus/client_golang/prometheus/testutil"

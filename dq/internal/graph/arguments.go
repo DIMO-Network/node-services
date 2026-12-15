@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/repositories"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 )
 
 // aggregationArgsFromContext creates aggregated signals arguments from the context and provided arguments.

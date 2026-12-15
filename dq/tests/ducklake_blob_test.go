@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/materializer"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"

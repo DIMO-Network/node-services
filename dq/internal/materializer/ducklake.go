@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/internal/service/duck"
-	"github.com/DIMO-Network/dq/pkg/blobcrypt"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 )
@@ -200,6 +200,7 @@ const snapshotCursorPartition = "lake.raw_events#snapshot"
 //     some windows are written but before the final cursor advance, restart takes the
 //     expiry-skip path leaving a partial write — same class as today's cursor-expiry
 //     gap, now recoverable via BackfillTimeRange (finding #1a).
+//
 // Until then, size LAKE_SNAPSHOT_RETENTION and pod memory so a single snapshot's
 // working set fits, and rely on the crashloop being visible (pass errors) rather than
 // silent.

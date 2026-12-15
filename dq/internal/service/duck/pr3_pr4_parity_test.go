@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/blobcrypt"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
-	"github.com/DIMO-Network/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"

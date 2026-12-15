@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/db/models"
 	"github.com/rs/zerolog"
 )
 

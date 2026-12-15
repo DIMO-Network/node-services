@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql/playground"
-	"github.com/DIMO-Network/dq/internal/app"
-	"github.com/DIMO-Network/dq/internal/config"
+	"github.com/DIMO-Network/node-services/dq/internal/app"
+	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/DIMO-Network/server-garage/pkg/monserver"
 	"github.com/DIMO-Network/server-garage/pkg/runner"
 	"github.com/DIMO-Network/shared/pkg/settings"

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/DIMO-Network/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/golang-jwt/jwt/v5"
 )
 

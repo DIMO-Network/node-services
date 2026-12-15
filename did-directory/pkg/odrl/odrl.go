@@ -31,7 +31,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // Vocabulary.

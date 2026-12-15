@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/dq/internal/coverage"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/coverage"
 )
 
 const (

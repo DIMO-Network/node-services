@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/dq/internal/coverage"
-	"github.com/DIMO-Network/dq/internal/graph/model"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/coverage"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

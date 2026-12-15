@@ -43,9 +43,9 @@ import (
 	"sync"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/identity"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
 )
 
 // ErrInvalidChallenge is wrapped by the error SignIn returns when dauth's

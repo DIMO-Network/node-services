@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
 // SignerConfig is what BuildSigners reads from the host's settings.

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 )
 
 // EventService is the cloudevent fetch surface consumed by the GraphQL

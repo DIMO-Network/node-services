@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/DIMO-Network/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

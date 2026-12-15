@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // The lake.signals_latest rollup (maintained per batch by the materializer,

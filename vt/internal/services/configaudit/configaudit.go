@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/nats"
 )
 
 // Subject is the JetStream subject root. Keyed on webhookID so consumers

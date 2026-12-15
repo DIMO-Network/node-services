@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/agreement"
-	"github.com/DIMO-Network/did-directory/pkg/agreement/booking"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement/booking"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 )
 
 // runBooking is a booking service in one command: it reads an agreement,

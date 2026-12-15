@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

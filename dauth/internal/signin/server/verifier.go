@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/app"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 // ErrNoSuchKey means the DID document lists no verification method with the

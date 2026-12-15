@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/din/internal/config"
-	"github.com/DIMO-Network/din/internal/documents"
-	dt "github.com/DIMO-Network/din/internal/documents/documentstest"
-	"github.com/DIMO-Network/din/internal/handler"
+	"github.com/DIMO-Network/node-services/din/internal/config"
+	"github.com/DIMO-Network/node-services/din/internal/documents"
+	dt "github.com/DIMO-Network/node-services/din/internal/documents/documentstest"
+	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/rs/zerolog"
 )
 

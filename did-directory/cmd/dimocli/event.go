@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/didkey"
-	"github.com/DIMO-Network/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/google/uuid"
 )
 

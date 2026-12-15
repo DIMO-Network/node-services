@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"

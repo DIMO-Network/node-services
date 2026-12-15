@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"

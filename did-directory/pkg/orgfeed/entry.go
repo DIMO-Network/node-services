@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/DIMO-Network/did-directory/pkg/control"
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
 // Entry is one message on the stream: a commit as the org signed it or, for a

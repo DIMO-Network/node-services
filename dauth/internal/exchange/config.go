@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dauth/internal/envx"
+	"github.com/DIMO-Network/node-services/dauth/internal/envx"
 )
 
 // Config is the exchange surface's configuration.

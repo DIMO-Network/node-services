@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 )
 
 // privilegeEnumToAbility maps GraphQL Privilege enum values (as they appear

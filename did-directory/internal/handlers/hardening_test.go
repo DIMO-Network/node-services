@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

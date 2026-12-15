@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
-	"github.com/DIMO-Network/did-directory/pkg/control"
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

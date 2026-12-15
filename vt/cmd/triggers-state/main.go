@@ -25,8 +25,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/did"
-	"github.com/DIMO-Network/vt/internal/services/triggerstate"
+	"github.com/DIMO-Network/node-services/vt/internal/did"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	nc "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )

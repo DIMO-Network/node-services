@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // defaultRawTypesInterval is how often the raw_types_latest full rebuild runs

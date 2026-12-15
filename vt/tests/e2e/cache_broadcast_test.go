@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/services/cachebroadcast"
+	"github.com/DIMO-Network/node-services/vt/internal/services/cachebroadcast"
 	nc "github.com/nats-io/nats.go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"

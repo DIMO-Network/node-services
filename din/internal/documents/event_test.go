@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/din/internal/convert"
-	"github.com/DIMO-Network/din/internal/documents"
-	dt "github.com/DIMO-Network/din/internal/documents/documentstest"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/documents"
+	dt "github.com/DIMO-Network/node-services/din/internal/documents/documentstest"
 	"github.com/golang-jwt/jwt/v5"
 )
 

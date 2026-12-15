@@ -30,10 +30,10 @@ directives:
 models:
   SignalAggregations:
     model:
-      - github.com/DIMO-Network/dq/internal/graph/model.SignalAggregations
+      - github.com/DIMO-Network/node-services/dq/internal/graph/model.SignalAggregations
   LatestSignals:
     model:
-      - github.com/DIMO-Network/dq/internal/graph/model.LatestSignals
+      - github.com/DIMO-Network/node-services/dq/internal/graph/model.LatestSignals
   Uint64:
     model:
       - github.com/99designs/gqlgen/graphql.Uint64
@@ -41,22 +41,22 @@ models:
     model: github.com/99designs/gqlgen/graphql.String
     enum_values:
       VEHICLE_NON_LOCATION_DATA:
-        value: github.com/DIMO-Network/dauth/pkg/tokenclaims.AbilityTelemetryRead
+        value: github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims.AbilityTelemetryRead
       VEHICLE_ALL_TIME_LOCATION:
-        value: github.com/DIMO-Network/dauth/pkg/tokenclaims.AbilityLocationPrecise
+        value: github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims.AbilityLocationPrecise
       VEHICLE_APPROXIMATE_LOCATION:
-        value: github.com/DIMO-Network/dauth/pkg/tokenclaims.AbilityLocationApproximate
+        value: github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims.AbilityLocationApproximate
       VEHICLE_RAW_DATA:
-        value: github.com/DIMO-Network/dauth/pkg/tokenclaims.AbilityRawRead
+        value: github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims.AbilityRawRead
   Time:
     model:
       - github.com/99designs/gqlgen/graphql.Time
   JSON:
     model:
-      - github.com/DIMO-Network/dq/internal/graph.RawJSON
+      - github.com/DIMO-Network/node-services/dq/internal/graph.RawJSON
   CloudEvent:
     model:
-      - github.com/DIMO-Network/dq/internal/graph.CloudEventWrapper
+      - github.com/DIMO-Network/node-services/dq/internal/graph.CloudEventWrapper
   CloudEventHeader:
     model:
       - github.com/DIMO-Network/cloudevent.CloudEventHeader

@@ -3,7 +3,7 @@ package app
 import (
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/config"
+	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"

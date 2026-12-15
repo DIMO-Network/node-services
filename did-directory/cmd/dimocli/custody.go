@@ -8,9 +8,9 @@ import (
 	"os"
 	"strconv"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/client"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 // custodyProofHeader is the first line of the text a custody proof signs. It

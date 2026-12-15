@@ -4,9 +4,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/DIMO-Network/vt/internal/config"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 )
 
 // TestWebhookCache_InvalidateVehicleTrigger_RaceWithGetWebhooks proves the

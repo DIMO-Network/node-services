@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

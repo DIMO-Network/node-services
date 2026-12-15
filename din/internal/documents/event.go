@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/google/uuid"
 )
 

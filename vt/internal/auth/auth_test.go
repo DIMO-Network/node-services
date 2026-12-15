@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/server-garage/pkg/fibercommon"
-	"github.com/DIMO-Network/vt/internal/config"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"

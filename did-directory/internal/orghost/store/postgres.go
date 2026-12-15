@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"

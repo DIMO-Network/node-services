@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/rs/zerolog"
 )
 

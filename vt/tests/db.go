@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/shared/pkg/db"
-	"github.com/DIMO-Network/vt/internal/db/migrations"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"

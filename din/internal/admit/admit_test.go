@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/didkey"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/provenance"
-	"github.com/DIMO-Network/din/internal/convert"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

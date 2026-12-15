@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/latestkv"
+	"github.com/DIMO-Network/node-services/dq/internal/latestkv"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )

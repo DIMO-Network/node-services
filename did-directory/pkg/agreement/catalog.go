@@ -6,7 +6,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // Recipient names who a compiled grant goes to.

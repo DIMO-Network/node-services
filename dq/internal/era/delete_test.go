@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -608,9 +608,9 @@ func TestOutageRememberedSoftDecidesOnItsState(t *testing.T) {
 // from the module dq builds against.
 func controlStateVectors(t *testing.T) map[string]*control.State {
 	t.Helper()
-	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/DIMO-Network/did-directory").Output()
+	dir, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/DIMO-Network/node-services").Output()
 	require.NoError(t, err, "locate the did-directory module")
-	b, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "testdata", "vectors", "control-state.json"))
+	b, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "did-directory", "testdata", "vectors", "control-state.json"))
 	require.NoError(t, err)
 	var f struct {
 		Cases []struct {

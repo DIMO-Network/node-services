@@ -26,7 +26,7 @@ import (
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/ethereum/go-ethereum/common"
 	nc "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"

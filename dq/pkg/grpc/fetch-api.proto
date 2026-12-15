@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-option go_package = "github.com/DIMO-Network/dq/pkg/grpc";
+option go_package = "github.com/DIMO-Network/node-services/dq/pkg/grpc";
 
 package grpc;
 

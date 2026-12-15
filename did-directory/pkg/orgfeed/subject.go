@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
 // Stream is the JetStream stream that carries org commits (design spec

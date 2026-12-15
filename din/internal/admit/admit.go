@@ -22,9 +22,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/provenance"
-	"github.com/DIMO-Network/din/internal/convert"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
 )
 
 // Extensions din sets on every admitted event, replacing any the source sent.

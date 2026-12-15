@@ -13,9 +13,9 @@ import (
 	context "context"
 	reflect "reflect"
 
-	models "github.com/DIMO-Network/vt/internal/db/models"
-	configaudit "github.com/DIMO-Network/vt/internal/services/configaudit"
-	triggersrepo "github.com/DIMO-Network/vt/internal/services/triggersrepo"
+	models "github.com/DIMO-Network/node-services/vt/internal/db/models"
+	configaudit "github.com/DIMO-Network/node-services/vt/internal/services/configaudit"
+	triggersrepo "github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 	gomock "go.uber.org/mock/gomock"
 )
 

@@ -9,10 +9,10 @@ import (
 	"os"
 	"testing"
 
-	"github.com/DIMO-Network/vt/internal/app"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/tests"
+	"github.com/DIMO-Network/node-services/vt/internal/app"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )

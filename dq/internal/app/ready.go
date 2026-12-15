@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // readyProbeTimeout bounds the catalog readiness query so a wedged catalog

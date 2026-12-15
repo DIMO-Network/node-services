@@ -9,7 +9,7 @@ import (
 	"context"
 
 	"github.com/99designs/gqlgen/graphql"
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // AngularVelocityYaw is the resolver for the angularVelocityYaw

@@ -5,7 +5,7 @@ import (
 	"context"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 )
 
 // ListCloudEventsFromIndexes resolves the given indexes to cloud events. The lake

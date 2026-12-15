@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

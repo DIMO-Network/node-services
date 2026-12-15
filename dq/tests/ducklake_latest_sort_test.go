@@ -10,7 +10,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

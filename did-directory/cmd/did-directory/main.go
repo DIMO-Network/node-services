@@ -8,10 +8,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/DIMO-Network/did-directory/internal/config"
-	"github.com/DIMO-Network/did-directory/internal/mirror"
-	"github.com/DIMO-Network/did-directory/internal/server"
-	"github.com/DIMO-Network/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/config"
+	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
+	"github.com/DIMO-Network/node-services/did-directory/internal/server"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/rs/zerolog"
 )
 

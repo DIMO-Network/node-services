@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 )
 
 // ErrHeadChanged is returned by AppendAfter when another writer moved the DID's

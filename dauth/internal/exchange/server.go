@@ -3,8 +3,8 @@ package exchange
 import (
 	"net/http"
 
-	"github.com/DIMO-Network/dauth/internal/httpmw"
-	"github.com/DIMO-Network/dauth/internal/oidc"
+	"github.com/DIMO-Network/node-services/dauth/internal/httpmw"
+	"github.com/DIMO-Network/node-services/dauth/internal/oidc"
 )
 
 // maxRequestBytes caps the exchange request body; the payload is small JSON.

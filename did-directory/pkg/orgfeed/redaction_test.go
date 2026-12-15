@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

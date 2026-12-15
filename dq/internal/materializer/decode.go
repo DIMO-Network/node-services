@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/internal/service/duck"
 	mgconvert "github.com/DIMO-Network/model-garage/pkg/convert"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // pruneSignalName marks signals scheduled for removal during pruning and

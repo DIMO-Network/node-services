@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/DIMO-Network/din/internal/server"
+	"github.com/DIMO-Network/node-services/din/internal/server"
 )
 
 // The ops /ready probe must gate on the supplied Ready func (503 until wiring

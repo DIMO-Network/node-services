@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 )
 
 // Refusal is the org host declining: no grant lets the source write about

@@ -9,7 +9,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // Events is the resolver for the events field.

@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"sync"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 )
 
 // MasterKeyLen is the length of the host master key that seals org signing

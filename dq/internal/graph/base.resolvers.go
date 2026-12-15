@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
-	"github.com/DIMO-Network/dq/internal/coverage"
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/internal/coverage"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 )
 

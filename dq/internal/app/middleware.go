@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
-	"github.com/DIMO-Network/dq/internal/auth"
+	"github.com/DIMO-Network/node-services/dq/internal/auth"
 	"github.com/rs/zerolog"
 )
 

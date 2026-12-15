@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/model-garage/pkg/vss"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	"github.com/DIMO-Network/vt/internal/services/triggerevaluator"
-	"github.com/DIMO-Network/vt/internal/services/triggersrepo"
-	"github.com/DIMO-Network/vt/internal/services/webhookcache"
-	"github.com/DIMO-Network/vt/internal/services/webhookdispatcher"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerevaluator"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhookcache"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhookdispatcher"
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/require"
 )

@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/DIMO-Network/vt/internal/celcondition"
-	"github.com/DIMO-Network/vt/internal/services/triggerstate"
+	"github.com/DIMO-Network/node-services/vt/internal/celcondition"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )

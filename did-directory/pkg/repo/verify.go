@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // Head is the current state of one record key after replaying a log.

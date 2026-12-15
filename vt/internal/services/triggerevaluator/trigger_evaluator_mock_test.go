@@ -14,8 +14,8 @@ import (
 	reflect "reflect"
 	time "time"
 
-	access "github.com/DIMO-Network/vt/internal/access"
-	triggerstate "github.com/DIMO-Network/vt/internal/services/triggerstate"
+	access "github.com/DIMO-Network/node-services/vt/internal/access"
+	triggerstate "github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	gomock "go.uber.org/mock/gomock"
 )
 

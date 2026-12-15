@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/dq/internal/era"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/era"
 	"github.com/auth0/go-jwt-middleware/v2/validator"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"

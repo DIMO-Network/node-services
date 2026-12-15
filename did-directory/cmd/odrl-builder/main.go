@@ -13,8 +13,8 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
-	"github.com/DIMO-Network/did-directory/pkg/odrl"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 )
 
 // constraints is delegation.RoleConstraints with durations in seconds, as the

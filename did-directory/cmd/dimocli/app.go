@@ -11,9 +11,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/app"
-	"github.com/DIMO-Network/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 // appServices is the services map of a profile: dimo_app for the name and

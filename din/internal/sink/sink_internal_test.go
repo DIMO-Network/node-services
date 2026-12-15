@@ -8,7 +8,7 @@ import (
 
 	"fmt"
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/din/internal/lake"
+	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 )

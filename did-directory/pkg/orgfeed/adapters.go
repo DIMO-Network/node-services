@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/did-directory/pkg/proof"
-	"github.com/DIMO-Network/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/proof"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
 // Defaults for DirectoryKeys.

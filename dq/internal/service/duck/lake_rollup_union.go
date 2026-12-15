@@ -26,7 +26,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // RollupDailyWatermarkPartition is the lake.ingest_progress key holding the

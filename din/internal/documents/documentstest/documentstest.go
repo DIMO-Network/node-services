@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/din/internal/documents"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/din/internal/documents"
 	"github.com/golang-jwt/jwt/v5"
 )
 

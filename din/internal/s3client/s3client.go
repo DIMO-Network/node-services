@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"

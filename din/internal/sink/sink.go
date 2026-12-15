@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/din/internal/lake"
-	"github.com/DIMO-Network/din/internal/stream"
+	"github.com/DIMO-Network/node-services/din/internal/lake"
+	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"

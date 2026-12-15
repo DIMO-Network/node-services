@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // LocationAtSource is an optional backend capability: the nearest non-origin

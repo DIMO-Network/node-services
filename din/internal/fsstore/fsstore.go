@@ -20,8 +20,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/DIMO-Network/din/internal/objstore"
-	"github.com/DIMO-Network/din/internal/split"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/split"
 )
 
 // Verify Client serves the shared store surface and the narrow consumer

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 )
 
 // ErrNotFound is returned by Resolve and Control for a DID the directory does

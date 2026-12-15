@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // IgnitionDetector detects segments using ignition state transitions

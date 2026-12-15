@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/multiformats/go-multihash"
 )
 

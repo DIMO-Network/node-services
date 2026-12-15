@@ -18,7 +18,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/DIMO-Network/vt/internal/services/secrets"
+	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 	"github.com/rs/zerolog"
 )
 

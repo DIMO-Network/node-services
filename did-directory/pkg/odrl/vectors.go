@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // VectorCase is one golden grant: the record, where it lives, and the ODRL

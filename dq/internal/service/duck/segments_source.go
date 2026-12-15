@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/segments"
+	"github.com/DIMO-Network/node-services/dq/internal/segments"
 )
 
 // LakeSignalSource implements segments.SignalSource over the DuckLake

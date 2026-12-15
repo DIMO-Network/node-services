@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 	time "time"
 
-	access "github.com/DIMO-Network/vt/internal/access"
+	access "github.com/DIMO-Network/node-services/vt/internal/access"
 	gomock "go.uber.org/mock/gomock"
 )
 

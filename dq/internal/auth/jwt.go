@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/graph"
 	jwtmiddleware "github.com/auth0/go-jwt-middleware/v2"
 	"github.com/auth0/go-jwt-middleware/v2/jwks"
 	"github.com/auth0/go-jwt-middleware/v2/validator"

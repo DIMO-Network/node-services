@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 )

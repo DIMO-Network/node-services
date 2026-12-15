@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/safetransport"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
-	"github.com/DIMO-Network/vt/internal/safetransport"
 )
 
 // signatureHeaders sign the request body using the trigger's signing_secret.

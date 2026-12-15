@@ -7,9 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/DIMO-Network/did-directory/internal/config"
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/config"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )

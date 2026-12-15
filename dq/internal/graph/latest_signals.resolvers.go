@@ -8,8 +8,8 @@ package graph
 import (
 	"context"
 
-	"github.com/DIMO-Network/dq/internal/graph/model"
-	"github.com/DIMO-Network/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 )
 
 // Number is the resolver for the number field.

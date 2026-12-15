@@ -25,9 +25,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/app"
-	"github.com/DIMO-Network/dq/internal/materializer"
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/app"
+	"github.com/DIMO-Network/node-services/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

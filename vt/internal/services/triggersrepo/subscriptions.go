@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
-	"github.com/DIMO-Network/vt/internal/db/migrations"
-	"github.com/DIMO-Network/vt/internal/db/models"
 	"github.com/aarondl/sqlboiler/v4/boil"
 	"github.com/aarondl/sqlboiler/v4/queries/qm"
 	"github.com/lib/pq"

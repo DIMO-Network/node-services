@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/DIMO-Network/did-directory/pkg/client"
-	"github.com/DIMO-Network/did-directory/pkg/proof"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/proof"
 )
 
 // runVerifyProof checks a coverage proof offline (spec §11.3, plan §3.4): every

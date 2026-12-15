@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/din/internal/documents"
-	dt "github.com/DIMO-Network/din/internal/documents/documentstest"
-	"github.com/DIMO-Network/din/internal/stream"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/din/internal/documents"
+	dt "github.com/DIMO-Network/node-services/din/internal/documents/documentstest"
+	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
 )

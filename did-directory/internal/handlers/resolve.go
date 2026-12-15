@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/internal/store"
-	"github.com/DIMO-Network/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 )

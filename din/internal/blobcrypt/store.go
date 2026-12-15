@@ -3,7 +3,7 @@ package blobcrypt
 import (
 	"context"
 
-	"github.com/DIMO-Network/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 )
 
 // encStore wraps an objstore.Store and seals every payload before it's written,

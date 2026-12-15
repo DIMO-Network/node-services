@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/DIMO-Network/vt/internal/config"
-	"github.com/DIMO-Network/vt/tests"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
+	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )

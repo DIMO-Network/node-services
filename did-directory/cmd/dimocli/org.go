@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
-	"github.com/DIMO-Network/did-directory/internal/did"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 )
 
 // OrgKeyID is the verification method fragment that carries an org's

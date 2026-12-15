@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
-	"github.com/DIMO-Network/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"

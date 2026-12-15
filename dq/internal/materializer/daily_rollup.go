@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 )
 
 // The daily rollup refresh (dq#55) — since step 5, THE maintenance path for

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
 // Grant is one compiled delegation plus the key it should be committed under.

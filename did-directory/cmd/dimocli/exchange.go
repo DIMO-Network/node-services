@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 )
 
 // runExchange asks dauth for an access token: it signs in as the caller,

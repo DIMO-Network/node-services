@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/dq/pkg/eventrepo"
-	"github.com/DIMO-Network/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
+	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"

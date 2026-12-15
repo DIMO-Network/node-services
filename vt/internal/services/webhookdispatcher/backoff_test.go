@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/vt/internal/controllers/webhook"
-	"github.com/DIMO-Network/vt/internal/db/models"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
-	"github.com/DIMO-Network/vt/internal/services/webhooksender"
+	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )

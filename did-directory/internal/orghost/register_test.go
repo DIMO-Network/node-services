@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/did-directory/internal/did"
-	"github.com/DIMO-Network/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/din/internal/config"
+	"github.com/DIMO-Network/node-services/din/internal/config"
 )
 
 // maintConfig must copy every maintenance-tuning field from settings — in

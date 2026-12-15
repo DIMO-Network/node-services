@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/dq/internal/coverage"
-	"github.com/DIMO-Network/dq/internal/graph/model"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/coverage"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 )
 
 // DEDUP KEYS — the four dedup tuples in this codebase and why they differ. At-least-

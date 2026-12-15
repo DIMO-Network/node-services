@@ -10,7 +10,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 )
 
 type ctxKey struct{}

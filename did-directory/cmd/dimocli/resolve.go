@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/DIMO-Network/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 func runResolve(args []string) {

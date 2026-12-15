@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/did-directory/internal/crypto"
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

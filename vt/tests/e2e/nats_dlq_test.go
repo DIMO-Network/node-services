@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/config"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	nc "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"

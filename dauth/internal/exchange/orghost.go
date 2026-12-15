@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/DIMO-Network/dauth/pkg/tokenclaims"
-	"github.com/DIMO-Network/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 )
 
 // AuthorizeRequest is the body of the org host's POST /authorize (plan §3.3).

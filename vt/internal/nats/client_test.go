@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DIMO-Network/vt/internal/config"
-	vtnats "github.com/DIMO-Network/vt/internal/nats"
+	"github.com/DIMO-Network/node-services/vt/internal/config"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -27,32 +27,32 @@ func testNATSURL(t *testing.T) string {
 func testSettings(url, prefix string) config.NATSSettings {
 	suffix := itoa(time.Now().UnixNano())
 	return config.NATSSettings{
-		URL:                url,
-		Name:               "vt-test",
-		SignalsStream:      "T_" + prefix + "_SIG_" + suffix,
-		EventsStream:       "T_" + prefix + "_EVT_" + suffix,
-		AuditStream:        "T_" + prefix + "_AUD_" + suffix,
-		DLQStream:          "T_" + prefix + "_DLQ_" + suffix,
-		ConfigAuditStream:  "T_" + prefix + "_CFG_" + suffix,
-		SignalsSubject:     "t." + prefix + "." + suffix + ".signals.>",
-		EventsSubject:      "t." + prefix + "." + suffix + ".events.>",
-		AuditSubject:       "t." + prefix + "." + suffix + ".audit.>",
-		DLQSubject:         "t." + prefix + "." + suffix + ".dlq.>",
-		ConfigAuditSubject: "t." + prefix + "." + suffix + ".cfg.>",
-		SignalsDurable:     "sig-" + suffix,
-		EventsDurable:      "evt-" + suffix,
-		StreamReplicas:     1,
-		SignalsMaxAge:      time.Minute,
-		EventsMaxAge:       time.Minute,
-		AuditMaxAge:        time.Minute,
-		FetchBatch:         10,
-		AckWait:            5 * time.Second,
-		MaxDeliver:         3,
-		MaxAckPending:      100,
-		FilterSubjectCap:   128,
+		URL:                 url,
+		Name:                "vt-test",
+		SignalsStream:       "T_" + prefix + "_SIG_" + suffix,
+		EventsStream:        "T_" + prefix + "_EVT_" + suffix,
+		AuditStream:         "T_" + prefix + "_AUD_" + suffix,
+		DLQStream:           "T_" + prefix + "_DLQ_" + suffix,
+		ConfigAuditStream:   "T_" + prefix + "_CFG_" + suffix,
+		SignalsSubject:      "t." + prefix + "." + suffix + ".signals.>",
+		EventsSubject:       "t." + prefix + "." + suffix + ".events.>",
+		AuditSubject:        "t." + prefix + "." + suffix + ".audit.>",
+		DLQSubject:          "t." + prefix + "." + suffix + ".dlq.>",
+		ConfigAuditSubject:  "t." + prefix + "." + suffix + ".cfg.>",
+		SignalsDurable:      "sig-" + suffix,
+		EventsDurable:       "evt-" + suffix,
+		StreamReplicas:      1,
+		SignalsMaxAge:       time.Minute,
+		EventsMaxAge:        time.Minute,
+		AuditMaxAge:         time.Minute,
+		FetchBatch:          10,
+		AckWait:             5 * time.Second,
+		MaxDeliver:          3,
+		MaxAckPending:       100,
+		FilterSubjectCap:    128,
 		TriggerStateBucket:  "tb_state_" + suffix,
 		SignalHistoryBucket: "tb_hist_" + suffix,
-		TriggerStateTTL:    time.Minute,
+		TriggerStateTTL:     time.Minute,
 	}
 }
 
