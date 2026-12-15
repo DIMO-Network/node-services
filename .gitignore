@@ -1,0 +1,7 @@
+# Built binaries
+/bin/
+**/bin/
+.DS_Store
+# Go workspace files are local
+go.work
+go.work.sum

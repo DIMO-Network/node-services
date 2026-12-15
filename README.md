@@ -1,0 +1,49 @@
+# node-services
+
+The services a DIMO node runs, in one repository and one Go module.
+
+| Directory | What it is | Images |
+|---|---|---|
+| [`did-directory/`](did-directory) | The DID directory, the org host and `dimocli`. Its `pkg/` holds the identity libraries the other services import. | `dimozone/did-directory`, `dimozone/org-host`, `dimozone/dimocli` |
+| [`dauth/`](dauth) | Identity and access tokens: sign-in as a DID, then exchange for an access token. | `dimozone/dauth` |
+| [`din/`](din) | Ingest: HTTP ingest to a NATS JetStream log to raw events in the lake. | `dimozone/din` |
+| [`dq/`](dq) | Query: the GraphQL and gRPC read side over the lake. | `dimozone/dq` |
+| [`vt/`](vt) | Vehicle triggers: evaluates triggers on decoded signals and events and fires webhooks. | `dimozone/vt` |
+
+Each directory keeps the shape it had as its own repository (`cmd/`, `internal/`, `pkg/`, docs),
+and its own README. Go's `internal/` rule still applies: `dq/internal/...` can only be imported
+from `dq/`.
+
+## Working here
+
+```bash
+go build ./...
+go test ./...            # suites that need Postgres, S3 or MinIO skip without their env vars
+golangci-lint run ./...
+```
+
+There is one `go.mod`, at the root, so every service builds against the same version of every
+dependency, and a change that spans services is one commit. din and dq share a lake, and with one
+`go.mod` they cannot end up on different DuckDB versions.
+
+Some generated code depends on the Go package path or on library versions. After changing
+`dq`'s GraphQL schema or protos, or after upgrading gqlgen or protobuf, run `make -C dq generate`.
+
+## Images
+
+One `Dockerfile` builds every service; each image is a target of it.
+
+```bash
+docker buildx bake                                              # all seven, tagged :dev
+TAG=$(git rev-parse --short=7 HEAD) docker buildx bake --push   # what CI runs on main
+docker buildx bake din                                          # one
+```
+
+Every commit on `main` publishes all seven images under that commit's 7-character SHA, so any
+commit a deployment pins has every image.
+
+## History
+
+The five services were separate repositories until December 2026 and were imported here with
+their full history. In commit messages from before the import, pull request numbers are written
+with their old repository, for example `DIMO-Network/din#34`.
