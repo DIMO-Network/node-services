@@ -1,0 +1,35 @@
+name: Images
+# Every commit on main publishes every image under that commit's 7-character SHA,
+# so any commit dimo-node pins has all seven. workflow_dispatch rebuilds a commit
+# whose push event was dropped.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push all images
+        run: |
+          export TAG="${GITHUB_SHA::7}"
+          docker buildx bake --push
+          {
+            echo "### Pushed images"
+            echo ""
+            for svc in dauth dq din vt did-directory org-host dimocli; do echo "- \`dimozone/$svc:$TAG\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"

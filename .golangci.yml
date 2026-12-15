@@ -1,0 +1,26 @@
+# golangci-lint policy for the whole repository: the correctness and maintainability
+# linters that must stay green in CI. gosec is not gated: on a SQL query engine and an
+# ingest service it fires almost entirely on patterns inherent to the domain (dynamic SQL
+# built from bound parameters and schema-derived fragments, bounded integer conversions,
+# local-dev file permissions). Run `golangci-lint run -E gosec` to review it by hand.
+version: "2"
+linters:
+  default: none
+  enable:
+    - bodyclose      # response/HTTP bodies are closed
+    - errcheck       # returned errors are checked
+    - errorlint      # error wrapping (%w) and errors.Is/As use
+    - govet
+    - ineffassign    # no ineffectual assignments
+    - nilerr         # don't return nil after observing a non-nil error
+    - rowserrcheck   # sql.Rows.Err() is checked
+    - sqlclosecheck  # sql.Rows/Stmt are closed
+    - staticcheck
+    - unused
+  exclusions:
+    paths:
+      # These three had no such gate in their own repositories. As imported they have 45
+      # findings (did-directory 36, dauth 7, vt 2); drop each line once its findings are fixed.
+      - ^dauth/
+      - ^did-directory/
+      - ^vt/

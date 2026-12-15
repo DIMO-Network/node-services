@@ -17,8 +17,8 @@ services:
 
   directory:
     build:
-      context: .
-      target: directory
+      context: ..
+      target: did-directory
     environment:
       DATABASE_URL: "postgres://dimo:dimo@postgres:5432/dimo_did?sslmode=disable"
       PORT: "8080"
@@ -32,7 +32,7 @@ services:
 
   org-host:
     build:
-      context: .
+      context: ..
       target: org-host
     environment:
       DATABASE_URL: "postgres://dimo:dimo@postgres:5432/dimo_org_host?sslmode=disable"

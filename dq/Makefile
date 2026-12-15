@@ -50,7 +50,7 @@ lint: ## Run linter
 	@golangci-lint run
 
 docker: ## Build Docker image
-	@docker build -f Dockerfile . -t dimozone/$(BIN_NAME):$(VER_CUT)
+	@docker build -f ../Dockerfile --target $(BIN_NAME) .. -t dimozone/$(BIN_NAME):$(VER_CUT)
 	@docker tag dimozone/$(BIN_NAME):$(VER_CUT) dimozone/$(BIN_NAME):latest
 
 gqlgen: ## Generate gqlgen server code
