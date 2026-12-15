@@ -26,6 +26,8 @@ const (
 	vectorCustodyHex   = "6666666666666666666666666666666666666666666666666666666666666666" // secp256k1, car custody key
 	vectorBuyerHex     = "7777777777777777777777777777777777777777777777777777777777777777" // secp256k1, the buyer's car custody key
 	vectorRotatedHex   = "8888888888888888888888888888888888888888888888888888888888888888" // secp256k1, the custody key after revoke_since
+	vectorResaleHex    = "9999999999999999999999999999999999999999999999999999999999999999" // secp256k1, the second buyer's car custody key
+	vectorMovedHex     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // secp256k1, the car custody key a move hands custody to
 )
 
 // VectorCarSalt is the fixed 32-byte salt (bytes 0x00..0x1f, base64url, no
@@ -42,12 +44,34 @@ const VectorCarTransferSalt = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
 // genesis-wallet-only.
 const VectorCarRevokeSinceSalt = "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
 
-// The car vectors' timestamps: the sale; the compromise window the owner's
-// revoke_since records and the rotation that ends it; and the deletions.
+// VectorCarResaleSalt is the fixed 32-byte salt (bytes 0x60..0x7f) of the
+// commitments of the buyer's resale to genesis-wallet-k1-signing-alias: era
+// 2 in car-transfer-resale-erasable and car-transfer-erasable-resale-protected,
+// era 3 in car-transfer-erasable-revoke-since-resale-erasable.
+const VectorCarResaleSalt = "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8"
+
+// VectorCarBuyerRevokeSinceSalt is the fixed 32-byte salt (bytes 0x80..0x9f)
+// of the era 2 commitment in car-transfer-revoke-since and
+// car-transfer-erasable-revoke-since, which re-commit the buyer,
+// genesis-wallet-r1-signing.
+const VectorCarBuyerRevokeSinceSalt = "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8"
+
+// VectorCarMoveSalt is the fixed 32-byte salt (bytes 0xa0..0xbf) of the
+// commitments the moves commit to genesis-wallet-k1-signing-alias, the
+// controller's other account: era 0 in car-move, era 1 in car-transfer-move
+// and car-transfer-erasable-move.
+const VectorCarMoveSalt = "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
+
+// The car vectors' timestamps: the sale; the moves, and the refused move
+// back; the compromise window a revoke_since records and the rotation that
+// ends it; the buyer's resale; and the deletions.
 const (
 	vectorCarSoldAt      = "2026-06-01T00:00:00Z"
+	vectorCarMovedAt     = "2026-07-01T00:00:00Z"
+	vectorCarMovedBackAt = "2026-08-01T00:00:00Z"
 	vectorCarRevokeSince = "2026-09-01T00:00:00Z"
 	vectorCarRotatedAt   = "2026-09-02T00:00:00Z"
+	vectorCarResoldAt    = "2026-10-01T00:00:00Z"
 	vectorCarDeletedAt   = "2026-12-08T12:00:00Z"
 )
 
@@ -136,6 +160,18 @@ func GenerateVectors() (VectorFile, error) {
 	}
 	rotatedCustody := secp256k1.PrivKeyFromBytes(rotatedBytes)
 	rotatedCustodyDID := dimocrypto.FromSecp256k1(rotatedCustody.PubKey()).DIDKey()
+	resaleBytes, err := hex.DecodeString(vectorResaleHex)
+	if err != nil {
+		return VectorFile{}, fmt.Errorf("resale custody key: %w", err)
+	}
+	resaleCustody := secp256k1.PrivKeyFromBytes(resaleBytes)
+	resaleCustodyDID := dimocrypto.FromSecp256k1(resaleCustody.PubKey()).DIDKey()
+	movedBytes, err := hex.DecodeString(vectorMovedHex)
+	if err != nil {
+		return VectorFile{}, fmt.Errorf("moved custody key: %w", err)
+	}
+	movedCustody := secp256k1.PrivKeyFromBytes(movedBytes)
+	movedCustodyDID := dimocrypto.FromSecp256k1(movedCustody.PubKey()).DIDKey()
 
 	// EIP-55 checksummed: the person-DID policy (spec §5) requires checksummed aliases.
 	alias := []string{"did:ethr:137:0xAB12cd34Ef56aB12Cd34Ef56ab12Cd34Ef56aB12"}
@@ -348,6 +384,167 @@ func GenerateVectors() (VectorFile, error) {
 	}{
 		{"car-revoke-since-tombstone-hard", carTombstone("car-revoke-since", marker(control.DeleteModeHard))},
 	}
+
+	// The seller's choice at a sale (control.PriorEraServiceID) and the hard
+	// delete walk it steers. carTransfer commits controller (a person vector)
+	// to era under salt and hands custody to custodyKey; carRevokeSince is the
+	// buyer's own revoke_since, which re-commits the buyer to era 2 and drops
+	// any marker its head carries.
+	carTransfer := func(prevName, controller string, era uint64, salt, at, custodyKey string, services map[string]Service) func() *Operation {
+		return func() *Operation {
+			commitment, err := control.Commit(control.Opening{Controller: dids[controller], Era: era, Salt: salt})
+			if err != nil {
+				carErr = fmt.Errorf("car transfer commitment: %w", err)
+			}
+			effectiveAt := at
+			return &Operation{Type: OpTypeTransfer, RotationKeys: []string{custodyKey},
+				VerificationMethods: map[string]string{}, AlsoKnownAs: []string{}, Services: services,
+				ControlCommitment: &commitment, EffectiveAt: &effectiveAt, Prev: prev(prevName)}
+		}
+	}
+	carRevokeSince := func(prevName string) func() *Operation {
+		return func() *Operation {
+			commitment, err := control.Commit(control.Opening{Controller: dids["genesis-wallet-r1-signing"], Era: 2, Salt: VectorCarBuyerRevokeSinceSalt})
+			if err != nil {
+				carErr = fmt.Errorf("car buyer revoke_since commitment: %w", err)
+			}
+			since, at := vectorCarRevokeSince, vectorCarRotatedAt
+			return &Operation{Type: OpTypeRevokeSince, RotationKeys: []string{rotatedCustodyDID},
+				VerificationMethods: map[string]string{}, AlsoKnownAs: []string{}, Services: noServices(),
+				ControlCommitment: &commitment, EffectiveAt: &at, RevokeSince: &since, Prev: prev(prevName)}
+		}
+	}
+	priorEra := func(id, typ, endpoint string) map[string]Service {
+		return map[string]Service{id: {Type: typ, Endpoint: endpoint}}
+	}
+	protected := priorEra(control.PriorEraServiceID, control.PriorEraServiceType, control.PriorEraProtected)
+	erasable := priorEra(control.PriorEraServiceID, control.PriorEraServiceType, control.PriorEraErasable)
+	sale := func(services map[string]Service) func() *Operation {
+		return carTransfer("car-genesis-k1-custody", "genesis-wallet-r1-signing", 1, VectorCarTransferSalt, vectorCarSoldAt, buyerCustodyDID, services)
+	}
+	resale := func(prevName string, era uint64, services map[string]Service) func() *Operation {
+		return carTransfer(prevName, "genesis-wallet-k1-signing-alias", era, VectorCarResaleSalt, vectorCarResoldAt, resaleCustodyDID, services)
+	}
+	// car-transfer with a marker, each signed by the genesis custody key: the
+	// same sale, to the same buyer and custody key. Protected and erasable are
+	// the two markers a transfer may carry. The other three are malformed, as
+	// a mirror may replay them from older history; resolution reads each as
+	// protected.
+	saleSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-protected", sale(protected)},
+		{"car-transfer-erasable", sale(erasable)},
+		{"car-transfer-marker-wrong-type", sale(priorEra(control.PriorEraServiceID, "DimoPriorEra", control.PriorEraErasable))},
+		{"car-transfer-marker-not-alone", sale(map[string]Service{
+			control.PriorEraServiceID: {Type: control.PriorEraServiceType, Endpoint: control.PriorEraErasable},
+			"dimo_org_host":           {Type: "DimoOrgHost", Endpoint: "https://org-host.example.com"},
+		})},
+		{"car-transfer-marker-capitalized", sale(priorEra(control.PriorEraServiceID, control.PriorEraServiceType, "Erasable"))},
+	}
+	// Signed by the buyer's custody key: the buyer's deletions after those
+	// sales; a resale with the erasable marker after the unmarked car-transfer
+	// and a protected one after the erasable sale; and the buyer's own
+	// revoke_since after each of car-transfer and car-transfer-erasable.
+	saleBuyerSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-protected-tombstone-hard", carTombstone("car-transfer-protected", marker(control.DeleteModeHard))},
+		{"car-transfer-erasable-tombstone-hard", carTombstone("car-transfer-erasable", marker(control.DeleteModeHard))},
+		{"car-transfer-erasable-tombstone-soft", carTombstone("car-transfer-erasable", marker(control.DeleteModeSoft))},
+		{"car-transfer-marker-wrong-type-tombstone-hard", carTombstone("car-transfer-marker-wrong-type", marker(control.DeleteModeHard))},
+		{"car-transfer-marker-not-alone-tombstone-hard", carTombstone("car-transfer-marker-not-alone", marker(control.DeleteModeHard))},
+		{"car-transfer-marker-capitalized-tombstone-hard", carTombstone("car-transfer-marker-capitalized", marker(control.DeleteModeHard))},
+		{"car-transfer-resale-erasable", resale("car-transfer", 2, erasable)},
+		{"car-transfer-erasable-resale-protected", resale("car-transfer-erasable", 2, protected)},
+		{"car-transfer-revoke-since", carRevokeSince("car-transfer")},
+		{"car-transfer-erasable-revoke-since", carRevokeSince("car-transfer-erasable")},
+	}
+	// Signed by the second buyer's custody key: the hard deletes after the
+	// resales.
+	resaleSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-resale-erasable-tombstone-hard", carTombstone("car-transfer-resale-erasable", marker(control.DeleteModeHard))},
+		{"car-transfer-erasable-resale-protected-tombstone-hard", carTombstone("car-transfer-erasable-resale-protected", marker(control.DeleteModeHard))},
+	}
+	// Signed by the key the buyer's revoke_since rotated to: the buyer's hard
+	// delete after car-transfer-revoke-since, and an erasable resale after
+	// car-transfer-erasable-revoke-since, era 3.
+	buyerRotatedSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-revoke-since-tombstone-hard", carTombstone("car-transfer-revoke-since", marker(control.DeleteModeHard))},
+		{"car-transfer-erasable-revoke-since-resale-erasable", resale("car-transfer-erasable-revoke-since", 3, erasable)},
+	}
+	// Signed by the second buyer's custody key after that resale.
+	rotatedResaleSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-erasable-revoke-since-resale-erasable-tombstone-hard",
+			carTombstone("car-transfer-erasable-revoke-since-resale-erasable", marker(control.DeleteModeHard))},
+	}
+	// A move (dimo_move) re-commits the current era to the controller's other
+	// account, genesis-wallet-k1-signing-alias, and hands custody to
+	// movedCustodyDID; nothing else changes, and a prior-era marker the head
+	// carries is not copied.
+	carMove := func(prevName string, era uint64) func() *Operation {
+		return func() *Operation {
+			commitment, err := control.Commit(control.Opening{Controller: dids["genesis-wallet-k1-signing-alias"], Era: era, Salt: VectorCarMoveSalt})
+			if err != nil {
+				carErr = fmt.Errorf("car move commitment: %w", err)
+			}
+			at := vectorCarMovedAt
+			return &Operation{Type: OpTypeMove, RotationKeys: []string{movedCustodyDID},
+				VerificationMethods: map[string]string{}, AlsoKnownAs: []string{}, Services: noServices(),
+				ControlCommitment: &commitment, EffectiveAt: &at, Prev: prev(prevName)}
+		}
+	}
+	// Signed by the genesis custody key: the owner moves the car, era 0.
+	moveSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-move", carMove("car-genesis-k1-custody", 0)},
+	}
+	// Signed by the buyer's custody key: the buyer moves the car after the
+	// unmarked sale and after the erasable one, era 1.
+	buyerMoveSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-transfer-move", carMove("car-transfer", 1)},
+		{"car-transfer-erasable-move", carMove("car-transfer-erasable", 1)},
+	}
+	// Signed by the key the moves handed custody to: the hard deletes after
+	// them, and a move back after car-move to the genesis commitment, handing
+	// custody back to the genesis custody key. The directory refuses that
+	// one (ValidateMoveCommitment): the log already held the commitment, and
+	// the owner's genesis opening would verify again. It is in no
+	// control-state case, as those are chains the directory stores.
+	movedSteps := []struct {
+		name string
+		op   func() *Operation
+	}{
+		{"car-move-tombstone-hard", carTombstone("car-move", marker(control.DeleteModeHard))},
+		{"car-transfer-move-tombstone-hard", carTombstone("car-transfer-move", marker(control.DeleteModeHard))},
+		{"car-transfer-erasable-move-tombstone-hard", carTombstone("car-transfer-erasable-move", marker(control.DeleteModeHard))},
+		{"car-move-back-to-genesis-commitment", func() *Operation {
+			commitment, err := control.Commit(control.Opening{Controller: dids["genesis-wallet-only"], Era: 0, Salt: VectorCarSalt})
+			if err != nil {
+				carErr = fmt.Errorf("car move back commitment: %w", err)
+			}
+			at := vectorCarMovedBackAt
+			return &Operation{Type: OpTypeMove, RotationKeys: []string{custodyDID},
+				VerificationMethods: map[string]string{}, AlsoKnownAs: []string{}, Services: noServices(),
+				ControlCommitment: &commitment, EffectiveAt: &at, Prev: prev("car-move")}
+		}},
+	}
 	run := func(list []struct {
 		name string
 		op   func() *Operation
@@ -387,6 +584,30 @@ func GenerateVectors() (VectorFile, error) {
 	if err := run(rotatedSteps, rotatedCustody, rotatedCustodyDID, vectorRotatedHex); err != nil {
 		return VectorFile{}, err
 	}
+	if err := run(saleSteps, custody, custodyDID, vectorCustodyHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(saleBuyerSteps, buyerCustody, buyerCustodyDID, vectorBuyerHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(resaleSteps, resaleCustody, resaleCustodyDID, vectorResaleHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(buyerRotatedSteps, rotatedCustody, rotatedCustodyDID, vectorRotatedHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(rotatedResaleSteps, resaleCustody, resaleCustodyDID, vectorResaleHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(moveSteps, custody, custodyDID, vectorCustodyHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(buyerMoveSteps, buyerCustody, buyerCustodyDID, vectorBuyerHex); err != nil {
+		return VectorFile{}, err
+	}
+	if err := run(movedSteps, movedCustody, movedCustodyDID, vectorMovedHex); err != nil {
+		return VectorFile{}, err
+	}
 	if carErr != nil {
 		return VectorFile{}, carErr
 	}
@@ -410,10 +631,25 @@ type ControlStateVectorFile struct {
 }
 
 // GenerateControlStateVectors resolves the car logs of the did-ops.json
-// vectors: soft and hard deletes of a car that never changed hands; a hard
-// delete by the buyer after a sale, where hardDeletedFrom is the sale; and a
-// hard delete by the owner after their own revoke_since, where
-// hardDeletedFrom is the rotation and the era before it survives.
+// vectors. A hard delete walks back from the final era through each era a
+// revoke_since or an erasable transfer opened, and hardDeletedFrom is the
+// start of the era it stops at, absent when that is the genesis era:
+//   - soft and hard deletes of a car that never changed hands;
+//   - a hard delete by the buyer after a sale with no marker, the protected
+//     marker or a malformed one, where hardDeletedFrom is the sale, and after
+//     an erasable sale, where it is absent; a soft delete after an erasable
+//     sale, which deletes nothing;
+//   - a hard delete by the owner after their own revoke_since, where it is
+//     absent: the owner's era before the rotation is deleted too;
+//   - chains that mix them: a protected sale then an erasable resale (from
+//     the sale), an erasable sale then a protected resale (from the resale),
+//     a protected sale then the buyer's revoke_since (from the sale), and an
+//     erasable sale, the buyer's revoke_since, then an erasable resale
+//     (absent);
+//   - a hard delete after a move, which replaces the commitment of the era it
+//     moves and nothing else, so the walk is as without it: after the
+//     owner's move (absent), after the buyer's move following an unmarked
+//     sale (from the sale) and following an erasable sale (absent).
 func GenerateControlStateVectors() (ControlStateVectorFile, error) {
 	ops, err := GenerateVectors()
 	if err != nil {
@@ -436,6 +672,29 @@ func GenerateControlStateVectors() (ControlStateVectorFile, error) {
 		{"genesis-hard", []string{"car-genesis-k1-custody", "car-tombstone-hard"}},
 		{"genesis-transfer-hard", []string{"car-genesis-k1-custody", "car-transfer", "car-transfer-tombstone-hard"}},
 		{"genesis-revokesince-hard", []string{"car-genesis-k1-custody", "car-revoke-since", "car-revoke-since-tombstone-hard"}},
+		{"genesis-transfer-protected-hard", []string{"car-genesis-k1-custody", "car-transfer-protected", "car-transfer-protected-tombstone-hard"}},
+		{"genesis-transfer-erasable-hard", []string{"car-genesis-k1-custody", "car-transfer-erasable", "car-transfer-erasable-tombstone-hard"}},
+		{"genesis-transfer-erasable-soft", []string{"car-genesis-k1-custody", "car-transfer-erasable", "car-transfer-erasable-tombstone-soft"}},
+		{"genesis-transfer-resale-erasable-hard", []string{"car-genesis-k1-custody", "car-transfer", "car-transfer-resale-erasable",
+			"car-transfer-resale-erasable-tombstone-hard"}},
+		{"genesis-transfer-erasable-resale-protected-hard", []string{"car-genesis-k1-custody", "car-transfer-erasable",
+			"car-transfer-erasable-resale-protected", "car-transfer-erasable-resale-protected-tombstone-hard"}},
+		{"genesis-transfer-revokesince-hard", []string{"car-genesis-k1-custody", "car-transfer", "car-transfer-revoke-since",
+			"car-transfer-revoke-since-tombstone-hard"}},
+		{"genesis-transfer-erasable-revokesince-resale-erasable-hard", []string{"car-genesis-k1-custody", "car-transfer-erasable",
+			"car-transfer-erasable-revoke-since", "car-transfer-erasable-revoke-since-resale-erasable",
+			"car-transfer-erasable-revoke-since-resale-erasable-tombstone-hard"}},
+		{"genesis-transfer-marker-wrong-type-hard", []string{"car-genesis-k1-custody", "car-transfer-marker-wrong-type",
+			"car-transfer-marker-wrong-type-tombstone-hard"}},
+		{"genesis-transfer-marker-not-alone-hard", []string{"car-genesis-k1-custody", "car-transfer-marker-not-alone",
+			"car-transfer-marker-not-alone-tombstone-hard"}},
+		{"genesis-transfer-marker-capitalized-hard", []string{"car-genesis-k1-custody", "car-transfer-marker-capitalized",
+			"car-transfer-marker-capitalized-tombstone-hard"}},
+		{"genesis-move-hard", []string{"car-genesis-k1-custody", "car-move", "car-move-tombstone-hard"}},
+		{"genesis-transfer-move-hard", []string{"car-genesis-k1-custody", "car-transfer", "car-transfer-move",
+			"car-transfer-move-tombstone-hard"}},
+		{"genesis-transfer-erasable-move-hard", []string{"car-genesis-k1-custody", "car-transfer-erasable", "car-transfer-erasable-move",
+			"car-transfer-erasable-move-tombstone-hard"}},
 	} {
 		log := make([]Operation, 0, len(c.ops))
 		for _, name := range c.ops {

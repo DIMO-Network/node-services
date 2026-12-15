@@ -197,6 +197,40 @@ func TestAuthorizeHardDeletedPendingNoEra(t *testing.T) {
 	assert.Equal(t, uint64(1), era)
 }
 
+// The seller's summary grant after a protected sale and a buyer's hard
+// delete is answered with the seller's era 0 history, as any retained grant
+// is; after an erasable sale the same grant is refused as deleted.
+func TestAuthorizeSummaryGrantAfterSaleAndHardDelete(t *testing.T) {
+	for _, erasable := range []bool{false, true} {
+		h := newHost(t, store.NewMemoryStore())
+		org := newOrgDID()
+		car := carOf(org)
+		h.fleet(org)
+		rec := readGrant(org, insurer, car, 1, noRedelegation)
+		rec.Abilities = []string{"summary:read"}
+		sellers := h.putGrant(org, org, "summary", rec)
+		buyer := org + "-buyer"
+		eras := h.sellTo(car, buyer)
+		h.deleteCar(car, eras, day(20), true)
+		if erasable {
+			h.directory.mu.Lock()
+			h.directory.states[car].HardDeletedFrom = nil
+			h.directory.mu.Unlock()
+		}
+
+		status, body := h.authorize(day(21), sellers, insurer, car, "summary:read")
+		if erasable {
+			assert.Equal(t, http.StatusForbidden, status, body)
+			assert.Equal(t, CodeDeleted, body["code"], body)
+			continue
+		}
+		require.Equal(t, http.StatusOK, status, body)
+		w := window(t, body, "summary:read")
+		assert.True(t, w.Contains(day(5)))
+		assert.False(t, w.Contains(day(12)), "nothing of the buyer's era")
+	}
+}
+
 // An anyGrant search that meets the buyer's deleted grant first goes on to
 // the seller's grant, which still covers the seller's era: deleted is the
 // answer only when nothing covers.

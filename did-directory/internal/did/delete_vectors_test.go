@@ -129,10 +129,11 @@ func TestControlStateVectorsUpToDate(t *testing.T) {
 }
 
 // Each control-state case is the resolution of the did-ops.json cases it
-// names, and the four are the ones the SDK and dq need: soft and hard on a
-// car that never changed hands, hard after a sale, where only the buyer's
-// era is deleted, and hard after the owner's own revoke_since, where only the
-// era since the rotation is.
+// names, and they are the ones the SDK and dq need: soft and hard on a car
+// that never changed hands; hard after a sale, where only the buyer's era is
+// deleted unless the seller consented; hard after the owner's own
+// revoke_since, where the era before the rotation is deleted too; and the
+// chains that mix them.
 func TestControlStateVectorsResolve(t *testing.T) {
 	cases := vectorCases(t)
 	raw, err := os.ReadFile("../../testdata/vectors/control-state.json")
@@ -152,7 +153,7 @@ func TestControlStateVectorsResolve(t *testing.T) {
 		assert.Equal(t, ResolveControlState(c.DID, ops), &c.State, c.Name)
 		byName[c.Name] = c
 	}
-	require.Len(t, byName, 4)
+	require.Len(t, byName, 17)
 
 	soft := byName["genesis-soft"].State
 	assert.True(t, soft.Deactivated)
@@ -172,11 +173,204 @@ func TestControlStateVectorsResolve(t *testing.T) {
 	rotated := byName["genesis-revokesince-hard"].State
 	assert.True(t, rotated.HardDeleted)
 	require.Len(t, rotated.Eras, 2)
-	require.NotNil(t, rotated.HardDeletedFrom)
+	assert.Nil(t, rotated.HardDeletedFrom, "the owner's era before the rotation is deleted too: the whole history")
 	rotatedAt := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
-	assert.Equal(t, rotatedAt, *rotated.HardDeletedFrom, "the rotation, the revoke_since's effectiveAt")
 	assert.Equal(t, rotatedAt, *rotated.Eras[1].Start)
 	window := []control.Revocation{{From: time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC), To: rotatedAt}}
 	assert.Equal(t, window, rotated.Eras[0].Revocations)
 	assert.Equal(t, window, rotated.Eras[1].Revocations, "the window travels into the deleted era")
+
+	// Each case's era count and where the deleted history starts: the start
+	// of the era named, 0 for the genesis era, whose start is nil (the whole
+	// history), and -1 for no hard delete.
+	soldAt := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	resoldAt := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	for name, want := range map[string]struct {
+		eras, from int
+		start      time.Time
+	}{
+		"genesis-soft":                                               {1, -1, time.Time{}},
+		"genesis-hard":                                               {1, 0, time.Time{}},
+		"genesis-transfer-hard":                                      {2, 1, soldAt},
+		"genesis-revokesince-hard":                                   {2, 0, time.Time{}},
+		"genesis-transfer-protected-hard":                            {2, 1, soldAt},
+		"genesis-transfer-erasable-hard":                             {2, 0, time.Time{}},
+		"genesis-transfer-erasable-soft":                             {2, -1, time.Time{}},
+		"genesis-transfer-resale-erasable-hard":                      {3, 1, soldAt},
+		"genesis-transfer-erasable-resale-protected-hard":            {3, 2, resoldAt},
+		"genesis-transfer-revokesince-hard":                          {3, 1, soldAt},
+		"genesis-transfer-erasable-revokesince-resale-erasable-hard": {4, 0, time.Time{}},
+		"genesis-transfer-marker-wrong-type-hard":                    {2, 1, soldAt},
+		"genesis-transfer-marker-not-alone-hard":                     {2, 1, soldAt},
+		"genesis-transfer-marker-capitalized-hard":                   {2, 1, soldAt},
+		"genesis-move-hard":                                          {1, 0, time.Time{}},
+		"genesis-transfer-move-hard":                                 {2, 1, soldAt},
+		"genesis-transfer-erasable-move-hard":                        {2, 0, time.Time{}},
+	} {
+		c, ok := byName[name]
+		require.True(t, ok, name)
+		st := c.State
+		assert.True(t, st.Deactivated, name)
+		require.Len(t, st.Eras, want.eras, name)
+		switch {
+		case want.from < 0:
+			assert.False(t, st.HardDeleted, name)
+			assert.Nil(t, st.HardDeletedFrom, name)
+		case want.from == 0:
+			assert.True(t, st.HardDeleted, name)
+			assert.Nil(t, st.HardDeletedFrom, name)
+		default:
+			assert.True(t, st.HardDeleted, name)
+			require.NotNil(t, st.HardDeletedFrom, name)
+			assert.Equal(t, want.start, *st.HardDeletedFrom, name)
+			assert.Equal(t, *st.Eras[want.from].Start, *st.HardDeletedFrom, name)
+		}
+		for n := range st.Eras {
+			assert.Equal(t, want.from >= 0 && n >= want.from, st.EraHardDeleted(uint64(n)), "%s era %d", name, n)
+		}
+	}
+
+	// A move replaces the commitment of the era it moves and nothing else:
+	// the era keeps its number and start, and the state is the one the same
+	// log without the move resolves to, with the moved commitment.
+	for name, c := range map[string]struct {
+		move, without string
+	}{
+		"genesis-move-hard":                   {"car-move", "genesis-hard"},
+		"genesis-transfer-move-hard":          {"car-transfer-move", "genesis-transfer-hard"},
+		"genesis-transfer-erasable-move-hard": {"car-transfer-erasable-move", "genesis-transfer-erasable-hard"},
+	} {
+		moved := byName[name].State
+		want := byName[c.without].State
+		require.Len(t, want.Eras, len(moved.Eras), name)
+		last := len(want.Eras) - 1
+		want.Eras = append([]control.Era(nil), want.Eras...)
+		want.Eras[last].Commitment = *vectorOp(cases[c.move]).ControlCommitment
+		// The deletes share effectiveAt, so the final era ends at the same time.
+		assert.Equal(t, want, moved, name)
+	}
+}
+
+// Every control-state log is a chain the directory would store: the genesis
+// derives the DID, each operation's prev is the CID of the one before it and
+// is signed by that one's custody key, and each is a legal successor of it at
+// its own effectiveAt; the prior-era marker rules run on each.
+func TestControlStateVectorsAreSignedChains(t *testing.T) {
+	cases := vectorCases(t)
+	raw, err := os.ReadFile("../../testdata/vectors/control-state.json")
+	require.NoError(t, err)
+	var f ControlStateVectorFile
+	require.NoError(t, json.Unmarshal(raw, &f))
+	// The malformed prior-era markers stay valid replay vectors (resolution
+	// reads them as protected) but submission refuses them.
+	malformed := map[string]bool{
+		"car-transfer-marker-wrong-type":  true,
+		"car-transfer-marker-not-alone":   true,
+		"car-transfer-marker-capitalized": true,
+	}
+
+	for _, c := range f.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			require.NotEmpty(t, c.Ops)
+			genesis := vectorOp(cases[c.Ops[0]])
+			require.NoError(t, ValidateCreate(genesis))
+			d, err := DeriveFromGenesis(genesis)
+			require.NoError(t, err)
+			assert.Equal(t, c.DID, d)
+
+			log := []Operation{*genesis}
+			for _, name := range c.Ops[1:] {
+				v, ok := cases[name]
+				require.True(t, ok, name)
+				op, head := vectorOp(v), &log[len(log)-1]
+				headCID, err := ComputeCID(head)
+				require.NoError(t, err)
+				require.NotNil(t, op.Prev, name)
+				assert.Equal(t, headCID, *op.Prev, "%s: prev is the head", name)
+				require.NoError(t, VerifyOperationSignature(op, head.RotationKeys), "%s: signed by the head's custody key", name)
+				assert.Equal(t, head.RotationKeys[0], v.SignerDIDKey, name)
+				require.NotNil(t, op.EffectiveAt, "%s: every car vector carries effectiveAt", name)
+				at, err := time.Parse(time.RFC3339, *op.EffectiveAt)
+				require.NoError(t, err, name)
+				require.NoError(t, ValidateUpdate(op), name)
+				require.NoError(t, ValidateDeleteMarker(op, head), name)
+				if malformed[name] {
+					require.Error(t, ValidateTransferMarker(op, head), "%s: submission refuses it", name)
+				} else {
+					require.NoError(t, ValidateTransferMarker(op, head), name)
+				}
+				require.NoError(t, ValidateTransition(head, ResolveControlState(c.DID, log), op, at), name)
+				require.NoError(t, ValidateMoveCommitment(log, op), name)
+				log = append(log, *op)
+			}
+		})
+	}
+
+	// The new commitments open with the fixed salts.
+	for _, o := range []struct {
+		op, controller string
+		era            uint64
+		salt           string
+		first          byte
+	}{
+		{"car-transfer-erasable", "genesis-wallet-r1-signing", 1, VectorCarTransferSalt, 0x20},
+		{"car-transfer-resale-erasable", "genesis-wallet-k1-signing-alias", 2, VectorCarResaleSalt, 0x60},
+		{"car-transfer-erasable-resale-protected", "genesis-wallet-k1-signing-alias", 2, VectorCarResaleSalt, 0x60},
+		{"car-transfer-erasable-revoke-since-resale-erasable", "genesis-wallet-k1-signing-alias", 3, VectorCarResaleSalt, 0x60},
+		{"car-transfer-revoke-since", "genesis-wallet-r1-signing", 2, VectorCarBuyerRevokeSinceSalt, 0x80},
+		{"car-transfer-erasable-revoke-since", "genesis-wallet-r1-signing", 2, VectorCarBuyerRevokeSinceSalt, 0x80},
+		{"car-move", "genesis-wallet-k1-signing-alias", 0, VectorCarMoveSalt, 0xa0},
+		{"car-transfer-move", "genesis-wallet-k1-signing-alias", 1, VectorCarMoveSalt, 0xa0},
+		{"car-transfer-erasable-move", "genesis-wallet-k1-signing-alias", 1, VectorCarMoveSalt, 0xa0},
+	} {
+		op := vectorOp(cases[o.op])
+		require.NotNil(t, op.ControlCommitment, o.op)
+		require.NoError(t, control.Verify(*op.ControlCommitment, control.Opening{
+			Controller: cases[o.controller].DID, Era: o.era, Salt: o.salt,
+		}), o.op)
+		salt, err := base64.RawURLEncoding.DecodeString(o.salt)
+		require.NoError(t, err)
+		for i, b := range salt {
+			assert.Equal(t, o.first+byte(i), b, o.op)
+		}
+	}
+}
+
+// car-move-back-to-genesis-commitment is a move the directory refuses: after
+// car-move, the key it handed custody to moves the car back to the genesis
+// commitment, which is public in the log and opened by the owner's genesis
+// opening. Every rule that sees only the era and the head passes it; the
+// whole log refuses it (ValidateMoveCommitment). It is a did-ops vector only:
+// control-state cases are chains the directory stores.
+func TestMoveBackVectorIsRefused(t *testing.T) {
+	cases := vectorCases(t)
+	genesis := vectorOp(cases["car-genesis-k1-custody"])
+	moved := vectorOp(cases["car-move"])
+	v, ok := cases["car-move-back-to-genesis-commitment"]
+	require.True(t, ok)
+	op := vectorOp(v)
+
+	movedCID, err := ComputeCID(moved)
+	require.NoError(t, err)
+	require.NotNil(t, op.Prev)
+	assert.Equal(t, movedCID, *op.Prev, "prev is car-move")
+	require.NoError(t, VerifyOperationSignature(op, moved.RotationKeys), "signed by the key car-move handed custody to")
+	assert.Equal(t, OpTypeMove, op.Type)
+	require.NotNil(t, op.ControlCommitment)
+	assert.Equal(t, *genesis.ControlCommitment, *op.ControlCommitment, "the genesis commitment, byte for byte")
+	require.NoError(t, control.Verify(*op.ControlCommitment, control.Opening{
+		Controller: cases["genesis-wallet-only"].DID, Era: 0, Salt: VectorCarSalt,
+	}), "the owner's genesis opening opens it")
+
+	at, err := time.Parse(time.RFC3339, *op.EffectiveAt)
+	require.NoError(t, err)
+	log := []Operation{*genesis, *moved}
+	require.NoError(t, ValidateUpdate(op))
+	require.NoError(t, ValidateDeleteMarker(op, moved))
+	require.NoError(t, ValidateTransferMarker(op, moved))
+	require.NoError(t, ValidateTransition(moved, ResolveControlState(v.DID, log), op, at),
+		"the era and the head alone do not refuse it")
+	err = ValidateMoveCommitment(log, op)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already held")
 }

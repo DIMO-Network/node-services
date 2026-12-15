@@ -111,3 +111,48 @@ func TestCommit_IgnoresPublic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, private, public)
 }
+
+// EraHardDeleted reads HardDeletedFrom: an era is deleted when it starts at or
+// after it, and every era is when it is nil (the walk reached the genesis
+// era). An era the state does not hold is refused on a hard-deleted DID,
+// whatever HardDeletedFrom says. Nothing is deleted on a DID that was not
+// hard-deleted.
+func TestEraHardDeleted(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	eras := func() []Era {
+		return []Era{
+			{Number: 0, End: &t1},
+			{Number: 1, Start: &t1, End: &t2},
+			{Number: 2, Start: &t2, End: &t3},
+		}
+	}
+
+	whole := &State{Eras: eras(), Deactivated: true, HardDeleted: true}
+	for n := range uint64(3) {
+		assert.True(t, whole.EraHardDeleted(n), "nil from deletes era %d", n)
+	}
+
+	from := t1
+	atStart := &State{Eras: eras(), Deactivated: true, HardDeleted: true, HardDeletedFrom: &from}
+	assert.False(t, atStart.EraHardDeleted(0), "the genesis era, open at the front, is before from")
+	assert.True(t, atStart.EraHardDeleted(1), "the era that starts at from")
+	assert.True(t, atStart.EraHardDeleted(2), "an era after from")
+	assert.True(t, atStart.EraHardDeleted(3), "no such era: refused, as with a nil from")
+	assert.True(t, whole.EraHardDeleted(3), "no such era, nil from")
+
+	later := t2
+	before := &State{Eras: eras(), Deactivated: true, HardDeleted: true, HardDeletedFrom: &later}
+	assert.False(t, before.EraHardDeleted(0))
+	assert.False(t, before.EraHardDeleted(1), "an era before from survives")
+	assert.True(t, before.EraHardDeleted(2))
+	assert.True(t, before.EraHardDeleted(9), "no such era")
+
+	soft := &State{Eras: eras(), Deactivated: true}
+	for n := range uint64(3) {
+		assert.False(t, soft.EraHardDeleted(n), "not hard deleted: era %d", n)
+	}
+	assert.False(t, soft.EraHardDeleted(9), "not hard deleted: no such era")
+	assert.False(t, (*State)(nil).EraHardDeleted(0))
+}

@@ -21,9 +21,10 @@ func hardMarker() map[string]did.Service {
 }
 
 // A mirror replays a car's hard tombstone and serves the same /control as the
-// central registry: hardDeleted, and hardDeletedFrom when the final era began
-// at a sale. A marker the registry would refuse today, stored by one that
-// predates the rule, replays as well and reads as a plain tombstone.
+// central registry: hardDeleted, and hardDeletedFrom where the walk stops,
+// which for a car sold with no marker (protected) is the sale. A marker the
+// registry would refuse today, stored by one that predates the rule, replays
+// as well and reads as a plain tombstone.
 func TestMirrorReplaysHardTombstone(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()

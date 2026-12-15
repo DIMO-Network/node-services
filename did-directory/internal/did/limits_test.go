@@ -40,6 +40,9 @@ func updateOfType(t *testing.T, typ string) *Operation {
 		op.ControlCommitment = ptr(testCommitment(t, "did:dimo:avis", 1))
 		op.RevokeSince = ptr("2026-11-21T00:00:00Z")
 		op.EffectiveAt = ptr("2026-11-22T00:00:00Z")
+	case OpTypeMove:
+		op.ControlCommitment = ptr(testCommitment(t, "did:dimo:second-account", 0))
+		op.EffectiveAt = ptr("2026-11-22T00:00:00Z")
 	}
 	return op
 }
@@ -110,7 +113,7 @@ func TestValidateCreate_AtTheLimits(t *testing.T) {
 }
 
 func TestValidateUpdate_LimitsBeforeDecoding(t *testing.T) {
-	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeTombstone} {
+	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeMove, OpTypeTombstone} {
 		t.Run(typ, func(t *testing.T) {
 			op := updateOfType(t, typ)
 			op.RotationKeys = junkKeys(MaxRotationKeys + 1)
@@ -139,7 +142,7 @@ func TestValidateUpdate_LimitsBeforeDecoding(t *testing.T) {
 // verification method cannot make it unresolvable.
 func TestValidateUpdate_DecodesKeysOfStateCarryingTypes(t *testing.T) {
 	_, good := generateTestKey(t)
-	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince} {
+	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeMove} {
 		t.Run(typ, func(t *testing.T) {
 			op := updateOfType(t, typ)
 			op.RotationKeys = []string{good, "did:key:zNotAKey"}
@@ -188,7 +191,7 @@ func TestValidate_OperationSize(t *testing.T) {
 	require.ErrorIs(t, err, ErrOperationTooLarge)
 	assert.Contains(t, err.Error(), fmt.Sprintf("%d bytes encoded, at most %d", MaxOperationBytes+1, MaxOperationBytes))
 
-	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeTombstone} {
+	for _, typ := range []string{OpTypeCreate, OpTypeTransfer, OpTypeRevokeSince, OpTypeMove, OpTypeTombstone} {
 		op := updateOfType(t, typ)
 		op.AlsoKnownAs = []string{strings.Repeat("a", MaxOperationBytes)}
 		assert.ErrorIs(t, ValidateUpdate(op), ErrOperationTooLarge, typ)

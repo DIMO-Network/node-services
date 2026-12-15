@@ -64,6 +64,7 @@ const (
 	purposeUpdate signPurpose = iota
 	purposeTransfer
 	purposeRevoke
+	purposeMove
 )
 
 const errOnboardingSignin = "the onboarding credential can't sign in as an org"

@@ -18,10 +18,12 @@ func tombstoneAt(at time.Time, services map[string]Service) Operation {
 	return Operation{Type: OpTypeTombstone, Services: services, EffectiveAt: ptr(at.Format(time.RFC3339)), Prev: ptr("cid")}
 }
 
-// A hard marker on a car's tombstone resolves to HardDeleted, from the start
-// of the final era: the genesis era is open at the front, so a car that never
-// changed hands has no HardDeletedFrom, as its era has no start. After a sale
-// only the buyer's era is the final one.
+// A hard marker on a car's tombstone resolves to HardDeleted. The walk starts
+// at the final era: a car that never changed hands reaches the genesis era,
+// which is open at the front, so it has no HardDeletedFrom. After a sale with
+// no marker, which reads as protected, the walk stops at the buyer's era, so
+// HardDeletedFrom is the sale. (The walk across revoke-since and erasable
+// sales is TestResolveControlState_HardDeleteWalk's.)
 func TestResolveHardTombstone(t *testing.T) {
 	genesis := controlledGenesis(t)
 	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
@@ -46,7 +48,7 @@ func TestResolveHardTombstone(t *testing.T) {
 	st = ResolveControlState("did:dimo:car", []Operation{*genesis, transfer, hard})
 	assert.True(t, st.HardDeleted)
 	require.NotNil(t, st.HardDeletedFrom)
-	assert.Equal(t, sold, *st.HardDeletedFrom, "the final era's start, not the car's")
+	assert.Equal(t, sold, *st.HardDeletedFrom, "the protected sale stops the walk: the buyer's era's start, not the car's")
 	require.Len(t, st.Eras, 2)
 	assert.Equal(t, sold, *st.Eras[0].End)
 	assert.Equal(t, at, *st.Eras[1].End)

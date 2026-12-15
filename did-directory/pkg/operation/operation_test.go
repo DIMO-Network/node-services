@@ -82,3 +82,12 @@ func TestAppProfile_ControlledAndDuplicates(t *testing.T) {
 	_, err = operation.AppProfile(twice)
 	assert.Error(t, err)
 }
+
+// The operation types are the wire strings the directory accepts.
+func TestTypes(t *testing.T) {
+	assert.Equal(t, "plc_operation", operation.TypeCreate)
+	assert.Equal(t, "dimo_transfer", operation.TypeTransfer)
+	assert.Equal(t, "dimo_revoke_since", operation.TypeRevokeSince)
+	assert.Equal(t, "dimo_move", operation.TypeMove)
+	assert.Equal(t, "plc_tombstone", operation.TypeTombstone)
+}

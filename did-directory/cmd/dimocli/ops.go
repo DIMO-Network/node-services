@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
@@ -90,6 +92,32 @@ func currentEra(ctx context.Context, c *client.Client, didStr string) (*control.
 		return nil, fmt.Errorf("%s is not a controlled DID", didStr)
 	}
 	return cur, nil
+}
+
+// withoutPriorEra returns a copy of services without the prior-era marker
+// (control.PriorEraServiceID), nil for nil. The directory takes the marker
+// only on a dimo_transfer, so every other operation that copies the head's
+// services drops it: after an erasable sale the head is that transfer.
+func withoutPriorEra(services map[string]did.Service) map[string]did.Service {
+	if services == nil {
+		return nil
+	}
+	out := maps.Clone(services)
+	delete(out, control.PriorEraServiceID)
+	return out
+}
+
+// effectiveAfter is the effectiveAt of an operation that must fall strictly
+// after its era's start (a transfer, a move): now in whole seconds, RFC 3339
+// UTC, or the first whole second after start when now is not past it yet.
+func effectiveAfter(start *time.Time, now time.Time) string {
+	at := now.UTC().Truncate(time.Second)
+	if start != nil {
+		if first := start.UTC().Truncate(time.Second).Add(time.Second); at.Before(first) {
+			at = first
+		}
+	}
+	return at.Format(time.RFC3339)
 }
 
 // publicOpeningUsage is the help text of --public-opening on create, transfer

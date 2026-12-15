@@ -103,6 +103,7 @@ func runRotate(args []string) {
 // with newDIDKey. Every other verification method stays: an org's #dimo_org
 // commit key belongs to the org host and is rotated separately. A controlled
 // DID only rotates its custody key; it never gains a verification method.
+// Services stay but the prior-era marker, which only a transfer carries.
 func buildRotate(current *did.Operation, prevCID, newDIDKey string) *did.UnsignedOperation {
 	var vms map[string]string
 	if !current.IsControlled() {
@@ -117,7 +118,7 @@ func buildRotate(current *did.Operation, prevCID, newDIDKey string) *did.Unsigne
 		RotationKeys:        []string{newDIDKey},
 		VerificationMethods: vms,
 		AlsoKnownAs:         current.AlsoKnownAs,
-		Services:            current.Services,
+		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
 		Prev:                &prevCID,
 	}
@@ -125,7 +126,8 @@ func buildRotate(current *did.Operation, prevCID, newDIDKey string) *did.Unsigne
 
 // buildRotateTo moves the root to newDIDKey (the Turnkey account): it replaces
 // rotationKeys, and #signing only when that is the old rotation key, as it is
-// for a dimocli org. Nothing else changes.
+// for a dimocli org. Nothing else changes but the prior-era marker, which
+// only a transfer carries.
 func buildRotateTo(current *did.Operation, prevCID, newDIDKey string) *did.UnsignedOperation {
 	vms := current.VerificationMethods
 	if len(current.RotationKeys) > 0 && vms["signing"] == current.RotationKeys[0] {
@@ -140,7 +142,7 @@ func buildRotateTo(current *did.Operation, prevCID, newDIDKey string) *did.Unsig
 		RotationKeys:        []string{newDIDKey},
 		VerificationMethods: vms,
 		AlsoKnownAs:         current.AlsoKnownAs,
-		Services:            current.Services,
+		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
 		Prev:                &prevCID,
 	}
