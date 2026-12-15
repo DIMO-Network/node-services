@@ -60,7 +60,7 @@ func TestAppProfile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, p)
 
-	doc.Service[1].ServiceEndpoint = "Fleet​"
+	doc.Service[1].ServiceEndpoint = "Fleet\u200b"
 	_, err = operation.AppProfile(doc)
 	assert.Error(t, err)
 }

@@ -221,7 +221,7 @@ func (w *WebhookSender) SendWebhookBody(ctx context.Context, t *models.Trigger, 
 	}
 
 	// Send request
-	resp, err := w.client.Do(req)
+	resp, err := w.client.Do(req) //nolint:bodyclose // closed by drainAndClose below
 	if err != nil {
 		return richerrors.Error{
 			Code: WebhookFailureCode,

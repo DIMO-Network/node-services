@@ -418,7 +418,7 @@ func TestStamp_IsAVerifiableP256SignatureOverTheBody(t *testing.T) {
 	var s struct{ PublicKey, Scheme, Signature string }
 	require.NoError(t, json.Unmarshal(raw, &s))
 	assert.Equal(t, "SIGNATURE_SCHEME_TK_API_P256", s.Scheme)
-	assert.Equal(t, hex.EncodeToString(elliptic.MarshalCompressed(elliptic.P256(), pub.X, pub.Y)), s.PublicKey)
+	assert.Equal(t, hex.EncodeToString(elliptic.MarshalCompressed(elliptic.P256(), pub.X, pub.Y)), s.PublicKey) //nolint:staticcheck // SA1019: the test builds the compressed point itself, independently of the code under test
 	sig, err := hex.DecodeString(s.Signature)
 	require.NoError(t, err)
 	h := sha256.Sum256(body)

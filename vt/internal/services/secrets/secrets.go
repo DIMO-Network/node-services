@@ -86,7 +86,7 @@ func (c *AESGCM) Decrypt(stored string) (string, error) {
 	raw, err := hex.DecodeString(stored)
 	if err != nil || len(raw) < c.aead.NonceSize()+16 {
 		// Doesn't look like our encrypted format. Treat as legacy plaintext.
-		return stored, nil
+		return stored, nil //nolint:nilerr // not our encrypted format: legacy plaintext, returned as stored
 	}
 	nonce, ct := raw[:c.aead.NonceSize()], raw[c.aead.NonceSize():]
 	pt, err := c.aead.Open(nil, nonce, ct, nil)

@@ -171,7 +171,7 @@ func (c *clusterLimiter) getOrInit(ctx context.Context, key string) (bucketState
 	var st bucketState
 	if uerr := json.Unmarshal(entry.Value(), &st); uerr != nil {
 		// Corrupt entry: reset.
-		return bucketState{Tokens: float64(c.burst), LastRefill: c.now()}, entry.Revision(), nil
+		return bucketState{Tokens: float64(c.burst), LastRefill: c.now()}, entry.Revision(), nil //nolint:nilerr // a corrupt entry resets the bucket
 	}
 	return st, entry.Revision(), nil
 }

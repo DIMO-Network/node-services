@@ -29,8 +29,8 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0]
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodPost:
+		switch r.Method {
+		case http.MethodPost:
 			var op did.Operation
 			if err := json.NewDecoder(r.Body).Decode(&op); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -135,7 +135,7 @@ func TestApp_CreateThenSet(t *testing.T) {
 
 	// A refused set submits nothing.
 	before := headCID(t, st, d)
-	bad := "Fleet‮"
+	bad := "Fleet\u202e"
 	assert.Error(t, executeAppSet(ctx, c, &turnkeyFlags{}, d, &bad, nil, false, &out))
 	assert.Error(t, executeAppSet(ctx, c, &turnkeyFlags{}, d, nil, []string{"http://example.com/cb"}, false, &out))
 	assert.Equal(t, before, headCID(t, st, d))

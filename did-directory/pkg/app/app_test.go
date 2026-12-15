@@ -30,16 +30,16 @@ func TestValidateAppName(t *testing.T) {
 		"trailing newline":    "Fleet\n",
 		"trailing nbsp":       "Fleet ",
 		"invalid utf-8":       "Fleet\xff",
-		"bidi override":       "Fleet‮Example",
-		"bidi isolate":        "Fleet⁦Example",
-		"zero-width space":    "Fleet​Example",
-		"zero-width joiner":   "Fleet‍Example",
+		"bidi override":       "Fleet\u202eExample",
+		"bidi isolate":        "Fleet\u2066Example",
+		"zero-width space":    "Fleet\u200bExample",
+		"zero-width joiner":   "Fleet\u200dExample",
 		"byte order mark":     string(rune(0xFEFF)) + "Fleet",
 		"NUL":                 "Fleet\x00",
 		"tab inside":          "Fleet\tExample",
 		"line separator":      "Fleet Example",
 		"paragraph separator": "Fleet Example",
-		"soft hyphen":         "Fleet­Example",
+		"soft hyphen":         "Fleet\u00adExample",
 	}
 	for name, v := range bad {
 		t.Run("refuses "+name, func(t *testing.T) { assert.Error(t, ValidateAppName(v)) })
@@ -171,7 +171,7 @@ func TestValidateServices(t *testing.T) {
 		"DimoApp under another id":      {[]Service{name, svc("other", "DimoApp", "Second")}, false},
 		"redirect type under a bad id":  {[]Service{name, svc("callback", "DimoRedirectUri", "https://fleet.example/cb")}, false},
 		"redirect id with another type": {[]Service{name, svc("dimo_redirect_3", "Other", "https://fleet.example/cb")}, false},
-		"bad name":                      {[]Service{svc("dimo_app", "DimoApp", "Fleet‮")}, false},
+		"bad name":                      {[]Service{svc("dimo_app", "DimoApp", "Fleet\u202e")}, false},
 		"empty name":                    {[]Service{svc("dimo_app", "DimoApp", "")}, false},
 		"bad redirect":                  {[]Service{name, svc("dimo_redirect_1", "DimoRedirectUri", "http://example.com/cb")}, false},
 	}

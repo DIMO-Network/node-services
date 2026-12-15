@@ -111,14 +111,14 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 		return nil, fmt.Errorf("%w: reading response: %v", ErrOrgHost, err)
 	}
 
-	switch {
-	case resp.StatusCode == http.StatusOK:
+	switch resp.StatusCode {
+	case http.StatusOK:
 		var cov Coverage
 		if err := json.Unmarshal(data, &cov); err != nil {
 			return nil, fmt.Errorf("%w: parsing coverage: %v", ErrOrgHost, err)
 		}
 		return &cov, nil
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
+	case http.StatusForbidden, http.StatusNotFound:
 		var body struct {
 			Error     string   `json:"error"`
 			Code      string   `json:"code"`
@@ -128,7 +128,7 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 			return nil, fmt.Errorf("%w: %s: %s", ErrOrgHost, resp.Status, string(data))
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}
-	case resp.StatusCode == http.StatusBadRequest:
+	case http.StatusBadRequest:
 		// The caller's request, relayed, did not parse on the host: the caller's
 		// error, not an outage.
 		var body struct {

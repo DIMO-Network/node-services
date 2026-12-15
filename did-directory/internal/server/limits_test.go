@@ -61,7 +61,7 @@ func postRaw(t *testing.T, st store.Store, path string, body []byte) (int, strin
 	if err != nil {
 		return 0, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	return resp.StatusCode, buf.String(), nil

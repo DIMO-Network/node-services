@@ -55,7 +55,7 @@ func (f *fixture) do(req *http.Request) (int, []byte) {
 	f.t.Helper()
 	resp, err := f.app.Test(req, -1)
 	require.NoError(f.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(f.t, err)
 	return resp.StatusCode, body
@@ -307,7 +307,7 @@ func TestExport_CarriesSeq(t *testing.T) {
 
 	resp, err := f.app.Test(httptest.NewRequest(http.MethodGet, "/export", nil), -1)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -332,7 +332,7 @@ func TestExport_CarriesSeq(t *testing.T) {
 	// An empty page still says where the head is.
 	resp, err = f.app.Test(httptest.NewRequest(http.MethodGet, "/export?after=2", nil), -1)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
 }
 

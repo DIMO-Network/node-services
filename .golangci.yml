@@ -18,9 +18,26 @@ linters:
     - staticcheck
     - unused
   exclusions:
-    paths:
-      # These three had no such gate in their own repositories. As imported they have 45
-      # findings (did-directory 36, dauth 7, vt 2); drop each line once its findings are fixed.
-      - ^dauth/
-      - ^did-directory/
-      - ^vt/
+    rules:
+      # dauth and did-directory classify an error by wrapping a sentinel with %w and print the
+      # cause with %v, so only the sentinel matches errors.Is. Making the cause %w as well
+      # would change which errors match, so this form is allowed there.
+      - path: ^(dauth|did-directory)/
+        linters: [errorlint]
+        text: non-wrapping format verb for fmt.Errorf
+      # dimocli is a command-line tool: its flag sets exit on a parse error (flag.ExitOnError,
+      # so Parse never returns one), and it does not check writes to the terminal.
+      - path: ^did-directory/cmd/dimocli/
+        linters: [errcheck]
+        text: (fs\.Parse|fmt\.Fprint)
+      # "Turnkey" is a proper noun at the start of these error strings.
+      - path: ^did-directory/cmd/dimocli/
+        linters: [staticcheck]
+        text: ST1005
+      # A negated list of allowed characters or schemes reads better than its De Morgan form.
+      - path: ^did-directory/
+        linters: [staticcheck]
+        text: QF1001
+      # Tests in these three do not close every response body; nothing outlives the test.
+      - path: ^(dauth|did-directory|vt)/.*_test\.go$
+        linters: [bodyclose]

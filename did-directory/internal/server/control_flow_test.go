@@ -67,7 +67,7 @@ func (f *flow) submit(didStr string, op *did.Operation) (int, map[string]any) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := f.app.Test(req, -1)
 	require.NoError(f.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	raw, _ := io.ReadAll(resp.Body)
 	_ = json.Unmarshal(raw, &out)
@@ -77,7 +77,7 @@ func (f *flow) submit(didStr string, op *did.Operation) (int, map[string]any) {
 func (f *flow) get(path string, v any) int {
 	resp, err := f.app.Test(httptest.NewRequest(http.MethodGet, path, nil), -1)
 	require.NoError(f.t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	require.NoError(f.t, json.NewDecoder(resp.Body).Decode(v))
 	return resp.StatusCode
 }

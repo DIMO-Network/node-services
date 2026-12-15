@@ -836,7 +836,7 @@ func (e *Evaluator) parents(ctx context.Context, s *Stored, vehicle, clientID st
 	hist := map[string]Set{}
 	live := map[string]bool{}
 	var chain []string
-	var lastErr error = ErrNotCovered
+	var lastErr = ErrNotCovered
 
 	for _, uri := range rec.Basis {
 		p, err := e.Resolver.Record(ctx, uri)
@@ -1131,7 +1131,7 @@ func (e *Evaluator) useRole(ctx context.Context, org, member, vehicle string, ab
 func (e *Evaluator) roleActive(ctx context.Context, r *Stored, org, member string, at time.Time, w walk) (bool, error) {
 	rec := &r.Record
 	if rec.Type != TypeRole || rec.From != org || rec.To != member || rec.Validate() != nil {
-		return false, nil
+		return false, nil //nolint:nilerr // an invalid record is not an active role, not a failure
 	}
 	if slices.Contains(w.seen, r.URI) {
 		return false, nil

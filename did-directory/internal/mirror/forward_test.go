@@ -40,7 +40,7 @@ func TestForwardStaysOnTheUpstreamHost(t *testing.T) {
 			continue // the server refuses the request line outright
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		assert.NotContains(t, string(body), "secret", raw)
 	}
 	assert.Zero(t, hits.Load(), "the mirror fetched from a host other than its upstream")
