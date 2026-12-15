@@ -5,8 +5,8 @@ Single Go binary replacing dis + dps + parquet-processor: HTTP ingest (mTLS + JW
 ## Build
 
 ```bash
-git clone git@github.com:DIMO-Network/din.git
-cd din && go build ./... && go test ./...
+git clone git@github.com:DIMO-Network/node-services.git
+cd node-services && go build ./din/... && go test ./din/...
 ```
 
 Building needs CGO (the embedded DuckDB): a C/C++ toolchain must be present (`xcode-select --install` on macOS, `build-essential` on Debian). `duckdb-go` ships prebuilt static DuckDB bindings, so nothing else to install.

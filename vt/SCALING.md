@@ -284,8 +284,8 @@ Multi-cloud (AWS + GCP). One cloud at a time.
 ## Reference
 
 - Bench tool: `cmd/triggers-bench`
-- Per-stream sizing math: see `charts/vt/values.yaml`
-  comment near `nats:` block.
+- Per-stream sizing math: the comment near the `nats:` block of the Helm chart's values,
+  removed at the import: `git show f76652d^:vt/charts/vt/values.yaml`.
 - DIS publish contract: `NATS_CONTRACT.md`
 - Operational procedures: `OPERATIONS.md`
 - Backlog tracking: `PROD_HARDENING.md`
