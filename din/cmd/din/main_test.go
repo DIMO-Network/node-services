@@ -28,3 +28,23 @@ func TestMaintConfigFromSettings(t *testing.T) {
 		t.Errorf("ConsumerStaleness = %v, want %v", got.ConsumerStaleness, s.LakeConsumerStaleness)
 	}
 }
+
+func TestEraseConfigFromSettings(t *testing.T) {
+	s := config.Settings{EraseInterval: 45 * time.Second, EraseSettle: 20 * time.Minute, LakeSnapshotKeep: 72 * time.Hour}
+	got := eraseConfig(s)
+	if got.Interval != s.EraseInterval || got.Settle != s.EraseSettle || got.SnapshotRetention != s.LakeSnapshotKeep {
+		t.Errorf("eraseConfig = %+v, want interval %v settle %v retention %v", got, s.EraseInterval, s.EraseSettle, s.LakeSnapshotKeep)
+	}
+}
+
+func TestCheckEraseNATS(t *testing.T) {
+	if err := checkEraseNATS(config.Settings{EraseDirectoryURL: "https://d.example", NATSMode: "embedded"}); err == nil {
+		t.Error("embedded NATS with the eraser on must be refused")
+	}
+	if err := checkEraseNATS(config.Settings{EraseDirectoryURL: "https://d.example", NATSMode: "external"}); err != nil {
+		t.Errorf("external NATS refused: %v", err)
+	}
+	if err := checkEraseNATS(config.Settings{NATSMode: "embedded"}); err != nil {
+		t.Errorf("eraser off must not constrain NATS: %v", err)
+	}
+}
