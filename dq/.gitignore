@@ -1,0 +1,7 @@
+/settings.yaml
+
+# compiled binary (repo + binary share the name "dq")
+/dq
+
+# Makefile PATHINSTBIN: built binary plus the downloaded protoc/plugin toolchain
+/bin/
