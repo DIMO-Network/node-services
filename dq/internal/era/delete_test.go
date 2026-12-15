@@ -845,3 +845,49 @@ func TestNotFoundRereadForEraGrant(t *testing.T) {
 	assert.Same(t, tok, got)
 	assert.Equal(t, 2, r.callCount())
 }
+
+// An erasable chain: the car was sold twice, the first sale protected and the
+// second erasable, so the hard delete walks back across the second sale to
+// era 1, stops at the era the protected sale opened, and covers eras 1 and 2,
+// never era 0.
+func TestEra_ErasableChainRefusesSellerEraGrant(t *testing.T) {
+	first, second := sale.Add(-time.Hour), sale
+	st := tombstoned(closedAt, true, first, second)
+	// A protected transfer opened era 1 and an erasable one (a revoke_since
+	// would do the same) opened era 2, so the walk stops at era 1:
+	// hardDeletedFrom is era 1's start.
+	st.HardDeletedFrom = &first
+
+	require.Error(t, refuseHardDeletedEra(car, st, 1))
+	require.Error(t, refuseHardDeletedEra(car, st, 2))
+	require.NoError(t, refuseHardDeletedEra(car, st, 0), "the era before hardDeletedFrom stays readable")
+
+	// Whole-history hard delete: every era is refused, the seller's included.
+	whole := tombstoned(closedAt, true, first, second)
+	whole.HardDeletedFrom = nil
+	for n := uint64(0); n <= 2; n++ {
+		err := refuseHardDeletedEra(car, whole, n)
+		require.ErrorIs(t, err, ErrStale, "era %d", n)
+	}
+	// And through judgeEra, even when the caller holds the seller's era in force.
+	err := judgeEra(car, whole, &whole.Eras[0], 0)
+	require.ErrorIs(t, err, ErrStale)
+}
+
+func TestEraHardDeleted(t *testing.T) {
+	from := sale
+	st := &control.State{HardDeleted: true, HardDeletedFrom: &from, Eras: []control.Era{
+		{Number: 0}, {Number: 1, Start: &from}, {Number: 2, Start: at(sale.Add(time.Hour))},
+	}}
+	assert.False(t, eraHardDeleted(st, 0), "genesis era is open at the front")
+	assert.True(t, eraHardDeleted(st, 1))
+	assert.True(t, eraHardDeleted(st, 2))
+	assert.True(t, eraHardDeleted(st, 9), "an era the state does not hold fails safe: refused")
+	st.HardDeletedFrom = nil
+	assert.True(t, eraHardDeleted(st, 0))
+	assert.True(t, eraHardDeleted(st, 9), "unknown era, whole history")
+	st.HardDeleted = false
+	assert.False(t, eraHardDeleted(st, 0))
+	assert.False(t, eraHardDeleted(st, 9), "not hard-deleted: nothing is refused")
+	assert.False(t, eraHardDeleted(nil, 0))
+}

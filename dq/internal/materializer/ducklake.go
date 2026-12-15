@@ -69,6 +69,16 @@ type DuckLakeMaterializer struct {
 	// a dq that booted before din doesn't log every poll (S8). Single-writer, so
 	// unsynchronized like the progress fields.
 	lastRawMissingLog time.Time
+	// lastRawTypes is when raw_types_latest was last rebuilt (maybeRefreshRawTypes).
+	// Zero, not boot time: the first pass rebuilds it immediately. That is what
+	// backfills a freshly created table (the rebuild IS the backfill, one
+	// whole-table pass either way), and after a restart it caps staleness at
+	// one boot instead of boot + interval. One ~4.5 s scan per boot.
+	// Single-writer, so unsynchronized like the progress fields.
+	lastRawTypes time.Time
+	// erasures is meta.din_erasures as of the current pass (loadErasures); rows
+	// of those subjects are not materialized. Single-writer, unsynchronized.
+	erasures erasureSet
 
 	// backfillMode tunes the writer for a large one-time catch-up: it skips the
 	// cross-batch dedup anti-join on insert (a clean historical load carries no
@@ -133,6 +143,18 @@ type DuckLakeMaterializer struct {
 	// before the cursor advances, deterministically reproducing a crash
 	// mid-span. nil in production.
 	windowCommitHook func(windowIndex int) error
+	// eraseDeleteHook is a TEST-ONLY seam (WithEraseDeleteHook) over the DELETEs
+	// an erasure relies on: the base-table DELETEs in eraseDecoded and the
+	// rollup DELETEs of the recomputes it runs (signals_latest, events_latest,
+	// raw_types_latest; shared with the flush/refresh paths). Each is passed its
+	// table first, and true skips it, standing in for a DELETE that races din's
+	// compaction and removes nothing. nil in production.
+	eraseDeleteHook func(table string) (skip bool)
+	// maxErasuresPerPass caps the cars one EraseDue pass takes on
+	// (defaultMaxErasuresPerPass when <= 0); eraseFailedAt records when each
+	// still-due car last failed, so failing cars go last. Single-writer.
+	maxErasuresPerPass int
+	eraseFailedAt      map[string]time.Time
 	// latestPub, when set (WithLatestPublisher), receives every decoded signal
 	// batch before its catalog transaction — see publishLatest for the ordering
 	// rationale. Best-effort by contract; nil disables it.
@@ -702,6 +724,8 @@ func setupStatements(exists map[string]bool, sigTmp, evTmp string) []string {
 		// din owns this table (the snapshot-expiry floor); create it defensively
 		// so dq can report progress before din has booted against a fresh catalog.
 		`CREATE TABLE IF NOT EXISTS meta.din_consumer_progress (consumer VARCHAR, snapshot_id BIGINT, updated_at TIMESTAMP WITH TIME ZONE)`,
+		// dq's erasure progress, which din's eraser reads (erase.go).
+		dqErasuresDDL,
 	)
 	return stmts
 }
@@ -739,6 +763,9 @@ func (m *DuckLakeMaterializer) RunOnce(ctx context.Context, dec eventDecoder) (i
 	if !exists {
 		m.logRawEventsMissing()
 		return 0, nil
+	}
+	if _, err := m.loadErasures(ctx); err != nil {
+		return 0, err
 	}
 	cur, err := m.cursor(ctx)
 	if err != nil {
@@ -1176,6 +1203,9 @@ func (m *DuckLakeMaterializer) readDeltaWindow(ctx context.Context, from, to int
 	if rerr := rows.Err(); rerr != nil {
 		return nil, rawRowKey{}, 0, rerr
 	}
+	// Erased rows are dropped after last/got are recorded (the cursor and
+	// empty-span logic count them) and before their blobs are fetched.
+	out, blobKeys = m.erasures.filterRaw(out, blobKeys)
 	resolved, berr := m.resolveBlobs(ctx, out, blobKeys)
 	if berr != nil {
 		return nil, rawRowKey{}, 0, berr
@@ -1262,6 +1292,7 @@ func (m *DuckLakeMaterializer) nextWindow(ctx context.Context, from, to int64, a
 		decodeStart := time.Now()
 		d := dec.decodeEvents(ctx, resolved)
 		phaseSeconds.WithLabelValues("decode").Observe(time.Since(decodeStart).Seconds())
+		m.erasures.filterDecoded(d)
 		appendDecoded(win, d)
 		c.signalRows += d.signalCount
 		c.eventRows += d.eventCount
@@ -1481,6 +1512,7 @@ func (m *DuckLakeMaterializer) scanAndResolveRaw(ctx context.Context, query, err
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	out, blobKeys = m.erasures.filterRaw(out, blobKeys)
 	return m.resolveBlobs(ctx, out, blobKeys)
 }
 
@@ -1509,6 +1541,9 @@ func (m *DuckLakeMaterializer) BackfillTimeRange(ctx context.Context, dec eventD
 	if !from.Before(to) {
 		return 0, fmt.Errorf("backfill range is empty or inverted: from %s must be before to %s", from, to)
 	}
+	if _, err := m.loadErasures(ctx); err != nil {
+		return 0, err
+	}
 	events, err := m.readRawByTime(ctx, from, to)
 	if err != nil {
 		return 0, err
@@ -1517,6 +1552,7 @@ func (m *DuckLakeMaterializer) BackfillTimeRange(ctx context.Context, dec eventD
 		return 0, nil
 	}
 	decoded := dec.decodeEvents(ctx, events)
+	m.erasures.filterDecoded(decoded)
 	dedupClampedBatch(decoded)
 	if err := m.backfillWrite(ctx, decoded); err != nil {
 		return 0, err
@@ -2423,8 +2459,10 @@ func (m *DuckLakeMaterializer) recomputeSubjects(ctx context.Context, bucket int
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM lake.signals_latest "+where, args...); err != nil {
-		return fmt.Errorf("delete: %w", err)
+	if !m.skipDeleteForTest("lake.signals_latest") {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM lake.signals_latest "+where, args...); err != nil {
+			return fmt.Errorf("delete: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO lake.signals_latest"+signalsLatestColumns+rollupSelectSQL(where), args...); err != nil {
 		return fmt.Errorf("insert: %w", err)
@@ -2593,8 +2631,10 @@ func (m *DuckLakeMaterializer) recomputeEventSubjects(ctx context.Context, bucke
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM lake.events_latest "+where, args...); err != nil {
-		return fmt.Errorf("delete: %w", err)
+	if !m.skipDeleteForTest("lake.events_latest") {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM lake.events_latest "+where, args...); err != nil {
+			return fmt.Errorf("delete: %w", err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO lake.events_latest"+eventsLatestColumns+eventRollupSelectSQL(where), args...); err != nil {
 		return fmt.Errorf("insert: %w", err)
