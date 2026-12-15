@@ -639,7 +639,6 @@ func TestDeleteRulesOnVectors(t *testing.T) {
 	}
 	end := day("2026-12-08T12:00:00Z")
 	transfer := day("2026-06-01T00:00:00Z")
-	rotation := day("2026-09-02T00:00:00Z")
 	history := issued(withLive(tokenFor(nil, window(at(day("2026-05-01T00:00:00Z")), nil))), end.Add(30*time.Second))
 	cases := []struct {
 		vector  string
@@ -653,9 +652,10 @@ func TestDeleteRulesOnVectors(t *testing.T) {
 		{"genesis-transfer-hard", history, tokenclaims.Windows{window(at(day("2026-05-01T00:00:00Z")), at(transfer))}},
 		{"genesis-transfer-hard", tokenFor(era(1)), nil},
 		{"genesis-transfer-hard", tokenFor(era(0)), nil},
-		// A revoke-since rotation started era 1 under the same controller;
-		// the hard delete cuts at the rotation, and era 0 survives.
-		{"genesis-revokesince-hard", history, tokenclaims.Windows{window(at(day("2026-05-01T00:00:00Z")), at(rotation))}},
+		// A revoke-since rotation started era 1 under the same controller, so
+		// the hard delete reaches back through it: no hardDeletedFrom, and
+		// nothing survives.
+		{"genesis-revokesince-hard", history, nil},
 		{"genesis-revokesince-hard", tokenFor(era(1)), nil},
 		{"genesis-revokesince-hard", tokenFor(era(0)), nil},
 	}
