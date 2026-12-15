@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"os"
@@ -136,18 +138,13 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	if len(cfg.ClientCAFiles) == 0 {
 		return nil, fmt.Errorf("at least one client CA file is required for mutual TLS")
 	}
-	caPool := x509.NewCertPool()
-	for _, caFile := range cfg.ClientCAFiles {
-		pemBytes, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("reading client CA file %s: %w", caFile, err)
-		}
-		if !caPool.AppendCertsFromPEM(pemBytes) {
-			return nil, fmt.Errorf("no client CA certificates found in %s", caFile)
-		}
+	caPool, err := loadClientCAs(cfg.ClientCAFiles)
+	if err != nil {
+		return nil, err
 	}
 
 	h := certSourceHandler(handler)
+	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, certSourceKey)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
@@ -273,4 +270,45 @@ func NewOpsServer(cfg OpsConfig) *http.Server {
 		IdleTimeout:       DefaultIdleTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
 	}
+}
+
+// loadClientCAs builds the client CA pool. Every PEM block in every file must
+// be a CERTIFICATE that parses: AppendCertsFromPEM, and pem.Decode itself,
+// silently skip a corrupt block (a damaged BEGIN or END marker included), so a typo in a second root (the ML-DSA root
+// appended next to the P-256 one) would otherwise start cleanly and refuse
+// every device chained to it.
+func loadClientCAs(files []string) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	for _, caFile := range files {
+		pemBytes, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading client CA file %s: %w", caFile, err)
+		}
+		begins := bytes.Count(pemBytes, []byte("-----BEGIN "))
+		ends := bytes.Count(pemBytes, []byte("-----END "))
+		n := 0
+		for rest := pemBytes; ; {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			n++
+			if block.Type != "CERTIFICATE" {
+				return nil, fmt.Errorf("client CA file %s: PEM block %d is %q, not a CERTIFICATE", caFile, n, block.Type)
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return nil, fmt.Errorf("client CA file %s: PEM block %d: %w", caFile, n, err)
+			}
+			pool.AddCert(cert)
+		}
+		if n == 0 {
+			return nil, fmt.Errorf("no client CA certificates found in %s", caFile)
+		}
+		if n != begins || n != ends {
+			return nil, fmt.Errorf("client CA file %s: %d BEGIN markers, %d END markers and %d decoded PEM blocks must all match; a block is corrupt", caFile, begins, ends, n)
+		}
+	}
+	return pool, nil
 }
