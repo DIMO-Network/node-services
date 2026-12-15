@@ -787,7 +787,7 @@ func (e *DetectionMechanism) UnmarshalGQL(v any) error {
 }
 
 func (e DetectionMechanism) MarshalGQL(w io.Writer) {
-	fmt.Fprint(w, strconv.Quote(e.String()))
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
 }
 
 func (e *DetectionMechanism) UnmarshalJSON(b []byte) error {
@@ -852,7 +852,7 @@ func (e *FloatAggregation) UnmarshalGQL(v any) error {
 }
 
 func (e FloatAggregation) MarshalGQL(w io.Writer) {
-	fmt.Fprint(w, strconv.Quote(e.String()))
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
 }
 
 func (e *FloatAggregation) UnmarshalJSON(b []byte) error {
@@ -911,7 +911,7 @@ func (e *LocationAggregation) UnmarshalGQL(v any) error {
 }
 
 func (e LocationAggregation) MarshalGQL(w io.Writer) {
-	fmt.Fprint(w, strconv.Quote(e.String()))
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
 }
 
 func (e *LocationAggregation) UnmarshalJSON(b []byte) error {
@@ -977,7 +977,7 @@ func (e *StringAggregation) UnmarshalGQL(v any) error {
 }
 
 func (e StringAggregation) MarshalGQL(w io.Writer) {
-	fmt.Fprint(w, strconv.Quote(e.String()))
+	_, _ = fmt.Fprint(w, strconv.Quote(e.String()))
 }
 
 func (e *StringAggregation) UnmarshalJSON(b []byte) error {
