@@ -159,3 +159,19 @@ func TestGrantEraEncoding(t *testing.T) {
 	require.NotNil(t, g.Era)
 	assert.Equal(t, uint64(0), *g.Era)
 }
+
+func TestIsHistorical_SummaryRead(t *testing.T) {
+	assert.True(t, IsHistorical("summary:read"))
+
+	good := Token{
+		Grants:       []Grant{{Subject: "did:dimo:car", Abilities: []string{"summary:read"}, Windows: Windows{{}}}},
+		Confirmation: &Confirmation{JKT: "thumbprint"},
+	}
+	good.Subject = "did:dimo:me"
+	good.ExpiresAt = jwt.NewNumericDate(time.Now().Add(time.Hour))
+	assert.NoError(t, good.Validate())
+
+	bad := good
+	bad.Grants = []Grant{{Subject: "did:dimo:car", Abilities: []string{"summary:read"}}}
+	assert.Error(t, bad.Validate(), "summary:read is historical: without windows it would read everything")
+}

@@ -18,6 +18,9 @@ const (
 	AbilityDocumentsRead = "documents:read"
 	// AbilityRawRead reads the raw payloads behind the decoded data.
 	AbilityRawRead = "raw:read"
+	// AbilitySummaryRead reads the buyer's summary of the seller's years:
+	// seller-era summaries for a buyer; never raw signals or locations.
+	AbilitySummaryRead = "summary:read"
 
 	// AbilityStreamLive subscribes to live data.
 	AbilityStreamLive = "stream:live"
@@ -32,7 +35,7 @@ const (
 var historical = map[string]bool{
 	AbilityTelemetryRead: true, AbilityHealthRead: true, AbilityLocationPrecise: true,
 	AbilityLocationApproximate: true, AbilityEventsRead: true, AbilityDocumentsRead: true,
-	AbilityRawRead: true,
+	AbilityRawRead: true, AbilitySummaryRead: true,
 }
 
 // IsHistorical reports whether ability is checked against data timestamps.
