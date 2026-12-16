@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/ethereum/go-ethereum/common"
@@ -86,11 +87,23 @@ func certSource(leaf *x509.Certificate) string {
 	return leaf.Subject.CommonName
 }
 
+// attestationLeeway absorbs clock skew between the issuer and din.
+const attestationLeeway = 30 * time.Second
+
+// errNoAttestationAudience is returned for every attestation token when no
+// audience is configured.
+var errNoAttestationAudience = errors.New("attestation JWT auth is off: TOKEN_EXCHANGE_AUDIENCE is not set")
+
 // newAttestationAuth builds the JWT validation function for the attestation
 // server. It fetches the JWKS from the token-exchange key set URL and
-// validates issuer, signature (RS256), and the ethereum_address claim,
-// returning the claim's hex address as the source.
-func newAttestationAuth(issuer, jwksURL string) (func(*http.Request) (string, error), error) {
+// validates signature (RS256), issuer, audience (one of audiences), a required
+// expiry, and the ethereum_address claim, returning the claim's hex address as
+// the source.
+//
+// The audience check is what keeps a token the same issuer minted for another
+// service from being replayed here. With no audiences configured every token
+// is refused: fail closed, not "any aud".
+func newAttestationAuth(issuer, jwksURL string, audiences []string) (func(*http.Request) (string, error), error) {
 	issuerURL, err := url.Parse(issuer)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse issuer URL: %w", err)
@@ -100,8 +113,14 @@ func newAttestationAuth(issuer, jwksURL string) (func(*http.Request) (string, er
 	if err != nil {
 		return nil, fmt.Errorf("failed to create a keyfunc.Keyfunc from the server's URL: %w", err)
 	}
+	if len(audiences) == 0 {
+		return func(*http.Request) (string, error) { return "", errNoAttestationAudience }, nil
+	}
 	parser := jwt.NewParser(
 		jwt.WithIssuer(issuerURL.String()),
+		jwt.WithAudience(audiences...),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(attestationLeeway),
 		jwt.WithValidMethods([]string{"RS256"}),
 	)
 

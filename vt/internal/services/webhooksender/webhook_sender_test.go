@@ -361,7 +361,7 @@ func TestWebhookSender_SSRFGuard(t *testing.T) {
 		require.ErrorIs(t, err, safetransport.ErrBlockedAddress)
 	})
 
-	t.Run("redirect to a blocked address is refused", func(t *testing.T) {
+	t.Run("redirect to a blocked address is not followed", func(t *testing.T) {
 		t.Parallel()
 		l, err := net.Listen("tcp", "[::1]:0")
 		if err != nil {
@@ -386,11 +386,37 @@ func TestWebhookSender_SSRFGuard(t *testing.T) {
 		trigger := &models.Trigger{ID: "test-webhook-id", TargetURI: redirector.URL}
 
 		err = sender.SendWebhook(context.Background(), trigger, createTestPayload("test-webhook-id"))
-		require.ErrorIs(t, err, safetransport.ErrBlockedAddress)
+		require.ErrorIs(t, err, ErrPermanent)
 		assert.Zero(t, internalHits.Load())
 	})
 
-	t.Run("redirect chain is capped", func(t *testing.T) {
+	t.Run("redirect to a public address is not followed", func(t *testing.T) {
+		t.Parallel()
+		var victimHits atomic.Int32
+		victim := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			victimHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer victim.Close()
+		for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, victim.URL+"/api", code)
+			}))
+			sender := newLoopbackSender(t)
+			trigger := &models.Trigger{ID: "test-webhook-id", TargetURI: redirector.URL}
+
+			err := sender.SendWebhook(context.Background(), trigger, createTestPayload("test-webhook-id"))
+			redirector.Close()
+			require.ErrorIs(t, err, ErrPermanent, "status %d", code)
+			assert.Contains(t, err.Error(), "redirects are not followed")
+			richErr, ok := richerrors.AsRichError(err)
+			require.True(t, ok)
+			assert.Equal(t, WebhookFailureCode, richErr.Code)
+		}
+		assert.Zero(t, victimHits.Load(), "the signed payload must not be forwarded")
+	})
+
+	t.Run("redirect loop is one request", func(t *testing.T) {
 		t.Parallel()
 		var hits atomic.Int32
 		var loop *httptest.Server
@@ -405,7 +431,7 @@ func TestWebhookSender_SSRFGuard(t *testing.T) {
 
 		err := sender.SendWebhook(context.Background(), trigger, createTestPayload("test-webhook-id"))
 		require.Error(t, err)
-		assert.LessOrEqual(t, hits.Load(), int32(4), "initial request plus at most 3 redirects")
+		assert.Equal(t, int32(1), hits.Load(), "no redirect is followed")
 	})
 
 	t.Run("delivery client keeps the tuned pool and ignores proxy env", func(t *testing.T) {

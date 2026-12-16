@@ -115,6 +115,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `VEHICLE_NFT_ADDRESS` / `AFTERMARKET_NFT_ADDRESS` / `SYNTHETIC_NFT_ADDRESS` | yes | DID validation (values above = Polygon mainnet) |
 | `RPC_URL` | yes | attestation ERC-1271 checks |
 | `TOKEN_EXCHANGE_ISSUER_URL` / `TOKEN_EXCHANGE_JWK_KEY_SET_URL` | yes | JWT auth on :9442 (dev dex shown above; prod: `https://auth.dimo.zone`) |
+| `TOKEN_EXCHANGE_AUDIENCE` | for JWT attestations | comma-separated `aud` values; an attestation token must carry one of them, and an `exp`. **Unset, every attestation JWT gets a 401** (logged at startup as a warning; mTLS ingest and `/v2/documents` are unaffected), so a token the issuer minted for another service can't be replayed here. With dex as the issuer, `aud` is the OAuth client ID, so list the client IDs allowed to attest |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |

@@ -509,6 +509,7 @@ func run(log zerolog.Logger) error {
 		Addr:                   settings.AttestationAddr,
 		TokenExchangeIssuer:    settings.TokenExchangeIssuer,
 		TokenExchangeKeySetURL: settings.TokenExchangeKeySetURL,
+		TokenExchangeAudiences: settings.TokenExchangeAudiences,
 		MaxBodyBytes:           settings.MaxBodyBytes,
 		RateLimitRPS:           settings.RateLimitRPS,
 		RateLimitBurst:         settings.RateLimitBurst,

@@ -105,11 +105,7 @@ func run(log zerolog.Logger) error {
 	// --- Compose one public handler ------------------------------------------
 	publicHandler := httpmw.Recover(log)(newPublicHandler(signinHandler, exchangeSurface))
 
-	publicSrv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           publicHandler,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	publicSrv := newPublicServer(cfg.HTTPAddr, publicHandler)
 	opsSrv := ops.NewServer(ops.Config{Addr: cfg.OpsAddr, EnablePprof: exchangeCfg.EnablePprof})
 
 	group, gctx := errgroup.WithContext(ctx)
@@ -403,4 +399,19 @@ func newDPoPVerifier() *dpop.Verifier {
 	v := dpop.NewVerifier()
 	v.MaxReplayEntries = dpopReplayEntries
 	return v
+}
+
+// newPublicServer is the public listener with every timeout set.
+// ReadHeaderTimeout alone leaves the body unbounded: a client that trickles a
+// request body would hold a goroutine and a socket forever.
+func newPublicServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
 }

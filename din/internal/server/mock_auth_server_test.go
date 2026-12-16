@@ -74,6 +74,29 @@ func setupMockAuthServer(t *testing.T) *mockAuthServer {
 	return auth
 }
 
+// createTokenWithout is createToken for a fixed address with claim removed.
+func (m *mockAuthServer) createTokenWithout(t *testing.T, claim string) string {
+	t.Helper()
+	now := time.Now()
+	addr := common.HexToAddress("0x1234567890123456789012345678901234567890")
+	claims := jwt.MapClaims{
+		"iss":              m.issuerURL,
+		"sub":              addr.Hex(),
+		"aud":              []string{"dimo.zone"},
+		"exp":              now.Add(time.Hour).Unix(),
+		"iat":              now.Unix(),
+		"ethereum_address": addr.Hex(),
+	}
+	delete(claims, claim)
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	token.Header["kid"] = m.keyID
+	signed, err := token.SignedString(m.privateKey)
+	if err != nil {
+		t.Fatalf("Failed to sign token: %v", err)
+	}
+	return signed
+}
+
 func (m *mockAuthServer) createToken(t *testing.T, ethereumAddress common.Address, customClaims map[string]any) string {
 	t.Helper()
 

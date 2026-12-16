@@ -33,6 +33,10 @@ type Settings struct {
 	// Auth.
 	TokenExchangeIssuer    string
 	TokenExchangeKeySetURL string
+	// TokenExchangeAudiences (TOKEN_EXCHANGE_AUDIENCE, comma-separated) is
+	// the aud an attestation token must carry, one of them. Empty refuses
+	// every attestation token.
+	TokenExchangeAudiences []string
 
 	// Sources: relays whose certificate names their DID (did-directory
 	// docs/2026-10-24-sources.md). Empty SourcesOrgHostURL turns them away.
@@ -232,6 +236,7 @@ func Load() (Settings, error) {
 		TLSClientCAFile:        os.Getenv("TLS_CA_CERT_FILE"),
 		TokenExchangeIssuer:    os.Getenv("TOKEN_EXCHANGE_ISSUER_URL"),
 		TokenExchangeKeySetURL: os.Getenv("TOKEN_EXCHANGE_JWK_KEY_SET_URL"),
+		TokenExchangeAudiences: splitList(os.Getenv("TOKEN_EXCHANGE_AUDIENCE")),
 		RPCURL:                 os.Getenv("RPC_URL"),
 		SourcesOrgHostURL:      os.Getenv("SOURCES_ORG_HOST_URL"),
 		SourcesDirectoryURL:    os.Getenv("SOURCES_DIRECTORY_URL"),
@@ -616,6 +621,17 @@ func envAddress(key string) (common.Address, error) {
 		return common.Address{}, fmt.Errorf("%s must not be the zero address", key)
 	}
 	return addr, nil
+}
+
+// splitList is a comma-separated list, blanks dropped.
+func splitList(v string) []string {
+	var out []string
+	for _, e := range strings.Split(v, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func env(key, def string) string {
