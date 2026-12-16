@@ -162,16 +162,39 @@ func TestDuckLakeOnly_VoidingExcludesEvents(t *testing.T) {
 	day := time.Now().UTC().AddDate(0, 0, -1).Truncate(24 * time.Hour)
 	const typeStatus = "dimo.status"
 
-	// Insert a normal event and an un-voided event.
-	seedFetchRawEvent(t, duckSvc, "void-target", voidSubject, typeStatus, day.Add(time.Hour), map[string]any{"speed": 10})
-	seedFetchRawEvent(t, duckSvc, "not-voided", voidSubject, typeStatus, day.Add(2*time.Hour), map[string]any{"speed": 20})
+	const attester = "0x1111111111111111111111111111111111111111"
+	const otherAttester = "0x2222222222222222222222222222222222222222"
+	seed := func(id, source string, at time.Time) {
+		t.Helper()
+		_, err := duckSvc.DB().ExecContext(ctx,
+			`INSERT INTO lake.raw_events (subject, "time", type, id, source, producer,
+			 data_content_type, data_version, extras, data, voids_id)
+			 VALUES (?, ?, ?, ?, ?, '', '', '', '{}', '{"speed":1}', '')`,
+			voidSubject, at.UTC(), typeStatus, id, source)
+		require.NoError(t, err)
+	}
+	tombstone := func(id, source, voids string, at time.Time) {
+		t.Helper()
+		_, err := duckSvc.DB().ExecContext(ctx,
+			`INSERT INTO lake.raw_events (subject, "time", type, id, source, producer,
+			 data_content_type, data_version, extras, data, voids_id)
+			 VALUES (?, ?, 'dimo.tombstone', ?, ?, '', '', '', '{}', '{}', ?)`,
+			voidSubject, at.UTC(), id, source, voids)
+		require.NoError(t, err)
+	}
 
-	// Insert tombstone: voids_id = "void-target".
+	// void-target is voided by its own attester. not-voided is targeted by a
+	// tombstone from a different source, and by a same-source row that is not
+	// a dimo.tombstone; neither may hide it.
+	seed("void-target", attester, day.Add(time.Hour))
+	seed("not-voided", attester, day.Add(2*time.Hour))
+	tombstone("tombstone-1", attester, "void-target", day.Add(3*time.Hour))
+	tombstone("tombstone-forged", otherAttester, "not-voided", day.Add(4*time.Hour))
 	_, err := duckSvc.DB().ExecContext(ctx,
 		`INSERT INTO lake.raw_events (subject, "time", type, id, source, producer,
 		 data_content_type, data_version, extras, data, voids_id)
-		 VALUES (?, ?, ?, ?, '', '', '', '', '{}', '{}', 'void-target')`,
-		voidSubject, day.Add(3*time.Hour).UTC(), typeStatus, "tombstone-1")
+		 VALUES (?, ?, 'dimo.status', 'not-a-tombstone', ?, '', '', '', '{}', '{}', 'not-voided')`,
+		voidSubject, day.Add(5*time.Hour).UTC(), attester)
 	require.NoError(t, err)
 
 	subjectFilter := &grpc.AdvancedSearchOptions{
@@ -179,8 +202,8 @@ func TestDuckLakeOnly_VoidingExcludesEvents(t *testing.T) {
 	}
 
 	// filterFromAdvanced always sets ExcludeVoided = true. ListIndexesAdvanced
-	// must exclude void-target (voided) and the tombstone itself; only
-	// not-voided should appear.
+	// must exclude void-target (voided by its own source) and both tombstones;
+	// not-voided survives the other source's tombstone.
 	indexes, err := svc.ListIndexesAdvanced(ctx, 10, subjectFilter)
 	require.NoError(t, err, "voiding query must succeed")
 	require.Len(t, indexes, 1, "only the non-voided event should be returned")

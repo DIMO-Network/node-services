@@ -65,7 +65,7 @@ func TestDuckLake_RawTypesRollupParity(t *testing.T) {
 	seedRawEvent(t, svc, rawTyped("rt-att", subjA, "dimo.attestation", sec.Add(2*time.Hour)))
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO lake.raw_events (subject, "time", type, id, source, producer, data_content_type, data_version, extras, data, voids_id)
-		 VALUES (?, ?, 'dimo.attestation', 'rt-void', '0xConnLicense', ?, '', 'default/v1.0', '{}', '{}', 'rt-att')`,
+		 VALUES (?, ?, 'dimo.tombstone', 'rt-void', '0xConnLicense', ?, '', 'default/v1.0', '{}', '{}', 'rt-att')`,
 		subjA, sec.Add(3*time.Hour), subjA)
 	require.NoError(t, err)
 	// subjB: one event of its own.

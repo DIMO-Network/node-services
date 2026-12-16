@@ -158,7 +158,7 @@ func TestLakeEventService_ListIndexesAdvanced(t *testing.T) {
 		RawEvent: cloudevent.RawEvent{
 			CloudEventHeader: cloudevent.CloudEventHeader{
 				SpecVersion: cloudevent.SpecVersion,
-				Type:        "dimo.status.tombstone",
+				Type:        cloudevent.TypeAttestationTombstone,
 				Subject:     lakeRawSubj,
 				Source:      "src-test",
 				ID:          "tombstone-1",
@@ -254,7 +254,7 @@ func TestLakeEventService_GetCloudEventTypeSummariesAdvanced(t *testing.T) {
 		RawEvent: cloudevent.RawEvent{
 			CloudEventHeader: cloudevent.CloudEventHeader{
 				SpecVersion: cloudevent.SpecVersion,
-				Type:        "dimo.status.tombstone",
+				Type:        cloudevent.TypeAttestationTombstone,
 				Subject:     lakeRawSubj,
 				Source:      "src-test",
 				ID:          "tomb-2",
