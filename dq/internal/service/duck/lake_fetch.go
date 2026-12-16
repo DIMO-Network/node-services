@@ -69,15 +69,24 @@ const rawEventIndexColumns = `subject, "time", type, id, source, producer, ` +
 	`data_content_type, data_version, extras, NULL AS data, NULL AS data_base64, data_index_key, voids_id`
 
 // voidingClause builds the tombstone-exclusion predicate for raw_events: drop
-// tombstones (voids_id set) and any event a same-subject tombstone voids. ref is
-// the row alias/qualifier ("e" in a search, the table name in an aggregate).
-// Single source of truth so the search and summary paths cannot drift (CHD-30).
+// tombstones (voids_id set) and any event a tombstone voids. ref is the row
+// alias/qualifier ("e" in a search, the table name in an aggregate). Single
+// source of truth so the search and summary paths cannot drift (CHD-30).
+//
+// A tombstone voids only an event with the same subject AND the same source:
+// din stores an attestation's source as its verified signer (checksummed), so
+// an attester can retract its own attestations and no one else's. Without the
+// source match any signer could hide another attester's events on a vehicle
+// by guessing or reading their ids. fetch-api matched (source, voids_id) the
+// same way; it must also be a dimo.tombstone, the only type din stamps
+// voids_id on.
 func voidingClause(ref string) string {
 	return fmt.Sprintf(
 		" AND (%[1]s.voids_id IS NULL OR %[1]s.voids_id = '')"+
 			" AND NOT EXISTS (SELECT 1 FROM %[2]s t WHERE t.voids_id IS NOT NULL AND t.voids_id <> ''"+
-			" AND t.subject = %[1]s.subject AND t.voids_id = %[1]s.id)",
-		ref, lakeRawEvents)
+			" AND t.type = '%[3]s'"+
+			" AND t.subject = %[1]s.subject AND t.source = %[1]s.source AND t.voids_id = %[1]s.id)",
+		ref, lakeRawEvents, cloudevent.TypeAttestationTombstone)
 }
 
 // rawEventDedupQualify collapses redelivered duplicates of one raw event to a
