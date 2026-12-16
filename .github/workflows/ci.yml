@@ -1,8 +1,10 @@
 name: CI
-# Every commit on every branch gets the full suite. pull_request is kept only for
-# forks, whose commits never trigger push here, so internal branches are not tested twice.
+# Every pull request commit and every commit on main gets the full suite. The jobs
+# run on the pull_request event (internal branches and forks alike), so the checks
+# main's branch rules require are the ones that ran on the PR's head commit.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -15,7 +17,6 @@ concurrency:
 
 jobs:
   test:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -43,7 +44,6 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   race:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +53,6 @@ jobs:
       - run: go test -race ./...
 
   lint:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +66,6 @@ jobs:
     # Generated code must be what the generators produce from this commit. Some of it
     # encodes the Go package path or a library version (dq's GraphQL server and protobuf
     # code, vt's API docs), so it goes stale without anyone editing it.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
