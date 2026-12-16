@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	neturl "net/url"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -67,12 +68,13 @@ func Open(ctx context.Context, url, bucket string, log zerolog.Logger) (*Store, 
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			log.Warn().Err(err).Msg("latest-kv NATS connection lost; latest reads fall back to the rollup until it returns")
 		}),
+		// Redacted: NATS_URL carries the client's credentials (user:pass@host).
 		nats.ReconnectHandler(func(c *nats.Conn) {
-			log.Info().Str("url", c.ConnectedUrl()).Msg("latest-kv NATS reconnected")
+			log.Info().Str("url", c.ConnectedUrlRedacted()).Msg("latest-kv NATS reconnected")
 		}),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to NATS at %s: %w", url, err)
+		return nil, fmt.Errorf("connecting to NATS at %s: %w", redactURL(url), err)
 	}
 	s, err := NewWithConn(ctx, conn, bucket, log)
 	if err != nil {
@@ -681,4 +683,14 @@ func (s *Store) mergeTailSinceWatermark(ctx context.Context, db *sql.DB, scope r
 		return 0, fmt.Errorf("merging tail subject %s: %w", curSubject, err)
 	}
 	return subjects, nil
+}
+
+// redactURL drops the password from a NATS URL for logs and errors
+// (nats://user:xxxxx@host:4222); a URL it cannot parse is replaced whole.
+func redactURL(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return "<unparseable NATS URL>"
+	}
+	return u.Redacted()
 }
