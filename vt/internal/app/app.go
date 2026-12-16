@@ -62,7 +62,9 @@ const (
 	serverReadTimeout  = 15 * time.Second
 	serverWriteTimeout = 30 * time.Second
 	serverIdleTimeout  = 60 * time.Second
-	serverBodyLimit    = 1 << 20
+	// serverBodyLimit is Fiber's default, made explicit: bulk subscribe and
+	// unsubscribe take assetDIDs lists of tens of thousands of DIDs.
+	serverBodyLimit = 4 << 20
 )
 
 func CreateServers(ctx context.Context, settings *config.Settings, logger zerolog.Logger) (*Servers, error) {

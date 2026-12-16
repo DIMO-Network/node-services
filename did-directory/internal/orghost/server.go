@@ -105,6 +105,9 @@ type Options struct {
 }
 
 // New builds the Fiber app.
+// maxBodyBytes caps a request body (Fiber's default, made explicit).
+const maxBodyBytes = 4 << 20
+
 func New(o Options) *fiber.App {
 	if o.PageSize <= 0 {
 		o.PageSize = 100
@@ -138,8 +141,9 @@ func New(o Options) *fiber.App {
 	app := fiber.New(fiber.Config{
 		AppName:               "org-host",
 		DisableStartupMessage: true,
-		// Every body is a small JSON document (a key, a grant, a member).
-		BodyLimit: 1 << 20,
+		// Fiber's default, made explicit: collection records have no
+		// per-record cap of their own.
+		BodyLimit: maxBodyBytes,
 		// fasthttp treats a zero timeout as none: without these a client
 		// that trickles its request holds a connection open forever.
 		ReadTimeout:  15 * time.Second,

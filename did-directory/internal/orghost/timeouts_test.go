@@ -14,5 +14,5 @@ func TestNew_ServerTimeouts(t *testing.T) {
 	assert.NotZero(t, cfg.ReadTimeout)
 	assert.NotZero(t, cfg.WriteTimeout)
 	assert.NotZero(t, cfg.IdleTimeout)
-	assert.Equal(t, 1<<20, cfg.BodyLimit)
+	assert.Equal(t, maxBodyBytes, cfg.BodyLimit)
 }
