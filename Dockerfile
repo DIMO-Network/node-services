@@ -57,17 +57,29 @@ ENV DUCKDB_EXTENSION_DIR=/duckdb-extensions
 EXPOSE 9443 9442 8080
 ENTRYPOINT ["/din"]
 
-FROM alpine:3.25 AS did-directory
+FROM gcr.io/distroless/static-debian13:nonroot AS did-directory
+WORKDIR /
+LABEL maintainer="DIMO <hello@dimo.zone>"
+USER nonroot:nonroot
 COPY --from=build /out/did-directory /usr/local/bin/directory
-ENTRYPOINT ["directory"]
+EXPOSE 8080 8888
+ENTRYPOINT ["/usr/local/bin/directory"]
 CMD ["-settings", "/config/settings.yaml"]
 
-# dimo-node's identity job runs shell scripts in this image, so it keeps a shell.
-FROM alpine:3.25 AS dimocli
+# dimo-node's identity job runs `sh -c "mkdir … && cp …"` in this image, so it
+# keeps a shell: debug-nonroot is distroless plus busybox (sh, cp, mkdir on PATH).
+FROM gcr.io/distroless/static-debian13:debug-nonroot AS dimocli
+WORKDIR /
+LABEL maintainer="DIMO <hello@dimo.zone>"
+USER nonroot:nonroot
 COPY --from=build /out/dimocli /usr/local/bin/dimocli
-ENTRYPOINT ["dimocli"]
+ENTRYPOINT ["/usr/local/bin/dimocli"]
 
-FROM alpine:3.25 AS org-host
+FROM gcr.io/distroless/static-debian13:nonroot AS org-host
+WORKDIR /
+LABEL maintainer="DIMO <hello@dimo.zone>"
+USER nonroot:nonroot
 COPY --from=build /out/org-host /usr/local/bin/org-host
-ENTRYPOINT ["org-host"]
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/org-host"]
 CMD ["-settings", "/config/org-host.yaml"]
