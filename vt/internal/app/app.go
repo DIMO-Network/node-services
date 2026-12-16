@@ -29,6 +29,7 @@ import (
 	"github.com/DIMO-Network/server-garage/pkg/fibercommon"
 	"github.com/DIMO-Network/shared/pkg/db"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/gofiber/fiber/v2/middleware/redirect"
 	"github.com/gofiber/swagger"
 	"github.com/nats-io/nats.go/jetstream"
@@ -55,6 +56,14 @@ type Servers struct {
 	// lifecycle as the dispatcher.
 	AuditQueue *auditqueue.Queue
 }
+
+// HTTP server limits for the public API.
+const (
+	serverReadTimeout  = 15 * time.Second
+	serverWriteTimeout = 30 * time.Second
+	serverIdleTimeout  = 60 * time.Second
+	serverBodyLimit    = 1 << 20
+)
 
 func CreateServers(ctx context.Context, settings *config.Settings, logger zerolog.Logger) (*Servers, error) {
 	store := db.NewDbConnectionFromSettings(ctx, &settings.DB, true)
@@ -232,6 +241,28 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 }
 
 // Run sets up the API routes and starts the HTTP server.
+// newFiberApp is the public API's Fiber app with its server limits, panic
+// recovery and request logger; CreateFiberApp adds the routes.
+func newFiberApp() *fiber.App {
+	app := fiber.New(fiber.Config{
+		ErrorHandler: func(c *fiber.Ctx, err error) error {
+			return fibercommon.ErrorHandler(c, err)
+		},
+		DisableStartupMessage: true,
+		// fasthttp treats a zero timeout as none: without these a client
+		// that trickles its request holds a connection open forever.
+		ReadTimeout:  serverReadTimeout,
+		WriteTimeout: serverWriteTimeout,
+		IdleTimeout:  serverIdleTimeout,
+		BodyLimit:    serverBodyLimit,
+	})
+	// Fiber v2 does not recover panics on its own: one panicking handler
+	// would take down the process and every request in flight.
+	app.Use(recover.New())
+	app.Use(fibercommon.ContextLoggerMiddleware)
+	return app
+}
+
 func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	webhookCache *webhookcache.WebhookCache,
 	accessChecker webhook.AccessChecker,
@@ -239,13 +270,7 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	settings *config.Settings,
 	natsClient *vtnats.Client) (*fiber.App, error) {
 
-	app := fiber.New(fiber.Config{
-		ErrorHandler: func(c *fiber.Ctx, err error) error {
-			return fibercommon.ErrorHandler(c, err)
-		},
-		DisableStartupMessage: true,
-	})
-	app.Use(fibercommon.ContextLoggerMiddleware)
+	app := newFiberApp()
 
 	app.Get("/swagger/*", swagger.HandlerDefault)
 	// redirect v1 to v2

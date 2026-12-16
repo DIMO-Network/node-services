@@ -49,6 +49,11 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		AppName:               "did-directory",
 		DisableStartupMessage: true,
 		BodyLimit:             maxBodyBytes,
+		// fasthttp treats a zero timeout as none: without these a client
+		// that trickles its request holds a connection open forever.
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
 	})
 
 	// Middleware.

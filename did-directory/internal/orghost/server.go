@@ -135,7 +135,17 @@ func New(o Options) *fiber.App {
 		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
-	app := fiber.New(fiber.Config{AppName: "org-host", DisableStartupMessage: true})
+	app := fiber.New(fiber.Config{
+		AppName:               "org-host",
+		DisableStartupMessage: true,
+		// Every body is a small JSON document (a key, a grant, a member).
+		BodyLimit: 1 << 20,
+		// fasthttp treats a zero timeout as none: without these a client
+		// that trickles its request holds a connection open forever.
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	})
 	app.Use(recover.New())
 	app.Use(requestid.New())
 	app.Use(cors.New())
