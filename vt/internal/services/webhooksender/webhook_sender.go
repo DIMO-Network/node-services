@@ -139,13 +139,18 @@ type WebhookSender struct {
 }
 
 // NewClient returns the HTTP client for webhook delivery: policy's
-// SSRF-guarded client (dial-time address check, no proxy, capped redirects)
-// with a transport tuned for high-throughput dispatch. Go's
+// SSRF-guarded client (dial-time address check, no proxy) that follows no
+// redirects, with a transport tuned for high-throughput dispatch. Go's
 // MaxIdleConnsPerHost=2 default forces a new TCP+TLS handshake on the third
 // concurrent request to a receiver, which dominates per-fire latency at any
 // real production rate, so the keep-alive pool is widened.
 func NewClient(policy *safetransport.Policy) *http.Client {
 	client := policy.Client(defaultWebhookTimeout)
+	// A delivery goes to exactly the registered URL, which was verified
+	// without following redirects. Following a 307/308 here would let a
+	// receiver that passed verification forward every signed payload to any
+	// public endpoint; SendWebhook answers a 3xx as a permanent failure.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	tune(client.Transport.(*http.Transport))
 	return client
 }
@@ -229,6 +234,16 @@ func (w *WebhookSender) SendWebhookBody(ctx context.Context, t *models.Trigger, 
 		}
 	}
 	defer drainAndClose(resp.Body)
+
+	// Redirects are not followed (NewClient): a 3xx means the registered URL
+	// no longer accepts deliveries itself. It is permanent, not retried.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return richerrors.Error{
+			Code: WebhookFailureCode,
+			Err: fmt.Errorf("%w: webhook returned status code %d (redirect to %q); redirects are not followed, register the final URL",
+				ErrPermanent, resp.StatusCode, resp.Header.Get("Location")),
+		}
+	}
 
 	// Check status code
 	if resp.StatusCode >= 400 {
