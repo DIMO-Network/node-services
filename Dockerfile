@@ -12,9 +12,10 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ \
       ./dauth/cmd/dauth ./vt/cmd/vt \
       ./did-directory/cmd/did-directory ./did-directory/cmd/org-host ./did-directory/cmd/dimocli
-# DuckDB needs cgo.
+# DuckDB needs cgo. Stripped like the static ones: about 52 MB of DWARF and symbol
+# tables each. Extensions resolve against .dynsym, which -s keeps.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=1 go build -trimpath -o /out/ ./dq/cmd/dq ./din/cmd/din
+    CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/ ./dq/cmd/dq ./din/cmd/din
 # Each DuckDB service ships its extensions, so nothing is downloaded at run time.
 RUN /out/din install-duckdb-extensions /duckdb-extensions
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
