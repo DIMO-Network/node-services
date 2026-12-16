@@ -305,16 +305,50 @@ func TestWebhookController_RegisterWebhook_SSRF(t *testing.T) {
 	assert.Zero(t, hits.Load(), "no request may reach the loopback server")
 }
 
-func TestWebhookController_RegisterWebhook_TruncatesEchoedToken(t *testing.T) {
+func TestWebhookController_RegisterWebhook_DoesNotEchoResponse(t *testing.T) {
 	t.Parallel()
 
-	long := strings.Repeat("A", 3000) + "SECRET-TAIL"
+	const secret = "SECRET-BODY-CONTENT"
 	testServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, long)
+		_, _ = fmt.Fprint(w, secret)
 	}))
 	defer testServer.Close()
 
+	respBody, status := registerAgainst(t, testServer.URL)
+	assert.Equal(t, fiber.StatusBadRequest, status)
+	assert.Contains(t, respBody, "verification token mismatch")
+	assert.NotContains(t, respBody, secret, "no part of the target's response may be echoed")
+	assert.NotContains(t, respBody, "SECRET")
+}
+
+func TestWebhookController_RegisterWebhook_DoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
+
+	var finalHits atomic.Int32
+	final := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		finalHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "expected-token")
+	}))
+	defer final.Close()
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, final.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	respBody, status := registerAgainst(t, redirector.URL)
+	assert.Equal(t, fiber.StatusBadRequest, status, respBody)
+	assert.Contains(t, respBody, "did not return status 200 (got 307)")
+	assert.Contains(t, respBody, "redirects are not followed")
+	assert.Zero(t, finalHits.Load(), "the probe must not follow the redirect")
+}
+
+// registerAgainst posts a webhook registration whose verification request goes
+// to targetURL with token "expected-token", and returns the response body and
+// status. The repository mock gets no calls: every case here fails verification.
+func registerAgainst(t *testing.T, targetURL string) (string, int) {
+	t.Helper()
 	controller, _, _ := newWebhookControllerAndMocks(t)
 	app := newApp()
 	app.Use(tokenInjector("did:dimo:owner1234567890abcdef"))
@@ -325,7 +359,7 @@ func TestWebhookController_RegisterWebhook_TruncatesEchoedToken(t *testing.T) {
 		MetricName:        "vss.speed",
 		Condition:         "valueNumber > 55",
 		CoolDownPeriod:    30,
-		TargetURL:         testServer.URL,
+		TargetURL:         targetURL,
 		Status:            "enabled",
 		VerificationToken: "expected-token",
 	}
@@ -336,12 +370,8 @@ func TestWebhookController_RegisterWebhook_TruncatesEchoedToken(t *testing.T) {
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	defer resp.Body.Close() //nolint:errcheck // fine for tests
-
 	respBody, _ := io.ReadAll(resp.Body)
-	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
-	assert.Contains(t, string(respBody), "verification token mismatch")
-	assert.NotContains(t, string(respBody), "SECRET-TAIL")
-	assert.NotContains(t, string(respBody), strings.Repeat("A", 257), "at most 256 chars of the response may be echoed")
+	return string(respBody), resp.StatusCode
 }
 
 func TestWebhookController_UpdateWebhook_SSRF(t *testing.T) {

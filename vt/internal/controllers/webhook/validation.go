@@ -26,9 +26,12 @@ const (
 	// read. The token is a short opaque string; a larger body is a
 	// misbehaving receiver and must not be allowed to exhaust the heap.
 	maxVerificationBodySize = 4096
-	// maxEchoedTokenLen caps how much of a mismatched token is echoed back.
-	maxEchoedTokenLen = 256
 )
+
+// errMsgTokenMismatch is all a caller learns about a response that does not
+// carry the token: echoing any of the body would turn the probe into a way to
+// read arbitrary public endpoints through vt.
+const errMsgTokenMismatch = "verification token mismatch: the target URL must respond with status 200 and a body of exactly the verificationToken"
 
 // verifyWebhookURL verifies that the target URL is valid and returns the verification token.
 // It sends a POST request to the target URL with a dummy payload and verifies that the response contains the expected verification token.
@@ -66,8 +69,12 @@ func (w *WebhookController) verifyWebhookURL(ctx context.Context, targetURL stri
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode != http.StatusOK {
+		msg := fmt.Sprintf("Target URL did not return status 200 (got %d)", resp.StatusCode)
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			msg += "; redirects are not followed, register the final URL"
+		}
 		return richerrors.Error{
-			ExternalMsg: fmt.Sprintf("Target URL did not return status 200 (got %d)", resp.StatusCode),
+			ExternalMsg: msg,
 			Code:        fiber.StatusBadRequest,
 		}
 	}
@@ -83,14 +90,9 @@ func (w *WebhookController) verifyWebhookURL(ctx context.Context, targetURL stri
 
 	responseToken := strings.TrimSpace(string(bodyBytes))
 	if responseToken != verificationToken {
-		got := responseToken
-		if len(got) > maxEchoedTokenLen {
-			got = got[:maxEchoedTokenLen] + "..."
-		}
-		err := fmt.Errorf("verification token mismatch. Expected '%s', got '%s'", verificationToken, got)
 		return richerrors.Error{
-			ExternalMsg: err.Error(),
-			Err:         err,
+			ExternalMsg: errMsgTokenMismatch,
+			Err:         fmt.Errorf("verification token mismatch (response body %d bytes)", len(bodyBytes)),
 			Code:        fiber.StatusBadRequest,
 		}
 	}

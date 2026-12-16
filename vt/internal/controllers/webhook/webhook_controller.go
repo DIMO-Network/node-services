@@ -69,8 +69,17 @@ func NewWebhookController(repo Repository, cache WebhookCache, maxCooldownPeriod
 		audit:             configaudit.Noop{},
 		maxCooldownPeriod: maxCooldownPeriod,
 		urlPolicy:         urlPolicy,
-		verifyClient:      urlPolicy.Client(verificationTimeout),
+		verifyClient:      probeClient(urlPolicy),
 	}, nil
+}
+
+// probeClient is the guarded client with redirects turned off: the
+// verification request goes to exactly the URL being registered, so a 3xx is
+// answered as a failure instead of steering the probe somewhere else.
+func probeClient(urlPolicy *safetransport.Policy) *http.Client {
+	c := urlPolicy.Client(verificationTimeout)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
 }
 
 // WithAudit wires the controller to publish config-change events. Returns
