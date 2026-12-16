@@ -148,6 +148,19 @@ func (mi *mirrored) do(method, path string, body io.Reader) reply {
 
 func (mi *mirrored) get(path string) reply { return mi.do(http.MethodGet, path, nil) }
 
+// getWith is a GET carrying cacheControl as its Cache-Control header.
+func (mi *mirrored) getWith(path, cacheControl string) reply {
+	mi.t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Cache-Control", cacheControl)
+	resp, err := mi.app.Test(req, -1)
+	require.NoError(mi.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(mi.t, err)
+	return reply{resp.StatusCode, resp.Header, string(raw)}
+}
+
 // ---------------------------------------------------------------- operations
 
 type key struct {
@@ -349,6 +362,71 @@ func TestMirrorAsksTheCentralRegistryAboutADIDItDoesNotHold(t *testing.T) {
 	got = mi.get("/" + fresh)
 	assert.Equal(t, http.StatusNotFound, got.status)
 	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+}
+
+// Read-your-writes for an update: a read that asks for the latest
+// (Cache-Control: no-cache) goes to the central registry even while the
+// mirror is fresh and holds the DID, so it sees an update the mirror has not
+// polled yet. Without it the mirror answers from its own copy.
+func TestMirrorAsksTheCentralRegistryWhenAReadAsksForTheLatest(t *testing.T) {
+	c := newCentral(t)
+	story(t, c)
+	k := newKey(t)
+	gen, p := personGenesis(t, k)
+	head := c.submit(p, gen)
+	mi := newMirror(t, c.srv.URL, nil)
+	mi.sync()
+	before := mi.get("/" + p).body
+
+	c.submit(p, personUpdate(t, k, k, head, "at://updated"))
+	require.False(t, mi.m.Stale())
+
+	got := mi.get("/" + p)
+	assert.Equal(t, before, got.body, "a plain read is answered from the mirror's copy")
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+
+	for _, cc := range []string{"no-cache", "max-age=0, No-Cache"} {
+		for _, route := range readRoutes {
+			want, got := c.get("/"+p+route), mi.getWith("/"+p+route, cc)
+			assert.Equal(t, http.StatusOK, got.status, "%q %s", cc, route)
+			assert.Equal(t, want.body, got.body, "%q %s", cc, route)
+			assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader), "%q %s", cc, route)
+		}
+	}
+	assert.Contains(t, mi.getWith("/"+p, "no-cache").body, "at://updated")
+
+	// Other directives leave the mirror answering from its copy.
+	got = mi.getWith("/"+p, "max-age=0")
+	assert.Equal(t, before, got.body)
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+
+	// A read that asks for the latest is refused when the central registry
+	// does not answer; a plain one is still served.
+	c.srv.Close()
+	got = mi.getWith("/"+p, "no-cache")
+	assert.Equal(t, http.StatusServiceUnavailable, got.status)
+	assert.Contains(t, got.body, "central registry did not answer")
+	assert.Equal(t, http.StatusOK, mi.get("/"+p).status)
+}
+
+// A read asking for the latest passes the ask along a chain of mirrors, so
+// it reaches the central registry.
+func TestMirrorsChainAReadThatAsksForTheLatest(t *testing.T) {
+	c := newCentral(t)
+	k := newKey(t)
+	gen, p := personGenesis(t, k)
+	head := c.submit(p, gen)
+	first := newMirror(t, c.srv.URL, nil)
+	first.sync()
+	firstSrv := httptest.NewServer(adaptor.FiberApp(first.app))
+	t.Cleanup(firstSrv.Close)
+	second := newMirror(t, firstSrv.URL, nil)
+	second.sync()
+
+	c.submit(p, personUpdate(t, k, k, head, "at://updated"))
+	got := second.getWith("/"+p, "no-cache")
+	assert.Equal(t, http.StatusOK, got.status)
+	assert.Equal(t, c.get("/"+p).body, got.body)
 }
 
 // story2DID is any DID the mirror holds.

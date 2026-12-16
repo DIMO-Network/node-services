@@ -96,6 +96,21 @@ func TestRegister_OwnDIDNamesThisHost(t *testing.T) {
 	assert.Len(t, api.created, 1)
 }
 
+// The check reads the org's DID as the central registry holds it now, past a
+// mirror that has not polled since the org published this host: the SDK
+// publishes #dimo_org_host and registers straight after.
+func TestRegister_ReadsTheLatestDocumentPastAMirrorsCopy(t *testing.T) {
+	h, api := kmsHost(t)
+	org := newOrgDID()
+	h.directory.publishDoc(org)
+	h.directory.keepMirrorCopy(org)
+	h.publish(org)
+
+	status, body := h.do(http.MethodPost, "/orgs/"+org, org, nil)
+	require.Equal(t, http.StatusCreated, status, body)
+	assert.Len(t, api.created, 1)
+}
+
 func TestRegister_DirectoryDownIs503AndNoKMSCall(t *testing.T) {
 	h, api := kmsHost(t)
 	org := newOrgDID()
