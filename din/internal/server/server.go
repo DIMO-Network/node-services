@@ -76,6 +76,10 @@ type AttestationConfig struct {
 	// TokenExchangeKeySetURL provides the public keys for JWT signature
 	// validation (JWKS).
 	TokenExchangeKeySetURL string
+	// TokenExchangeAudiences are the accepted aud values; a token must carry
+	// one of them. Empty refuses every token (fail closed): an issuer's
+	// tokens minted for other services must not be usable here.
+	TokenExchangeAudiences []string
 	// Timeout bounds request READ (header+body); defaults to 5s.
 	Timeout time.Duration
 	// WriteTimeout bounds writing the response; defaults to DefaultWriteTimeout. It must
@@ -187,12 +191,15 @@ func NewAttestationServer(cfg AttestationConfig, handler http.Handler) (*http.Se
 		cfg.MaxBodyBytes = DefaultMaxBodyBytes
 	}
 
-	auth, err := newAttestationAuth(cfg.TokenExchangeIssuer, cfg.TokenExchangeKeySetURL)
+	auth, err := newAttestationAuth(cfg.TokenExchangeIssuer, cfg.TokenExchangeKeySetURL, cfg.TokenExchangeAudiences)
 	if err != nil {
 		return nil, fmt.Errorf("building attestation auth: %w", err)
 	}
 
 	logger := cfg.Logger
+	if len(cfg.TokenExchangeAudiences) == 0 {
+		logger.Warn().Msg("TOKEN_EXCHANGE_AUDIENCE is not set: every attestation JWT will be refused")
+	}
 	authHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		source, err := auth(r)
 		if err != nil {

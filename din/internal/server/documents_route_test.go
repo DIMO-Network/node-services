@@ -20,6 +20,7 @@ func newDocsAttestationServer(t *testing.T, cfg AttestationConfig, docs http.Han
 	v1Reached := false
 	cfg.TokenExchangeIssuer = authServer.issuerURL
 	cfg.TokenExchangeKeySetURL = authServer.issuerURL + "/keys"
+	cfg.TokenExchangeAudiences = []string{"dimo.zone"}
 	cfg.Documents = docs
 	srv, err := NewAttestationServer(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		v1Reached = true

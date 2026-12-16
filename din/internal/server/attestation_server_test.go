@@ -20,7 +20,7 @@ func TestAttestationAuth(t *testing.T) {
 	authServer := setupMockAuthServer(t)
 	defer authServer.Close()
 
-	auth, err := newAttestationAuth(authServer.issuerURL, authServer.issuerURL+"/keys")
+	auth, err := newAttestationAuth(authServer.issuerURL, authServer.issuerURL+"/keys", []string{"din", "dimo.zone"})
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -167,6 +167,41 @@ func TestAttestationAuth(t *testing.T) {
 			errorIs:       jwt.ErrTokenInvalidIssuer,
 		},
 		{
+			name: "token minted for another audience",
+			setupRequest: func() *http.Request {
+				token := authServer.createToken(t, common.HexToAddress("0x1234567890123456789012345678901234567890"), map[string]any{
+					"aud": []string{"vt"},
+				})
+				req := httptest.NewRequest("POST", "/", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				return req
+			},
+			expectedError: true,
+			errorIs:       jwt.ErrTokenInvalidAudience,
+		},
+		{
+			name: "token without aud",
+			setupRequest: func() *http.Request {
+				token := authServer.createTokenWithout(t, "aud")
+				req := httptest.NewRequest("POST", "/", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				return req
+			},
+			expectedError: true,
+			errorIs:       jwt.ErrTokenRequiredClaimMissing,
+		},
+		{
+			name: "token without exp",
+			setupRequest: func() *http.Request {
+				token := authServer.createTokenWithout(t, "exp")
+				req := httptest.NewRequest("POST", "/", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				return req
+			},
+			expectedError: true,
+			errorIs:       jwt.ErrTokenRequiredClaimMissing,
+		},
+		{
 			name: "malformed token",
 			setupRequest: func() *http.Request {
 				req := httptest.NewRequest("POST", "/", nil)
@@ -214,6 +249,7 @@ func TestAttestationServer_EndToEnd(t *testing.T) {
 	srv, err := NewAttestationServer(AttestationConfig{
 		TokenExchangeIssuer:    authServer.issuerURL,
 		TokenExchangeKeySetURL: authServer.issuerURL + "/keys",
+		TokenExchangeAudiences: []string{"dimo.zone"},
 	}, handler)
 	require.NoError(t, err)
 	assert.Equal(t, DefaultAttestationAddr, srv.Addr)
@@ -254,6 +290,7 @@ func TestAttestationServer_RateLimit(t *testing.T) {
 	srv, err := NewAttestationServer(AttestationConfig{
 		TokenExchangeIssuer:    authServer.issuerURL,
 		TokenExchangeKeySetURL: authServer.issuerURL + "/keys",
+		TokenExchangeAudiences: []string{"dimo.zone"},
 		RateLimitRPS:           1,
 		RateLimitBurst:         1,
 	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +331,7 @@ func TestAttestationAuth_UnreachableJWKSFailsAtRequestTime(t *testing.T) {
 	authServer := setupMockAuthServer(t)
 	defer authServer.Close()
 
-	auth, err := newAttestationAuth(authServer.issuerURL, fmt.Sprintf("http://127.0.0.1:1/%s", "keys"))
+	auth, err := newAttestationAuth(authServer.issuerURL, fmt.Sprintf("http://127.0.0.1:1/%s", "keys"), []string{"dimo.zone"})
 	require.NoError(t, err)
 
 	token := authServer.createToken(t, common.HexToAddress("0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"), nil)
@@ -303,4 +340,19 @@ func TestAttestationAuth_UnreachableJWKSFailsAtRequestTime(t *testing.T) {
 
 	_, err = auth(req)
 	require.Error(t, err, "token must not validate without JWKS keys")
+}
+
+// TestAttestationAuth_NoAudienceRefusesEverything: with TOKEN_EXCHANGE_AUDIENCE
+// unset a perfectly valid token is still refused (fail closed).
+func TestAttestationAuth_NoAudienceRefusesEverything(t *testing.T) {
+	authServer := setupMockAuthServer(t)
+	defer authServer.Close()
+
+	auth, err := newAttestationAuth(authServer.issuerURL, authServer.issuerURL+"/keys", nil)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Authorization", "Bearer "+authServer.createToken(t, common.HexToAddress("0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"), nil))
+	_, err = auth(req)
+	assert.ErrorIs(t, err, errNoAttestationAudience)
 }
