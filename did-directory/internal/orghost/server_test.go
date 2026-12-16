@@ -144,7 +144,10 @@ type fakeDirectory struct {
 	states map[string]*control.State
 	calls  int
 	docs   map[string]*did.DIDDocument
-	// resolveErr, when set, is what every Resolve returns.
+	// copies, where set, is what a mirror still serves for a DID: Resolve
+	// answers from it, ResolveLatest from docs.
+	copies map[string]*did.DIDDocument
+	// resolveErr, when set, is what every Resolve and ResolveLatest returns.
 	resolveErr error
 	resolves   int
 }
@@ -152,6 +155,20 @@ type fakeDirectory struct {
 func (d *fakeDirectory) Resolve(_ context.Context, didStr string) (*did.DIDDocument, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if doc, ok := d.copies[didStr]; ok && d.resolveErr == nil {
+		d.resolves++
+		return doc, nil
+	}
+	return d.resolveLocked(didStr)
+}
+
+func (d *fakeDirectory) ResolveLatest(_ context.Context, didStr string) (*did.DIDDocument, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.resolveLocked(didStr)
+}
+
+func (d *fakeDirectory) resolveLocked(didStr string) (*did.DIDDocument, error) {
 	d.resolves++
 	if d.resolveErr != nil {
 		return nil, d.resolveErr
@@ -161,6 +178,17 @@ func (d *fakeDirectory) Resolve(_ context.Context, didStr string) (*did.DIDDocum
 		return nil, fmt.Errorf("%w: %s", client.ErrNotFound, didStr)
 	}
 	return doc, nil
+}
+
+// keepMirrorCopy makes Resolve keep answering didStr's current document, as a
+// mirror that has not polled since does, whatever is published after.
+func (d *fakeDirectory) keepMirrorCopy(didStr string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.copies == nil {
+		d.copies = map[string]*did.DIDDocument{}
+	}
+	d.copies[didStr] = d.docs[didStr]
 }
 
 // publishDoc makes didStr resolve to a document with the given services.

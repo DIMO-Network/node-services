@@ -16,8 +16,12 @@
 // confirmed within MaxLag that it holds everything the upstream holds. Past
 // that every read goes to the upstream, and is refused (503) when the
 // upstream does not answer. A read of a DID it does not hold yet also goes to
-// the upstream, so a DID created moments ago resolves (read-your-writes). It
-// refuses writes: clients submit to the central registry directly.
+// the upstream, so a DID created moments ago resolves (read-your-writes). So
+// does a read that asks for the latest with Cache-Control: no-cache, which is
+// how a reader that must see an update made moments ago (the org host's
+// register check) gets past the mirror's copy; it is refused (503) when the
+// upstream does not answer. It refuses writes: clients submit to the central
+// registry directly.
 package mirror
 
 import (
@@ -396,19 +400,27 @@ func (m *Mirror) Status() Status {
 
 // Read wraps a read route. A fresh mirror answers from its store and asks the
 // upstream only about a DID it does not hold; a stale one sends every read
-// to the upstream.
+// to the upstream, and so does any mirror for a read that asks for the latest
+// (Cache-Control: no-cache).
 func (m *Mirror) Read(local fiber.Handler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if m.Stale() {
-			fw, err := m.forward(c)
+		latest := asksForLatest(c)
+		if latest || m.Stale() {
+			fw, err := m.forward(c, latest)
 			if err != nil {
-				m.log.Warn().Err(err).Str("path", c.Path()).Msg("Mirror is stale and the upstream did not answer: read refused")
 				m.setHeaders(c)
+				if latest {
+					m.log.Warn().Err(err).Str("path", c.Path()).Msg("A read asked for the latest and the upstream did not answer: read refused")
+					return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+						"error": "the read asked for the latest (Cache-Control: no-cache) and the central registry did not answer",
+					})
+				}
+				m.log.Warn().Err(err).Str("path", c.Path()).Msg("Mirror is stale and the upstream did not answer: read refused")
 				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 					"error": "the registry mirror is behind and the central registry did not answer",
 				})
 			}
-			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Msg("Stale mirror: read answered by the upstream")
+			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Bool("latest", latest).Msg("Read answered by the upstream")
 			return m.send(c, fw)
 		}
 
@@ -422,7 +434,7 @@ func (m *Mirror) Read(local fiber.Handler) fiber.Handler {
 		// A DID the central registry accepted after the mirror's last poll.
 		// Within the lag bound the local 404 stands if the upstream does not
 		// answer.
-		fw, err := m.forward(c)
+		fw, err := m.forward(c, false)
 		if err != nil || fw.status >= 500 {
 			return nil //nolint:nilerr // the local 404 stands when the upstream does not answer
 		}
@@ -456,10 +468,23 @@ type forwarded struct {
 	body        []byte
 }
 
+// asksForLatest reports whether the request's Cache-Control carries the
+// no-cache directive.
+func asksForLatest(c *fiber.Ctx) bool {
+	for d := range strings.SplitSeq(c.Get(fiber.HeaderCacheControl), ",") {
+		if strings.EqualFold(strings.TrimSpace(d), "no-cache") {
+			return true
+		}
+	}
+	return false
+}
+
 // forward asks the upstream the same read. The target is the upstream's
 // scheme and host with the request's routed path and query: nothing from the
-// raw request line can name another host.
-func (m *Mirror) forward(c *fiber.Ctx) (*forwarded, error) {
+// raw request line can name another host. A read that asks for the latest
+// asks the upstream the same way, so it passes through a chain of mirrors to
+// the central registry.
+func (m *Mirror) forward(c *fiber.Ctx, latest bool) (*forwarded, error) {
 	if m.upstream.Host == "" {
 		return nil, errors.New("no upstream to forward to")
 	}
@@ -478,6 +503,9 @@ func (m *Mirror) forward(c *fiber.Ctx) (*forwarded, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+	if latest {
+		req.Header.Set(fiber.HeaderCacheControl, "no-cache")
 	}
 	resp, err := m.opts.Client.Do(req)
 	if err != nil {

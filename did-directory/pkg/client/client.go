@@ -173,10 +173,25 @@ func (c *Client) Submit(ctx context.Context, didStr string, op *did.Operation) (
 
 // Resolve fetches the DID Document for a given DID.
 func (c *Client) Resolve(ctx context.Context, didStr string) (*did.DIDDocument, error) {
+	return c.resolve(ctx, didStr, false)
+}
+
+// ResolveLatest is Resolve past a mirror's copy: it asks with
+// Cache-Control: no-cache, which a mirror answers from the central registry
+// (503 when that does not answer), so it sees an update made moments ago. A
+// central registry answers it as it answers Resolve.
+func (c *Client) ResolveLatest(ctx context.Context, didStr string) (*did.DIDDocument, error) {
+	return c.resolve(ctx, didStr, true)
+}
+
+func (c *Client) resolve(ctx context.Context, didStr string, latest bool) (*did.DIDDocument, error) {
 	url := c.baseURL + "/" + didStr
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
+	}
+	if latest {
+		req.Header.Set("Cache-Control", "no-cache")
 	}
 
 	status, respBody, err := c.do(req, nil)

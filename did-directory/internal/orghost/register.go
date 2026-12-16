@@ -15,10 +15,13 @@ import (
 // that serves its repository.
 const OrgHostServiceID = "dimo_org_host"
 
-// DocumentSource resolves DID documents. The DID directory is the one that
-// counts (pkg/client.Client); tests supply their own.
+// DocumentSource resolves DID documents as the central registry holds them
+// now. The DID directory is the one that counts: pkg/client.Client, whose
+// ResolveLatest reads past a mirror's copy, so an org that published this host
+// moments ago (the SDK registers straight after) is not refused by a mirror
+// that has not polled since. Tests supply their own.
 type DocumentSource interface {
-	Resolve(ctx context.Context, did string) (*did.DIDDocument, error)
+	ResolveLatest(ctx context.Context, did string) (*did.DIDDocument, error)
 }
 
 // errNotThisHost is register's answer when the org's DID does not publish
@@ -33,7 +36,7 @@ const errNotThisHost = "the org's DID does not name this host as #dimo_org_host"
 // directory does not hold, or holds deactivated, names no host. An error means
 // the directory could not be asked.
 func namesThisHost(ctx context.Context, docs DocumentSource, org, publicURL string) (bool, error) {
-	doc, err := docs.Resolve(ctx, org)
+	doc, err := docs.ResolveLatest(ctx, org)
 	if errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrGone) {
 		return false, nil
 	}
