@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	neturl "net/url"
 	"strings"
 	"time"
 
@@ -688,17 +687,28 @@ func (s *Store) mergeTailSinceWatermark(ctx context.Context, db *sql.DB, scope r
 
 // redactURL drops the passwords from a NATS URL for logs and errors
 // (nats://user:xxxxx@host:4222). NATS_URL may list servers separated by
-// commas, as nats.Connect splits it; each is redacted on its own. If any
-// entry does not parse cleanly, the whole value is replaced.
+// commas, as nats.Connect splits it, and an entry may omit the scheme; in each
+// entry everything between the scheme (or the start) and the last '@' is
+// userinfo, and its password part is masked. No URL parsing, so no parser
+// can disagree with nats.go about where the credentials are.
 func redactURL(raw string) string {
-	const unparseable = "<unparseable NATS URL>"
 	parts := strings.Split(raw, ",")
 	for i, part := range parts {
-		u, err := neturl.Parse(strings.TrimSpace(part))
-		if err != nil || strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
-			return unparseable
+		part = strings.TrimSpace(part)
+		start := 0
+		if k := strings.Index(part, "://"); k >= 0 {
+			start = k + len("://")
 		}
-		parts[i] = u.Redacted()
+		at := strings.LastIndex(part, "@")
+		if at < start {
+			parts[i] = part
+			continue
+		}
+		user, _, hasPassword := strings.Cut(part[start:at], ":")
+		if hasPassword {
+			user += ":xxxxx"
+		}
+		parts[i] = part[:start] + user + part[at:]
 	}
 	return strings.Join(parts, ",")
 }

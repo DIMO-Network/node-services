@@ -18,9 +18,9 @@ func TestRedactURL(t *testing.T) {
 	if strings.Contains(got, "one") || strings.Contains(got, "two") || !strings.Contains(got, "n1:4222") || !strings.Contains(got, "n2:4222") {
 		t.Fatalf("redactURL list = %q", got)
 	}
-	// Anything that does not parse cleanly is replaced whole.
-	for _, raw := range []string{"nats://dq:p@h:4222/x@y", "nats://dq:p@h:4222/%zz"} {
-		if got := redactURL(raw); strings.Contains(got, "p@") || strings.Contains(got, ":p") {
+	// No scheme, odd paths, '@' in the password: the password never survives.
+	for _, raw := range []string{"dq:s3cret@h:4222", "nats://dq:s3cret@h:4222/x@y", "nats://dq:s3c@ret@h:4222", "dq:s3cret@h1:4222,nats://dq:s3cret@h2:4222"} {
+		if got := redactURL(raw); strings.Contains(got, "s3c") {
 			t.Fatalf("redactURL(%q) = %q", raw, got)
 		}
 	}
