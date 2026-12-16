@@ -1,7 +1,7 @@
 name: Images
 # Every commit on main publishes every image under that commit's 7-character SHA,
 # so any commit dimo-node pins has all seven. workflow_dispatch rebuilds a commit
-# whose push event was dropped.
+# whose push event was dropped, and a re-run finishes a partial push.
 on:
   push:
     branches: [main]
@@ -27,12 +27,28 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: Build and push all images
+      # SHA tags on dimozone are immutable, so a re-run of a run that pushed some
+      # images and then failed must not push those again. A tag appears only once
+      # its manifest is uploaded, so an existing tag is a complete image: build
+      # and push only the targets whose tag is missing.
+      - name: Build and push missing images
         run: |
           export TAG="${GITHUB_SHA::7}"
-          docker buildx bake --push
+          docker buildx bake --print > bake.json
+          missing=() present=()
+          while IFS=$'\t' read -r target image; do
+            if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+              present+=("$image")
+            else
+              missing+=("$target")
+            fi
+          done < <(jq -r '.target | to_entries[] | [.key, .value.tags[0]] | @tsv' bake.json)
+          if [ ${#missing[@]} -gt 0 ]; then
+            docker buildx bake --push "${missing[@]}"
+          fi
           {
-            echo "### Pushed images"
+            echo "### Images for $TAG"
             echo ""
-            for svc in dauth dq din vt did-directory org-host dimocli; do echo "- \`dimozone/$svc:$TAG\`"; done
+            for t in "${missing[@]}"; do echo "- pushed \`$(jq -r --arg t "$t" '.target[$t].tags[0]' bake.json)\`"; done
+            for i in "${present[@]}"; do echo "- already there \`$i\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
