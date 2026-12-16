@@ -184,11 +184,18 @@ func TestDuckLakeOnly_VoidingExcludesEvents(t *testing.T) {
 	}
 
 	// void-target is voided by its own attester. not-voided is targeted by a
-	// tombstone from a different source, which must not hide it.
+	// tombstone from a different source, and by a same-source row that is not
+	// a dimo.tombstone; neither may hide it.
 	seed("void-target", attester, day.Add(time.Hour))
 	seed("not-voided", attester, day.Add(2*time.Hour))
 	tombstone("tombstone-1", attester, "void-target", day.Add(3*time.Hour))
 	tombstone("tombstone-forged", otherAttester, "not-voided", day.Add(4*time.Hour))
+	_, err := duckSvc.DB().ExecContext(ctx,
+		`INSERT INTO lake.raw_events (subject, "time", type, id, source, producer,
+		 data_content_type, data_version, extras, data, voids_id)
+		 VALUES (?, ?, 'dimo.status', 'not-a-tombstone', ?, '', '', '', '{}', '{}', 'not-voided')`,
+		voidSubject, day.Add(5*time.Hour).UTC(), attester)
+	require.NoError(t, err)
 
 	subjectFilter := &grpc.AdvancedSearchOptions{
 		Subject: &grpc.StringFilterOption{In: []string{voidSubject}},
