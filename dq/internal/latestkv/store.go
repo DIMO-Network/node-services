@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	neturl "net/url"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -685,12 +686,19 @@ func (s *Store) mergeTailSinceWatermark(ctx context.Context, db *sql.DB, scope r
 	return subjects, nil
 }
 
-// redactURL drops the password from a NATS URL for logs and errors
-// (nats://user:xxxxx@host:4222); a URL it cannot parse is replaced whole.
+// redactURL drops the passwords from a NATS URL for logs and errors
+// (nats://user:xxxxx@host:4222). NATS_URL may list servers separated by
+// commas, as nats.Connect splits it; each is redacted on its own. If any
+// entry does not parse cleanly, the whole value is replaced.
 func redactURL(raw string) string {
-	u, err := neturl.Parse(raw)
-	if err != nil {
-		return "<unparseable NATS URL>"
+	const unparseable = "<unparseable NATS URL>"
+	parts := strings.Split(raw, ",")
+	for i, part := range parts {
+		u, err := neturl.Parse(strings.TrimSpace(part))
+		if err != nil || strings.Contains(u.Path, "@") || strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
+			return unparseable
+		}
+		parts[i] = u.Redacted()
 	}
-	return u.Redacted()
+	return strings.Join(parts, ",")
 }
