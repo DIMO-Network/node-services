@@ -696,7 +696,7 @@ func redactURL(raw string) string {
 	for i, part := range parts {
 		part = strings.TrimSpace(part)
 		start := 0
-		if k := strings.Index(part, "://"); k >= 0 {
+		if k := strings.Index(part, "://"); k >= 0 && validScheme(part[:k]) {
 			start = k + len("://")
 		}
 		at := strings.LastIndex(part, "@")
@@ -711,4 +711,22 @@ func redactURL(raw string) string {
 		parts[i] = part[:start] + user + part[at:]
 	}
 	return strings.Join(parts, ",")
+}
+
+// validScheme reports whether s is a URL scheme (RFC 3986: a letter, then
+// letters, digits, '+', '-' or '.'), so a "://" inside a password is not
+// taken for the end of one.
+func validScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'):
+		default:
+			return false
+		}
+	}
+	return true
 }

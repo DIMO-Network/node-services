@@ -19,7 +19,7 @@ func TestRedactURL(t *testing.T) {
 		t.Fatalf("redactURL list = %q", got)
 	}
 	// No scheme, odd paths, '@' in the password: the password never survives.
-	for _, raw := range []string{"dq:s3cret@h:4222", "nats://dq:s3cret@h:4222/x@y", "nats://dq:s3c@ret@h:4222", "dq:s3cret@h1:4222,nats://dq:s3cret@h2:4222"} {
+	for _, raw := range []string{"dq:s3cret@h:4222", "nats://dq:s3cret@h:4222/x@y", "nats://dq:s3c@ret@h:4222", "dq:s3cret@h1:4222,nats://dq:s3cret@h2:4222", "dq:s3c://ret@h:4222", "nats://dq:s3c://ret@h:4222"} {
 		if got := redactURL(raw); strings.Contains(got, "s3c") {
 			t.Fatalf("redactURL(%q) = %q", raw, got)
 		}
