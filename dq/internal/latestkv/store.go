@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -67,12 +68,13 @@ func Open(ctx context.Context, url, bucket string, log zerolog.Logger) (*Store, 
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
 			log.Warn().Err(err).Msg("latest-kv NATS connection lost; latest reads fall back to the rollup until it returns")
 		}),
+		// Redacted: NATS_URL carries the client's credentials (user:pass@host).
 		nats.ReconnectHandler(func(c *nats.Conn) {
-			log.Info().Str("url", c.ConnectedUrl()).Msg("latest-kv NATS reconnected")
+			log.Info().Str("url", c.ConnectedUrlRedacted()).Msg("latest-kv NATS reconnected")
 		}),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("connecting to NATS at %s: %w", url, err)
+		return nil, fmt.Errorf("connecting to NATS at %s: %w", redactURL(url), err)
 	}
 	s, err := NewWithConn(ctx, conn, bucket, log)
 	if err != nil {
@@ -681,4 +683,50 @@ func (s *Store) mergeTailSinceWatermark(ctx context.Context, db *sql.DB, scope r
 		return 0, fmt.Errorf("merging tail subject %s: %w", curSubject, err)
 	}
 	return subjects, nil
+}
+
+// redactURL drops the passwords from a NATS URL for logs and errors
+// (nats://user:xxxxx@host:4222). NATS_URL may list servers separated by
+// commas, as nats.Connect splits it, and an entry may omit the scheme; in each
+// entry everything between the scheme (or the start) and the last '@' is
+// userinfo, and its password part is masked. No URL parsing, so no parser
+// can disagree with nats.go about where the credentials are.
+func redactURL(raw string) string {
+	parts := strings.Split(raw, ",")
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		start := 0
+		if k := strings.Index(part, "://"); k >= 0 && validScheme(part[:k]) {
+			start = k + len("://")
+		}
+		at := strings.LastIndex(part, "@")
+		if at < start {
+			parts[i] = part
+			continue
+		}
+		user, _, hasPassword := strings.Cut(part[start:at], ":")
+		if hasPassword {
+			user += ":xxxxx"
+		}
+		parts[i] = part[:start] + user + part[at:]
+	}
+	return strings.Join(parts, ",")
+}
+
+// validScheme reports whether s is a URL scheme (RFC 3986: a letter, then
+// letters, digits, '+', '-' or '.'), so a "://" inside a password is not
+// taken for the end of one.
+func validScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'):
+		default:
+			return false
+		}
+	}
+	return true
 }
