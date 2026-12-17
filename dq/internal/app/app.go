@@ -340,11 +340,16 @@ func applyQueryPolicy(t queryPolicyTarget) {
 // maskRawErrors turns a raw error out of a resolver or directive (DuckDB,
 // S3, upstream messages) into a coded "internal server error"; the original
 // stays in Err, which the error presenter logs. errorhandler.ErrorPresenter
-// alone no longer masks: since gqlgen 0.17.98 every resolver error reaches it
-// already wrapped in a *gqlerror.Error (AddFieldLocationToError), so its "raw
-// error" branch never runs. Errors dq means for the caller are coded
-// gqlerrors and pass unchanged; argument parsing runs before field
-// middleware, so input errors keep their messages too.
+// alone does not mask: gqlgen wraps every error in a *gqlerror.Error before
+// presenting it (graphql.AddError → ErrorOnPath, and AddFieldLocationToError
+// for resolver errors), so its "raw error" branch never runs.
+//
+// What passes: gqlerrors (dq's coded errorhandler.New* errors), and the
+// directives' auth.UnauthorizedError, coded UNAUTHORIZED here. A gqlerror
+// wrapped in more text (fmt.Errorf("...: %w", gqlErr)) passes as the inner
+// gqlerror only, since the outer text is the kind of detail being masked.
+// Argument parsing runs before field middleware, so input errors keep their
+// messages.
 type maskRawErrors struct{}
 
 var _ interface {
@@ -359,10 +364,14 @@ func (maskRawErrors) InterceptField(ctx context.Context, next graphql.Resolver) 
 	if err == nil {
 		return res, nil
 	}
-	var gqlErr *gqlerror.Error
-	var gqlErrs gqlerror.List
-	if errors.As(err, &gqlErr) || errors.As(err, &gqlErrs) {
+	switch e := err.(type) {
+	case *gqlerror.Error, gqlerror.List:
 		return res, err
+	case auth.UnauthorizedError:
+		return res, errorhandler.NewUnauthorizedError(ctx, e)
+	}
+	if gqlErr, ok := errors.AsType[*gqlerror.Error](err); ok {
+		return res, gqlErr
 	}
 	return res, errorhandler.NewInternalErrorWithMsg(ctx, err, "internal server error")
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 
 	"github.com/99designs/gqlgen/graphql"
+	"github.com/DIMO-Network/node-services/dq/internal/auth"
 	"github.com/DIMO-Network/node-services/dq/internal/graph"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"github.com/stretchr/testify/require"
@@ -78,4 +79,22 @@ func TestQueryPolicy_KeepsDeliberateErrors(t *testing.T) {
 	newServer(mcpTestSchema()).ServeHTTP(rec, req)
 	require.Contains(t, rec.Body.String(), "internal server error")
 	require.NotContains(t, rec.Body.String(), "hunter2")
+}
+
+// Errors dq returns for the caller that are not gqlerrors: the directives'
+// auth.UnauthorizedError keeps its message (coded UNAUTHORIZED); a gqlerror
+// wrapped in more text loses the outer text.
+func TestMaskRawErrors_PassThrough(t *testing.T) {
+	ctx := context.Background()
+	unauth := auth.UnauthorizedError{}
+	out, err := newMCPExecutor(mcpTestSchemaErr(unauth)).Execute(ctx, `{ signalsLatest(subject: "did:x") { lastSeen } }`, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"message":"unauthorized"`)
+	require.Contains(t, string(out), errorhandler.CodeUnauthorized)
+
+	inner := errorhandler.NewBadRequestError(ctx, errors.New("bad interval"))
+	out, err = newMCPExecutor(mcpTestSchemaErr(fmt.Errorf("db at 10.0.0.5 said: %w", inner))).Execute(ctx, `{ signalsLatest(subject: "did:x") { lastSeen } }`, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(out), "bad interval")
+	require.NotContains(t, string(out), "10.0.0.5")
 }
