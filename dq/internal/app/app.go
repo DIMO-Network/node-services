@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/99designs/gqlgen/graphql"
+	"github.com/99designs/gqlgen/graphql/executor"
 	"github.com/99designs/gqlgen/graphql/handler"
 	"github.com/99designs/gqlgen/graphql/handler/extension"
 	"github.com/99designs/gqlgen/graphql/handler/transport"
@@ -27,6 +29,7 @@ import (
 	"github.com/DIMO-Network/shared/pkg/middleware/metrics"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/rs/zerolog"
+	"github.com/vektah/gqlparser/v2/gqlerror"
 	"google.golang.org/grpc"
 )
 
@@ -176,7 +179,7 @@ func New(settings config.Settings) (*App, error) {
 	}
 
 	mcpHandler, err := mcpserver.New(
-		mcpserver.NewGQLGenExecutor(es),
+		newMCPExecutor(es),
 		"DIMO Query", "0.1.0", "dq",
 		mcpserver.WithTools(graph.MCPTools),
 		mcpserver.WithCondensedSchema(graph.CondensedSchema),
@@ -297,13 +300,69 @@ func newServer(es graphql.ExecutableSchema) *handler.Server {
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
 	srv.AddTransport(transport.MultipartForm{})
-	srv.Use(extension.FixedComplexityLimit(100))
 	srv.Use(extension.Introspection{})
-	srv.Use(gqlmetrics.Tracer{})
-	// Per-root-field counts and latency; the shared Tracer above is not labelled
-	// by field, so it cannot say which query is slow or how often it runs.
-	srv.Use(rootFieldMetrics{})
-	srv.SetErrorPresenter(errorhandler.ErrorPresenter)
+	applyQueryPolicy(srv)
 
 	return srv
+}
+
+// newMCPExecutor is the executor behind /mcp. It runs operations on the
+// schema directly, not through the HTTP server, so without the same policy
+// an MCP query had no complexity limit and returned resolver errors (SQL,
+// DuckDB, upstream messages) verbatim. Introspection stays off here: MCP
+// clients get the schema from the server's schema tool.
+func newMCPExecutor(es graphql.ExecutableSchema) mcpserver.GraphQLExecutor {
+	return mcpserver.NewGQLGenExecutor(es, func(e *executor.Executor) { applyQueryPolicy(e) })
+}
+
+// queryPolicyTarget is what both the HTTP GraphQL server and the MCP
+// executor expose for extensions and error presentation.
+type queryPolicyTarget interface {
+	Use(graphql.HandlerExtension)
+	SetErrorPresenter(graphql.ErrorPresenterFunc)
+}
+
+// maxQueryComplexity caps a GraphQL operation's cost on every entry point.
+const maxQueryComplexity = 100
+
+// applyQueryPolicy installs the limits, metrics and error masking every
+// GraphQL entry point (HTTP and MCP) must share.
+func applyQueryPolicy(t queryPolicyTarget) {
+	t.Use(extension.FixedComplexityLimit(maxQueryComplexity))
+	t.Use(gqlmetrics.Tracer{})
+	// Per-root-field counts and latency; the shared Tracer above is not labelled
+	// by field, so it cannot say which query is slow or how often it runs.
+	t.Use(rootFieldMetrics{})
+	t.Use(maskRawErrors{})
+	t.SetErrorPresenter(errorhandler.ErrorPresenter)
+}
+
+// maskRawErrors turns a raw error out of a resolver or directive (DuckDB,
+// S3, upstream messages) into a coded "internal server error"; the original
+// stays in Err, which the error presenter logs. errorhandler.ErrorPresenter
+// alone no longer masks: since gqlgen 0.17.98 every resolver error reaches it
+// already wrapped in a *gqlerror.Error (AddFieldLocationToError), so its "raw
+// error" branch never runs. Errors dq means for the caller are coded
+// gqlerrors and pass unchanged; argument parsing runs before field
+// middleware, so input errors keep their messages too.
+type maskRawErrors struct{}
+
+var _ interface {
+	graphql.HandlerExtension
+	graphql.FieldInterceptor
+} = maskRawErrors{}
+
+func (maskRawErrors) ExtensionName() string                   { return "MaskRawErrors" }
+func (maskRawErrors) Validate(graphql.ExecutableSchema) error { return nil }
+func (maskRawErrors) InterceptField(ctx context.Context, next graphql.Resolver) (any, error) {
+	res, err := next(ctx)
+	if err == nil {
+		return res, nil
+	}
+	var gqlErr *gqlerror.Error
+	var gqlErrs gqlerror.List
+	if errors.As(err, &gqlErr) || errors.As(err, &gqlErrs) {
+		return res, err
+	}
+	return res, errorhandler.NewInternalErrorWithMsg(ctx, err, "internal server error")
 }
