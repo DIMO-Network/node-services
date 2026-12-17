@@ -364,14 +364,16 @@ func (maskRawErrors) InterceptField(ctx context.Context, next graphql.Resolver) 
 	if err == nil {
 		return res, nil
 	}
-	switch e := err.(type) {
-	case *gqlerror.Error, gqlerror.List:
-		return res, err
-	case auth.UnauthorizedError:
-		return res, errorhandler.NewUnauthorizedError(ctx, e)
+	// The inner error each time, never err itself: text wrapped around it is
+	// what is being masked.
+	if list, ok := errors.AsType[gqlerror.List](err); ok {
+		return res, list
 	}
 	if gqlErr, ok := errors.AsType[*gqlerror.Error](err); ok {
 		return res, gqlErr
+	}
+	if unauth, ok := errors.AsType[auth.UnauthorizedError](err); ok {
+		return res, errorhandler.NewUnauthorizedError(ctx, unauth)
 	}
 	return res, errorhandler.NewInternalErrorWithMsg(ctx, err, "internal server error")
 }
