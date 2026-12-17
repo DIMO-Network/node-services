@@ -51,15 +51,25 @@ func New(root string) (*Client, error) {
 	return &Client{root: root}, nil
 }
 
-func (c *Client) path(key string) string {
-	return filepath.Join(c.root, filepath.FromSlash(key))
+// path maps key to its file under root. A key that is absolute, empty, or
+// climbs out with ".." is refused: keys carry event subjects, and none may
+// name a file outside the store.
+func (c *Client) path(key string) (string, error) {
+	rel := filepath.FromSlash(key)
+	if !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("fsstore: key %q escapes the store root", key)
+	}
+	return filepath.Join(c.root, rel), nil
 }
 
 // PutObject durably writes body at key: temp file in the target directory,
 // fsync, atomic rename. Replacing an existing key (e.g. a split blob) is atomic
 // too.
 func (c *Client) PutObject(_ context.Context, key string, body []byte) error {
-	target := c.path(key)
+	target, err := c.path(key)
+	if err != nil {
+		return err
+	}
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating directories for %s: %w", key, err)
@@ -109,7 +119,13 @@ func (c *Client) ListObjectsV2(_ context.Context, prefix string) ([]objstore.Obj
 	// Walk from the deepest directory the prefix fully names so a scan of
 	// "raw/type=dimo.status/" doesn't traverse unrelated partitions.
 	dirPart, _ := path.Split(prefix)
-	walkRoot := filepath.Join(c.root, filepath.FromSlash(dirPart))
+	walkRoot := c.root
+	if dirPart != "" {
+		var err error
+		if walkRoot, err = c.path(dirPart); err != nil {
+			return nil, err
+		}
+	}
 
 	var out []objstore.ObjectInfo
 	err := filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
@@ -159,7 +175,11 @@ func (c *Client) DeleteObjects(ctx context.Context, keys []string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := os.Remove(c.path(k)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		p, err := c.path(k)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("delete %s: %w", k, err)
 		}
 	}

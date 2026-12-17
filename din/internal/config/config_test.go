@@ -283,3 +283,30 @@ func TestLoadErase(t *testing.T) {
 		})
 	}
 }
+
+// Integer knobs parse straight into the int/int64 they configure: a negative
+// or out-of-range value fails at load instead of wrapping in a conversion.
+func TestLoad_IntegerKnobsRejectOutOfRange(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"SINK_WORKERS", "-1"},
+		{"DOCUMENT_SIZE_THRESHOLD", "18446744073709551615"},
+		{"MAX_BODY_BYTES", "9223372036854775808"},
+		{"EVENTS_MAX_BYTES", "-5"},
+		{"LAKE_WRITER_CONNECTIONS", "abc"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			if _, err := loadWithRequiredEnvErr(t, map[string]string{tc.key: tc.val}); err == nil {
+				t.Fatalf("%s=%s loaded, want an error", tc.key, tc.val)
+			}
+		})
+	}
+	s := loadWithRequiredEnv(t, map[string]string{
+		"SINK_WORKERS":     "8",
+		"MAX_BODY_BYTES":   "1048576",
+		"NATS_REPLICAS":    "3",
+		"EVENTS_MAX_BYTES": "0",
+	})
+	if s.SinkWorkers != 8 || s.MaxBodyBytes != 1<<20 || s.NATSReplicas != 3 || s.EventsMaxBytes != 0 {
+		t.Fatalf("overrides not applied: workers=%d body=%d replicas=%d events=%d", s.SinkWorkers, s.MaxBodyBytes, s.NATSReplicas, s.EventsMaxBytes)
+	}
+}

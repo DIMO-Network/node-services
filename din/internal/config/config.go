@@ -208,12 +208,12 @@ type Settings struct {
 	// Sink (ingest batching). Zero takes the sink package default. Exposed to
 	// tune flush size vs latency — e.g. raise SinkMaxAgeHard to cut tiny Parquet
 	// files on low-traffic partitions, at the cost of higher latency-to-durable.
-	SinkMaxRowsPerFlush  uint64        // SINK_MAX_ROWS_PER_FLUSH
-	SinkMaxBytesPerFlush uint64        // SINK_MAX_BYTES_PER_FLUSH
-	SinkMinFlushBytes    uint64        // SINK_MIN_FLUSH_BYTES
+	SinkMaxRowsPerFlush  int           // SINK_MAX_ROWS_PER_FLUSH
+	SinkMaxBytesPerFlush int           // SINK_MAX_BYTES_PER_FLUSH
+	SinkMinFlushBytes    int           // SINK_MIN_FLUSH_BYTES
 	SinkMaxAge           time.Duration // SINK_MAX_AGE
 	SinkMaxAgeHard       time.Duration // SINK_MAX_AGE_HARD
-	SinkWorkers          uint64        // SINK_WORKERS
+	SinkWorkers          int           // SINK_WORKERS
 	SinkDrainTimeout     time.Duration // SINK_DRAIN_TIMEOUT
 
 	// Modules.
@@ -279,55 +279,55 @@ func Load() (Settings, error) {
 		return s, err
 	}
 
-	docLimit, err := envUint("DOCUMENT_SIZE_THRESHOLD", 1<<20)
+	docLimit, err := envInt("DOCUMENT_SIZE_THRESHOLD", 1<<20)
 	if err != nil {
 		return s, err
 	}
-	s.DocumentSizeLimit = int(docLimit)
+	s.DocumentSizeLimit = docLimit
 
-	maxBody, err := envUint("MAX_BODY_BYTES", 32<<20)
+	maxBody, err := envInt64("MAX_BODY_BYTES", 32<<20)
 	if err != nil {
 		return s, err
 	}
-	s.MaxBodyBytes = int64(maxBody)
+	s.MaxBodyBytes = maxBody
 
 	rps, err := envUint("RATE_LIMIT_RPS", 0)
 	if err != nil {
 		return s, err
 	}
 	s.RateLimitRPS = float64(rps)
-	burst, err := envUint("RATE_LIMIT_BURST", 100)
+	burst, err := envInt("RATE_LIMIT_BURST", 100)
 	if err != nil {
 		return s, err
 	}
-	s.RateLimitBurst = int(burst)
+	s.RateLimitBurst = burst
 
-	attestRPC, err := envUint("ATTEST_RPC_MAX_CONCURRENT", 16)
+	attestRPC, err := envInt("ATTEST_RPC_MAX_CONCURRENT", 16)
 	if err != nil {
 		return s, err
 	}
-	s.AttestRPCMaxConcurrent = int(attestRPC)
+	s.AttestRPCMaxConcurrent = attestRPC
 
-	replicas, err := envUint("NATS_REPLICAS", 1)
+	replicas, err := envInt("NATS_REPLICAS", 1)
 	if err != nil {
 		return s, err
 	}
-	s.NATSReplicas = int(replicas)
+	s.NATSReplicas = replicas
 
-	parts, err := envUint("NATS_STREAM_PARTITIONS", 1)
+	parts, err := envInt("NATS_STREAM_PARTITIONS", 1)
 	if err != nil {
 		return s, err
 	}
 	if parts < 1 || parts > 256 {
 		return s, fmt.Errorf("NATS_STREAM_PARTITIONS must be 1..256, got %d", parts)
 	}
-	s.NATSStreamPartitions = int(parts)
+	s.NATSStreamPartitions = parts
 
-	maxBytes, err := envUint("NATS_STREAM_MAX_BYTES", 0)
+	maxBytes, err := envInt64("NATS_STREAM_MAX_BYTES", 0)
 	if err != nil {
 		return s, err
 	}
-	s.NATSStreamMaxBytes = int64(maxBytes)
+	s.NATSStreamMaxBytes = maxBytes
 
 	if s.NATSDuplicateWindow, err = envDuration("NATS_DUPLICATE_WINDOW", 2*time.Minute); err != nil {
 		return s, err
@@ -342,28 +342,28 @@ func Load() (Settings, error) {
 		return s, fmt.Errorf("NATS_DUPLICATE_WINDOW must be >0 and at most 48h (the INGEST_RAW MaxAge — nats-server rejects a dedup window longer than the stream's retention), got %s", s.NATSDuplicateWindow)
 	}
 
-	signalsMax, err := envUint("SIGNALS_MAX_BYTES", 0)
+	signalsMax, err := envInt64("SIGNALS_MAX_BYTES", 0)
 	if err != nil {
 		return s, err
 	}
-	s.SignalsMaxBytes = int64(signalsMax)
+	s.SignalsMaxBytes = signalsMax
 
-	eventsMax, err := envUint("EVENTS_MAX_BYTES", 0)
+	eventsMax, err := envInt64("EVENTS_MAX_BYTES", 0)
 	if err != nil {
 		return s, err
 	}
-	s.EventsMaxBytes = int64(eventsMax)
+	s.EventsMaxBytes = eventsMax
 
 	s.DecodeStreamEnabled = envBool("DECODESTREAM_ENABLED", true)
 	s.LakeMaintenanceEnabled = envBool("LAKE_MAINTENANCE_ENABLED", false)
 	s.LakeEncryptionEnabled = envBool("LAKE_ENCRYPTION_ENABLED", false)
 	s.FingerprintValidation = envBool("FINGERPRINT_VALIDATION", true)
 
-	threads, err := envUint("DUCKDB_THREADS", 0)
+	threads, err := envInt("DUCKDB_THREADS", 0)
 	if err != nil {
 		return s, err
 	}
-	s.LakeThreads = int(threads)
+	s.LakeThreads = threads
 	if s.LakeMaintInterval, err = envDuration("LAKE_MAINTENANCE_INTERVAL", 15*time.Minute); err != nil {
 		return s, err
 	}
@@ -379,7 +379,7 @@ func Load() (Settings, error) {
 	if s.LakeCleanupGrace, err = envDuration("LAKE_CLEANUP_GRACE", 30*time.Minute); err != nil {
 		return s, err
 	}
-	writerConns, err := envUint("LAKE_WRITER_CONNECTIONS", 2)
+	writerConns, err := envInt("LAKE_WRITER_CONNECTIONS", 2)
 	if err != nil {
 		return s, err
 	}
@@ -388,29 +388,29 @@ func Load() (Settings, error) {
 	// 50-row point read pull tens of MB of the `data` column. Scoped to
 	// raw_events only — applied globally it slowed scan-heavy tables like dq's
 	// signals ~4x (#17). Set to 0 to keep DuckDB's default.
-	rowGroupSize, err := envUint("LAKE_ROW_GROUP_SIZE", 16384)
+	rowGroupSize, err := envInt("LAKE_ROW_GROUP_SIZE", 16384)
 	if err != nil {
 		return s, err
 	}
-	s.LakeRowGroupSize = int(rowGroupSize)
-	mergeMaxFiles, err := envUint("LAKE_MERGE_MAX_FILES_PER_CALL", 0)
+	s.LakeRowGroupSize = rowGroupSize
+	mergeMaxFiles, err := envInt("LAKE_MERGE_MAX_FILES_PER_CALL", 0)
 	if err != nil {
 		return s, err
 	}
-	s.LakeMergeMaxFilesPerCall = int(mergeMaxFiles)
+	s.LakeMergeMaxFilesPerCall = mergeMaxFiles
 	if s.LakeRewriteDeleteThreshold, err = envFloat("LAKE_REWRITE_DELETE_THRESHOLD", 0); err != nil {
 		return s, err
 	}
-	s.LakeWriterConnections = max(int(writerConns), 1) // keep the pool-size math consistent with the writer
+	s.LakeWriterConnections = max(writerConns, 1) // keep the pool-size math consistent with the writer
 
 	// Sink knobs default to 0 → the sink package applies its own defaults.
-	if s.SinkMaxRowsPerFlush, err = envUint("SINK_MAX_ROWS_PER_FLUSH", 0); err != nil {
+	if s.SinkMaxRowsPerFlush, err = envInt("SINK_MAX_ROWS_PER_FLUSH", 0); err != nil {
 		return s, err
 	}
-	if s.SinkMaxBytesPerFlush, err = envUint("SINK_MAX_BYTES_PER_FLUSH", 0); err != nil {
+	if s.SinkMaxBytesPerFlush, err = envInt("SINK_MAX_BYTES_PER_FLUSH", 0); err != nil {
 		return s, err
 	}
-	if s.SinkMinFlushBytes, err = envUint("SINK_MIN_FLUSH_BYTES", 0); err != nil {
+	if s.SinkMinFlushBytes, err = envInt("SINK_MIN_FLUSH_BYTES", 0); err != nil {
 		return s, err
 	}
 	if s.SinkMaxAge, err = envDuration("SINK_MAX_AGE", 0); err != nil {
@@ -419,7 +419,7 @@ func Load() (Settings, error) {
 	if s.SinkMaxAgeHard, err = envDuration("SINK_MAX_AGE_HARD", 0); err != nil {
 		return s, err
 	}
-	if s.SinkWorkers, err = envUint("SINK_WORKERS", 0); err != nil {
+	if s.SinkWorkers, err = envInt("SINK_WORKERS", 0); err != nil {
 		return s, err
 	}
 	if s.SinkDrainTimeout, err = envDuration("SINK_DRAIN_TIMEOUT", 0); err != nil {
@@ -639,6 +639,39 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envInt parses a non-negative int straight into the int it configures, so
+// an out-of-range value fails here instead of wrapping in a later conversion.
+func envInt(key string, def int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("parsing %s: %w", key, err)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("parsing %s: must not be negative, got %d", key, n)
+	}
+	return n, nil
+}
+
+// envInt64 is envInt for the int64 byte budgets.
+func envInt64(key string, def int64) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parsing %s: %w", key, err)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("parsing %s: must not be negative, got %d", key, n)
+	}
+	return n, nil
 }
 
 func envUint(key string, def uint64) (uint64, error) {

@@ -352,12 +352,12 @@ func maintConfig(settings config.Settings) lake.MaintConfig {
 // cannot multiply pod memory past the container limit (B4).
 func sinkConfig(settings config.Settings, podSinks int) sink.Config {
 	return sink.Config{
-		MaxRowsPerFlush:  int(settings.SinkMaxRowsPerFlush),
-		MaxBytesPerFlush: int(settings.SinkMaxBytesPerFlush),
-		MinFlushBytes:    int(settings.SinkMinFlushBytes),
+		MaxRowsPerFlush:  settings.SinkMaxRowsPerFlush,
+		MaxBytesPerFlush: settings.SinkMaxBytesPerFlush,
+		MinFlushBytes:    settings.SinkMinFlushBytes,
 		MaxAge:           settings.SinkMaxAge,
 		MaxAgeHard:       settings.SinkMaxAgeHard,
-		Workers:          int(settings.SinkWorkers),
+		Workers:          settings.SinkWorkers,
 		DrainTimeout:     settings.SinkDrainTimeout,
 		PodSinks:         podSinks,
 	}
