@@ -2,12 +2,14 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"gopkg.in/yaml.v3"
 )
 
@@ -31,7 +33,48 @@ type Settings struct {
 	// everything the upstream holds. Past it, every read goes to the
 	// upstream, and is refused (503) when the upstream does not answer.
 	MirrorMaxLag time.Duration `yaml:"MIRROR_MAX_LAG"`
+
+	// RateLimitRPS and RateLimitBurst limit the read routes (GET /export and
+	// the GET /:did routes) per client address: RateLimitRPS requests a
+	// second with bursts of RateLimitBurst. WriteRateLimitRPS and
+	// WriteRateLimitBurst do the same for POST /:did, on buckets of their
+	// own. Empty takes the default (reads 100 a second, bursts of 200;
+	// writes 10 a second, bursts of 20); "0" requests a second turns that
+	// limit off. Strings, so a malformed value fails LoadConfig instead of
+	// reading as "off". Over a limit is 429 with Retry-After. The limits are
+	// per pod.
+	RateLimitRPS        string `yaml:"RATE_LIMIT_RPS"`
+	RateLimitBurst      string `yaml:"RATE_LIMIT_BURST"`
+	WriteRateLimitRPS   string `yaml:"WRITE_RATE_LIMIT_RPS"`
+	WriteRateLimitBurst string `yaml:"WRITE_RATE_LIMIT_BURST"`
+	// TrustedProxies are the peers (comma-separated CIDRs or addresses, such
+	// as the ingress) whose X-Forwarded-For names the client address the
+	// rate limits count by. Empty trusts no header: the TCP peer is the
+	// client.
+	TrustedProxies string `yaml:"TRUSTED_PROXIES"`
+
+	// ReadLimit, WriteLimit and TrustedProxyPrefixes are the parsed forms
+	// LoadConfig fills in. A Settings built by hand leaves them zero: no
+	// limit and no trusted proxy.
+	ReadLimit            RateLimit      `yaml:"-"`
+	WriteLimit           RateLimit      `yaml:"-"`
+	TrustedProxyPrefixes []netip.Prefix `yaml:"-"`
 }
+
+// RateLimit is one parsed per-client limit. PerSecond <= 0 is off.
+type RateLimit struct {
+	PerSecond float64
+	Burst     int
+}
+
+// Rate limit defaults: generous for reads, which are what DID resolution
+// does, and tighter for writes, which each verify a signed operation.
+const (
+	DefaultRateLimitRPS        = 100
+	DefaultRateLimitBurst      = 200
+	DefaultWriteRateLimitRPS   = 10
+	DefaultWriteRateLimitBurst = 20
+)
 
 // Mirror defaults.
 const (
@@ -95,6 +138,33 @@ func LoadConfig(path string) (*Settings, error) {
 	}
 	if v := os.Getenv("UPSTREAM_URL"); v != "" {
 		s.UpstreamURL = v
+	}
+	for _, e := range []struct {
+		name string
+		dst  *string
+	}{
+		{"RATE_LIMIT_RPS", &s.RateLimitRPS},
+		{"RATE_LIMIT_BURST", &s.RateLimitBurst},
+		{"WRITE_RATE_LIMIT_RPS", &s.WriteRateLimitRPS},
+		{"WRITE_RATE_LIMIT_BURST", &s.WriteRateLimitBurst},
+		{"TRUSTED_PROXIES", &s.TrustedProxies},
+	} {
+		if v, ok := os.LookupEnv(e.name); ok {
+			*e.dst = v
+		}
+	}
+	rps, burst, err := httpmw.ParseRateLimit(s.RateLimitRPS, s.RateLimitBurst, DefaultRateLimitRPS, DefaultRateLimitBurst)
+	if err != nil {
+		return nil, fmt.Errorf("RATE_LIMIT_RPS/RATE_LIMIT_BURST: %w", err)
+	}
+	s.ReadLimit = RateLimit{PerSecond: rps, Burst: burst}
+	rps, burst, err = httpmw.ParseRateLimit(s.WriteRateLimitRPS, s.WriteRateLimitBurst, DefaultWriteRateLimitRPS, DefaultWriteRateLimitBurst)
+	if err != nil {
+		return nil, fmt.Errorf("WRITE_RATE_LIMIT_RPS/WRITE_RATE_LIMIT_BURST: %w", err)
+	}
+	s.WriteLimit = RateLimit{PerSecond: rps, Burst: burst}
+	if s.TrustedProxyPrefixes, err = httpmw.ParseTrustedProxies(s.TrustedProxies); err != nil {
+		return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
 	}
 	for _, d := range []struct {
 		name string

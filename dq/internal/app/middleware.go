@@ -5,19 +5,17 @@ import (
 	"runtime/debug"
 
 	"github.com/DIMO-Network/node-services/dq/internal/auth"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
 )
 
 // LoggerMiddleware adds method, path, and source IP to the request context logger.
 func LoggerMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sourceIP := r.Header.Get("X-Forwarded-For")
-		if sourceIP == "" {
-			sourceIP = r.Header.Get("X-Real-IP")
-		}
-		if sourceIP == "" {
-			sourceIP = r.RemoteAddr
-		}
+		// The address httpmw.ClientIP resolved (X-Forwarded-For only from a
+		// trusted proxy), so the log names the same client the rate limit
+		// counts and a caller cannot write its own sourceIp.
+		sourceIP := httpmw.RemoteIP(r)
 		loggerCtx := zerolog.Ctx(r.Context()).With().
 			Str("method", r.Method).
 			Str("path", r.URL.Path).
