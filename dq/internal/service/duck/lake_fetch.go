@@ -80,10 +80,31 @@ const rawEventIndexColumns = `subject, "time", type, id, source, producer, ` +
 // by guessing or reading their ids. fetch-api matched (source, voids_id) the
 // same way; it must also be a dimo.tombstone, the only type din stamps
 // voids_id on.
-func voidingClause(ref string) string {
+//
+// The voids_id tests come in two spellings of the same predicate, picked by
+// whether the read carries a time bound (node-services #11). DuckLake turns
+// each column a scan filters on into a catalog query that reads the whole of
+// ducklake_file_column_stats, once per filtered column per scan, so on a lake
+// with many files the two plain voids_id tests (one on each side of the
+// anti-join) cost more than the rest of the read. Spelled with coalesce they
+// are not pushed into the catalog and are checked on the rows instead:
+// coalesce(x, '') = '' is exactly x IS NULL OR x = ''. On DuckDB 2.0.1 at
+// 120k files an unbounded subject read went from 309 to 137 ms, returning
+// identical rows. A time-bounded read went the other way, 344 to 425 ms: the
+// catalog checks the time bound by parsing every stats row's min and max,
+// and the voids_id stats filters shrink the rows it parses. So a bounded read
+// keeps the plain spelling. type stays plain in both: it is a raw_events
+// partition column, so the tombstone side still prunes to tombstone files.
+func voidingClause(ref string, timeBounded bool) string {
+	unset := "(%[1]s.voids_id IS NULL OR %[1]s.voids_id = '')"
+	set := "t.voids_id IS NOT NULL AND t.voids_id <> ''"
+	if !timeBounded {
+		unset = "coalesce(%[1]s.voids_id, '') = ''"
+		set = "coalesce(t.voids_id, '') <> ''"
+	}
 	return fmt.Sprintf(
-		" AND (%[1]s.voids_id IS NULL OR %[1]s.voids_id = '')"+
-			" AND NOT EXISTS (SELECT 1 FROM %[2]s t WHERE t.voids_id IS NOT NULL AND t.voids_id <> ''"+
+		" AND "+unset+
+			" AND NOT EXISTS (SELECT 1 FROM %[2]s t WHERE "+set+
 			" AND t.type = '%[3]s'"+
 			" AND t.subject = %[1]s.subject AND t.source = %[1]s.source AND t.voids_id = %[1]s.id)",
 		ref, lakeRawEvents, cloudevent.TypeAttestationTombstone)
@@ -109,7 +130,7 @@ const rawEventDedupQualify = ` QUALIFY ROW_NUMBER() OVER` +
 // to either.
 func RawTypesRollupSelect() string {
 	deduped := fmt.Sprintf(`SELECT subject, type, time FROM %s WHERE 1=1%s%s`,
-		lakeRawEvents, voidingClause(lakeRawEvents), rawEventDedupQualify)
+		lakeRawEvents, voidingClause(lakeRawEvents, false), rawEventDedupQualify)
 	return fmt.Sprintf(`SELECT subject, type, CAST(count(*) AS BIGINT) AS count,`+
 		` min(time) AS first_seen, max(time) AS last_seen FROM (%s) GROUP BY subject, type`, deduped)
 }
@@ -195,7 +216,7 @@ func (l *LakeEventService) queryLakeRawCols(ctx context.Context, filter RawFilte
 	where, args := whereClauseQ(filter, "e.")
 	voiding := ""
 	if filter.ExcludeVoided {
-		voiding = voidingClause("e")
+		voiding = voidingClause("e", filter.timeBounded())
 	}
 	order := "DESC"
 	if filter.TimestampAsc {
@@ -400,7 +421,7 @@ func (l *LakeEventService) getTypeSummariesScan(ctx context.Context, f RawFilter
 	// cloudEvents returns (rawEventDedupQualify's doc). Excludes tombstones and
 	// voided events.
 	deduped := fmt.Sprintf(`SELECT type, time FROM %s WHERE %s%s%s`,
-		lakeRawEvents, where, voidingClause(lakeRawEvents), rawEventDedupQualify)
+		lakeRawEvents, where, voidingClause(lakeRawEvents, f.timeBounded()), rawEventDedupQualify)
 	q := fmt.Sprintf(`SELECT type, count(*) AS cnt, min(time) AS first_seen, max(time) AS last_seen`+
 		` FROM (%s) GROUP BY type ORDER BY type`, deduped)
 	return l.scanTypeSummaries(ctx, "fetchTypeSummary", q, args)
