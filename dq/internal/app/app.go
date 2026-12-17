@@ -293,13 +293,11 @@ func unaryDeadlineInterceptor(d time.Duration) grpc.UnaryServerInterceptor {
 func newServer(es graphql.ExecutableSchema) *handler.Server {
 	srv := handler.New(es)
 
-	srv.AddTransport(transport.Websocket{
-		KeepAlivePingInterval: 10 * time.Second,
-	})
+	// No Websocket transport: dq has no subscriptions, so a socket would only
+	// hold a connection open. No MultipartForm: the schema has no Upload.
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
-	srv.AddTransport(transport.MultipartForm{})
 	srv.Use(extension.Introspection{})
 	applyQueryPolicy(srv)
 
