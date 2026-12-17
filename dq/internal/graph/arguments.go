@@ -9,13 +9,14 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 )
 
 // aggregationArgsFromContext creates aggregated signals arguments from the context and provided arguments.
 func aggregationArgsFromContext(ctx context.Context, did string, interval string, from time.Time, to time.Time, filter *model.SignalFilter) (*model.AggregatedSignalArgs, error) {
 	intervalInt, err := getIntervalMicroseconds(interval)
 	if err != nil {
-		return nil, err
+		return nil, errorhandler.NewBadRequestError(ctx, err)
 	}
 	aggArgs := model.AggregatedSignalArgs{
 		SignalArgs: model.SignalArgs{

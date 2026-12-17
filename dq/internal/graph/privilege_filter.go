@@ -8,6 +8,7 @@ import (
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 )
 
 // privilegeEnumToAbility maps GraphQL Privilege enum values (as they appear
@@ -91,7 +92,7 @@ func canReadSignal(ctx context.Context, repo *repositories.Repository, subject, 
 // requireSignalRead is canReadSignal as a field error.
 func requireSignalRead(ctx context.Context, repo *repositories.Repository, subject, name string) error {
 	if !canReadSignal(ctx, repo, subject, name) {
-		return fmt.Errorf("unauthorized: token does not hold the abilities required for signal %q", name)
+		return errorhandler.NewUnauthorizedError(ctx, fmt.Errorf("unauthorized: token does not hold the abilities required for signal %q", name))
 	}
 	return nil
 }
