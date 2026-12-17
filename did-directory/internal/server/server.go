@@ -124,16 +124,21 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		submit = o.mirror.RefuseWrite
 	}
 
+	// Per-client limits on the public routes, reads and writes on separate
+	// buckets; /ping and /health stay unlimited for the probes.
+	readLimit := rateLimit(cfg.ReadLimit, cfg.TrustedProxyPrefixes)
+	writeLimit := rateLimit(cfg.WriteLimit, cfg.TrustedProxyPrefixes)
+
 	// Export endpoint (must be before /:did to avoid capture). A mirror
 	// exports what it holds, so mirrors can chain.
-	app.Get("/export", exportHandler.Handle)
+	app.Get("/export", readLimit, exportHandler.Handle)
 
 	// DID operations.
-	app.Post("/:did", submit)
-	app.Get("/:did", read(resolveHandler.HandleResolve))
-	app.Get("/:did/data", read(resolveHandler.HandleData))
-	app.Get("/:did/control", read(resolveHandler.HandleControl))
-	app.Get("/:did/log/audit", read(auditHandler.Handle))
+	app.Post("/:did", writeLimit, submit)
+	app.Get("/:did", readLimit, read(resolveHandler.HandleResolve))
+	app.Get("/:did/data", readLimit, read(resolveHandler.HandleData))
+	app.Get("/:did/control", readLimit, read(resolveHandler.HandleControl))
+	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle))
 
 	return app
 }

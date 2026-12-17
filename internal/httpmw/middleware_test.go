@@ -126,3 +126,12 @@ func TestLimitKey(t *testing.T) {
 	assert.Equal(t, LimitKey("fe80::1"), LimitKey("fe80::1%eth0"), "a zone does not make a new key")
 	assert.Equal(t, "not-an-ip", LimitKey("not-an-ip"))
 }
+
+func TestClientAddrForNonNetHTTPServers(t *testing.T) {
+	ingress := trusted(t, "10.0.0.0/8")
+	assert.Equal(t, "10.1.2.3", ClientAddr("10.1.2.3", []string{"203.0.113.9"}, nil), "no trusted proxies: X-Forwarded-For is ignored")
+	assert.Equal(t, "198.51.100.7", ClientAddr("198.51.100.7", []string{"203.0.113.9"}, ingress), "untrusted peer cannot claim an address")
+	assert.Equal(t, "203.0.113.9", ClientAddr("10.1.2.3", []string{"1.1.1.1, 203.0.113.9"}, ingress))
+	assert.Equal(t, "203.0.113.9", ClientAddr("::ffff:10.1.2.3", []string{"203.0.113.9"}, ingress), "a mapped peer is unmapped before the trust check")
+	assert.Equal(t, "10.1.2.3", ClientAddr("::ffff:10.1.2.3", nil, nil), "the peer comes back unmapped")
+}

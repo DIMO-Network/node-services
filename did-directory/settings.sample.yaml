@@ -4,3 +4,9 @@ DATABASE_URL: "postgres://dimo:dimo@localhost:5432/did_directory?sslmode=disable
 LOG_LEVEL: "info"
 MAX_OPERATIONS_PER_DID: 1000
 EXPORT_PAGE_SIZE: 100
+# Per-client limits (429 + Retry-After). Empty takes the default; "0" turns a limit off.
+RATE_LIMIT_RPS: ""          # reads (GET /export, GET /:did...): 100 a second
+RATE_LIMIT_BURST: ""        # 200
+WRITE_RATE_LIMIT_RPS: ""    # POST /:did: 10 a second
+WRITE_RATE_LIMIT_BURST: ""  # 20
+TRUSTED_PROXIES: ""         # CIDRs whose X-Forwarded-For names the client; empty trusts none
