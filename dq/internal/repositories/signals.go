@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/99designs/gqlgen/graphql"
 	"github.com/DIMO-Network/model-garage/pkg/schema"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
@@ -408,21 +406,11 @@ func handleDBError(ctx context.Context, err error) error {
 	return errorhandler.NewInternalErrorWithMsg(ctx, err, "failed to query db")
 }
 
-// newServiceUnavailableError builds a 503-class gqlerror for a server-side timeout
-// or transient unavailability. server-garage's errorhandler exposes no
-// service-unavailable constructor (only bad-request / internal / unauthorized), so
-// this mirrors its NewErrorWithMsg shape with a 503 reason + a SERVICE_UNAVAILABLE
-// code so timeouts don't count as client (4xx) errors.
+// newServiceUnavailableError builds a 503-class gqlerror (SERVICE_UNAVAILABLE,
+// reason "Service Unavailable") for a server-side timeout or transient
+// unavailability, so timeouts don't count as client (4xx) errors.
 func newServiceUnavailableError(ctx context.Context, err error, message string) *gqlerror.Error {
-	return &gqlerror.Error{
-		Err:     err,
-		Message: message,
-		Path:    graphql.GetPath(ctx),
-		Extensions: map[string]interface{}{
-			"reason": http.StatusText(http.StatusServiceUnavailable),
-			"code":   "SERVICE_UNAVAILABLE",
-		},
-	}
+	return errorhandler.NewErrorWithMsg(ctx, err, message, errorhandler.CodeServiceUnavailable)
 }
 
 // GetApproximateLoc returns the approximate location for the given latitude and longitude.
