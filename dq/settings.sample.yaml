@@ -10,6 +10,12 @@ MAX_REQUEST_DURATION: 30s
 MAX_CONCURRENT_REQUESTS_PER_SUBJECT: 0
 # Process-wide in-flight cap (HTTP+gRPC), the pool admission control (H11). 0 disables.
 MAX_CONCURRENT_REQUESTS: 0
+# Per-caller rate limit on /query and /mcp (each on its own): token subject, or
+# client address when anonymous. Empty = defaults (20/s, burst 40); RPS 0 = off.
+RATE_LIMIT_RPS: ""
+RATE_LIMIT_BURST: ""
+# Peers (CIDRs/addresses) whose X-Forwarded-For names the client. Empty = none.
+TRUSTED_PROXIES: ""
 
 # DuckLake is the only query backend. CATALOG_DSN + DATA_PATH are REQUIRED
 # (boot fails fast if the DSN is empty): a Postgres connection string in prod, or

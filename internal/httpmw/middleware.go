@@ -1,4 +1,4 @@
-// Package httpmw holds the net/http middleware dauth's surfaces share: body
+// Package httpmw holds the net/http middleware the node services share: body
 // caps, panic recovery, client IP resolution and a per-key rate limiter.
 package httpmw
 

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DIMO-Network/node-services/dauth/internal/httpmw"
 	"github.com/DIMO-Network/node-services/dauth/internal/signin/nonce"
 	"github.com/DIMO-Network/node-services/dauth/internal/signin/token"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
 )

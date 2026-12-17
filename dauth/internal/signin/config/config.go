@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/internal/envx"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // Config is the process-wide configuration plus the sign-in surface's own.
@@ -186,7 +187,7 @@ func Load() (Config, error) {
 		return s, fmt.Errorf("SIGNIN_RATE_LIMIT_PER_SECOND must be 0 (off) or more, got %d", s.RateLimitPerSecond)
 	}
 	for _, p := range envx.List(os.Getenv("SIGNIN_TRUSTED_PROXIES")) {
-		prefix, err := parsePrefix(p)
+		prefix, err := httpmw.ParsePrefix(p)
 		if err != nil {
 			return s, fmt.Errorf("SIGNIN_TRUSTED_PROXIES entries must be CIDRs or IP addresses, got %q", p)
 		}
@@ -231,18 +232,4 @@ func isOrigin(o string) bool {
 		return false
 	}
 	return o == u.Scheme+"://"+u.Host
-}
-
-// parsePrefix reads a CIDR, or a bare address as a single-address prefix.
-func parsePrefix(s string) (netip.Prefix, error) {
-	if strings.Contains(s, "/") {
-		p, err := netip.ParsePrefix(s)
-		return p.Masked(), err
-	}
-	a, err := netip.ParseAddr(s)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	a = a.Unmap()
-	return netip.PrefixFrom(a, a.BitLen()), nil
 }
