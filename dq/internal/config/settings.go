@@ -4,8 +4,11 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
+
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // Settings contains the application config.
@@ -26,7 +29,20 @@ type Settings struct {
 	// requests are shed fast (429 / RESOURCE_EXHAUSTED) instead of queueing
 	// unboundedly behind slow queries (H11). Size to a small multiple of
 	// DUCKDB_MAX_CONNS. 0 (default) disables it.
-	MaxConcurrentRequests     int    `yaml:"MAX_CONCURRENT_REQUESTS"`
+	MaxConcurrentRequests int `yaml:"MAX_CONCURRENT_REQUESTS"`
+	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
+	// per caller: the access token's subject when a valid one is present, the
+	// client address otherwise. Empty takes the default (20 a second, bursts
+	// of 40); RATE_LIMIT_RPS=0 turns the limit off. Strings, not numbers, so a
+	// malformed value fails Validate instead of the env loader zeroing it,
+	// which would read as "off". Over the limit is 429 with Retry-After.
+	RateLimitRPS   string `yaml:"RATE_LIMIT_RPS"`
+	RateLimitBurst string `yaml:"RATE_LIMIT_BURST"`
+	// TrustedProxies are the peers (comma-separated CIDRs or addresses, such
+	// as the ingress) whose X-Forwarded-For names the client address the rate
+	// limit counts anonymous callers by. Empty trusts no header: the TCP peer
+	// is the client.
+	TrustedProxies            string `yaml:"TRUSTED_PROXIES"`
 	TokenExchangeJWTKeySetURL string `yaml:"TOKEN_EXCHANGE_JWK_KEY_SET_URL"`
 	TokenExchangeIssuer       string `yaml:"TOKEN_EXCHANGE_ISSUER_URL"`
 	// TokenAudience is the aud an access token must carry to be accepted here.
@@ -265,6 +281,22 @@ type Settings struct {
 	SyntheticNFTAddress   string `yaml:"SYNTHETIC_NFT_ADDRESS"`
 }
 
+// Rate limit defaults per caller, per endpoint (/query, /mcp).
+const (
+	DefaultRateLimitRPS   = 20
+	DefaultRateLimitBurst = 40
+)
+
+// RateLimit is RATE_LIMIT_RPS and RATE_LIMIT_BURST with their defaults.
+func (s *Settings) RateLimit() (perSecond float64, burst int, err error) {
+	return httpmw.ParseRateLimit(s.RateLimitRPS, s.RateLimitBurst, DefaultRateLimitRPS, DefaultRateLimitBurst)
+}
+
+// TrustedProxyPrefixes parses TRUSTED_PROXIES.
+func (s *Settings) TrustedProxyPrefixes() ([]netip.Prefix, error) {
+	return httpmw.ParseTrustedProxies(s.TrustedProxies)
+}
+
 // Audience is the access token audience dq checks: TOKEN_AUDIENCE, or "dq".
 func (s *Settings) Audience() string {
 	if s.TokenAudience != "" {
@@ -336,6 +368,12 @@ func (s *Settings) Validate() error {
 		if !isOrigin(o) {
 			return fmt.Errorf("CORS_ALLOWED_ORIGINS entries must be lowercase scheme://host[:port] with no path, trailing slash or wildcard, as a browser sends Origin; got %q", o)
 		}
+	}
+	if _, _, err := s.RateLimit(); err != nil {
+		return fmt.Errorf("RATE_LIMIT_RPS / RATE_LIMIT_BURST: %w", err)
+	}
+	if _, err := s.TrustedProxyPrefixes(); err != nil {
+		return fmt.Errorf("TRUSTED_PROXIES: %w", err)
 	}
 	switch s.DuckLakeVersion {
 	case "", "1.0", "1.1":

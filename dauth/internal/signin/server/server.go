@@ -9,8 +9,8 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/DIMO-Network/node-services/dauth/internal/httpmw"
 	"github.com/DIMO-Network/node-services/dauth/internal/oidc"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // maxBodyBytes caps request bodies on the write endpoints: a cheap in-process

@@ -30,6 +30,10 @@ func TestSettingsValidate(t *testing.T) {
 		{"DUCKLAKE_VERSION v prefix", func(s *Settings) { s.DuckLakeVersion = "v1.0" }},
 		{"DUCKLAKE_VERSION latest", func(s *Settings) { s.DuckLakeVersion = "latest" }},
 		{"DUCKLAKE_VERSION trailing space", func(s *Settings) { s.DuckLakeVersion = "1.0 " }},
+		{"RATE_LIMIT_RPS malformed", func(s *Settings) { s.RateLimitRPS = "twenty" }},
+		{"RATE_LIMIT_RPS negative", func(s *Settings) { s.RateLimitRPS = "-1" }},
+		{"RATE_LIMIT_BURST malformed", func(s *Settings) { s.RateLimitBurst = "4o" }},
+		{"TRUSTED_PROXIES malformed", func(s *Settings) { s.TrustedProxies = "10.0.0.0/8,traefik" }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -74,5 +78,21 @@ func TestSettingsValidate_DuckLakeVersion(t *testing.T) {
 	err := s.Validate()
 	if err == nil || !strings.Contains(err.Error(), "DUCKLAKE_VERSION") || !strings.Contains(err.Error(), `"1.2"`) {
 		t.Fatalf("want an error naming DUCKLAKE_VERSION and the bad value, got %v", err)
+	}
+}
+
+func TestSettingsRateLimit(t *testing.T) {
+	var s Settings
+	rps, burst, err := s.RateLimit()
+	if err != nil || rps != DefaultRateLimitRPS || burst != DefaultRateLimitBurst {
+		t.Fatalf("unset: got %v/%d/%v, want the defaults", rps, burst, err)
+	}
+	s.RateLimitRPS = "0"
+	if rps, _, err = s.RateLimit(); err != nil || rps != 0 {
+		t.Fatalf(`"0": got %v/%v, want off`, rps, err)
+	}
+	s.RateLimitRPS, s.RateLimitBurst = "5", "12"
+	if rps, burst, err = s.RateLimit(); err != nil || rps != 5 || burst != 12 {
+		t.Fatalf("set: got %v/%d/%v", rps, burst, err)
 	}
 }

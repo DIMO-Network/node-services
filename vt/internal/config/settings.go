@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -58,6 +59,13 @@ type Settings struct {
 	// 30 days; service refuses to start unless TriggerStateTTL is at least
 	// 2x this value (see Settings.Validate).
 	MaxAllowedCooldownPeriod int `env:"MAX_ALLOWED_COOLDOWN_PERIOD" envDefault:"2592000"`
+
+	// APIRateLimitRPS and APIRateLimitBurst limit the webhook API per caller
+	// (the identity token's DID): requests a second, with bursts. 0 requests
+	// a second turns the limit off. Over the limit is 429 with Retry-After.
+	// The buckets are per pod.
+	APIRateLimitRPS   float64 `env:"API_RATE_LIMIT_RPS" envDefault:"10"`
+	APIRateLimitBurst int     `env:"API_RATE_LIMIT_BURST" envDefault:"30"`
 
 	// SigningSecretKeyHex is a 64-char hex (32-byte) key used to AES-256-GCM
 	// encrypt per-trigger HMAC signing secrets at rest in Postgres. Empty
@@ -267,6 +275,13 @@ func (s Settings) Validate() error {
 		if strings.TrimSpace(required.value) == "" {
 			errs = append(errs, required.name+" is required")
 		}
+	}
+
+	if s.APIRateLimitRPS < 0 || math.IsNaN(s.APIRateLimitRPS) || math.IsInf(s.APIRateLimitRPS, 0) {
+		errs = append(errs, fmt.Sprintf("API_RATE_LIMIT_RPS=%v must be 0 (off) or a positive number", s.APIRateLimitRPS))
+	}
+	if s.APIRateLimitRPS > 0 && s.APIRateLimitBurst < 1 {
+		errs = append(errs, fmt.Sprintf("API_RATE_LIMIT_BURST=%d must be >= 1 while the limit is on", s.APIRateLimitBurst))
 	}
 
 	if s.MaxAllowedCooldownPeriod < 1 {

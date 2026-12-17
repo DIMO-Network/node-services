@@ -27,6 +27,7 @@ import (
 	"github.com/DIMO-Network/node-services/dauth/internal/signin/token"
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
@@ -162,6 +163,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvWithLimit(t, httpmw.RateLimit{})
+}
+
+// newEnvWithLimit is newEnv with limit on POST /exchange.
+func newEnvWithLimit(t *testing.T, limit httpmw.RateLimit) *env {
+	t.Helper()
 	signinKeys, _ := newKeySet(t)
 	exchangeKeys, exchangePub := newKeySet(t)
 	signinJWKS, err := signinKeys.JWKS()
@@ -197,7 +204,7 @@ func newEnv(t *testing.T) *env {
 		DPoP: dpop.NewVerifier(), ExchangeURL: exchangeURL, Log: zerolog.Nop(),
 		Now: func() time.Time { return now },
 	}
-	surface := NewSurface(h, identity, wk, nil)
+	surface := NewSurface(h, identity, wk, nil, limit)
 	mux := http.NewServeMux()
 	mux.Handle("POST /exchange", surface.Exchange)
 	mux.Handle("/exchange/", http.StripPrefix("/exchange", surface.WellKnown))

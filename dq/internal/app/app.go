@@ -23,6 +23,7 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	fetchgrpc "github.com/DIMO-Network/node-services/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	gqlmetrics "github.com/DIMO-Network/server-garage/pkg/gql/metrics"
 	"github.com/DIMO-Network/server-garage/pkg/mcpserver"
@@ -155,19 +156,43 @@ func New(settings config.Settings) (*App, error) {
 		return ""
 	}
 
-	authChain := func(inner http.Handler) http.Handler {
+	rps, burst, err := settings.RateLimit()
+	if err != nil {
+		return nil, fmt.Errorf("invalid rate limit: %w", err)
+	}
+	trustedProxies, err := settings.TrustedProxyPrefixes()
+	if err != nil {
+		return nil, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
+	}
+	if rps <= 0 {
+		logger.Warn().Msg("RATE_LIMIT_RPS=0: /query and /mcp have no per-caller rate limit")
+	}
+
+	// authChain wraps one endpoint; each call gets its own rate-limit buckets,
+	// so /query and /mcp are limited separately.
+	authChain := func(endpoint string, inner http.Handler) http.Handler {
+		rateLimit := newRateLimit(endpoint, rps, burst, subjectKey)
 		return PanicRecoveryMiddleware(
-			LoggerMiddleware(
-				// Global admission first (H11): shed load BEFORE spending JWT
-				// validation and before a request can queue on the DuckDB pool.
-				globalLimiter.Middleware(
-					limiter.AddRequestTimeout(
-						jwtMiddleware.CheckJWT(
-							dpopMiddleware(
-								concLimiter.Middleware(subjectKey)(
-									authLoggerMiddleware(
-										// After the JWT and DPoP checks, so only bound tokens reach it.
-										auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(inner)),
+			// Resolves the client address the rate limit counts anonymous
+			// callers by, believing X-Forwarded-For only from trustedProxies.
+			httpmw.ClientIP(trustedProxies)(
+				LoggerMiddleware(
+					// Global admission first (H11): shed load BEFORE spending JWT
+					// validation and before a request can queue on the DuckDB pool.
+					globalLimiter.Middleware(
+						limiter.AddRequestTimeout(
+							jwtMiddleware.CheckJWT(
+								dpopMiddleware(
+									// After the JWT and DPoP checks, so a subject it keys
+									// on is verified, and before the concurrency limit, so
+									// a refused request holds no slot.
+									rateLimit(
+										concLimiter.Middleware(subjectKey)(
+											authLoggerMiddleware(
+												// After the JWT and DPoP checks, so only bound tokens reach it.
+												auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(inner)),
+											),
+										),
 									),
 								),
 							),
@@ -204,8 +229,8 @@ func New(settings config.Settings) (*App, error) {
 	ok = true // App now owns backendCleanup + stopMaterializer; disarm the deferred cleanup
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
-		Handler:       CORS(settings.CORSOrigins())(authChain(gqlSrv)),
-		MCPHandler:    authChain(mcpHandler),
+		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
+		MCPHandler:    authChain("mcp", mcpHandler),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,

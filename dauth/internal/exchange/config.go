@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/internal/envx"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // Config is the exchange surface's configuration.
@@ -43,7 +44,18 @@ type Config struct {
 	// (EXCHANGE_CORS_ORIGINS, comma-separated, as SIGNIN_CORS_ORIGINS). Empty
 	// sends no CORS headers: /exchange is then server-to-server only.
 	CORSOrigins []string
+	// RateLimit limits POST /exchange per authenticated caller (the identity
+	// token's DID): EXCHANGE_RATE_LIMIT_PER_SECOND requests a second, default
+	// 10, with bursts of EXCHANGE_RATE_LIMIT_BURST, default 50 (a login
+	// exchanging for every car at once). "0" requests a second turns it off.
+	RateLimit httpmw.RateLimit
 }
+
+// Exchange rate limit defaults, per caller DID.
+const (
+	defaultExchangeRatePerSecond = 10
+	defaultExchangeRateBurst     = 50
+)
 
 // Enabled reports whether the /exchange surface runs. It does exactly when an
 // org host is configured: without one there is nobody to ask what a caller may
@@ -67,6 +79,12 @@ func Load() (Config, error) {
 	if c.OrgHostURL == "" {
 		return Config{EnablePprof: c.EnablePprof}, nil
 	}
+	rps, burst, err := httpmw.ParseRateLimit(os.Getenv("EXCHANGE_RATE_LIMIT_PER_SECOND"), os.Getenv("EXCHANGE_RATE_LIMIT_BURST"),
+		defaultExchangeRatePerSecond, defaultExchangeRateBurst)
+	if err != nil {
+		return c, fmt.Errorf("EXCHANGE_RATE_LIMIT_*: %w", err)
+	}
+	c.RateLimit = httpmw.RateLimit{PerSecond: rps, Burst: burst}
 	if c.Issuer == "" {
 		return c, errors.New("EXCHANGE_ISSUER is required (e.g. https://dauth.dimo.zone/exchange)")
 	}
