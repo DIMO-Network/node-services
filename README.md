@@ -36,13 +36,17 @@ fails if a committed file differs.
 One `Dockerfile` builds every service; each image is a target of it.
 
 ```bash
-docker buildx bake                                              # all seven, tagged :dev
-TAG=$(git rev-parse --short=7 HEAD) docker buildx bake --push   # what CI runs on main
-docker buildx bake din                                          # one
+docker buildx bake                                              # all seven, amd64 + arm64, tagged :dev
+docker buildx bake --set '*.platform=linux/arm64' --load dq     # one image for this machine
+TAG=$(git rev-parse --short=7 HEAD) docker buildx bake --push   # every image, both platforms
 ```
 
-Every commit on `main` publishes all seven images under that commit's 7-character SHA, so any
-commit a deployment pins has every image.
+Every commit on `main` publishes all seven images under that commit's 7-character SHA, for
+`linux/amd64` and `linux/arm64`, so any commit a deployment pins has every image on both, and
+they run natively on Apple silicon and Graviton. CI builds each platform on its own native
+runner (dq and din link DuckDB through cgo), pushes by digest, then writes each SHA tag once
+as a multi-platform index. Commits before the change to multi-platform builds (up to
+`affa179`) are amd64 only.
 
 ## History
 

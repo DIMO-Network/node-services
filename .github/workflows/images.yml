@@ -1,25 +1,42 @@
 name: Images
 # Every commit on main publishes every image under that commit's 7-character SHA,
-# so any commit dimo-node pins has all seven. workflow_dispatch rebuilds a commit
-# whose push event was dropped, and a re-run finishes a partial push.
+# for linux/amd64 and linux/arm64, so any commit dimo-node pins has all seven on
+# both. workflow_dispatch rebuilds a commit whose push event was dropped, and a
+# re-run finishes a partial push. A pull request that touches how images are
+# built builds both platforms without pushing.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-bake.hcl
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - .github/workflows/images.yml
 
 permissions:
   contents: read
 
 concurrency:
   group: images-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: dimozone
 
 jobs:
-  images:
-    # Only main publishes: a dispatch on another branch would push its images
-    # under that commit's tag.
-    if: github.ref == 'refs/heads/main'
+  # Which targets still need publishing. SHA tags on dimozone are immutable and
+  # a tag is written only once every platform is pushed (the merge job), so an
+  # existing tag is a complete image: a re-run publishes only the rest.
+  plan:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      missing: ${{ steps.plan.outputs.missing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -27,11 +44,7 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      # SHA tags on dimozone are immutable, so a re-run of a run that pushed some
-      # images and then failed must not push those again. A tag appears only once
-      # its manifest is uploaded, so an existing tag is a complete image: build
-      # and push only the targets whose tag is missing.
-      - name: Build and push missing images
+      - id: plan
         run: |
           export TAG="${GITHUB_SHA::7}"
           docker buildx bake --print > bake.json
@@ -43,12 +56,110 @@ jobs:
               missing+=("$target")
             fi
           done < <(jq -r '.target | to_entries[] | [.key, .value.tags[0]] | @tsv' bake.json)
-          if [ ${#missing[@]} -gt 0 ]; then
-            docker buildx bake --push "${missing[@]}"
-          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
           {
             echo "### Images for $TAG"
             echo ""
-            for t in "${missing[@]}"; do echo "- pushed \`$(jq -r --arg t "$t" '.target[$t].tags[0]' bake.json)\`"; done
-            for i in "${present[@]}"; do echo "- already there \`$i\`"; done
+            for t in "${missing[@]}"; do echo "- to publish: \`$t\`"; done
+            for i in "${present[@]}"; do echo "- already there: \`$i\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Each platform builds natively: dq and din link DuckDB through cgo, which
+  # does not cross-compile, and QEMU would make their builds crawl. Images are
+  # pushed by digest only; the merge job tags them.
+  build:
+    needs: plan
+    if: needs.plan.outputs.missing != ''
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push by digest
+        env:
+          MISSING: ${{ needs.plan.outputs.missing }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          read -r -a targets <<< "$MISSING"
+          DIGEST_ONLY=1 docker buildx bake --set "*.platform=$PLATFORM" --metadata-file meta.json "${targets[@]}"
+          mkdir -p digests
+          for t in "${targets[@]}"; do
+            d=$(jq -r --arg t "$t" '.[$t]["containerimage.digest"]' meta.json)
+            [[ "$d" == sha256:* ]] || { echo "no digest for $t" >&2; exit 1; }
+            echo "$d" > "digests/$t.$ARCH"
+          done
+          ls -l digests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.arch }}
+          path: digests/
+          retention-days: 1
+          if-no-files-found: error
+
+  # Writes each SHA tag once, as an index over both platforms' digests, and
+  # checks it before moving on.
+  merge:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Tag multi-platform images
+        env:
+          MISSING: ${{ needs.plan.outputs.missing }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          read -r -a targets <<< "$MISSING"
+          for t in "${targets[@]}"; do
+            image="$REGISTRY/$t"
+            docker buildx imagetools create -t "$image:$TAG" \
+              "$image@$(cat "digests/$t.amd64")" "$image@$(cat "digests/$t.arm64")"
+            platforms=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest}}' |
+              jq -r '[.manifests[].platform | select(.architecture != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
+            [[ "$platforms" == "linux/amd64,linux/arm64" ]] || { echo "$image:$TAG has platforms '$platforms'" >&2; exit 1; }
+            echo "- pushed \`$image:$TAG\` ($platforms)" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  # A pull request that changes the image build proves both platforms still
+  # build (cgo + DuckDB on arm64 included) before it can reach main.
+  pr-build:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build every image (no push)
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: docker buildx bake --set "*.platform=$PLATFORM" --set '*.output=type=cacheonly'
