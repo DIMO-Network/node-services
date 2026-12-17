@@ -30,7 +30,9 @@ func TestPutGetRoundTrip(t *testing.T) {
 
 	key := "raw/type=dimo.status/date=2026-06-10/a.parquet"
 	require.NoError(t, c.PutObject(ctx, key, []byte("body")))
-	got, err := os.ReadFile(c.path(key))
+	p, err := c.path(key)
+	require.NoError(t, err)
+	got, err := os.ReadFile(p)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("body"), got)
 }
@@ -43,7 +45,9 @@ func TestPutOverwritesAtomically(t *testing.T) {
 	key := "decoded/v1/_state/watermark.json"
 	require.NoError(t, c.PutObject(ctx, key, []byte(`{"a":"1"}`)))
 	require.NoError(t, c.PutObject(ctx, key, []byte(`{"a":"2"}`)))
-	got, err := os.ReadFile(c.path(key))
+	p, err := c.path(key)
+	require.NoError(t, err)
+	got, err := os.ReadFile(p)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"a":"2"}`, string(got))
 }
@@ -120,4 +124,35 @@ func TestFSStore_DeleteObjects(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "a/2", got[0].Key)
+}
+
+// Keys carry event subjects, so a key that climbs out of the root (or is
+// absolute) must be refused on every entry point, and nothing written outside.
+func TestKeysCannotEscapeRoot(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "store")
+	c, err := New(root)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	for _, key := range []string{
+		"../outside",
+		"cloudevent/blobs/../../../outside",
+		"/etc/passwd",
+		"",
+	} {
+		require.Error(t, c.PutObject(ctx, key, []byte("x")), "PutObject %q", key)
+		require.Error(t, c.DeleteObjects(ctx, []string{key}), "DeleteObjects %q", key)
+	}
+	_, err = c.ListObjectsV2(ctx, "../")
+	require.Error(t, err)
+	_, err = os.Stat(filepath.Join(parent, "outside"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// An ordinary nested key and the empty list prefix still work.
+	require.NoError(t, c.PutObject(ctx, "cloudevent/blobs/did:erc721:137:0xabc:1/2026/12/17/u", []byte("x")))
+	objs, err := c.ListObjectsV2(ctx, "")
+	require.NoError(t, err)
+	require.Len(t, objs, 1)
 }
