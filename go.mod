@@ -6,7 +6,7 @@ require (
 	github.com/99designs/gqlgen v0.17.98
 	github.com/DIMO-Network/cloudevent v1.1.0
 	github.com/DIMO-Network/model-garage v1.0.18
-	github.com/DIMO-Network/server-garage v0.4.1
+	github.com/DIMO-Network/server-garage v0.6.0
 	github.com/DIMO-Network/shared v1.1.9
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/aarondl/null/v8 v8.1.3

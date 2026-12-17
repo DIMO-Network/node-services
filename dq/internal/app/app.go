@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -29,7 +28,6 @@ import (
 	"github.com/DIMO-Network/shared/pkg/middleware/metrics"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/rs/zerolog"
-	"github.com/vektah/gqlparser/v2/gqlerror"
 	"google.golang.org/grpc"
 )
 
@@ -320,6 +318,11 @@ type queryPolicyTarget interface {
 	SetErrorPresenter(graphql.ErrorPresenterFunc)
 }
 
+// maskRawErrors is the error masking every GraphQL entry point shares.
+var maskRawErrors = errorhandler.MaskRawErrors{PassThrough: []errorhandler.PassThroughFunc{
+	errorhandler.PassThroughAs[auth.UnauthorizedError](errorhandler.CodeUnauthorized),
+}}
+
 // maxQueryComplexity caps a GraphQL operation's cost on every entry point.
 const maxQueryComplexity = 100
 
@@ -331,47 +334,9 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
 	// by field, so it cannot say which query is slow or how often it runs.
 	t.Use(rootFieldMetrics{})
-	t.Use(maskRawErrors{})
+	// Raw resolver and directive errors (DuckDB, S3, upstream text) reach the
+	// caller as a coded "internal server error"; coded gqlerrors pass, and so
+	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
+	t.Use(maskRawErrors)
 	t.SetErrorPresenter(errorhandler.ErrorPresenter)
-}
-
-// maskRawErrors turns a raw error out of a resolver or directive (DuckDB,
-// S3, upstream messages) into a coded "internal server error"; the original
-// stays in Err, which the error presenter logs. errorhandler.ErrorPresenter
-// alone does not mask: gqlgen wraps every error in a *gqlerror.Error before
-// presenting it (graphql.AddError → ErrorOnPath, and AddFieldLocationToError
-// for resolver errors), so its "raw error" branch never runs.
-//
-// What passes: gqlerrors (dq's coded errorhandler.New* errors), and the
-// directives' auth.UnauthorizedError, coded UNAUTHORIZED here. A gqlerror
-// wrapped in more text (fmt.Errorf("...: %w", gqlErr)) passes as the inner
-// gqlerror only, since the outer text is the kind of detail being masked.
-// Argument parsing runs before field middleware, so input errors keep their
-// messages.
-type maskRawErrors struct{}
-
-var _ interface {
-	graphql.HandlerExtension
-	graphql.FieldInterceptor
-} = maskRawErrors{}
-
-func (maskRawErrors) ExtensionName() string                   { return "MaskRawErrors" }
-func (maskRawErrors) Validate(graphql.ExecutableSchema) error { return nil }
-func (maskRawErrors) InterceptField(ctx context.Context, next graphql.Resolver) (any, error) {
-	res, err := next(ctx)
-	if err == nil {
-		return res, nil
-	}
-	// The inner error each time, never err itself: text wrapped around it is
-	// what is being masked.
-	if list, ok := errors.AsType[gqlerror.List](err); ok {
-		return res, list
-	}
-	if gqlErr, ok := errors.AsType[*gqlerror.Error](err); ok {
-		return res, gqlErr
-	}
-	if unauth, ok := errors.AsType[auth.UnauthorizedError](err); ok {
-		return res, errorhandler.NewUnauthorizedError(ctx, unauth)
-	}
-	return res, errorhandler.NewInternalErrorWithMsg(ctx, err, "internal server error")
 }
