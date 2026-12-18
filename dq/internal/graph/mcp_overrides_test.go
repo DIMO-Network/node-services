@@ -39,7 +39,7 @@ func renderTool(t *testing.T, name string, args map[string]any) (selection, quer
 	var buf strings.Builder
 	require.NoError(t, tmpl.Execute(&buf, args))
 	query = strings.Replace(tool.Query, mcpserver.SelectionPlaceholder, buf.String(), 1)
-	_, errs := gqlparser.LoadQuery(parsedSchema, query)
+	_, errs := gqlparser.LoadQueryWithRules(parsedSchema, query, nil) // nil = default validation rules
 	require.Empty(t, errs, "rendered query must validate against the schema: %s", query)
 	return buf.String(), query
 }
@@ -219,7 +219,7 @@ func TestNormalizeSignalToolCalls_EndToEnd(t *testing.T) {
 	call(`{` + base + `"signalRequests":[{"name":"speed","agg":"MIN"},{"name":"speed","agg":"MAX"},{"name":"currentLocationCoordinates","agg":"LAST"}]}`)
 	require.Contains(t, exec.query, "speed_MIN: speed(agg: MIN)")
 	require.Contains(t, exec.query, "currentLocationCoordinates(agg: LAST) "+locationSelection)
-	_, errs := gqlparser.LoadQuery(parsedSchema, exec.query)
+	_, errs := gqlparser.LoadQueryWithRules(parsedSchema, exec.query, nil) // nil = default validation rules
 	require.Empty(t, errs, exec.query)
 
 	rec := call(`{` + base + `"signalRequests":[{"name":"speed","agg":"AVG) other: x"}]}`)
@@ -276,7 +276,7 @@ func TestTemplates_HostileInputNeverReachesQuery(t *testing.T) {
 			if tc.marker != "" {
 				require.Contains(t, sel, tc.marker)
 			}
-			_, errs := gqlparser.LoadQuery(parsedSchema, q)
+			_, errs := gqlparser.LoadQueryWithRules(parsedSchema, q, nil) // nil = default validation rules
 			if tc.valid {
 				require.Empty(t, errs)
 				return
@@ -299,7 +299,7 @@ func TestTemplates_ValidAliasOnlyWhenItMatches(t *testing.T) {
 		map[string]any{"name": "speed", "agg": "MAX", "alias": "speed_MAX: "},
 	}})
 	require.Contains(t, sel, "speed_MIN: speed(agg: MIN)")
-	_, errs := gqlparser.LoadQuery(parsedSchema, q)
+	_, errs := gqlparser.LoadQueryWithRules(parsedSchema, q, nil) // nil = default validation rules
 	require.Empty(t, errs)
 }
 
