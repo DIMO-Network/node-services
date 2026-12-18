@@ -4,10 +4,31 @@ name: Images
 # both. workflow_dispatch rebuilds a commit whose push event was dropped, and a
 # re-run finishes a partial push. A pull request that touches how images are
 # built builds both platforms without pushing.
+#
+# The sign job signs each tag's multi-platform index with cosign keyless
+# (Sigstore, GitHub OIDC). dimo-node pins these digests only after
+#   cosign verify \
+#     --certificate-identity https://github.com/DIMO-Network/node-services/.github/workflows/images.yml@refs/heads/main \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     dimozone/<image>@sha256:...
+# passes. Only digests checked in the same run are signed, never whatever a
+# tag resolves to: the merge job holds each new index to the manifests the
+# build jobs produced, and a backfill (workflow_dispatch from main with `sign`
+# = an older commit, for tags pushed before signing existed) needs the expected
+# digests as `digests` and refuses any tag that resolves elsewhere.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Only sign the images this main commit already published (7-40 hex); empty builds HEAD
+        required: false
+        default: ''
+      digests:
+        description: "With sign: every image's expected index digest, space-separated dimozone/<svc>@sha256:<hex> (e.g. dimo-node's pins)"
+        required: false
+        default: ''
   pull_request:
     paths:
       - Dockerfile
@@ -39,31 +60,89 @@ jobs:
       missing: ${{ steps.plan.outputs.missing }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Signing an older commit checks that it is on main.
+          fetch-depth: ${{ inputs.sign == '' && 1 || 0 }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: plan
+        env:
+          SIGN: ${{ inputs.sign }}
+          DIGESTS: ${{ inputs.digests }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           export TAG="${GITHUB_SHA::7}"
+          if [[ -n "$SIGN" ]]; then
+            [[ "$SIGN" =~ ^[0-9a-f]{7,40}$ ]] || { echo "sign: want a commit SHA (7-40 hex), got '$SIGN'" >&2; exit 1; }
+            commit=$(git rev-parse --verify --quiet "$SIGN^{commit}") || { echo "sign: no commit $SIGN" >&2; exit 1; }
+            git merge-base --is-ancestor "$commit" HEAD || { echo "sign: $commit is not on main" >&2; exit 1; }
+            TAG="${commit::7}"
+            # The images that commit published, as its own bake file names them.
+            git checkout -q "$commit" -- docker-bake.hcl
+          fi
           docker buildx bake --print > bake.json
-          missing=() present=()
+          missing=() present=() images=()
           while IFS=$'\t' read -r target image; do
+            images+=("${image%:*}")
             if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
               present+=("$image")
             else
               missing+=("$target")
             fi
           done < <(jq -r '.target | to_entries[] | [.key, .value.tags[0]] | @tsv' bake.json)
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
+          if [[ -n "$SIGN" && ${#missing[@]} -gt 0 ]]; then
+            echo "sign: $TAG is missing ${missing[*]}; dispatch without sign from that commit to publish them" >&2
+            exit 1
+          fi
+          if [[ -n "$SIGN" ]]; then
+            # A backfill signs only the digests it was given, and only if the
+            # commit's tag resolves to exactly that content: an index of one
+            # linux/amd64 and one linux/arm64 image, plus attestation
+            # manifests that refer to those two and nothing else.
+            declare -A want
+            read -r -a refs <<< "$DIGESTS"
+            for ref in "${refs[@]}"; do
+              [[ "$ref" =~ ^([a-z0-9-]+/[a-z0-9-]+)@(sha256:[0-9a-f]{64})$ ]] || { echo "digests: '$ref' is not <image>@sha256:<hex>" >&2; exit 1; }
+              want[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+            done
+            [[ ${#want[@]} -eq ${#images[@]} ]] || { echo "digests: got ${#want[@]} images, $TAG published ${#images[@]} (${images[*]})" >&2; exit 1; }
+            mkdir -p signed
+            for image in "${images[@]}"; do
+              d=${want[$image]:-}
+              [[ -n "$d" ]] || { echo "digests: no entry for $image" >&2; exit 1; }
+              got=$(.github/scripts/fetch-manifest.sh "$image" "$TAG" index.json)
+              [[ "$got" == "$d" ]] || { echo "$image:$TAG is $got, not the expected $d; refusing to sign" >&2; exit 1; }
+              jq -e '
+                [.manifests[] | select(.platform.architecture != "unknown")] as $imgs
+                | ([$imgs[].platform | "\(.os)/\(.architecture)"] | sort) == ["linux/amd64", "linux/arm64"]
+                and all(.manifests[] | select(.platform.architecture == "unknown");
+                  .annotations["vnd.docker.reference.type"] == "attestation-manifest"
+                  and (.annotations["vnd.docker.reference.digest"] as $s | [$imgs[].digest] | index($s)) != null)
+              ' index.json >/dev/null || { echo "$image@$d is not one amd64 + one arm64 image (+ their attestations); refusing to sign" >&2; exit 1; }
+              echo "$d" > "signed/${image#"$REGISTRY"/}"
+            done
+          fi
+          {
+            echo "tag=$TAG"
+            echo "missing=${missing[*]}"
+          } >> "$GITHUB_OUTPUT"
           {
             echo "### Images for $TAG"
             echo ""
             for t in "${missing[@]}"; do echo "- to publish: \`$t\`"; done
             for i in "${present[@]}"; do echo "- already there: \`$i\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
+      - if: inputs.sign != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: index-digests
+          path: signed/
+          retention-days: 1
+          if-no-files-found: error
 
   # Each platform builds natively: dq and din link DuckDB through cgo, which
   # does not cross-compile, and QEMU would make their builds crawl. Images are
@@ -117,6 +196,9 @@ jobs:
     needs: [plan, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digests-*
@@ -131,16 +213,89 @@ jobs:
         env:
           MISSING: ${{ needs.plan.outputs.missing }}
           TAG: ${{ needs.plan.outputs.tag }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           read -r -a targets <<< "$MISSING"
+          mkdir -p signed
           for t in "${targets[@]}"; do
             image="$REGISTRY/$t"
-            docker buildx imagetools create -t "$image:$TAG" \
-              "$image@$(cat "digests/$t.amd64")" "$image@$(cat "digests/$t.arm64")"
+            amd=$(cat "digests/$t.amd64") arm=$(cat "digests/$t.arm64")
+            docker buildx imagetools create -t "$image:$TAG" "$image@$amd" "$image@$arm"
             platforms=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest}}' |
               jq -r '[.manifests[].platform | select(.architecture != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
             [[ "$platforms" == "linux/amd64,linux/arm64" ]] || { echo "$image:$TAG has platforms '$platforms'" >&2; exit 1; }
-            echo "- pushed \`$image:$TAG\` ($platforms)" >> "$GITHUB_STEP_SUMMARY"
+            # The digest to sign is held to its content, not to the tag: the
+            # index it names must list exactly the manifests this run built
+            # (each platform's image and its attestation), so the signature
+            # covers this run's build whatever the tag points to.
+            index=$(.github/scripts/fetch-manifest.sh "$image" "$TAG" index.json)
+            want=$(for d in "$amd" "$arm"; do
+              .github/scripts/fetch-manifest.sh "$image" "$d" part.json >/dev/null
+              jq -r --arg d "$d" 'if .manifests then .manifests[].digest else $d end' part.json
+            done | sort)
+            got=$(jq -r '.manifests[].digest' index.json | sort)
+            [[ "$got" == "$want" ]] || { echo "$image@$index lists $got, but this run built $want; refusing to sign" >&2; exit 1; }
+            echo "$index" > "signed/$t"
+            echo "- pushed \`$image:$TAG\` \`$index\` ($platforms)" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: index-digests
+          path: signed/
+          retention-days: 1
+          if-no-files-found: error
+
+  # Signs each index digest the merge job (or a backfill's plan) checked, as
+  # image@digest: no tag is resolved here. cosign keyless: the short-lived
+  # certificate names this workflow on refs/heads/main, and the signature is
+  # logged in Sigstore's public Rekor. On Docker Hub the signature is an OCI
+  # referrer of the index; no tag is written. A digest this identity already
+  # signed is skipped, so a re-run signs nothing twice.
+  sign:
+    needs: [plan, merge]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.merge.result == 'success' || inputs.sign != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: index-digests
+          path: signed
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Sign and verify each index
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/images.yml@refs/heads/main
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          verify() {
+            cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$1" >/dev/null
+          }
+          shopt -s nullglob
+          files=(signed/*)
+          [[ ${#files[@]} -gt 0 ]] || { echo "no digests to sign" >&2; exit 1; }
+          for f in "${files[@]}"; do
+            t=${f#signed/} digest=$(cat "$f")
+            [[ "$t" =~ ^[a-z0-9-]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "bad entry $f: '$digest'" >&2; exit 1; }
+            ref="$REGISTRY/$t@$digest"
+            if verify "$ref" 2>/dev/null; then
+              echo "- already signed \`$REGISTRY/$t:$TAG\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            cosign sign --yes "$ref"
+            verify "$ref"
+            echo "- signed \`$REGISTRY/$t:$TAG\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
   # A pull request that changes the image build proves both platforms still
