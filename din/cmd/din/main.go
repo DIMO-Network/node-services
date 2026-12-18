@@ -37,11 +37,21 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/sink"
 	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 )
+
+// bodyBudgetRejected counts requests shed by the in-flight body budget. It is a
+// load-shed answered before any handler runs, so it is not an ingest failure.
+var bodyBudgetRejected = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "din_requests_rejected_body_budget_total",
+	Help: "Requests rejected with 429 by the process-wide in-flight request-body budget.",
+})
 
 // publishAckTimeout bounds the wait for each JetStream publish ack (see jetstream.New).
 const publishAckTimeout = 10 * time.Second
@@ -482,12 +492,14 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
+	bodyBudget := httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, func() { bodyBudgetRejected.Inc() })
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,
 		TLSCertFile:    settings.TLSCertFile,
 		TLSKeyFile:     settings.TLSKeyFile,
 		ClientCAFiles:  []string{settings.TLSClientCAFile},
 		MaxBodyBytes:   settings.MaxBodyBytes,
+		BodyBudget:     bodyBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		// Write budget must exceed the publish-ack budget: the handler blocks up to
@@ -504,6 +516,7 @@ func run(log zerolog.Logger) error {
 	// retired and every other path answers 410 Gone.
 	attestationSrv := server.NewDocumentsServer(server.DocumentsServerConfig{
 		Addr:           settings.AttestationAddr,
+		BodyBudget:     bodyBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).

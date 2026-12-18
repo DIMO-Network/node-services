@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -396,4 +398,40 @@ func TestServers_WriteTimeoutExceedsAckBudget(t *testing.T) {
 	assert.Equal(t, DefaultWriteTimeout, srv.WriteTimeout)
 	assert.Greater(t, srv.WriteTimeout, srv.ReadTimeout, "write budget must exceed the read budget so a slow-publish 503 is writable")
 	assert.Greater(t, srv.WriteTimeout, publishAckBudgetForTest, "write budget must exceed the publish-ack budget")
+}
+
+func TestConnectionServer_BodyBudgetWired(t *testing.T) {
+	t.Parallel()
+	ca, cfg := connectionTestSetup(t)
+	cfg.BodyBudget = httpmw.NewBodyBudget(1, nil)
+
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(entered) })
+		<-unblock
+	}))
+	t.Cleanup(func() { close(unblock) })
+
+	clientCert := ca.issueRelay(t)
+	client := newMTLSClient(ca, &clientCert)
+
+	go func() {
+		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never reached the handler")
+	}
+
+	resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
 }
