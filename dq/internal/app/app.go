@@ -235,7 +235,7 @@ func New(settings config.Settings) (*App, error) {
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
 		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
-		MCPHandler:    authChain("mcp", mcpHandler),
+		MCPHandler:    authChain("mcp", graph.NormalizeSignalToolCalls(mcpHandler)),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,

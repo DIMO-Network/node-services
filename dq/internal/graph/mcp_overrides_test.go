@@ -1,6 +1,10 @@
 package graph
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"text/template"
@@ -28,6 +32,8 @@ func renderTool(t *testing.T, name string, args map[string]any) (selection, quer
 	out, err := OverrideMCPTools(MCPTools)
 	require.NoError(t, err)
 	tool := findTool(t, out, name)
+	args, err = normalizeSignalArgs(name, args)
+	require.NoError(t, err)
 	tmpl, err := template.New(name).Option("missingkey=error").Parse(tool.SelectionTemplate)
 	require.NoError(t, err)
 	var buf strings.Builder
@@ -110,4 +116,113 @@ func TestOverrideMCPTools_MissingToolErrors(t *testing.T) {
 	require.Error(t, err)
 	_, err = OverrideMCPTools(nil)
 	require.Error(t, err)
+}
+
+func names(n int) map[string]any {
+	var rs []any
+	for i := 0; i < n; i++ {
+		rs = append(rs, map[string]any{"name": "speed", "agg": "AVG"})
+	}
+	return map[string]any{"signalRequests": rs}
+}
+
+func TestNormalize_RejectsHostileInput(t *testing.T) {
+	cases := []struct {
+		name, tool string
+		args       map[string]any
+		want       string
+	}{
+		{"hostile name", toolTimeSeries, requests([2]string{`x } other: signals(subject:"d") { timestamp`, "AVG"}), `unknown signal "x } other`},
+		{"hostile agg", toolTimeSeries, requests([2]string{"speed", `AVG) other: signalsLatest(subject:"x") { lastSeen } y: speed(agg: AVG`}), `invalid aggregation "AVG) other`},
+		{"unknown signal", toolTimeSeries, requests([2]string{"notASignal", "AVG"}), `unknown signal "notASignal"`},
+		{"float agg on location", toolTimeSeries, requests([2]string{"currentLocationCoordinates", "MED"}), `invalid aggregation "MED" for currentLocationCoordinates`},
+		{"latest hostile", toolLatest, map[string]any{"signalNames": []any{"speed } x: lastSeen {"}}, `unknown signal "speed } x`},
+		{"latest lastSeen", toolLatest, map[string]any{"signalNames": []any{"lastSeen"}}, `unknown signal "lastSeen"`},
+		{"too many requests", toolTimeSeries, names(101), "signalRequests has 101 entries; the limit is 100"},
+		{"too many names", toolLatest, map[string]any{"signalNames": make([]any, 101)}, "signalNames has 101 entries; the limit is 100"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := normalizeSignalArgs(tc.tool, tc.args)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestNormalize_HundredEntriesAccepted(t *testing.T) {
+	sel, _ := renderTool(t, toolTimeSeries, names(100))
+	require.Equal(t, 100, strings.Count(sel, "speed_AVG: speed(agg: AVG)"))
+}
+
+func TestNormalizeSignalToolCalls_Middleware(t *testing.T) {
+	var got string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+	})
+	h := NormalizeSignalToolCalls(next)
+	post := func(body string) *httptest.ResponseRecorder {
+		got = ""
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)))
+		return rec
+	}
+
+	rec := post(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"dq_get_latest_signals","arguments":{"subject":"s","signalNames":["speed } x"]}}}`)
+	require.Empty(t, got, "rejected call must not reach the handler")
+	require.Contains(t, rec.Body.String(), `"isError":true`)
+	require.Contains(t, rec.Body.String(), `unknown signal`)
+	require.Contains(t, rec.Body.String(), `"id":7`)
+
+	post(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"dq_get_latest_signals","arguments":{"subject":"s","signalNames":["speed"]}}}`)
+	require.Contains(t, got, `speed {timestamp value}`)
+	require.Contains(t, got, `"subject":"s"`)
+
+	post(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`)
+	require.Contains(t, got, "tools/list")
+
+	rec = post(`[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq_get_latest_signals","arguments":{}}}]`)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Empty(t, got)
+}
+
+type recordingExec struct{ query string }
+
+func (r *recordingExec) Execute(_ context.Context, q string, _ map[string]any) ([]byte, error) {
+	r.query = q
+	return []byte(`{"data":{}}`), nil
+}
+
+// TestNormalizeSignalToolCalls_EndToEnd runs real MCP tools/call requests
+// through the wrapper and server-garage's handler and checks the query the
+// executor receives.
+func TestNormalizeSignalToolCalls_EndToEnd(t *testing.T) {
+	tools, err := OverrideMCPTools(MCPTools)
+	require.NoError(t, err)
+	exec := &recordingExec{}
+	mh, err := mcpserver.New(exec, "dq", "0", "dq", mcpserver.WithTools(tools), mcpserver.WithCondensedSchema("type Query { x: Int }"))
+	require.NoError(t, err)
+	h := NormalizeSignalToolCalls(mh)
+
+	call := func(args string) *httptest.ResponseRecorder {
+		exec.query = ""
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq_get_signals_time_series","arguments":` + args + `}}`
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	base := `"subject":"did:x","interval":"1h","from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z",`
+	call(`{` + base + `"signalRequests":[{"name":"speed","agg":"MIN"},{"name":"speed","agg":"MAX"},{"name":"currentLocationCoordinates","agg":"LAST"}]}`)
+	require.Contains(t, exec.query, "speed_MIN: speed(agg: MIN)")
+	require.Contains(t, exec.query, "currentLocationCoordinates(agg: LAST) "+locationSelection)
+	_, errs := gqlparser.LoadQuery(parsedSchema, exec.query)
+	require.Empty(t, errs, exec.query)
+
+	rec := call(`{` + base + `"signalRequests":[{"name":"speed","agg":"AVG) other: x"}]}`)
+	require.Empty(t, exec.query)
+	require.Contains(t, rec.Body.String(), "invalid aggregation")
 }
