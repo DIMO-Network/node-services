@@ -61,7 +61,20 @@ func fullRecords() []delegation.Record {
 		Covers:    delegation.Covers{Inherit: true},
 		Abilities: []string{"telemetry:read"},
 	}
-	return []delegation.Record{custody, role, inherited}
+	scoped := delegation.Record{
+		Type:       delegation.TypeDelegation,
+		From:       avis,
+		To:         renter,
+		Covers:     delegation.Covers{Vehicle: car},
+		Abilities:  []string{"raw:read", "documents:read"},
+		DataWindow: delegation.Window{From: tp(at)},
+		Events: &delegation.EventScope{
+			Types:   []string{"dimo.attestation", "dimo.document.vehicle.registration"},
+			Sources: []string{"did:web:relay.example"},
+			IDs:     []string{"evt-1", "evt-2"},
+		},
+	}
+	return []delegation.Record{custody, role, inherited, scoped}
 }
 
 // An org-wide role covers everything the org controls: it inherits with no

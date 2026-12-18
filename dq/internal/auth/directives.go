@@ -220,11 +220,13 @@ const abilitySummaryRead = "summary:read"
 
 // windowedCoverage unions the windows of every windowed ability the token
 // holds for subject, summary:read aside; nil when it holds none, which leaves
-// nothing to clamp by.
+// nothing to clamp by. A grant with an event scope is left out as well: it
+// covers some cloud events, which the cloud event reads check for themselves,
+// and no decoded data, so its windows must not widen a decoded read's.
 func windowedCoverage(tok *tokenclaims.Token, subject string) tokenclaims.Windows {
 	var abilities []string
 	for _, g := range tok.Grants {
-		if g.Subject == subject && g.Windows != nil {
+		if g.Subject == subject && g.Windows != nil && g.Events == nil {
 			for _, a := range g.Abilities {
 				if a != abilitySummaryRead {
 					abilities = append(abilities, a)

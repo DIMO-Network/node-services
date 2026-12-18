@@ -665,6 +665,82 @@ func TestExchangeStampsEraOnEveryGrant(t *testing.T) {
 	}
 }
 
+// A delegation's event scope goes on every grant minted from it, so the data
+// service reads only the events the delegation names.
+func TestExchangeCarriesEventScope(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle": vehicleDID,
+		"historical": map[string]any{
+			"raw:read":       [][]any{{"2026-09-01T00:00:00Z", nil}},
+			"documents:read": [][]any{{nil, "2026-09-01T00:00:00Z"}},
+		},
+		"chain":  []string{grantURI},
+		"at":     e.now,
+		"events": map[string]any{"types": []string{"dimo.attestation"}, "sources": []string{"did:web:relay.example"}, "ids": []string{"evt-1"}},
+	}
+	req := map[string]any{"grant": grantURI, "vehicle": vehicleDID, "abilities": []string{"raw:read", "documents:read"}}
+	status, body := e.exchange(t, e.identity(t, callerDID), true, req)
+	require.Equal(t, http.StatusOK, status, body)
+	claims := e.parse(t, body["token"].(string))
+	require.Len(t, claims.Grants, 2, "one grant per window set")
+	want := &tokenclaims.EventScope{Types: []string{"dimo.attestation"}, Sources: []string{"did:web:relay.example"}, IDs: []string{"evt-1"}}
+	for _, g := range claims.Grants {
+		assert.Equal(t, want, g.Events, g.Abilities)
+	}
+	require.NoError(t, claims.Validate())
+	_, ok := claims.Holds(vehicleDID, "raw:read")
+	assert.False(t, ok, "a scoped token does not hold raw:read in full")
+}
+
+// Coverage with no scope mints grants with none, as before.
+func TestExchangeWithoutEventScope(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"vehicle":    vehicleDID,
+		"historical": map[string]any{"raw:read": [][]any{{nil, nil}}},
+		"chain":      []string{grantURI},
+		"at":         e.now,
+	}
+	req := map[string]any{"grant": grantURI, "vehicle": vehicleDID, "abilities": []string{"raw:read"}}
+	status, body := e.exchange(t, e.identity(t, callerDID), true, req)
+	require.Equal(t, http.StatusOK, status, body)
+	claims := e.parse(t, body["token"].(string))
+	require.Len(t, claims.Grants, 1)
+	assert.Nil(t, claims.Grants[0].Events)
+}
+
+// A scope the token cannot carry faithfully is refused, never dropped: dropping
+// it would mint the delegation as wider than it is.
+func TestExchangeRefusesAnEventScopeItCannotCarry(t *testing.T) {
+	cases := map[string]map[string]any{
+		"beside an ability it cannot narrow": {
+			"historical": map[string]any{"raw:read": [][]any{{nil, nil}}, "telemetry:read": [][]any{{nil, nil}}},
+			"events":     map[string]any{"types": []string{"dimo.attestation"}},
+		},
+		"beside a live ability": {
+			"historical": map[string]any{"raw:read": [][]any{{nil, nil}}},
+			"live":       []string{"command:unlock"},
+			"events":     map[string]any{"types": []string{"dimo.attestation"}},
+		},
+		"restricting nothing": {
+			"historical": map[string]any{"raw:read": [][]any{{nil, nil}}},
+			"events":     map[string]any{},
+		},
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			body["vehicle"], body["chain"], body["at"] = vehicleDID, []string{grantURI}, e.now
+			e.host.body = body
+			req := map[string]any{"grant": grantURI, "vehicle": vehicleDID, "abilities": []string{"raw:read", "telemetry:read", "command:unlock"}}
+			status, resp := e.exchange(t, e.identity(t, callerDID), true, req)
+			assert.Equal(t, http.StatusBadGateway, status, resp)
+			assert.Nil(t, resp["token"])
+		})
+	}
+}
+
 // dq decides what a missing era means, not dauth.
 func TestExchangeWithoutEra(t *testing.T) {
 	e := newEnv(t)

@@ -37,6 +37,10 @@ type Coverage struct {
 	// host did not say. Era 0 is the genesis era.
 	Era *uint64   `json:"era,omitempty"`
 	At  time.Time `json:"at"`
+	// Events is the delegation's event scope: the historical abilities read
+	// only the cloud events it admits. Nil is every event. It decodes straight
+	// into the token's scope, since both are {types, sources, ids}.
+	Events *tokenclaims.EventScope `json:"events,omitempty"`
 }
 
 // Refusal is the host declining to authorize: a 403 with a code naming the

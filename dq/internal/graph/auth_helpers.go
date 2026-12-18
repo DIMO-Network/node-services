@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
+	"github.com/DIMO-Network/node-services/dq/internal/eventscope"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
@@ -34,6 +35,13 @@ const documentTypePrefix = "dimo.document."
 // raw:read reads every event. documents:read reads documents only, so it
 // serves a filter whose types are all dimo.document.*: the controller of a
 // car reading its details, or an app under a grant holding documents:read.
+//
+// Either ability may come with an event scope, the types, sources and IDs its
+// grant is limited to. The filter is narrowed to the scope the same way it is
+// clamped to the windows: a dimension the caller left open is pinned to what
+// the grant covers, and a value outside it is refused (eventscope.Apply). For
+// documents:read the documents-only test is made after that narrowing, so a
+// grant scoped to document types serves a filter that names none.
 func (r *queryResolver) requireSubjectOptsByDID(ctx context.Context, requestedDID string, filter *model.CloudEventFilter) (*grpc.AdvancedSearchOptions, error) {
 	tok, _ := ctx.Value(ClaimsContextKey{}).(*tokenclaims.Token)
 	if tok == nil {
@@ -42,23 +50,39 @@ func (r *queryResolver) requireSubjectOptsByDID(ctx context.Context, requestedDI
 	if !tok.Covers(requestedDID) {
 		return nil, errorhandler.NewUnauthorizedError(ctx, errors.New(errNoAccessToSubject))
 	}
-	opts := filterToAdvancedSearchOptions(filter, requestedDID)
-	ws, ok := tok.Holds(requestedDID, tokenclaims.AbilityRawRead)
-	if !ok && onlyDocuments(opts) {
-		ws, ok = tok.Holds(requestedDID, tokenclaims.AbilityDocumentsRead)
-	}
-	if !ok {
-		return nil, errorhandler.NewUnauthorizedError(ctx, errors.New(errNoPermission))
-	}
-	if ws == nil {
+	// The first ability that serves the read decides it. A refusal by an event
+	// scope is kept in case neither does: it tells the caller more than "no
+	// permission" would.
+	var outOfScope error
+	for _, ability := range []string{tokenclaims.AbilityRawRead, tokenclaims.AbilityDocumentsRead} {
+		ws, scope, ok := tok.HoldsEvents(requestedDID, ability)
+		if !ok {
+			continue
+		}
+		opts := filterToAdvancedSearchOptions(filter, requestedDID)
+		if err := eventscope.Apply(opts, scope); err != nil {
+			if outOfScope == nil {
+				outOfScope = err
+			}
+			continue
+		}
+		if ability == tokenclaims.AbilityDocumentsRead && !onlyDocuments(opts) {
+			continue
+		}
+		if ws == nil {
+			return opts, nil
+		}
+		after, before, err := clampSearch(ws, opts.After, opts.Before)
+		if err != nil {
+			return nil, errorhandler.NewUnauthorizedError(ctx, err)
+		}
+		opts.After, opts.Before = after, before
 		return opts, nil
 	}
-	after, before, err := clampSearch(ws, opts.After, opts.Before)
-	if err != nil {
-		return nil, errorhandler.NewUnauthorizedError(ctx, err)
+	if outOfScope != nil {
+		return nil, errorhandler.NewUnauthorizedError(ctx, fmt.Errorf("unauthorized: %w", outOfScope))
 	}
-	opts.After, opts.Before = after, before
-	return opts, nil
+	return nil, errorhandler.NewUnauthorizedError(ctx, errors.New(errNoPermission))
 }
 
 // onlyDocuments reports whether the search is limited to document types:

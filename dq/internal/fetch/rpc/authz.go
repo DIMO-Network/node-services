@@ -6,6 +6,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/auth"
+	"github.com/DIMO-Network/node-services/dq/internal/eventscope"
 	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -14,30 +15,40 @@ import (
 )
 
 // authorizeSubject enforces that the caller's token holds raw:read for
-// requestedSubject and returns its windows (nil for none). Fail-closed: a
-// missing claim, an empty subject or a subject the token does not name all
+// requestedSubject and returns its windows (nil for none) and its event scope
+// (nil for every event), both of which the read must stay inside. Fail-closed:
+// a missing claim, an empty subject or a subject the token does not name all
 // deny, since the fetch RPCs otherwise let any token read any subject's raw
 // data.
-func (s *Server) authorizeSubject(ctx context.Context, requestedSubject string) (tokenclaims.Windows, error) {
+func (s *Server) authorizeSubject(ctx context.Context, requestedSubject string) (tokenclaims.Windows, *tokenclaims.EventScope, error) {
 	claim, ok := auth.DQClaimFromContext(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "no token claims")
+		return nil, nil, status.Error(codes.Unauthenticated, "no token claims")
 	}
 	if requestedSubject == "" {
-		return nil, status.Error(codes.PermissionDenied, "subject is required")
+		return nil, nil, status.Error(codes.PermissionDenied, "subject is required")
 	}
-	ws, ok := claim.Holds(requestedSubject, tokenclaims.AbilityRawRead)
+	ws, scope, ok := claim.HoldsEvents(requestedSubject, tokenclaims.AbilityRawRead)
 	if !ok {
-		return nil, status.Error(codes.PermissionDenied, "no access to subject")
+		return nil, nil, status.Error(codes.PermissionDenied, "no access to subject")
 	}
-	return ws, nil
+	return ws, scope, nil
+}
+
+// applyScope narrows a read to the grant's event scope, as a gRPC status.
+func applyScope(err error) error {
+	if err == nil {
+		return nil
+	}
+	return status.Error(codes.PermissionDenied, err.Error())
 }
 
 // authorizeAdvancedOpts authorizes every subject in opts, pins the subject
 // filter to exactly that set so a caller-supplied NotIn cannot widen the read,
-// and clamps the time bounds to the windows the token holds. Several subjects
-// with different windows are refused: one read, one window set. An empty
-// subject filter is rejected (no all-subjects read).
+// narrows the type, source and id filters to the grant's event scope, and
+// clamps the time bounds to the windows the token holds. Several subjects with
+// different windows or event scopes are refused: one read, one coverage. An
+// empty subject filter is rejected (no all-subjects read).
 func (s *Server) authorizeAdvancedOpts(ctx context.Context, opts *grpc.AdvancedSearchOptions) error {
 	if opts == nil {
 		return status.Error(codes.PermissionDenied, "subject is required")
@@ -47,20 +58,27 @@ func (s *Server) authorizeAdvancedOpts(ctx context.Context, opts *grpc.AdvancedS
 		return status.Error(codes.PermissionDenied, "subject is required")
 	}
 	var windows tokenclaims.Windows
+	var scope *tokenclaims.EventScope
 	for i, subj := range in {
-		ws, err := s.authorizeSubject(ctx, subj)
+		ws, sc, err := s.authorizeSubject(ctx, subj)
 		if err != nil {
 			return err
 		}
 		if i == 0 {
-			windows = ws
+			windows, scope = ws, sc
 			continue
 		}
 		if !sameWindows(windows, ws) {
 			return status.Error(codes.PermissionDenied, "subjects with different coverage windows must be fetched separately")
 		}
+		if !scope.Equal(sc) {
+			return status.Error(codes.PermissionDenied, "subjects with different event scopes must be fetched separately")
+		}
 	}
 	opts.Subject = &grpc.StringFilterOption{In: in}
+	if err := applyScope(eventscope.Apply(opts, scope)); err != nil {
+		return err
+	}
 	if windows == nil {
 		return nil
 	}
@@ -72,17 +90,21 @@ func (s *Server) authorizeAdvancedOpts(ctx context.Context, opts *grpc.AdvancedS
 	return nil
 }
 
-// authorizeOpts authorizes the single subject in a plain SearchOptions and pins it.
+// authorizeOpts authorizes the single subject in a plain SearchOptions, pins
+// it, and narrows the read to the grant's event scope and windows.
 func (s *Server) authorizeOpts(ctx context.Context, opts *grpc.SearchOptions) error {
 	if opts == nil {
 		return status.Error(codes.PermissionDenied, "subject is required")
 	}
 	subject := opts.GetSubject().GetValue()
-	ws, err := s.authorizeSubject(ctx, subject)
+	ws, scope, err := s.authorizeSubject(ctx, subject)
 	if err != nil {
 		return err
 	}
 	opts.Subject = wrapperspb.String(subject)
+	if err := applyScope(eventscope.ApplyBasic(opts, scope)); err != nil {
+		return err
+	}
 	if ws == nil {
 		return nil
 	}

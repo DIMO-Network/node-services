@@ -194,6 +194,15 @@
       </fieldset>
 
       <fieldset data-only="del">
+        <legend>Event scope · constraint · <code>raw:read</code> and <code>documents:read</code> only</legend>
+        <div class="row">
+          <label class="f"><span><b>Event types</b> · <code>dimo:eventType</code> isAnyOf, comma-separated</span><input type="text" id="event-types"></label>
+          <label class="f"><span><b>Event sources</b> · <code>dimo:eventSource</code> isAnyOf, comma-separated</span><input type="text" id="event-sources"></label>
+          <label class="f"><span><b>Event IDs</b> · <code>dimo:eventId</code> isAnyOf, comma-separated</span><input type="text" id="event-ids"></label>
+        </div>
+      </fieldset>
+
+      <fieldset data-only="del">
         <legend>Redelegation · <code>dimo:redelegate</code></legend>
         <div class="row">
           <label class="f"><span><b>Mode</b></span>
@@ -408,6 +417,13 @@
     rec.dataWindow = { from: toISO($("data-from").value), to: toISO($("data-to").value) };
     const purpose = $("purpose").value.trim(); if (purpose) rec.purpose = purpose;
     const clients = list($("clients").value); if (clients.length) rec.clientAllowlist = clients;
+    if (!role) {
+      const events = {};
+      for (const [k, id] of [["types", "event-types"], ["sources", "event-sources"], ["ids", "event-ids"]]) {
+        const v = list($(id).value); if (v.length) events[k] = v;
+      }
+      if (Object.keys(events).length) rec.events = events;
+    }
     rec.redelegate = { mode: "" };
     if (!role) {
       const mode = $("redel-mode").value;
@@ -469,6 +485,10 @@
     $("data-from").value = fromISO(dw.from); $("data-to").value = fromISO(dw.to);
     $("purpose").value = rec.purpose || "";
     $("clients").value = (rec.clientAllowlist || []).join(", ");
+    const ev = rec.events || {};
+    $("event-types").value = (ev.types || []).join(", ");
+    $("event-sources").value = (ev.sources || []).join(", ");
+    $("event-ids").value = (ev.ids || []).join(", ");
     const r = rec.redelegate || {};
     $("redel-mode").value = r.mode === "none" ? "" : (r.mode || "");
     $("redel-depth").value = r.maxDepth || "";
