@@ -1,0 +1,27 @@
+name: go-floor
+# The post-quantum program's Go floor (Ch2.2): the module's go line stays at
+# 1.26 or above, where Go's TLS offers the hybrid post-quantum key exchange by
+# default. One go.mod covers every service here. The same check runs in each
+# DIMO Go repo; din, dq, vt and did-directory had it as draft PRs before they
+# moved into this repository.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Go floor (post-quantum key exchange)
+        run: |
+          v=$(awk '/^go /{print $2; exit}' go.mod)
+          major=${v%%.*}; rest=${v#*.}; minor=${rest%%.*}
+          if [ "$major" -lt 1 ] || { [ "$major" -eq 1 ] && [ "$minor" -lt 26 ]; }; then
+            echo "go.mod go line $v is below 1.26: hybrid post-quantum TLS key exchange would be off"; exit 1
+          fi
+          echo "go.mod go line $v is at or above the 1.26 floor"
