@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -23,13 +22,13 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	fetchgrpc "github.com/DIMO-Network/node-services/dq/pkg/grpc"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	gqlmetrics "github.com/DIMO-Network/server-garage/pkg/gql/metrics"
 	"github.com/DIMO-Network/server-garage/pkg/mcpserver"
 	"github.com/DIMO-Network/shared/pkg/middleware/metrics"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/rs/zerolog"
-	"github.com/vektah/gqlparser/v2/gqlerror"
 	"google.golang.org/grpc"
 )
 
@@ -155,19 +154,43 @@ func New(settings config.Settings) (*App, error) {
 		return ""
 	}
 
-	authChain := func(inner http.Handler) http.Handler {
+	rps, burst, err := settings.RateLimit()
+	if err != nil {
+		return nil, fmt.Errorf("invalid rate limit: %w", err)
+	}
+	trustedProxies, err := settings.TrustedProxyPrefixes()
+	if err != nil {
+		return nil, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
+	}
+	if rps <= 0 {
+		logger.Warn().Msg("RATE_LIMIT_RPS=0: /query and /mcp have no per-caller rate limit")
+	}
+
+	// authChain wraps one endpoint; each call gets its own rate-limit buckets,
+	// so /query and /mcp are limited separately.
+	authChain := func(endpoint string, inner http.Handler) http.Handler {
+		rateLimit := newRateLimit(endpoint, rps, burst, subjectKey)
 		return PanicRecoveryMiddleware(
-			LoggerMiddleware(
-				// Global admission first (H11): shed load BEFORE spending JWT
-				// validation and before a request can queue on the DuckDB pool.
-				globalLimiter.Middleware(
-					limiter.AddRequestTimeout(
-						jwtMiddleware.CheckJWT(
-							dpopMiddleware(
-								concLimiter.Middleware(subjectKey)(
-									authLoggerMiddleware(
-										// After the JWT and DPoP checks, so only bound tokens reach it.
-										auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(inner)),
+			// Resolves the client address the rate limit counts anonymous
+			// callers by, believing X-Forwarded-For only from trustedProxies.
+			httpmw.ClientIP(trustedProxies)(
+				LoggerMiddleware(
+					// Global admission first (H11): shed load BEFORE spending JWT
+					// validation and before a request can queue on the DuckDB pool.
+					globalLimiter.Middleware(
+						limiter.AddRequestTimeout(
+							jwtMiddleware.CheckJWT(
+								dpopMiddleware(
+									// After the JWT and DPoP checks, so a subject it keys
+									// on is verified, and before the concurrency limit, so
+									// a refused request holds no slot.
+									rateLimit(
+										concLimiter.Middleware(subjectKey)(
+											authLoggerMiddleware(
+												// After the JWT and DPoP checks, so only bound tokens reach it.
+												auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(inner)),
+											),
+										),
 									),
 								),
 							),
@@ -204,8 +227,8 @@ func New(settings config.Settings) (*App, error) {
 	ok = true // App now owns backendCleanup + stopMaterializer; disarm the deferred cleanup
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
-		Handler:       CORS(settings.CORSOrigins())(authChain(gqlSrv)),
-		MCPHandler:    authChain(mcpHandler),
+		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
+		MCPHandler:    authChain("mcp", mcpHandler),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,
@@ -293,13 +316,11 @@ func unaryDeadlineInterceptor(d time.Duration) grpc.UnaryServerInterceptor {
 func newServer(es graphql.ExecutableSchema) *handler.Server {
 	srv := handler.New(es)
 
-	srv.AddTransport(transport.Websocket{
-		KeepAlivePingInterval: 10 * time.Second,
-	})
+	// No Websocket transport: dq has no subscriptions, so a socket would only
+	// hold a connection open. No MultipartForm: the schema has no Upload.
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
-	srv.AddTransport(transport.MultipartForm{})
 	srv.Use(extension.Introspection{})
 	applyQueryPolicy(srv)
 
@@ -322,6 +343,11 @@ type queryPolicyTarget interface {
 	SetErrorPresenter(graphql.ErrorPresenterFunc)
 }
 
+// maskRawErrors is the error masking every GraphQL entry point shares.
+var maskRawErrors = errorhandler.MaskRawErrors{PassThrough: []errorhandler.PassThroughFunc{
+	errorhandler.PassThroughAs[auth.UnauthorizedError](errorhandler.CodeUnauthorized),
+}}
+
 // maxQueryComplexity caps a GraphQL operation's cost on every entry point.
 const maxQueryComplexity = 100
 
@@ -333,47 +359,9 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
 	// by field, so it cannot say which query is slow or how often it runs.
 	t.Use(rootFieldMetrics{})
-	t.Use(maskRawErrors{})
+	// Raw resolver and directive errors (DuckDB, S3, upstream text) reach the
+	// caller as a coded "internal server error"; coded gqlerrors pass, and so
+	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
+	t.Use(maskRawErrors)
 	t.SetErrorPresenter(errorhandler.ErrorPresenter)
-}
-
-// maskRawErrors turns a raw error out of a resolver or directive (DuckDB,
-// S3, upstream messages) into a coded "internal server error"; the original
-// stays in Err, which the error presenter logs. errorhandler.ErrorPresenter
-// alone does not mask: gqlgen wraps every error in a *gqlerror.Error before
-// presenting it (graphql.AddError → ErrorOnPath, and AddFieldLocationToError
-// for resolver errors), so its "raw error" branch never runs.
-//
-// What passes: gqlerrors (dq's coded errorhandler.New* errors), and the
-// directives' auth.UnauthorizedError, coded UNAUTHORIZED here. A gqlerror
-// wrapped in more text (fmt.Errorf("...: %w", gqlErr)) passes as the inner
-// gqlerror only, since the outer text is the kind of detail being masked.
-// Argument parsing runs before field middleware, so input errors keep their
-// messages.
-type maskRawErrors struct{}
-
-var _ interface {
-	graphql.HandlerExtension
-	graphql.FieldInterceptor
-} = maskRawErrors{}
-
-func (maskRawErrors) ExtensionName() string                   { return "MaskRawErrors" }
-func (maskRawErrors) Validate(graphql.ExecutableSchema) error { return nil }
-func (maskRawErrors) InterceptField(ctx context.Context, next graphql.Resolver) (any, error) {
-	res, err := next(ctx)
-	if err == nil {
-		return res, nil
-	}
-	// The inner error each time, never err itself: text wrapped around it is
-	// what is being masked.
-	if list, ok := errors.AsType[gqlerror.List](err); ok {
-		return res, list
-	}
-	if gqlErr, ok := errors.AsType[*gqlerror.Error](err); ok {
-		return res, gqlErr
-	}
-	if unauth, ok := errors.AsType[auth.UnauthorizedError](err); ok {
-		return res, errorhandler.NewUnauthorizedError(ctx, unauth)
-	}
-	return res, errorhandler.NewInternalErrorWithMsg(ctx, err, "internal server error")
 }

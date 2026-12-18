@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/internal/exchange"
-	"github.com/DIMO-Network/node-services/dauth/internal/httpmw"
 	"github.com/DIMO-Network/node-services/dauth/internal/keyset"
 	"github.com/DIMO-Network/node-services/dauth/internal/oidc"
 	"github.com/DIMO-Network/node-services/dauth/internal/ops"
@@ -38,6 +37,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	idprofile "github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
@@ -121,7 +121,8 @@ func run(log zerolog.Logger) error {
 		Bool("exchange_enabled", exchangeCfg.Enabled())
 	if exchangeCfg.Enabled() {
 		startup = startup.Str("exchange_issuer", exchangeCfg.Issuer).Str("org_host", exchangeCfg.OrgHostURL).Str("dauth_did", exchangeCfg.DauthDID).
-			Strs("exchange_cors_origins", exchangeCfg.CORSOrigins)
+			Strs("exchange_cors_origins", exchangeCfg.CORSOrigins).
+			Float64("exchange_rate_limit_per_second", exchangeCfg.RateLimit.PerSecond).Int("exchange_rate_limit_burst", exchangeCfg.RateLimit.Burst)
 	}
 	startup.Msg("dauth started")
 	return group.Wait()
@@ -282,7 +283,7 @@ func buildExchange(cfg config.Config, ecfg exchange.Config, keys *keyset.KeySet,
 		ExchangeURL: exchangeURL,
 		Log:         log,
 	}
-	return exchange.NewSurface(h, identity, wellKnown, ecfg.CORSOrigins), nil
+	return exchange.NewSurface(h, identity, wellKnown, ecfg.CORSOrigins, ecfg.RateLimit), nil
 }
 
 // newDIDVerifier checks signatures against the keys DID documents in the

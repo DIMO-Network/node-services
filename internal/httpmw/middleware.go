@@ -1,4 +1,4 @@
-// Package httpmw holds the net/http middleware dauth's surfaces share: body
+// Package httpmw holds the net/http middleware the node services share: body
 // caps, panic recovery, client IP resolution and a per-key rate limiter.
 package httpmw
 
@@ -119,7 +119,17 @@ func LimitKey(ip string) string {
 }
 
 func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
-	peer := peerIP(r)
+	return ClientAddr(peerIP(r), r.Header.Values("X-Forwarded-For"), trusted)
+}
+
+// ClientAddr is ClientIP's resolution for servers that are not net/http
+// (Fiber): peer is the TCP peer's address and forwardedFor the request's
+// X-Forwarded-For values, read only when peer is inside trusted, by the rules
+// ClientIP documents.
+func ClientAddr(peer string, forwardedFor []string, trusted []netip.Prefix) string {
+	if a, err := netip.ParseAddr(peer); err == nil {
+		peer = a.Unmap().WithZone("").String()
+	}
 	if len(trusted) == 0 {
 		return peer
 	}
@@ -127,7 +137,7 @@ func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
 	if err != nil || !inAny(trusted, addr) {
 		return peer
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	hops := strings.Split(strings.Join(forwardedFor, ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
 		hop := strings.TrimSpace(hops[i])
 		if hop == "" {

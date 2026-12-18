@@ -141,8 +141,8 @@ const maxHTTPBodyBytes = 4 << 20 // 4 MiB
 // draining gracefully on ctx cancel via a FRESH bounded context. The vendored
 // runner.RunHandler set no timeouts (slowloris / idle exhaustion) and shut down
 // with the already-cancelled ctx, which returns immediately and severs in-flight
-// requests. No WriteTimeout: GraphQL websocket subscriptions and long lake scans
-// are bounded by the per-request timeout middleware, not the socket.
+// requests. No WriteTimeout: long lake scans are bounded by the per-request
+// timeout middleware, not the socket.
 func serveHTTP(ctx context.Context, group *errgroup.Group, log zerolog.Logger, handler http.Handler, addr string) {
 	srv := &http.Server{
 		Addr:              addr,
