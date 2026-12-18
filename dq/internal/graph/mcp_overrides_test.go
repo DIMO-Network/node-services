@@ -176,7 +176,7 @@ func TestNormalizeSignalToolCalls_Middleware(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"id":7`)
 
 	post(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"dq_get_latest_signals","arguments":{"subject":"s","signalNames":["speed"]}}}`)
-	require.Contains(t, got, `speed {timestamp value}`)
+	require.Contains(t, got, `"signalNames":["speed"]`)
 	require.Contains(t, got, `"subject":"s"`)
 
 	post(`{"jsonrpc":"2.0","id":9,"method":"tools/list"}`)
@@ -225,4 +225,127 @@ func TestNormalizeSignalToolCalls_EndToEnd(t *testing.T) {
 	rec := call(`{` + base + `"signalRequests":[{"name":"speed","agg":"AVG) other: x"}]}`)
 	require.Empty(t, exec.query)
 	require.Contains(t, rec.Body.String(), "invalid aggregation")
+}
+
+// renderRaw renders a tool's template with args exactly as server-garage does,
+// bypassing the wrapper.
+func renderRaw(t *testing.T, name string, args map[string]any) (selection, query string) {
+	t.Helper()
+	out, err := OverrideMCPTools(MCPTools)
+	require.NoError(t, err)
+	tool := findTool(t, out, name)
+	tmpl, err := template.New(name).Option("missingkey=error").Parse(tool.SelectionTemplate)
+	require.NoError(t, err)
+	var buf strings.Builder
+	require.NoError(t, tmpl.Execute(&buf, args))
+	return buf.String(), strings.Replace(tool.Query, mcpserver.SelectionPlaceholder, buf.String(), 1)
+}
+
+func TestTemplates_HostileInputNeverReachesQuery(t *testing.T) {
+	hostileName := `x } other: signals(subject:"d") { timestamp`
+	hostileAgg := `AVG) other: signalsLatest(subject:"x") { lastSeen } y: speed(agg: AVG`
+	req := func(name, agg, alias string) map[string]any {
+		m := map[string]any{"name": name, "agg": agg}
+		if alias != "" {
+			m["alias"] = alias
+		}
+		return map[string]any{"signalRequests": []any{m}}
+	}
+	cases := []struct {
+		name, tool string
+		args       map[string]any
+		marker     string
+		valid      bool // caller text is dropped and the remainder is valid
+	}{
+		{"hostile name", toolTimeSeries, req(hostileName, "AVG", ""), rejectUnknownSignal, false},
+		{"hostile agg", toolTimeSeries, req("speed", hostileAgg, ""), rejectBadAgg, false},
+		{"hostile alias", toolTimeSeries, req("speed", "AVG", `evil: other: signals(subject:"d") { timestamp } z: `), "", true},
+		{"unknown name", toolTimeSeries, req("notASignal", "AVG", ""), rejectUnknownSignal, false},
+		{"wrong-type agg", toolTimeSeries, req("currentLocationCoordinates", "MED", ""), rejectBadAgg, false},
+		{"too many requests", toolTimeSeries, names(101), rejectTooMany, false},
+		{"latest hostile", toolLatest, map[string]any{"signalNames": []any{hostileName}}, rejectUnknownSignal, false},
+		{"latest lastSeen", toolLatest, map[string]any{"signalNames": []any{"lastSeen"}}, rejectUnknownSignal, false},
+		{"latest too many", toolLatest, map[string]any{"signalNames": make([]any, 101)}, rejectTooMany, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sel, q := renderRaw(t, tc.tool, tc.args)
+			for _, bad := range []string{"other", "evil", "signalsLatest(", "signals(subject", "y:", "z:", "lastSeen }"} {
+				require.NotContains(t, sel, bad)
+			}
+			if tc.marker != "" {
+				require.Contains(t, sel, tc.marker)
+			}
+			_, errs := gqlparser.LoadQuery(parsedSchema, q)
+			if tc.valid {
+				require.Empty(t, errs)
+				return
+			}
+			require.NotEmpty(t, errs, "rendered query must fail validation: %s", q)
+			if tc.marker != "" {
+				require.Contains(t, errs.Error(), tc.marker)
+			}
+		})
+	}
+	t.Run("hostile name 101 entries do not render caller text", func(t *testing.T) {
+		sel, _ := renderRaw(t, toolTimeSeries, names(101))
+		require.NotContains(t, sel, "speed")
+	})
+}
+
+func TestTemplates_ValidAliasOnlyWhenItMatches(t *testing.T) {
+	sel, q := renderRaw(t, toolTimeSeries, map[string]any{"signalRequests": []any{
+		map[string]any{"name": "speed", "agg": "MIN", "alias": "speed_MIN: "},
+		map[string]any{"name": "speed", "agg": "MAX", "alias": "speed_MAX: "},
+	}})
+	require.Contains(t, sel, "speed_MIN: speed(agg: MIN)")
+	_, errs := gqlparser.LoadQuery(parsedSchema, q)
+	require.Empty(t, errs)
+}
+
+func rawCall(body string) (*httptest.ResponseRecorder, string) {
+	var got string
+	h := NormalizeSignalToolCalls(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)))
+	return rec, got
+}
+
+func TestWrapper_FailsClosedOnEnvelopeVariants(t *testing.T) {
+	args := `{"subject":"s","signalNames":["speed } x"]}`
+	call := func(env string) string {
+		return `{"jsonrpc":"2.0","id":1,` + env + `}`
+	}
+	bodies := map[string]string{
+		"Method key":     call(`"method":"tools/call","Method":"x","params":{"name":"dq_get_latest_signals","arguments":` + args + `}`),
+		"Params key":     call(`"method":"tools/call","Params":{},"params":{"name":"dq_get_latest_signals","arguments":` + args + `}`),
+		"Name key":       call(`"method":"tools/call","params":{"name":"dq_get_latest_signals","Name":"dq_get_signals_time_series","arguments":` + args + `}`),
+		"Arguments key":  call(`"method":"tools/call","params":{"name":"dq_get_latest_signals","Arguments":{},"arguments":` + args + `}`),
+		"duplicate key":  call(`"method":"tools/call","method":"x","params":{"name":"dq_get_latest_signals","arguments":` + args + `}`),
+		"duplicate name": call(`"method":"tools/call","params":{"name":"a","name":"dq_get_latest_signals","arguments":` + args + `}`),
+		"escaped batch":  `[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq\u005fget_latest_signals","arguments":` + args + `}}]`,
+		"plain batch":    `[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq_get_latest_signals","arguments":` + args + `}}]`,
+	}
+	for name, b := range bodies {
+		t.Run(name, func(t *testing.T) {
+			rec, got := rawCall(b)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Empty(t, got, "must not reach the handler")
+		})
+	}
+}
+
+func TestWrapper_EscapedToolNameIsValidated(t *testing.T) {
+	rec, got := rawCall(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq\u005fget_latest_signals","arguments":{"signalNames":["speed } x"]}}}`)
+	require.Empty(t, got)
+	require.Contains(t, rec.Body.String(), "unknown signal")
+}
+
+func TestWrapper_NumbersSurviveRewrite(t *testing.T) {
+	_, got := rawCall(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq_get_signals_time_series","arguments":{"subject":"s","n":12345678901234567890,"signalRequests":[{"name":"speed","agg":"AVG"}]}}}`)
+	require.Contains(t, got, "12345678901234567890")
+	require.Contains(t, got, `"alias":""`)
 }

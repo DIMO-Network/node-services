@@ -3,6 +3,7 @@ package graph
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,15 +23,11 @@ const (
 	maxMCPBody     = 1 << 20
 )
 
-// normalizeSignalArgs validates the free-form signal arguments of the two
-// override tools against the schema and returns arguments in which every
-// string that will reach the query text was produced here from schema names:
-//
-//	signalRequests -> [{name, agg, alias, sel}] (alias is "<name>_<AGG>: " when
-//	                  the name is requested more than once, else "")
-//	signalNames    -> ["speed {timestamp value}", ...]
-//
-// Duplicate detection is a single counting pass.
+// normalizeSignalArgs gives callers friendly errors for the free-form signal
+// arguments of the two override tools and, for the time series tool, computes
+// the "alias" key ("<name>_<AGG>: " when a name is requested more than once)
+// in a single counting pass. It is not a security boundary: the selection
+// templates validate everything again and only emit schema names.
 func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(args))
 	for k, v := range args {
@@ -49,7 +46,7 @@ func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, erro
 		if len(list) > MaxMCPSignalEntries {
 			return nil, fmt.Errorf("signalRequests has %d entries; the limit is %d", len(list), MaxMCPSignalEntries)
 		}
-		type req struct{ name, agg, sel string }
+		type req struct{ name, agg string }
 		reqs := make([]req, len(list))
 		count := make(map[string]int, len(list))
 		agg := parsedSchema.Types["SignalAggregations"]
@@ -78,11 +75,7 @@ func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, erro
 			if enum == nil || enum.EnumValues.ForName(a) == nil {
 				return nil, fmt.Errorf("invalid aggregation %.40q for %s; valid: %s", a, name, strings.Join(enumNames(enum), ", "))
 			}
-			sel := ""
-			if f.Type.Name() == "Location" {
-				sel = " " + locationSelection
-			}
-			reqs[i] = req{name, a, sel}
+			reqs[i] = req{name, a}
 			count[name]++
 		}
 		norm := make([]any, len(reqs))
@@ -91,7 +84,7 @@ func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, erro
 			if count[r.name] > 1 {
 				alias = r.name + "_" + r.agg + ": "
 			}
-			norm[i] = map[string]any{"name": r.name, "agg": r.agg, "alias": alias, "sel": r.sel}
+			norm[i] = map[string]any{"name": r.name, "agg": r.agg, "alias": alias}
 		}
 		out["signalRequests"] = norm
 	case toolLatest:
@@ -107,7 +100,6 @@ func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, erro
 			return nil, fmt.Errorf("signalNames has %d entries; the limit is %d", len(list), MaxMCPSignalEntries)
 		}
 		coll := parsedSchema.Types["SignalCollection"]
-		norm := make([]any, len(list))
 		for i, item := range list {
 			name, ok := item.(string)
 			if !ok {
@@ -117,13 +109,7 @@ func normalizeSignalArgs(tool string, args map[string]any) (map[string]any, erro
 			if f == nil || f.Type.Name() == "Time" || strings.HasPrefix(name, "__") {
 				return nil, fmt.Errorf("unknown signal %.80q", name)
 			}
-			if f.Type.Name() == "SignalLocation" {
-				norm[i] = name + " {timestamp value " + locationSelection + "}"
-			} else {
-				norm[i] = name + " {timestamp value}"
-			}
 		}
-		out["signalNames"] = norm
 	}
 	return out, nil
 }
@@ -139,10 +125,52 @@ func enumNames(def *ast.Definition) []string {
 	return n
 }
 
+// exactObject splits a JSON object into its raw members. It fails on a
+// duplicate key and on any key that is not an exact match of, but case-folds
+// to, one of guarded (encoding/json would match those case-insensitively and
+// the MCP SDK would not).
+func exactObject(raw []byte, guarded ...string) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not a JSON object")
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := tok.(string)
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("duplicate key %q", key)
+		}
+		for _, g := range guarded {
+			if key != g && strings.EqualFold(key, g) {
+				return nil, fmt.Errorf("key %q must be spelled %q", key, g)
+			}
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		out[key] = v
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if dec.More() {
+		return nil, errors.New("trailing data")
+	}
+	return out, nil
+}
+
 // NormalizeSignalToolCalls wraps the MCP HTTP handler. For tools/call of the
-// two override tools it validates and rewrites the signal arguments (see
-// normalizeSignalArgs) before server-garage renders them into a query; a bad
-// call is answered with a tool error and never reaches the handler.
+// two override tools it validates the signal arguments for friendly errors
+// and adds the duplicate-signal aliases before server-garage renders the
+// selection template. It is not relied on for safety (the templates are);
+// it fails closed on anything it cannot parse exactly: array (batch) bodies
+// are all rejected, and an envelope with duplicate or wrongly-cased
+// method/params/name/arguments keys is a 400.
 func NormalizeSignalToolCalls(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Body == nil {
@@ -159,34 +187,53 @@ func NormalizeSignalToolCalls(next http.Handler) http.Handler {
 			r.ContentLength = int64(len(b))
 			next.ServeHTTP(w, r)
 		}
-		trimmed := bytes.TrimSpace(body)
-		if len(trimmed) > 0 && trimmed[0] == '[' {
-			if bytes.Contains(body, []byte(toolTimeSeries)) || bytes.Contains(body, []byte(toolLatest)) {
-				http.Error(w, "batch requests to the signals tools are not supported", http.StatusBadRequest)
+		if t := bytes.TrimSpace(body); len(t) > 0 && t[0] == '[' {
+			http.Error(w, "batch requests are not supported", http.StatusBadRequest)
+			return
+		}
+		env, err := exactObject(body, "method", "params")
+		if err != nil {
+			if t := bytes.TrimSpace(body); len(t) > 0 && t[0] == '{' {
+				http.Error(w, "malformed request: "+err.Error(), http.StatusBadRequest)
 				return
 			}
+			pass(body) // not an object: the MCP handler rejects it
+			return
+		}
+		var method string
+		if json.Unmarshal(env["method"], &method) != nil || method != "tools/call" {
 			pass(body)
 			return
 		}
-		var msg struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params struct {
-				Name      string         `json:"name"`
-				Arguments map[string]any `json:"arguments"`
-			} `json:"params"`
+		params, err := exactObject(env["params"], "name", "arguments")
+		if err != nil {
+			http.Error(w, "malformed params: "+err.Error(), http.StatusBadRequest)
+			return
 		}
-		if json.Unmarshal(body, &msg) != nil || msg.Method != "tools/call" ||
-			(msg.Params.Name != toolTimeSeries && msg.Params.Name != toolLatest) {
+		var tool string
+		if json.Unmarshal(params["name"], &tool) != nil || (tool != toolTimeSeries && tool != toolLatest) {
 			pass(body)
 			return
 		}
-		norm, err := normalizeSignalArgs(msg.Params.Name, msg.Params.Arguments)
+		args := map[string]any{}
+		if raw, ok := params["arguments"]; ok {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			if dec.Decode(&args) != nil || args == nil {
+				pass(body) // the MCP handler reports the bad arguments
+				return
+			}
+		}
+		norm, err := normalizeSignalArgs(tool, args)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
+			id := env["id"]
+			if len(id) == 0 {
+				id = json.RawMessage("null")
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0",
-				"id":      msg.ID,
+				"id":      id,
 				"result": map[string]any{
 					"isError": true,
 					"content": []any{map[string]any{"type": "text", "text": err.Error()}},
@@ -194,15 +241,16 @@ func NormalizeSignalToolCalls(next http.Handler) http.Handler {
 			})
 			return
 		}
-		var full map[string]any
-		if json.Unmarshal(body, &full) != nil {
+		nargs, err := json.Marshal(norm)
+		if err != nil {
 			pass(body)
 			return
 		}
-		params, _ := full["params"].(map[string]any)
-		params["arguments"] = norm
-		nb, err := json.Marshal(full)
-		if err != nil {
+		params["arguments"] = nargs
+		np, err1 := json.Marshal(params)
+		env["params"] = np
+		nb, err2 := json.Marshal(env)
+		if err1 != nil || err2 != nil {
 			pass(body)
 			return
 		}
