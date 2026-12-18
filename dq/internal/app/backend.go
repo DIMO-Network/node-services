@@ -530,7 +530,13 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("creating DuckLake service: %w", err)
 	}
-	mat, err := materializer.NewDuckLakeMaterializer(context.Background(), duckSvc.DB(), logger)
+	grain, ok := materializer.ParsePartitionGrain(settings.LakeDecodedPartitionGrain)
+	if !ok {
+		_ = duckSvc.Close()
+		return nil, nil, nil, fmt.Errorf("invalid LAKE_DECODED_PARTITION_GRAIN %q (day|month)", settings.LakeDecodedPartitionGrain)
+	}
+	mat, err := materializer.NewDuckLakeMaterializer(context.Background(), duckSvc.DB(), logger,
+		materializer.WithPartitionGrain(grain))
 	if err != nil {
 		_ = duckSvc.Close()
 		return nil, nil, nil, fmt.Errorf("creating DuckLake materializer: %w", err)

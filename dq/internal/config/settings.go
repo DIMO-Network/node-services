@@ -208,6 +208,15 @@ type Settings struct {
 	// LakeDecodedRetention is a Go duration (e.g. "8760h"); decoded rows older
 	// than this are pruned from lake.signals/events (CHD-38). Empty disables it.
 	LakeDecodedRetention string `yaml:"LAKE_DECODED_RETENTION"`
+	// LakeDecodedPartitionGrain is the time grain lake.signals and lake.events
+	// are partitioned by under subject_bucket: "day" (empty means day) or
+	// "month" (node-services #15). Month cuts the file count ~30x and suits a
+	// small node; day keeps the insert dedup probe and the daily rollup fold
+	// reading one day, which a large node needs (see
+	// materializer.PartitionGrain). Changing it on an existing catalog issues
+	// one ALTER per table at the next materializer boot; files already written
+	// keep their layout. Materializer-only.
+	LakeDecodedPartitionGrain string `yaml:"LAKE_DECODED_PARTITION_GRAIN"`
 	// LakeRebuildRollupOnBoot, when true, rebuilds lake.signals_latest from the
 	// full base on materializer startup before the normal loop (RecomputeRollup) —
 	// the disaster-recovery path for a dropped/truncated rollup. Default false:

@@ -36,6 +36,11 @@ import (
 type DuckLakeMaterializer struct {
 	db  *sql.DB
 	log zerolog.Logger
+	// grain is the time grain of lake.signals/lake.events partitioning
+	// (LAKE_DECODED_PARTITION_GRAIN, node-services #15). ensureSchema creates a
+	// missing decoded table with it and moves an existing one to it once; see
+	// migrateDecodedGrain.
+	grain PartitionGrain
 	// blobs resolves externalized payloads: din writes payloads larger than
 	// the inline threshold to S3 and leaves only a data_index_key (under
 	// BlobKeyPrefix) on the raw_events row. Without it those rows decode to
@@ -228,14 +233,25 @@ const snapshotCursorPartition = "lake.raw_events#snapshot"
 // silent.
 const defaultMaxSnapshotSpan = 16
 
+// Option configures what NewDuckLakeMaterializer needs before it lays out the
+// schema. Settings that only matter once the materializer runs stay With*
+// methods.
+type Option func(*DuckLakeMaterializer)
+
+// WithPartitionGrain sets the decoded tables' time grain (default GrainDay).
+func WithPartitionGrain(g PartitionGrain) Option {
+	return func(m *DuckLakeMaterializer) { m.grain = g }
+}
+
 // NewDuckLakeMaterializer ensures the decoded tables + cursor row exist and
 // returns a materializer over db (which must have the shared catalog attached
 // as schema "lake", with din's raw_events present).
-func NewDuckLakeMaterializer(ctx context.Context, db *sql.DB, log zerolog.Logger) (*DuckLakeMaterializer, error) {
+func NewDuckLakeMaterializer(ctx context.Context, db *sql.DB, log zerolog.Logger, opts ...Option) (*DuckLakeMaterializer, error) {
 	registerMetrics()
 	m := &DuckLakeMaterializer{
 		db:                 db,
 		log:                log.With().Str("component", "ducklake-materializer").Logger(),
+		grain:              GrainDay,
 		maxSnapshotSpan:    defaultMaxSnapshotSpan,
 		maxDaysPerWindow:   defaultMaxDaysPerWindow,
 		dirtySubjects:      map[string]struct{}{},
@@ -243,6 +259,9 @@ func NewDuckLakeMaterializer(ctx context.Context, db *sql.DB, log zerolog.Logger
 		maxDirtySubjects:   defaultMaxDirtySubjects,
 		windowByteBudget:   defaultWindowByteBudget,
 		maxRowsPerWindow:   defaultWindowMaxRows,
+	}
+	for _, o := range opts {
+		o(m)
 	}
 	if err := m.ensureSchema(ctx); err != nil {
 		return nil, err
@@ -362,7 +381,7 @@ func (m *DuckLakeMaterializer) ensureSchema(ctx context.Context) error {
 		}
 		exists["signals_latest.loc_ts"] = hasLocTS
 	}
-	stmts := setupStatements(exists, sigTmp, evTmp)
+	stmts := setupStatements(exists, sigTmp, evTmp, m.grain)
 	// IF NOT EXISTS still raises a commit conflict when two materializers
 	// bootstrap a fresh catalog at once (both transactions start before
 	// either commits). Retry: by the next attempt the other transaction has
@@ -420,6 +439,11 @@ func (m *DuckLakeMaterializer) ensureSchema(ctx context.Context) error {
 	}
 	if eventsPending {
 		m.eventRollupFullRebuild = true
+	}
+	// #15: move an existing decoded table to the configured time grain.
+	// Crash-safe + idempotent (gated on the catalog's live spec differing).
+	if err := m.migrateDecodedGrain(ctx); err != nil {
+		return err
 	}
 	// #4: migrate a pre-existing rollup that was created partitioned-but-unsorted to
 	// SORTED BY (subject). Crash-safe + idempotent (gated on the sort being absent).
@@ -562,6 +586,94 @@ func (m *DuckLakeMaterializer) latestIsSortedBySubject(ctx context.Context, tabl
 	return ok, err
 }
 
+// migrateDecodedGrain moves lake.signals and lake.events to m.grain when the
+// catalog shows one partitioned at the other grain (node-services #15). The
+// gate is the live spec, re-read each boot, so the ALTER runs once per change
+// of LAKE_DECODED_PARTITION_GRAIN and a normal reboot mints no schema change:
+// the discipline setupStatements documents.
+//
+// A table whose live spec is neither grain is left alone: that is the
+// unpartitioned leftover setupStatements describes, or a hand-made layout, and
+// re-laying it out is a deliberate manual step.
+//
+// Existing files keep the layout they were written with. DuckLake reads across
+// both and prunes each file by its own partition values, and merge only
+// combines files of one partition, so old files are never re-cut: they leave
+// with LAKE_DECODED_RETENTION, and new writes use the new grain at once.
+//
+// OPERATIONAL NOTE: same as migrateLatestSort's. The ALTER bumps the
+// schema_version and renames the inline-data tables, so the one boot that
+// switches opens the din-inline-flush-under-read window; deploy the change in a
+// quiet window and expect at most a query-pod restart. Best-effort for the same
+// reason as that migration: the grain is a performance choice, not a
+// correctness one, so a failure logs, keeps the old grain, and retries next
+// boot. Only cancellation is returned.
+func (m *DuckLakeMaterializer) migrateDecodedGrain(ctx context.Context) error {
+	want := m.grain.transforms()
+	other := GrainDay
+	if m.grain == GrainDay {
+		other = GrainMonth
+	}
+	for _, table := range []string{"signals", "events"} {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		live, err := m.activePartitionTransforms(ctx, table)
+		if err != nil {
+			m.log.Warn().Err(err).Str("table", table).Msg("grain migration: partition-spec check failed; skipping this boot (#15)")
+			continue
+		}
+		if slices.Equal(live, want) {
+			continue
+		}
+		if !slices.Equal(live, other.transforms()) {
+			if len(live) > 0 {
+				m.log.Warn().Str("table", table).Strs("partition_transforms", live).
+					Msg("grain migration: table has neither grain's layout; leaving it alone (#15)")
+			}
+			continue
+		}
+		aerr := m.execRetryConflict(ctx, fmt.Sprintf("ALTER TABLE lake.%s SET PARTITIONED BY %s", table, m.grain.spec()))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if aerr != nil {
+			m.log.Warn().Err(aerr).Str("table", table).Str("grain", string(m.grain)).
+				Msg("grain migration: SET PARTITIONED BY failed; keeping the old grain, will retry next boot (#15)")
+			continue
+		}
+		m.log.Info().Str("table", table).Str("grain", string(m.grain)).Msg("migrated decoded table to the configured partition grain (#15)")
+	}
+	return nil
+}
+
+// activePartitionTransforms is table's live partition spec as the catalog
+// records it: one transform per key in key order, empty when unpartitioned
+// (and for a table that doesn't exist).
+func (m *DuckLakeMaterializer) activePartitionTransforms(ctx context.Context, table string) ([]string, error) {
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT c.transform
+		FROM __ducklake_metadata_lake.ducklake_partition_column c
+		JOIN __ducklake_metadata_lake.ducklake_partition_info p
+		  ON p.partition_id = c.partition_id AND p.table_id = c.table_id
+		WHERE p.end_snapshot IS NULL
+		  AND p.table_id = (SELECT table_id FROM ducklake_table_info('lake') WHERE table_name = ?)
+		ORDER BY c.partition_key_index`, table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // tableExists reports whether schema.name is already in the attached catalog.
 // Used to decide whether a decoded table needs its first-creation layout applied.
 func (m *DuckLakeMaterializer) tableExists(ctx context.Context, schema, name string) (bool, error) {
@@ -585,12 +697,61 @@ func (m *DuckLakeMaterializer) columnExists(ctx context.Context, table, column s
 	return n > 0, nil
 }
 
-// decodedPartitionSpec and decodedSortSpec are the layout of the decoded base
-// tables (lake.signals, lake.events); see setupStatements.
+// decodedSortSpec is the sort order of the decoded base tables (lake.signals,
+// lake.events); their partitioning is PartitionGrain.spec. See setupStatements.
+const decodedSortSpec = `(subject, "timestamp")`
+
+// PartitionGrain is the time grain the decoded base tables are partitioned by,
+// under subject_bucket: LAKE_DECODED_PARTITION_GRAIN (node-services #15).
+//
+// Day (the default) keeps the fleet-wide time-window work cheap: the insert
+// anti-join's [tsMin, tsMax] probe (antiJoinInsert) and the daily rollup fold
+// each open only the day partitions they span. Month cuts the file count about
+// 30x, which a small node feels on every read: fewer files mean a smaller
+// catalog, and a subject's all-time read opens one file per month instead of
+// one per day (#15: 6,660 -> 222 files, and best or tied on every read
+// measured). The cost is on those time-window paths: once din's merge compacts
+// a (bucket, month) into one subject-sorted file, a one-day probe or fold reads
+// the bucket's month to date, because row groups sorted by subject don't prune
+// on time. So month suits a small node and day a large one, and the choice is
+// per node.
+type PartitionGrain string
+
 const (
-	decodedPartitionSpec = `(subject_bucket, year("timestamp"), month("timestamp"), day("timestamp"))`
-	decodedSortSpec      = `(subject, "timestamp")`
+	GrainDay   PartitionGrain = "day"
+	GrainMonth PartitionGrain = "month"
 )
+
+// ParsePartitionGrain maps a LAKE_DECODED_PARTITION_GRAIN value; empty means
+// GrainDay. ok is false for anything else.
+func ParsePartitionGrain(s string) (PartitionGrain, bool) {
+	switch s {
+	case "", string(GrainDay):
+		return GrainDay, true
+	case string(GrainMonth):
+		return GrainMonth, true
+	}
+	return "", false
+}
+
+// spec is the PARTITIONED BY clause for g. The time keys are component
+// extractions (see setupStatements), so month needs year beside it and day
+// needs both.
+func (g PartitionGrain) spec() string {
+	if g == GrainMonth {
+		return `(subject_bucket, year("timestamp"), month("timestamp"))`
+	}
+	return `(subject_bucket, year("timestamp"), month("timestamp"), day("timestamp"))`
+}
+
+// transforms is spec as the catalog records it: one
+// ducklake_partition_column.transform per key, in key order.
+func (g PartitionGrain) transforms() []string {
+	if g == GrainMonth {
+		return []string{"identity", "year", "month"}
+	}
+	return []string{"identity", "year", "month", "day"}
+}
 
 // setupStatements builds the ordered ensureSchema DDL given which of the three
 // decoded tables already exist (keyed "signals"/"events"/"signals_latest").
@@ -616,29 +777,32 @@ const (
 // The time partition is the year/month/day TRIPLE: DuckLake's year()/month()/
 // day() are component extractions (day(x) alone is day-of-month 1-31, NOT a
 // date — the original single-day() spec cycled 31 buckets mixing every month),
-// evaluated in the session TimeZone (UTC, pinned per-conn). Known trade-off of
-// daily grain: ducklake_merge_adjacent_files only consolidates within one
-// partition, so a low-traffic (bucket, day) keeps its tiny files forever;
-// accepted for layout legibility.
+// evaluated in the session TimeZone (UTC, pinned per-conn). The grain (day or
+// month) is grain; see PartitionGrain for the trade-off. Known trade-off of
+// either: ducklake_merge_adjacent_files only consolidates within one partition,
+// so a low-traffic (bucket, day) or (bucket, month) keeps its tiny files
+// forever; accepted for layout legibility.
 //
 // Trade-off: an existing decoded table is never re-laid-out. This block can no
 // longer create one without its layout, but a table the old CREATE-then-ALTER pair
 // left without it stays that way: the existence gate skips it, and every later
 // file lands unpartitioned and unsorted. Re-declaring layout on boot is the crash
 // described above, so repairing such a table is a one-off manual ALTER, not
-// something this function does. setupStatements is pure so the idempotency
+// something this function does. The one exception is the grain: an existing
+// table partitioned at the other grain is moved once by migrateDecodedGrain,
+// gated on the catalog's live spec. setupStatements is pure so the idempotency
 // guarantee is unit-testable without a live DuckLake.
-func setupStatements(exists map[string]bool, sigTmp, evTmp string) []string {
+func setupStatements(exists map[string]bool, sigTmp, evTmp string, grain PartitionGrain) []string {
 	var stmts []string
 	if !exists["signals"] {
 		stmts = append(stmts, fmt.Sprintf(
 			"CREATE TABLE IF NOT EXISTS lake.signals PARTITIONED BY %s SORTED BY %s AS SELECT * FROM read_parquet(%s) LIMIT 0",
-			decodedPartitionSpec, decodedSortSpec, sqlLit(sigTmp)))
+			grain.spec(), decodedSortSpec, sqlLit(sigTmp)))
 	}
 	if !exists["events"] {
 		stmts = append(stmts, fmt.Sprintf(
 			"CREATE TABLE IF NOT EXISTS lake.events PARTITIONED BY %s SORTED BY %s AS SELECT * FROM read_parquet(%s) LIMIT 0",
-			decodedPartitionSpec, decodedSortSpec, sqlLit(evTmp)))
+			grain.spec(), decodedSortSpec, sqlLit(evTmp)))
 	}
 	if !exists["signals_latest"] {
 		// signals_latest is the per-(subject,name) latest+summary rollup (CHD-3):
@@ -2693,10 +2857,11 @@ func (m *DuckLakeMaterializer) recomputeOneEventBucket(ctx context.Context, wher
 // The probe is additionally bounded to the batch's own [tsMin, tsMax] timestamp
 // window. A redelivered row carries the SAME timestamp as the original, so every
 // possible duplicate falls inside the batch's range — the bound can never miss
-// one. What it does is let DuckLake prune the probe to the day-partitions the
-// batch actually spans (it is PARTITIONED BY year/month/day("timestamp")) instead of
-// scanning the whole table, which is what made the anti-join O(history)/batch and
-// the dominant steady-state cost on a backlog. skipDedup drops the guard entirely
+// one. What it does is let DuckLake prune the probe to the time partitions the
+// batch actually spans (one day each under the default grain, see PartitionGrain)
+// instead of scanning the whole table, which is what made the anti-join
+// O(history)/batch and the dominant steady-state cost on a backlog. Under the
+// month grain the probe reads the touched buckets' month to date instead. skipDedup drops the guard entirely
 // for a backfill of a known-clean dump (the read path dedups regardless).
 func antiJoinInsert(table, parquetPath string, tsMin, tsMax time.Time, skipDedup bool) string {
 	if skipDedup {
