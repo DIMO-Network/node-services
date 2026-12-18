@@ -346,6 +346,17 @@ func logCatalogConnBudget(ctx context.Context, lk *lake.Lake, settings config.Se
 // truth so every caller plumbs the same fields — notably ConsumerStaleness,
 // which gates how long a lagging consumer (dq) is protected from snapshot
 // expiry before its cursor range is reclaimed (SR-2).
+// newBodyBudgets returns one in-flight body budget per listener, sized from
+// MAX_INFLIGHT_BODY_BYTES and MAX_INFLIGHT_DOCUMENT_BODY_BYTES, so the public
+// documents port cannot exhaust the relay (connection) port's. onReject gets
+// the shedding listener's name, "connection" or "documents".
+func newBodyBudgets(settings config.Settings, onReject func(listener string)) (connection, documents *httpmw.BodyBudget) {
+	reject := func(listener string) func() { return func() { onReject(listener) } }
+	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"))
+	documents = httpmw.NewBodyBudget(settings.MaxInflightDocumentBodyBytes, reject("documents"))
+	return connection, documents
+}
+
 func maintConfig(settings config.Settings) lake.MaintConfig {
 	return lake.MaintConfig{
 		Interval:               settings.LakeMaintInterval,
@@ -492,10 +503,9 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
-	// One budget per listener: the public documents port must not be able to
-	// exhaust the relay port's.
-	connectionBudget := httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, func() { bodyBudgetRejected.WithLabelValues("connection").Inc() })
-	documentsBudget := httpmw.NewBodyBudget(settings.MaxInflightDocumentBodyBytes, func() { bodyBudgetRejected.WithLabelValues("documents").Inc() })
+	connectionBudget, documentsBudget := newBodyBudgets(settings, func(listener string) {
+		bodyBudgetRejected.WithLabelValues(listener).Inc()
+	})
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,
 		TLSCertFile:    settings.TLSCertFile,

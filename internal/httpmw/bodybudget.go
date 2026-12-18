@@ -34,6 +34,9 @@ func NewBodyBudget(total int64, onReject func()) *BodyBudget {
 	return &BodyBudget{sem: semaphore.NewWeighted(total), total: total, onReject: onReject}
 }
 
+// Total is the budget's size in bytes; 0 when it is disabled.
+func (b *BodyBudget) Total() int64 { return b.total }
+
 // charge is what a request holds: its Content-Length when that is positive and
 // within maxBody, else maxBody, never more than the whole budget (a larger
 // charge could never be admitted).
