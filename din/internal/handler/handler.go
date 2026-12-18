@@ -88,8 +88,9 @@ func (h *Handlers) Connection() http.Handler {
 			http.Error(w, server.NotARelayMessage, http.StatusForbidden)
 			return
 		}
+		// nodectl e2e matches this text (relay ingest is off on this din).
 		if h.Admitter == nil {
-			http.Error(w, "this node takes no events from relays", http.StatusForbidden)
+			http.Error(w, "this node takes no events from sources", http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
