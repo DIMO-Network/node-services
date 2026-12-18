@@ -4,8 +4,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -83,4 +86,59 @@ func TestDocumentsServer_Defaults(t *testing.T) {
 	assert.Equal(t, DefaultAttestationAddr, srv.Addr)
 	assert.Equal(t, DefaultTimeout, srv.ReadTimeout)
 	assert.Equal(t, DefaultWriteTimeout, srv.WriteTimeout)
+}
+
+// held starts a request to srv that blocks inside the documents handler until
+// unblock closes, and returns once it is inside.
+func holdDocumentsRequest(t *testing.T, srv *http.Server, entered <-chan struct{}) {
+	t.Helper()
+	go serve(srv, http.MethodPost, DocumentsPath, "")
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never reached the documents handler")
+	}
+}
+
+func TestDocumentsServer_BodyBudgetWired(t *testing.T) {
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	docs := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(entered) })
+		<-unblock
+	})
+	t.Cleanup(func() { close(unblock) })
+	srv := NewDocumentsServer(DocumentsServerConfig{Documents: docs, BodyBudget: httpmw.NewBodyBudget(1, nil)})
+	holdDocumentsRequest(t, srv, entered)
+
+	rec := serve(srv, http.MethodPost, DocumentsPath, "")
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+	// Retired paths take no charge, so they still answer 410.
+	assert.Equal(t, http.StatusGone, serve(srv, http.MethodPost, "/attestation", "").Code)
+}
+
+// Separate budgets: saturating the documents one leaves the connection one
+// untouched.
+func TestBodyBudgets_ListenersAreIndependent(t *testing.T) {
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	docs := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(entered) })
+		<-unblock
+	})
+	t.Cleanup(func() { close(unblock) })
+	docsBudget := httpmw.NewBodyBudget(1, nil)
+	connBudget := httpmw.NewBodyBudget(1, nil)
+	srv := NewDocumentsServer(DocumentsServerConfig{Documents: docs, BodyBudget: docsBudget})
+	holdDocumentsRequest(t, srv, entered)
+	assert.Equal(t, http.StatusTooManyRequests, serve(srv, http.MethodPost, DocumentsPath, "").Code)
+
+	rec := httptest.NewRecorder()
+	connBudget.Middleware(1000)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)))
+	assert.Equal(t, http.StatusOK, rec.Code, "connection budget must be unaffected")
 }

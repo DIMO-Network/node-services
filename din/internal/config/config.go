@@ -29,11 +29,15 @@ type Settings struct {
 	TLSKeyFile      string
 	TLSClientCAFile string
 	MaxBodyBytes    int64
-	// MaxInflightBodyBytes bounds request-body bytes in flight across both
-	// ingest listeners (MAX_INFLIGHT_BODY_BYTES); <= 0 disables.
+	// MaxInflightBodyBytes bounds request-body bytes in flight on the mTLS
+	// connection listener (MAX_INFLIGHT_BODY_BYTES); <= 0 disables.
 	MaxInflightBodyBytes int64
-	RateLimitRPS         float64
-	RateLimitBurst       int
+	// MaxInflightDocumentBodyBytes is the same bound for the public documents
+	// listener (MAX_INFLIGHT_DOCUMENT_BODY_BYTES), separate so unauthenticated
+	// callers cannot starve relay ingest; <= 0 disables.
+	MaxInflightDocumentBodyBytes int64
+	RateLimitRPS                 float64
+	RateLimitBurst               int
 
 	// Sources: relays whose certificate names their DID (did-directory
 	// docs/2026-10-24-sources.md). Empty SourcesOrgHostURL turns them away.
@@ -282,6 +286,12 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	s.MaxInflightBodyBytes = inflight
+
+	inflightDocs, err := envInt64("MAX_INFLIGHT_DOCUMENT_BODY_BYTES", 16<<20)
+	if err != nil {
+		return s, err
+	}
+	s.MaxInflightDocumentBodyBytes = inflightDocs
 
 	rps, err := envUint("RATE_LIMIT_RPS", 0)
 	if err != nil {

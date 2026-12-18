@@ -296,3 +296,17 @@ func TestLoad_IntegerKnobsRejectOutOfRange(t *testing.T) {
 		t.Fatalf("overrides not applied: workers=%d body=%d replicas=%d events=%d", s.SinkWorkers, s.MaxBodyBytes, s.NATSReplicas, s.EventsMaxBytes)
 	}
 }
+
+func TestLoad_InflightBodyBudgets(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.MaxInflightBodyBytes != 128<<20 || s.MaxInflightDocumentBodyBytes != 16<<20 {
+		t.Fatalf("defaults = %d / %d, want 128MiB / 16MiB", s.MaxInflightBodyBytes, s.MaxInflightDocumentBodyBytes)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES": "0", "MAX_INFLIGHT_DOCUMENT_BODY_BYTES": "0"})
+	if s.MaxInflightBodyBytes != 0 || s.MaxInflightDocumentBodyBytes != 0 {
+		t.Fatalf("0 did not disable: %d / %d", s.MaxInflightBodyBytes, s.MaxInflightDocumentBodyBytes)
+	}
+	if _, err := loadWithRequiredEnvErr(t, map[string]string{"MAX_INFLIGHT_DOCUMENT_BODY_BYTES": "abc"}); err == nil {
+		t.Fatal("malformed MAX_INFLIGHT_DOCUMENT_BODY_BYTES loaded, want an error")
+	}
+}

@@ -65,8 +65,8 @@ type ConnectionConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
-	// BodyBudget bounds the request-body bytes in flight across the process,
-	// shared with the other listener; nil disables it.
+	// BodyBudget bounds the request-body bytes in flight on this listener; it
+	// is not shared with the documents listener. Nil disables it.
 	BodyBudget *httpmw.BodyBudget
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
@@ -88,8 +88,9 @@ type DocumentsServerConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
-	// BodyBudget bounds the request-body bytes in flight across the process,
-	// shared with the other listener; nil disables it.
+	// BodyBudget bounds the request-body bytes in flight on this listener, so
+	// unauthenticated slow bodies here cannot starve the mTLS relay port. It
+	// charges only DocumentsPath requests. Nil disables it.
 	BodyBudget *httpmw.BodyBudget
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
@@ -191,8 +192,7 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 			http.Error(w, "documents are not enabled on this node", http.StatusNotFound)
 		})
 	}
-	h := routeDocuments(docs, http.HandlerFunc(retiredV1))
-	h = cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(h)
+	h := routeDocuments(cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(docs), http.HandlerFunc(retiredV1))
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
