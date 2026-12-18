@@ -82,6 +82,7 @@ LATEST_KV_READ_MODE_EXTENDED: 'off'
 LAKE_ROLLUP_DAILY_SERVING: true
 # Decoded-row retention (Go duration, e.g. 8760h); empty disables pruning.
 LAKE_DECODED_RETENTION: ""
+LAKE_DECODED_PARTITION_GRAIN: "" # day (default) or month
 # Rebuild signals_latest from full base on boot (disaster recovery only; O(history)).
 LAKE_REBUILD_ROLLUP_ON_BOOT: false
 

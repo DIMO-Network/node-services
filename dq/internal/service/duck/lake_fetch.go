@@ -87,14 +87,18 @@ const rawEventIndexColumns = `subject, "time", type, id, source, producer, ` +
 // ducklake_file_column_stats, once per filtered column per scan, so on a lake
 // with many files the two plain voids_id tests (one on each side of the
 // anti-join) cost more than the rest of the read. Spelled with coalesce they
-// are not pushed into the catalog and are checked on the rows instead:
-// coalesce(x, '') = '' is exactly x IS NULL OR x = ''. On DuckDB 2.0.1 at
-// 120k files an unbounded subject read went from 309 to 137 ms, returning
-// identical rows. A time-bounded read went the other way, 344 to 425 ms: the
-// catalog checks the time bound by parsing every stats row's min and max,
-// and the voids_id stats filters shrink the rows it parses. So a bounded read
-// keeps the plain spelling. type stays plain in both: it is a raw_events
-// partition column, so the tombstone side still prunes to tombstone files.
+// are not pushed into the catalog and are checked on the rows instead, and
+// the two spellings are the same test:
+//
+//	coalesce(x, '') = ''    <=>    x IS NULL OR x = ''
+//
+// On DuckDB 2.0.1 at 120k files an unbounded subject read went from 309 to
+// 137 ms, returning identical rows. A time-bounded read went the other way,
+// 344 to 425 ms: the catalog checks the time bound by parsing every stats
+// row's min and max, and the voids_id stats filters shrink the rows it
+// parses. So a bounded read keeps the plain spelling. type stays plain in
+// both: it is a raw_events partition column, so the tombstone side still
+// prunes to tombstone files.
 func voidingClause(ref string, timeBounded bool) string {
 	unset := "(%[1]s.voids_id IS NULL OR %[1]s.voids_id = '')"
 	set := "t.voids_id IS NOT NULL AND t.voids_id <> ''"

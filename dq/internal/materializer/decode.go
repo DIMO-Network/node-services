@@ -25,13 +25,12 @@ const allowableTimeSkew = 5 * time.Minute
 
 // Decoded-layer partition clamp windows (scale review R3 #2), mirroring din's
 // raw_events partitionSafeTime (din internal/lake/row.go). lake.signals and
-// lake.events are PARTITIONED BY year/month/day("timestamp") off the PAYLOAD
-// timestamp,
-// which din's envelope clamp never touches — without this a broken-clock
-// payload (epoch-0 unset RTC, 1980/2019 GPS-week rollover, 2000 factory
-// default, 2099 runaway) mints a permanent singleton day-partition that
-// ducklake_merge_adjacent_files can never consolidate (merge is
-// within-partition). maxPastWindow must comfortably exceed the longest legit
+// lake.events are partitioned by the PAYLOAD timestamp (by day or by month,
+// see PartitionGrain), which din's envelope clamp never touches — without
+// this a broken-clock payload (epoch-0 unset RTC, 1980/2019 GPS-week
+// rollover, 2000 factory default, 2099 runaway) mints a permanent singleton
+// partition that ducklake_merge_adjacent_files can never consolidate (merge
+// is within-partition). maxPastWindow must comfortably exceed the longest legit
 // offline buffer flush; maxFutureWindow tolerates clock skew past the 5-minute
 // prune for replayed spans (isFutureTimestamp compares against wall clock, the
 // clamp against the immutable anchor).

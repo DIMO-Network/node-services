@@ -23,7 +23,7 @@ func TestSetupStatements_LayoutOnlyOnFirstCreation(t *testing.T) {
 
 	// Fresh catalog: every decoded table is created AND laid out, in ONE statement
 	// per table, so a table can never commit without its layout.
-	freshStmts := setupStatements(map[string]bool{}, sigTmp, evTmp)
+	freshStmts := setupStatements(map[string]bool{}, sigTmp, evTmp, GrainDay)
 	fresh := strings.Join(freshStmts, "\n")
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS lake.signals PARTITIONED BY (subject_bucket, year("timestamp"), month("timestamp"), day("timestamp")) SORTED BY (subject, "timestamp") AS SELECT`,
@@ -54,7 +54,7 @@ func TestSetupStatements_LayoutOnlyOnFirstCreation(t *testing.T) {
 	// (ADD COLUMN IF NOT EXISTS — the H9 loc_ts backfill) are allowed: they
 	// are how existing catalogs pick up new rollup columns.
 	all := map[string]bool{"signals": true, "events": true, "signals_latest": true, "events_latest": true}
-	reboot := setupStatements(all, sigTmp, evTmp)
+	reboot := setupStatements(all, sigTmp, evTmp, GrainMonth)
 	for _, s := range reboot {
 		if strings.Contains(s, "SET PARTITIONED BY") || strings.Contains(s, "SET SORTED BY") {
 			t.Fatalf("re-boot must issue no partition/sort re-layout; got: %s", s)
@@ -80,7 +80,7 @@ func TestSetupStatements_LayoutOnlyOnFirstCreation(t *testing.T) {
 	}
 
 	// A partial catalog (only signals created) lays out exactly the missing tables.
-	partial := strings.Join(setupStatements(map[string]bool{"signals": true}, sigTmp, evTmp), "\n")
+	partial := strings.Join(setupStatements(map[string]bool{"signals": true}, sigTmp, evTmp, GrainDay), "\n")
 	if strings.Contains(partial, "lake.signals ") {
 		t.Fatalf("existing signals must not be re-created or re-ALTERed\ngot:\n%s", partial)
 	}
@@ -90,6 +90,37 @@ func TestSetupStatements_LayoutOnlyOnFirstCreation(t *testing.T) {
 	} {
 		if !strings.Contains(partial, want) {
 			t.Fatalf("partial catalog must lay out missing table: %q\ngot:\n%s", want, partial)
+		}
+	}
+}
+
+// The month grain (node-services #15) changes only the time keys of the two
+// decoded tables' CREATE; the rollups keep (subject_bucket).
+func TestSetupStatements_MonthGrain(t *testing.T) {
+	fresh := strings.Join(setupStatements(map[string]bool{}, "/tmp/sig.parquet", "/tmp/ev.parquet", GrainMonth), "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS lake.signals PARTITIONED BY (subject_bucket, year("timestamp"), month("timestamp")) SORTED BY (subject, "timestamp") AS SELECT`,
+		`CREATE TABLE IF NOT EXISTS lake.events PARTITIONED BY (subject_bucket, year("timestamp"), month("timestamp")) SORTED BY (subject, "timestamp") AS SELECT`,
+	} {
+		if !strings.Contains(fresh, want) {
+			t.Fatalf("month-grain setup missing %q\ngot:\n%s", want, fresh)
+		}
+	}
+	if strings.Contains(fresh, `day("timestamp")`) {
+		t.Fatalf("month-grain setup must not partition by day\ngot:\n%s", fresh)
+	}
+}
+
+func TestParsePartitionGrain(t *testing.T) {
+	for in, want := range map[string]PartitionGrain{"": GrainDay, "day": GrainDay, "month": GrainMonth} {
+		got, ok := ParsePartitionGrain(in)
+		if !ok || got != want {
+			t.Fatalf("ParsePartitionGrain(%q) = %q, %v; want %q, true", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"Day", "week", "monthly", " month"} {
+		if _, ok := ParsePartitionGrain(in); ok {
+			t.Fatalf("ParsePartitionGrain(%q) accepted", in)
 		}
 	}
 }
