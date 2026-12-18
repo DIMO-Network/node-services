@@ -372,5 +372,5 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// caller as a coded "internal server error"; coded gqlerrors pass, and so
 	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
 	t.Use(maskRawErrors)
-	t.SetErrorPresenter(errorhandler.ErrorPresenter)
+	t.SetErrorPresenter(errorPresenter)
 }
