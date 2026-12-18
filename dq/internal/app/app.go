@@ -88,7 +88,7 @@ func New(settings config.Settings) (*App, error) {
 		}
 	}()
 
-	signalRepo, err := repositories.NewRepository(backend)
+	signalRepo, err := repositories.NewRepository(backend, repositories.WithMaxSignalResponseBytes(settings.SignalResponseByteLimit()))
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create signal repository: %w", err)
 	}

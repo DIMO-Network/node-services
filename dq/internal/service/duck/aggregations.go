@@ -96,12 +96,21 @@ func (q *Queries) GetAggregatedSignals(ctx context.Context, subject string, aggA
 		" GROUP BY group_timestamp, signal_type, signal_index" +
 		" ORDER BY group_timestamp ASC, signal_type ASC, signal_index ASC"
 
+	// Cancelling interrupts DuckDB when the data point cap is hit instead of
+	// letting it finish a result nobody will read.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	rows, err := q.svc.queryLake(ctx, "signalsRange", stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed querying duckdb for aggregated signals: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck
 	for rows.Next() {
+		if q.maxDataPoints > 0 && len(signals) >= q.maxDataPoints {
+			cancel()
+			_ = rows.Close()
+			return nil, &TooManyDataPointsError{Limit: q.maxDataPoints}
+		}
 		var signal qtypes.AggSignal
 		var ts time.Time
 		var loc vss.Location

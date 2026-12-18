@@ -30,6 +30,14 @@ type Settings struct {
 	// unboundedly behind slow queries (H11). Size to a small multiple of
 	// DUCKDB_MAX_CONNS. 0 (default) disables it.
 	MaxConcurrentRequests int `yaml:"MAX_CONCURRENT_REQUESTS"`
+	// MaxSignalDataPoints caps the rows one signals query may read from
+	// DuckDB (one row per time bucket per requested aggregation that has
+	// data). It bounds memory while rows stream in. Unset or <= 0 means
+	// DefaultMaxSignalDataPoints.
+	MaxSignalDataPoints int `yaml:"MAX_SIGNAL_DATA_POINTS"`
+	// MaxSignalResponseBytes caps the estimated JSON size of one signals
+	// response. Unset or <= 0 means DefaultMaxSignalResponseBytes.
+	MaxSignalResponseBytes int `yaml:"MAX_SIGNAL_RESPONSE_BYTES"`
 	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
 	// per caller: the access token's subject when a valid one is present, the
 	// client address otherwise. Empty takes the default (20 a second, bursts
@@ -300,6 +308,37 @@ const (
 	DefaultRateLimitRPS   = 20
 	DefaultRateLimitBurst = 40
 )
+
+// Signals query caps used when their settings are unset.
+const (
+	// DefaultMaxSignalDataPoints is the row cap used when
+	// MAX_SIGNAL_DATA_POINTS is unset. gqlgen holds about 1.5 KB of heap per
+	// data point while it builds a signals response, so 300k rows is about
+	// 450 MB for one request; a row is 30-150 bytes of JSON, so the response
+	// size cap below is the limit callers normally hit.
+	DefaultMaxSignalDataPoints = 300_000
+	// DefaultMaxSignalResponseBytes is the signals response size cap used
+	// when MAX_SIGNAL_RESPONSE_BYTES is unset: 10 MB of JSON. Bulk exports
+	// belong on the fetch API.
+	DefaultMaxSignalResponseBytes = 10_000_000
+)
+
+// SignalDataPointLimit returns the effective cap on rows per signals query.
+func (s Settings) SignalDataPointLimit() int {
+	if s.MaxSignalDataPoints <= 0 {
+		return DefaultMaxSignalDataPoints
+	}
+	return s.MaxSignalDataPoints
+}
+
+// SignalResponseByteLimit returns the effective cap on the estimated JSON
+// size of one signals response.
+func (s Settings) SignalResponseByteLimit() int {
+	if s.MaxSignalResponseBytes <= 0 {
+		return DefaultMaxSignalResponseBytes
+	}
+	return s.MaxSignalResponseBytes
+}
 
 // RateLimit is RATE_LIMIT_RPS and RATE_LIMIT_BURST with their defaults.
 func (s *Settings) RateLimit() (perSecond float64, burst int, err error) {

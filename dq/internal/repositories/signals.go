@@ -11,6 +11,7 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/DIMO-Network/node-services/dq/internal/service/qtypes"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"github.com/uber/h3-go/v4"
@@ -54,10 +55,29 @@ type Repository struct {
 	queryableSignals map[string]struct{}
 	signalPrivileges map[string][]string
 	query            QueryService
+	// maxSignalResponseBytes caps the estimated JSON size of one signals
+	// response. gqlgen holds about 1.5 KB of heap for every field of every
+	// bucket while it builds the response, nulls included, so this is also
+	// what bounds the memory one signals request takes.
+	maxSignalResponseBytes int
+}
+
+// Option configures a Repository.
+type Option func(*Repository)
+
+// WithMaxSignalResponseBytes caps the estimated JSON size of one signals
+// response; over it, GetSignal refuses the query with a bad request. 0 or
+// less keeps the default (10 MB).
+func WithMaxSignalResponseBytes(n int) Option {
+	return func(r *Repository) {
+		if n > 0 {
+			r.maxSignalResponseBytes = n
+		}
+	}
 }
 
 // NewRepository creates a new base repository.
-func NewRepository(query QueryService) (*Repository, error) {
+func NewRepository(query QueryService, opts ...Option) (*Repository, error) {
 	definitions, err := schema.LoadDefinitionFile(strings.NewReader(schema.DefaultDefinitionsYAML()))
 	if err != nil {
 		return nil, fmt.Errorf("error reading definition file: %w", err)
@@ -69,11 +89,16 @@ func NewRepository(query QueryService) (*Repository, error) {
 		queryableSignals[jsonName] = struct{}{}
 		signalPrivileges[jsonName] = info.RequiredPrivileges
 	}
-	return &Repository{
-		query:            query,
-		queryableSignals: queryableSignals,
-		signalPrivileges: signalPrivileges,
-	}, nil
+	r := &Repository{
+		query:                  query,
+		queryableSignals:       queryableSignals,
+		signalPrivileges:       signalPrivileges,
+		maxSignalResponseBytes: defaultMaxSignalResponseBytes,
+	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r, nil
 }
 
 // RequiredPrivileges returns the privilege enum values required to read the named
@@ -93,6 +118,9 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 
 	signals, err := r.query.GetAggregatedSignals(ctx, aggArgs.Subject, aggArgs)
 	if err != nil {
+		if duck.IsTooManyDataPoints(err) {
+			return nil, errorhandler.NewBadRequestError(ctx, err)
+		}
 		return nil, handleDBError(ctx, err)
 	}
 
@@ -100,8 +128,18 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 	var currAggs *model.SignalAggregations
 	lastTS := time.Time{}
 
+	// Every bucket carries every requested field, null when the bucket has
+	// no value for it, so the size grows with buckets × requested fields.
+	emptyBucketBytes := emptySignalBucketJSONBytes(aggArgs)
+	estimatedBytes := 0
+	var numBuf []byte
+
 	for _, signal := range signals {
 		if !lastTS.Equal(signal.Timestamp) {
+			if estimatedBytes > r.maxSignalResponseBytes {
+				return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
+			}
+			estimatedBytes += emptyBucketBytes
 			lastTS = signal.Timestamp
 			currAggs = &model.SignalAggregations{
 				Timestamp:      signal.Timestamp,
@@ -118,19 +156,27 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 				return nil, fmt.Errorf("only %d float signal requests, but the query returned index %d", len(aggArgs.FloatArgs), signal.SignalIndex)
 			}
 			currAggs.ValueNumbers[aggArgs.FloatArgs[signal.SignalIndex].Alias] = signal.ValueNumber
+			estimatedBytes += floatJSONLen(&numBuf, signal.ValueNumber) - nullJSONBytes
 		case qtypes.StringType:
 			if len(aggArgs.StringArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d string signal requests, but the query returned index %d", len(aggArgs.StringArgs), signal.SignalIndex)
 			}
 			currAggs.ValueStrings[aggArgs.StringArgs[signal.SignalIndex].Alias] = signal.ValueString
+			estimatedBytes += len(signal.ValueString) + stringQuoteBytes - nullJSONBytes
 		case qtypes.LocType:
 			if len(aggArgs.LocationArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d location signal requests, but the query returned index %d", len(aggArgs.LocationArgs), signal.SignalIndex)
 			}
 			currAggs.ValueLocations[aggArgs.LocationArgs[signal.SignalIndex].Alias] = signal.ValueLocation
+			loc := signal.ValueLocation
+			estimatedBytes += locationJSONBytes + floatJSONLen(&numBuf, loc.Latitude) + floatJSONLen(&numBuf, loc.Longitude) +
+				floatJSONLen(&numBuf, loc.HDOP) - nullJSONBytes
 		default:
 			return nil, fmt.Errorf("scanned a row with unrecognized type number %d", signal.SignalType)
 		}
+	}
+	if estimatedBytes > r.maxSignalResponseBytes {
+		return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
 	}
 
 	return allAggs, nil

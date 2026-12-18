@@ -44,6 +44,12 @@ type Queries struct {
 	// explicitly-windowed signal/event range queries. 0 disables the floor.
 	sourceFilterLookback time.Duration
 
+	// maxDataPoints caps the rows GetAggregatedSignals reads for one query
+	// (WithMaxDataPoints). gqlgen holds about 1.5 KB of heap per row while it
+	// builds the response, so this bounds the memory one signals request can
+	// take while rows stream in. 0 disables the cap.
+	maxDataPoints int
+
 	// kvStore/kvMode/kvLog wire the NATS KV signals-latest cache into
 	// GetLatestSignals (WithLatestKV; kv_latest.go). nil/off = DuckLake only.
 	kvStore *latestkv.Store
@@ -87,6 +93,14 @@ func NewLakeQueries(svc *Service) *Queries {
 // 0 disables it (full-history scans, the pre-R3#9 behavior).
 func (q *Queries) WithSourceFilterLookback(d time.Duration) *Queries {
 	q.sourceFilterLookback = d
+	return q
+}
+
+// WithMaxDataPoints caps the rows one aggregated signals query may return;
+// over it, GetAggregatedSignals fails with TooManyDataPointsError. 0 or less
+// disables the cap.
+func (q *Queries) WithMaxDataPoints(n int) *Queries {
+	q.maxDataPoints = n
 	return q
 }
 
