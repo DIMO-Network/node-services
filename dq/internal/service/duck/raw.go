@@ -63,6 +63,12 @@ type RawFilter struct {
 	TimestampAsc bool
 }
 
+// timeBounded reports whether whereClauseQ will put a bound on time, which
+// picks the spelling voidingClause uses.
+func (f RawFilter) timeBounded() bool {
+	return !f.After.IsZero() || !f.Before.IsZero()
+}
+
 // whereClauseQ builds a WHERE fragment qualifying each column name with prefix
 // (e.g. "e." → "e.subject", "e.type", …). Use "" for unqualified columns.
 // ExcludeVoided is NOT applied here — it requires a correlated subquery that
