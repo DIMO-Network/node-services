@@ -112,7 +112,7 @@ func TestDocumentsServer_BodyBudgetWired(t *testing.T) {
 	srv := NewDocumentsServer(DocumentsServerConfig{Documents: docs, BodyBudget: httpmw.NewBodyBudget(1, nil)})
 	holdDocumentsRequest(t, srv, entered)
 
-	rec := serve(srv, http.MethodPost, DocumentsPath, "")
+	rec := serveWithin(t, srv)
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 	// Retired paths take no charge, so they still answer 410.
@@ -134,11 +134,26 @@ func TestBodyBudgets_ListenersAreIndependent(t *testing.T) {
 	connBudget := httpmw.NewBodyBudget(1, nil)
 	srv := NewDocumentsServer(DocumentsServerConfig{Documents: docs, BodyBudget: docsBudget})
 	holdDocumentsRequest(t, srv, entered)
-	assert.Equal(t, http.StatusTooManyRequests, serve(srv, http.MethodPost, DocumentsPath, "").Code)
+	assert.Equal(t, http.StatusTooManyRequests, serveWithin(t, srv).Code)
 
 	rec := httptest.NewRecorder()
 	connBudget.Middleware(1000)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)))
 	assert.Equal(t, http.StatusOK, rec.Code, "connection budget must be unaffected")
+}
+
+// serveWithin is serve for DocumentsPath that fails the test, instead of
+// hanging it, when the request is never answered.
+func serveWithin(t *testing.T, srv *http.Server) *httptest.ResponseRecorder {
+	t.Helper()
+	out := make(chan *httptest.ResponseRecorder, 1)
+	go func() { out <- serve(srv, http.MethodPost, DocumentsPath, "") }()
+	select {
+	case rec := <-out:
+		return rec
+	case <-time.After(3 * time.Second):
+		t.Fatal("request was held, not shed by the budget")
+		return nil
+	}
 }
