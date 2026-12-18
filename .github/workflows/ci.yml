@@ -78,8 +78,6 @@ jobs:
         run: make -C vt generate
       - name: did-directory (test vectors)
         run: make -C did-directory vectors
-      # Not covered: din/internal/web3/contract_login.go. Its go:generate line calls
-      # `go tool abigen`, which go.mod does not list as a tool.
       - name: Nothing is out of date
         run: |
           if [ -n "$(git status --porcelain)" ]; then

@@ -35,8 +35,8 @@ const (
 	// DefaultMaxHeaderBytes caps request header size (the net/http default is
 	// 1 MiB); a tight bound blunts header-flood attacks on the ingest listeners.
 	DefaultMaxHeaderBytes = 64 << 10 // 64 KiB
-	// DocumentsPath is where the attestation listener takes v2 documents
-	// when AttestationConfig.Documents is set.
+	// DocumentsPath is the one route the attestation listener serves: v2
+	// documents, when DocumentsServerConfig.Documents is set.
 	DocumentsPath = "/v2/documents"
 )
 
@@ -67,26 +67,17 @@ type ConnectionConfig struct {
 	Logger zerolog.Logger
 }
 
-// AttestationConfig configures the JWT-authenticated attestation server.
-type AttestationConfig struct {
+// DocumentsServerConfig configures the attestation listener (":9442"). Since
+// v1 attestation was retired it serves one route, DocumentsPath, and answers
+// every other path 410 Gone.
+type DocumentsServerConfig struct {
 	// Addr is the listen address; defaults to ":9442".
 	Addr string
-	// TokenExchangeIssuer is the issuer URL for the token exchange service.
-	TokenExchangeIssuer string
-	// TokenExchangeKeySetURL provides the public keys for JWT signature
-	// validation (JWKS).
-	TokenExchangeKeySetURL string
-	// TokenExchangeAudiences are the accepted aud values; a token must carry
-	// one of them. Empty refuses every token (fail closed): an issuer's
-	// tokens minted for other services must not be usable here.
-	TokenExchangeAudiences []string
 	// Timeout bounds request READ (header+body); defaults to 5s.
 	Timeout time.Duration
 	// WriteTimeout bounds writing the response; defaults to DefaultWriteTimeout. It must
 	// exceed the publish-ack budget so a slow-publish 503+Retry-After is writable (#5).
 	WriteTimeout time.Duration
-	// MaxBodyBytes caps request body size; defaults to 32 MiB.
-	MaxBodyBytes int64
 	// RateLimitRPS is the per-remote sustained request rate; <= 0 disables
 	// rate limiting.
 	RateLimitRPS float64
@@ -94,11 +85,9 @@ type AttestationConfig struct {
 	RateLimitBurst int
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
-	// Documents, when set, serves DocumentsPath: v2 documents, which carry a
-	// dauth DPoP-bound token the handler checks itself, so the v1 Bearer JWT
-	// check and body cap do not apply there. It gets rate-limit buckets of
-	// its own, at the same rate. Every other path is the v1 attestation path,
-	// unchanged.
+	// Documents serves DocumentsPath: v2 documents, which carry a dauth
+	// DPoP-bound token the handler checks itself and cap their own body. Nil
+	// leaves the route off, so DocumentsPath answers 404.
 	Documents http.Handler
 }
 
@@ -170,14 +159,12 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	}, nil
 }
 
-// NewAttestationServer builds the JWT-authenticated attestation server.
-// Requests must carry a Bearer token issued by cfg.TokenExchangeIssuer and
-// signed by a key in cfg.TokenExchangeKeySetURL; the token's
-// ethereum_address claim is injected into the request context and is
-// available to handler via SourceFromContext. The JWKS is fetched at
-// construction time and refreshed in the background. When cfg.Documents is
-// set, DocumentsPath goes to it instead (see AttestationConfig.Documents).
-func NewAttestationServer(cfg AttestationConfig, handler http.Handler) (*http.Server, error) {
+// NewDocumentsServer builds the attestation listener. It serves
+// DocumentsPath and nothing else: v1 attestation (a token-exchange Bearer JWT
+// carrying ethereum_address, and a did:erc721 or did:ethr subject) is retired,
+// and every other path gets 410 Gone, so a caller still sending v1
+// attestations sees why instead of a bare 401 or 404.
+func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAttestationAddr
 	}
@@ -187,35 +174,15 @@ func NewAttestationServer(cfg AttestationConfig, handler http.Handler) (*http.Se
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = DefaultWriteTimeout
 	}
-	if cfg.MaxBodyBytes <= 0 {
-		cfg.MaxBodyBytes = DefaultMaxBodyBytes
-	}
 
-	auth, err := newAttestationAuth(cfg.TokenExchangeIssuer, cfg.TokenExchangeKeySetURL, cfg.TokenExchangeAudiences)
-	if err != nil {
-		return nil, fmt.Errorf("building attestation auth: %w", err)
+	docs := cfg.Documents
+	if docs == nil {
+		docs = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "documents are not enabled on this node", http.StatusNotFound)
+		})
 	}
-
-	logger := cfg.Logger
-	if len(cfg.TokenExchangeAudiences) == 0 {
-		logger.Warn().Msg("TOKEN_EXCHANGE_AUDIENCE is not set: every attestation JWT will be refused")
-	}
-	authHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		source, err := auth(r)
-		if err != nil {
-			logger.Warn().Err(err).Str("remote", r.RemoteAddr).Msg("attestation auth failed")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		handler.ServeHTTP(w, r.WithContext(WithSource(r.Context(), source)))
-	})
-
-	h := maxBytesMiddleware(cfg.MaxBodyBytes)(authHandler)
+	h := routeDocuments(docs, http.HandlerFunc(retiredV1))
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
-	if cfg.Documents != nil {
-		docs := rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(cfg.Documents)
-		h = routeDocuments(docs, h)
-	}
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{
@@ -226,19 +193,27 @@ func NewAttestationServer(cfg AttestationConfig, handler http.Handler) (*http.Se
 		WriteTimeout:      cfg.WriteTimeout,
 		IdleTimeout:       DefaultIdleTimeout,
 		MaxHeaderBytes:    DefaultMaxHeaderBytes,
-	}, nil
+	}
+}
+
+// RetiredV1Message is the 410 body for any path but DocumentsPath.
+const RetiredV1Message = "v1 attestation is retired on this node; send documents to POST " + DocumentsPath
+
+// retiredV1 answers every path that used to be v1 attestation.
+func retiredV1(w http.ResponseWriter, _ *http.Request) {
+	http.Error(w, RetiredV1Message, http.StatusGone)
 }
 
 // routeDocuments sends exactly DocumentsPath to docs and everything else to
-// v1. It is a plain comparison, not a ServeMux, so v1 sees every other
-// request as it did before, with no path cleaning or redirects.
-func routeDocuments(docs, v1 http.Handler) http.Handler {
+// other. It is a plain comparison, not a ServeMux, so there is no path
+// cleaning or redirect.
+func routeDocuments(docs, other http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == DocumentsPath {
 			docs.ServeHTTP(w, r)
 			return
 		}
-		v1.ServeHTTP(w, r)
+		other.ServeHTTP(w, r)
 	})
 }
 

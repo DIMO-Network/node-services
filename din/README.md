@@ -1,6 +1,6 @@
 # din — DIMO Ingest Node
 
-Single Go binary replacing dis + dps + parquet-processor: HTTP ingest (mTLS + JWT) → NATS JetStream WAL → [DuckLake](https://ducklake.select) `raw_events` table (partitioned parquet on object storage, tracked by a SQL catalog), with built-in lake maintenance and an optional decoded-stream bridge for vehicle-triggers-api.
+Single Go binary replacing dis + dps + parquet-processor: HTTP ingest (mTLS, plus DPoP-bound v2 documents) → NATS JetStream WAL → [DuckLake](https://ducklake.select) `raw_events` table (partitioned parquet on object storage, tracked by a SQL catalog), with built-in lake maintenance and an optional decoded-stream bridge for vehicle-triggers-api.
 
 ## Build
 
@@ -80,9 +80,6 @@ DUCKLAKE_CATALOG_DSN=$D/lake/meta.ducklake DUCKLAKE_DATA_PATH=$D/lake/data \
 LAKE_MAINTENANCE_ENABLED=true \
 BLOB_BUCKET=$D/pipeline-blobs \
 TLS_CERT_FILE=$D/cert.pem TLS_KEY_FILE=$D/key.pem TLS_CA_CERT_FILE=$D/cert.pem \
-RPC_URL=https://polygon-rpc.com \
-TOKEN_EXCHANGE_ISSUER_URL=https://auth.dev.dimo.zone \
-TOKEN_EXCHANGE_JWK_KEY_SET_URL=https://auth.dev.dimo.zone/keys \
 VEHICLE_NFT_ADDRESS=0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF \
 AFTERMARKET_NFT_ADDRESS=0x9c94C395cBcBDe662235E0A9d3bB87Ad708561BA \
 SYNTHETIC_NFT_ADDRESS=0x4804e8D1661cd1a1e5dDdE1ff458A7f878c0aC6D \
@@ -102,6 +99,8 @@ curl -sk --cert $D/cert.pem --key $D/key.pem https://localhost:9443 \
     "data":{"signals":[{"name":"speed","timestamp":"'$NOW'","value":42.5}]}}'
 ```
 
+This is the connection-license path: the cert CN is the license address and din rewrites the subject to `did:erc721`. dq on a v2 node serves only `did:dimo` grants, so data sent this way can't be read there; moving license ingest to `did:dimo` is open (a license has no DID a grant could name). A relay sends `did:dimo` events through the same port under a certificate naming its DID (`internal/admit`).
+
 A 200 means the event is JetStream-acked; within ~1 minute (sink `MaxAge`) the row is committed to the lake. Query it with the DuckDB CLI:
 
 ```bash
@@ -120,9 +119,6 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
 | `VEHICLE_NFT_ADDRESS` / `AFTERMARKET_NFT_ADDRESS` / `SYNTHETIC_NFT_ADDRESS` | yes | DID validation (values above = Polygon mainnet) |
-| `RPC_URL` | yes | attestation ERC-1271 checks |
-| `TOKEN_EXCHANGE_ISSUER_URL` / `TOKEN_EXCHANGE_JWK_KEY_SET_URL` | yes | JWT auth on :9442 (dev dex shown above; prod: `https://auth.dimo.zone`) |
-| `TOKEN_EXCHANGE_AUDIENCE` | for JWT attestations | comma-separated `aud` values; an attestation token must carry one of them, and an `exp`. **Unset, every attestation JWT gets a 401** (logged at startup as a warning; mTLS ingest and `/v2/documents` are unaffected), so a token the issuer minted for another service can't be replayed here. With dex as the issuer, `aud` is the OAuth client ID, so list the client IDs allowed to attest |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |
@@ -141,13 +137,17 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DOCUMENTS_PUBLIC_URL` | no | the origin clients address the attestation listener at (e.g. `https://din-attest.dev.dimo.zone`), for the DPoP proof's `htu` behind a proxy; default: the request's `Host` and `X-Forwarded-Proto` |
 | `DOCUMENTS_CORS_ORIGINS` | no | comma-separated browser origins allowed on `/v2/documents`, default `https://login.dev.dimo.org,http://localhost:3000` |
 
+### The attestation listener (:9442): v1 retired
+
+v1 attestation (`POST /` with a token-exchange Bearer JWT carrying `ethereum_address`, about a `did:erc721` or `did:ethr` subject, checked on chain with ERC-1271) is retired. It took no token a v2 node issues and no subject dq serves. The listener now serves only `POST /v2/documents`; every other path answers **410 Gone** with a pointer to `/v2/documents`, and `/v2/documents` answers 404 when documents are off. `RPC_URL`, `TOKEN_EXCHANGE_ISSUER_URL`, `TOKEN_EXCHANGE_JWK_KEY_SET_URL`, `TOKEN_EXCHANGE_AUDIENCE` and `ATTEST_RPC_MAX_CONCURRENT` are no longer read.
+
 ### v2 documents (`POST /v2/documents`)
 
-With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, the attestation listener also takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
+With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, the attestation listener takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
 
-- **Auth:** `Authorization: DPoP <token>` and one `DPoP: <proof>` header. The token comes from dauth's `POST /exchange {"vehicle": <car>, "abilities": ["documents:write"], "audience": ["din"]}` as the car's controller. din checks its RS256 signature against dauth's JWKS, `iss`, `aud` (`DOCUMENTS_TOKEN_AUDIENCE`), `exp` (30 s leeway), and the proof (did-directory `pkg/dpop`: `htm` POST, `htu` this URL, `ath` over the token, signed by the key in `cnf.jkt`, accepted once per replica). The v1 Bearer JWT is not used on this path, and every other path on the listener is unchanged.
+- **Auth:** `Authorization: DPoP <token>` and one `DPoP: <proof>` header. The token comes from dauth's `POST /exchange {"vehicle": <car>, "abilities": ["documents:write"], "audience": ["din"]}` as the car's controller. din checks its RS256 signature against dauth's JWKS, `iss`, `aud` (`DOCUMENTS_TOKEN_AUDIENCE`), `exp` (30 s leeway), and the proof (did-directory `pkg/dpop`: `htm` POST, `htu` this URL, `ath` over the token, signed by the key in `cnf.jkt`, accepted once per replica).
 - **Body:** one CloudEvent, at most 16 KiB: `specversion` `1.0`, a UUID v4 `id`, a `did:dimo` `subject` the token holds `documents:write` on, the `type` `dimo.document.thing.definition` (the only document type this path takes for now), a `time` not in the future, and `data`, which is `{"name": 1-100 characters, "make"?, "model"?, "year"?: 1900-2100, "vin"?: 17 characters with a valid check digit when North American, "definitionId"?}` and nothing else.
-- **Stored:** like an attestation, in `raw_events`. din sets `source` and `producer` to the token's `sub` (the person's DID) and drops any `signature` or extension attribute the caller sent. The answer is `202 {"id": "<event id>"}`.
+- **Stored:** in `raw_events`. din sets `source` and `producer` to the token's `sub` (the person's DID) and drops any `signature` or extension attribute the caller sent. The answer is `202 {"id": "<event id>"}`.
 - **Errors:** `400` invalid event, `401` missing or invalid token or proof (with a `WWW-Authenticate: DPoP` challenge), `403` the token does not cover `documents:write` on the subject, `413` body over 16 KiB, `503` the WAL or the proof replay cache could not take it.
 - **CORS:** preflights from `DOCUMENTS_CORS_ORIGINS` are answered with `POST` and the `Authorization`, `DPoP` and `Content-Type` headers. A route that answers CORS itself (an HTTPRoute CORS filter, such as the chart's `attestRoute.cors`) must allow the `DPoP` header, which its default header list leaves out, or be dropped so din answers the preflight.
 

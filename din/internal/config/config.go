@@ -20,7 +20,9 @@ type Settings struct {
 	LogLevel string
 
 	// HTTP servers.
-	ConnectionAddr  string // DIS_CONNECTION_ADDRESS
+	ConnectionAddr string // DIS_CONNECTION_ADDRESS
+	// AttestationAddr is the attestation listener, which since v1
+	// attestation was retired serves only POST /v2/documents.
 	AttestationAddr string // DIS_ATTESTATION_ADDRESS
 	OpsAddr         string
 	TLSCertFile     string
@@ -29,14 +31,6 @@ type Settings struct {
 	MaxBodyBytes    int64
 	RateLimitRPS    float64
 	RateLimitBurst  int
-
-	// Auth.
-	TokenExchangeIssuer    string
-	TokenExchangeKeySetURL string
-	// TokenExchangeAudiences (TOKEN_EXCHANGE_AUDIENCE, comma-separated) is
-	// the aud an attestation token must carry, one of them. Empty refuses
-	// every attestation token.
-	TokenExchangeAudiences []string
 
 	// Sources: relays whose certificate names their DID (did-directory
 	// docs/2026-10-24-sources.md). Empty SourcesOrgHostURL turns them away.
@@ -68,13 +62,6 @@ type Settings struct {
 	VehicleNFTAddress     common.Address
 	AftermarketNFTAddress common.Address
 	SyntheticNFTAddress   common.Address
-	RPCURL                string // for ERC-1271 attestation checks
-	// AttestRPCMaxConcurrent caps concurrent ERC-1271 eth_calls against RPC_URL.
-	// The call target (event.Source) is caller-controlled, so without a cap a
-	// spray of distinct sources opens one synchronous RPC round-trip each —
-	// unbounded fan-out into a single upstream (scale review #3). Requests shed
-	// past the cap get a retryable 503. 0 takes the attest package default (16).
-	AttestRPCMaxConcurrent int // ATTEST_RPC_MAX_CONCURRENT
 
 	// NATS.
 	NATSMode     string // embedded | external
@@ -234,43 +221,39 @@ type Settings struct {
 // Load reads Settings from the environment, applying defaults.
 func Load() (Settings, error) {
 	s := Settings{
-		LogLevel:               env("LOG_LEVEL", "info"),
-		ConnectionAddr:         env("DIS_CONNECTION_ADDRESS", "0.0.0.0:9443"),
-		AttestationAddr:        env("DIS_ATTESTATION_ADDRESS", "0.0.0.0:9442"),
-		OpsAddr:                env("OPS_ADDRESS", "0.0.0.0:8080"),
-		TLSCertFile:            os.Getenv("TLS_CERT_FILE"),
-		TLSKeyFile:             os.Getenv("TLS_KEY_FILE"),
-		TLSClientCAFile:        os.Getenv("TLS_CA_CERT_FILE"),
-		TokenExchangeIssuer:    os.Getenv("TOKEN_EXCHANGE_ISSUER_URL"),
-		TokenExchangeKeySetURL: os.Getenv("TOKEN_EXCHANGE_JWK_KEY_SET_URL"),
-		TokenExchangeAudiences: splitList(os.Getenv("TOKEN_EXCHANGE_AUDIENCE")),
-		RPCURL:                 os.Getenv("RPC_URL"),
-		SourcesOrgHostURL:      os.Getenv("SOURCES_ORG_HOST_URL"),
-		SourcesDirectoryURL:    os.Getenv("SOURCES_DIRECTORY_URL"),
-		SourcesDauthURL:        os.Getenv("SOURCES_DAUTH_URL"),
-		SourcesDID:             os.Getenv("SOURCES_DID"),
-		SourcesKeyFile:         os.Getenv("SOURCES_KEY_FILE"),
-		NATSMode:               env("NATS_MODE", "external"),
-		NATSURL:                env("NATS_URL", "nats://localhost:4222"),
-		NATSStoreDir:           env("NATS_STORE_DIR", "/data/nats"),
-		BlobBucket:             os.Getenv("BLOB_BUCKET"),
-		BlobPrefix:             env("BLOB_PREFIX", "cloudevent/blobs/"),
-		BlobEncryptionKey:      os.Getenv("BLOB_ENCRYPTION_KEY"),
-		LakeCatalogDSN:         os.Getenv("DUCKLAKE_CATALOG_DSN"),
-		LakeDataPath:           os.Getenv("DUCKLAKE_DATA_PATH"),
-		LakeOverrideDataPath:   os.Getenv("DUCKLAKE_OVERRIDE_DATA_PATH") == "true",
-		LakeTempDirectory:      os.Getenv("DUCKDB_TEMP_DIRECTORY"),
-		LakeMemoryLimit:        os.Getenv("DUCKDB_MEMORY_LIMIT"),
-		LakeTargetFileSize:     env("LAKE_TARGET_FILE_SIZE", "512MB"),
-		LakeParquetVersion:     env("LAKE_PARQUET_VERSION", "2"),
-		LakeCompression:        env("LAKE_COMPRESSION", "snappy"),
-		LakeExtensionDir:       os.Getenv("DUCKDB_EXTENSION_DIR"),
-		LakeVersion:            os.Getenv("DUCKLAKE_VERSION"),
-		S3Region:               os.Getenv("S3_AWS_REGION"),
-		S3AccessKeyID:          os.Getenv("S3_AWS_ACCESS_KEY_ID"),
-		S3SecretAccessKey:      os.Getenv("S3_AWS_SECRET_ACCESS_KEY"),
-		S3Endpoint:             os.Getenv("S3_ENDPOINT"),
-		S3KMSKeyID:             os.Getenv("S3_KMS_KEY_ID"),
+		LogLevel:             env("LOG_LEVEL", "info"),
+		ConnectionAddr:       env("DIS_CONNECTION_ADDRESS", "0.0.0.0:9443"),
+		AttestationAddr:      env("DIS_ATTESTATION_ADDRESS", "0.0.0.0:9442"),
+		OpsAddr:              env("OPS_ADDRESS", "0.0.0.0:8080"),
+		TLSCertFile:          os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:           os.Getenv("TLS_KEY_FILE"),
+		TLSClientCAFile:      os.Getenv("TLS_CA_CERT_FILE"),
+		SourcesOrgHostURL:    os.Getenv("SOURCES_ORG_HOST_URL"),
+		SourcesDirectoryURL:  os.Getenv("SOURCES_DIRECTORY_URL"),
+		SourcesDauthURL:      os.Getenv("SOURCES_DAUTH_URL"),
+		SourcesDID:           os.Getenv("SOURCES_DID"),
+		SourcesKeyFile:       os.Getenv("SOURCES_KEY_FILE"),
+		NATSMode:             env("NATS_MODE", "external"),
+		NATSURL:              env("NATS_URL", "nats://localhost:4222"),
+		NATSStoreDir:         env("NATS_STORE_DIR", "/data/nats"),
+		BlobBucket:           os.Getenv("BLOB_BUCKET"),
+		BlobPrefix:           env("BLOB_PREFIX", "cloudevent/blobs/"),
+		BlobEncryptionKey:    os.Getenv("BLOB_ENCRYPTION_KEY"),
+		LakeCatalogDSN:       os.Getenv("DUCKLAKE_CATALOG_DSN"),
+		LakeDataPath:         os.Getenv("DUCKLAKE_DATA_PATH"),
+		LakeOverrideDataPath: os.Getenv("DUCKLAKE_OVERRIDE_DATA_PATH") == "true",
+		LakeTempDirectory:    os.Getenv("DUCKDB_TEMP_DIRECTORY"),
+		LakeMemoryLimit:      os.Getenv("DUCKDB_MEMORY_LIMIT"),
+		LakeTargetFileSize:   env("LAKE_TARGET_FILE_SIZE", "512MB"),
+		LakeParquetVersion:   env("LAKE_PARQUET_VERSION", "2"),
+		LakeCompression:      env("LAKE_COMPRESSION", "snappy"),
+		LakeExtensionDir:     os.Getenv("DUCKDB_EXTENSION_DIR"),
+		LakeVersion:          os.Getenv("DUCKLAKE_VERSION"),
+		S3Region:             os.Getenv("S3_AWS_REGION"),
+		S3AccessKeyID:        os.Getenv("S3_AWS_ACCESS_KEY_ID"),
+		S3SecretAccessKey:    os.Getenv("S3_AWS_SECRET_ACCESS_KEY"),
+		S3Endpoint:           os.Getenv("S3_ENDPOINT"),
+		S3KMSKeyID:           os.Getenv("S3_KMS_KEY_ID"),
 	}
 
 	var err error
@@ -309,12 +292,6 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	s.RateLimitBurst = burst
-
-	attestRPC, err := envInt("ATTEST_RPC_MAX_CONCURRENT", 16)
-	if err != nil {
-		return s, err
-	}
-	s.AttestRPCMaxConcurrent = attestRPC
 
 	replicas, err := envInt("NATS_REPLICAS", 1)
 	if err != nil {
@@ -629,17 +606,6 @@ func envAddress(key string) (common.Address, error) {
 		return common.Address{}, fmt.Errorf("%s must not be the zero address", key)
 	}
 	return addr, nil
-}
-
-// splitList is a comma-separated list, blanks dropped.
-func splitList(v string) []string {
-	var out []string
-	for _, e := range strings.Split(v, ",") {
-		if e = strings.TrimSpace(e); e != "" {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 func env(key, def string) string {

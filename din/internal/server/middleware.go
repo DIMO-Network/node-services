@@ -2,21 +2,13 @@ package server
 
 import (
 	"crypto/x509"
-	"errors"
-	"fmt"
 	"hash/fnv"
 	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"runtime/debug"
-	"strings"
 	"sync"
-	"time"
 
-	"github.com/MicahParks/keyfunc/v3"
-	"github.com/ethereum/go-ethereum/common"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
@@ -50,18 +42,6 @@ func recoverMiddleware(logger zerolog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// ErrInvalidEthAddr reports a JWT whose ethereum_address claim is missing
-// or the zero address.
-var ErrInvalidEthAddr = errors.New("ethereum address not set in claim")
-
-var zeroAddress common.Address
-
-// Claims is the token-exchange JWT claim set used for attestation auth.
-type Claims struct {
-	EthereumAddress common.Address `json:"ethereum_address,omitempty"`
-	jwt.RegisteredClaims
-}
-
 // certSourceHandler extracts the source from the verified client certificate
 // (see certSource) and injects it into the request context.
 func certSourceHandler(next http.Handler) http.Handler {
@@ -85,64 +65,6 @@ func certSource(leaf *x509.Certificate) string {
 		}
 	}
 	return leaf.Subject.CommonName
-}
-
-// attestationLeeway absorbs clock skew between the issuer and din.
-const attestationLeeway = 30 * time.Second
-
-// errNoAttestationAudience is returned for every attestation token when no
-// audience is configured.
-var errNoAttestationAudience = errors.New("attestation JWT auth is off: TOKEN_EXCHANGE_AUDIENCE is not set")
-
-// newAttestationAuth builds the JWT validation function for the attestation
-// server. It fetches the JWKS from the token-exchange key set URL and
-// validates signature (RS256), issuer, audience (one of audiences), a required
-// expiry, and the ethereum_address claim, returning the claim's hex address as
-// the source.
-//
-// The audience check is what keeps a token the same issuer minted for another
-// service from being replayed here. With no audiences configured every token
-// is refused: fail closed, not "any aud".
-func newAttestationAuth(issuer, jwksURL string, audiences []string) (func(*http.Request) (string, error), error) {
-	issuerURL, err := url.Parse(issuer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse issuer URL: %w", err)
-	}
-
-	jwksResource, err := keyfunc.NewDefault([]string{jwksURL})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create a keyfunc.Keyfunc from the server's URL: %w", err)
-	}
-	if len(audiences) == 0 {
-		return func(*http.Request) (string, error) { return "", errNoAttestationAudience }, nil
-	}
-	parser := jwt.NewParser(
-		jwt.WithIssuer(issuerURL.String()),
-		jwt.WithAudience(audiences...),
-		jwt.WithExpirationRequired(),
-		jwt.WithLeeway(attestationLeeway),
-		jwt.WithValidMethods([]string{"RS256"}),
-	)
-
-	return func(r *http.Request) (string, error) {
-		authStr := r.Header.Get("Authorization")
-		tokenStr, ok := strings.CutPrefix(authStr, "Bearer ")
-		if !ok {
-			return "", errors.New("authorization header must use the Bearer scheme")
-		}
-		tokenStr = strings.TrimSpace(tokenStr)
-
-		var claims Claims
-		if _, err := parser.ParseWithClaims(tokenStr, &claims, jwksResource.Keyfunc); err != nil {
-			return "", fmt.Errorf("invalid token string: %w", err)
-		}
-
-		if claims.EthereumAddress == zeroAddress {
-			return "", ErrInvalidEthAddr
-		}
-
-		return claims.EthereumAddress.Hex(), nil
-	}, nil
 }
 
 // maxBytesMiddleware caps request body reads at limit bytes using
