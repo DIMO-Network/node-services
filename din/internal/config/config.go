@@ -124,17 +124,24 @@ type Settings struct {
 	// DuckLake. The catalog database is PostgreSQL in production
 	// (multi-process writes) or a local file for dev/test; DataPath is
 	// where Parquet lands and is immutable once the catalog exists.
-	LakeCatalogDSN     string // DUCKLAKE_CATALOG_DSN
-	LakeDataPath       string // DUCKLAKE_DATA_PATH: s3://bucket/prefix/ or absolute path
-	LakeTempDirectory  string // DUCKDB_TEMP_DIRECTORY: DuckDB spill volume (e.g. /tmp/duckdb)
-	LakeMemoryLimit    string // DUCKDB_MEMORY_LIMIT, e.g. "1GB"
-	LakeThreads        int    // DUCKDB_THREADS
-	LakeTargetFileSize string // LAKE_TARGET_FILE_SIZE, e.g. "512MB"
-	LakeRowGroupSize   int    // LAKE_ROW_GROUP_SIZE: parquet rows per row group, raw_events only (default 16384)
-	LakeParquetVersion string // LAKE_PARQUET_VERSION: "1" or "2" (default 2)
-	LakeCompression    string // LAKE_COMPRESSION: snappy (default) | zstd | lz4 | uncompressed
-	LakeExtensionDir   string // DUCKDB_EXTENSION_DIR: pre-baked DuckDB extensions
-	LakeVersion        string // DUCKLAKE_VERSION: catalog format version requested on ATTACH (default lake.DefaultDuckLakeVersion)
+	LakeCatalogDSN string // DUCKLAKE_CATALOG_DSN
+	LakeDataPath   string // DUCKLAKE_DATA_PATH: s3://bucket/prefix/, gs://bucket/prefix/ or absolute path
+	// LakeOverrideDataPath (DUCKLAKE_OVERRIDE_DATA_PATH=true) attaches with
+	// DuckLake's OVERRIDE_DATA_PATH, for a catalog whose stored data path names
+	// the same objects under another scheme: a GCS lake created as
+	// s3://bucket/... (HMAC over the S3 XML API) and now read as gs://bucket/...
+	// (Workload Identity). Files are stored relative to the data path, so the
+	// override changes only how they are reached. Must match dq's setting.
+	LakeOverrideDataPath bool
+	LakeTempDirectory    string // DUCKDB_TEMP_DIRECTORY: DuckDB spill volume (e.g. /tmp/duckdb)
+	LakeMemoryLimit      string // DUCKDB_MEMORY_LIMIT, e.g. "1GB"
+	LakeThreads          int    // DUCKDB_THREADS
+	LakeTargetFileSize   string // LAKE_TARGET_FILE_SIZE, e.g. "512MB"
+	LakeRowGroupSize     int    // LAKE_ROW_GROUP_SIZE: parquet rows per row group, raw_events only (default 16384)
+	LakeParquetVersion   string // LAKE_PARQUET_VERSION: "1" or "2" (default 2)
+	LakeCompression      string // LAKE_COMPRESSION: snappy (default) | zstd | lz4 | uncompressed
+	LakeExtensionDir     string // DUCKDB_EXTENSION_DIR: pre-baked DuckDB extensions
+	LakeVersion          string // DUCKLAKE_VERSION: catalog format version requested on ATTACH (default lake.DefaultDuckLakeVersion)
 	// LakeEncryptionEnabled turns on DuckLake's ENCRYPTED mode: every data file
 	// is written with Parquet AES-GCM encryption and its per-file key is kept in
 	// the catalog, so a leaked DataPath bucket is useless ciphertext without
@@ -251,6 +258,7 @@ func Load() (Settings, error) {
 		BlobEncryptionKey:      os.Getenv("BLOB_ENCRYPTION_KEY"),
 		LakeCatalogDSN:         os.Getenv("DUCKLAKE_CATALOG_DSN"),
 		LakeDataPath:           os.Getenv("DUCKLAKE_DATA_PATH"),
+		LakeOverrideDataPath:   os.Getenv("DUCKLAKE_OVERRIDE_DATA_PATH") == "true",
 		LakeTempDirectory:      os.Getenv("DUCKDB_TEMP_DIRECTORY"),
 		LakeMemoryLimit:        os.Getenv("DUCKDB_MEMORY_LIMIT"),
 		LakeTargetFileSize:     env("LAKE_TARGET_FILE_SIZE", "512MB"),
@@ -444,7 +452,7 @@ func Load() (Settings, error) {
 		return s, errors.New("DUCKLAKE_CATALOG_DSN is required (PostgreSQL DSN, or a local catalog file path for single-node)")
 	}
 	if s.LakeDataPath == "" {
-		return s, errors.New("DUCKLAKE_DATA_PATH is required (s3://bucket/prefix/ or absolute local path)")
+		return s, errors.New("DUCKLAKE_DATA_PATH is required (s3://bucket/prefix/, gs://bucket/prefix/ or absolute local path)")
 	}
 	// Paths must be unambiguous: relative values would silently resolve
 	// against the working directory.

@@ -28,6 +28,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/documents"
 	"github.com/DIMO-Network/node-services/din/internal/erase"
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
+	"github.com/DIMO-Network/node-services/din/internal/gcsstore"
 	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/natsembed"
@@ -100,7 +101,7 @@ func runSubcommand(args []string, log zerolog.Logger) error {
 	case "lake-backfill":
 		// One-time registration of legacy DIS bundles into the lake.
 		if len(args) != 2 {
-			return errors.New("usage: din lake-backfill <s3://bucket/prefix/ | /abs/dir>")
+			return errors.New("usage: din lake-backfill <s3://bucket/prefix/ | gs://bucket/prefix/ | /abs/dir>")
 		}
 		return lakeBackfill(args[1], log)
 	default:
@@ -123,11 +124,16 @@ func lakeBackfill(source string, log zerolog.Logger) error {
 	if after, ok := strings.CutPrefix(source, "s3://"); ok {
 		bucket, prefix, _ = strings.Cut(after, "/")
 		uriBase = "s3://" + bucket + "/"
+	} else if after, ok := strings.CutPrefix(source, gcsstore.Scheme); ok {
+		var name string
+		name, prefix, _ = strings.Cut(after, "/")
+		bucket = gcsstore.Scheme + name
+		uriBase = bucket + "/"
 	} else if objstore.IsLocalPath(source) {
 		bucket = source
 		uriBase = strings.TrimSuffix(objstore.LocalRoot(source), "/") + "/"
 	} else {
-		return fmt.Errorf("source must be s3://bucket/prefix/ or an absolute path, got %q", source)
+		return fmt.Errorf("source must be s3://bucket/prefix/, gs://bucket/prefix/ or an absolute path, got %q", source)
 	}
 	store, err := newObjectStore(ctx, settings, bucket)
 	if err != nil {
@@ -273,6 +279,7 @@ func lakeConfig(settings config.Settings) lake.Config {
 	return lake.Config{
 		CatalogDSN:        settings.LakeCatalogDSN,
 		DataPath:          settings.LakeDataPath,
+		OverrideDataPath:  settings.LakeOverrideDataPath,
 		S3Region:          settings.S3Region,
 		S3AccessKeyID:     settings.S3AccessKeyID,
 		S3SecretAccessKey: settings.S3SecretAccessKey,
@@ -690,10 +697,14 @@ func newObjectStore(ctx context.Context, settings config.Settings, bucket string
 }
 
 // newBaseObjectStore picks the storage backend: local filesystem for path-like
-// bucket values, S3 otherwise.
+// bucket values, native GCS (Workload Identity, no keys) for gs:// buckets, S3
+// otherwise.
 func newBaseObjectStore(ctx context.Context, settings config.Settings, bucket string) (objstore.Store, error) {
 	if objstore.IsLocalPath(bucket) {
 		return fsstore.New(objstore.LocalRoot(bucket))
+	}
+	if gcsstore.IsGCSBucket(bucket) {
+		return gcsstore.New(ctx, bucket)
 	}
 	return s3client.New(ctx, s3client.Config{
 		Bucket:          bucket,

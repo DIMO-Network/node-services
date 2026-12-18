@@ -1,9 +1,13 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/config"
+	"github.com/DIMO-Network/node-services/dq/internal/gcsobj"
+	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -40,4 +44,27 @@ func s3ClientFromSettings(settings *config.Settings) *s3.Client {
 		})
 	}
 	return s3.NewFromConfig(conf)
+}
+
+// blobStore reads blob payloads and presigns blob URLs for one bucket setting.
+type blobStore struct {
+	getter    eventrepo.ObjectGetter
+	presigner eventrepo.Presigner
+	// bucket is the bare bucket name handed to the getter and presigner.
+	bucket string
+}
+
+// blobStoreFromSettings picks the blob backend from BLOB_BUCKET: a gs://
+// bucket reads GCS natively with Application Default Credentials (Workload
+// Identity on GKE, no keys); anything else uses the S3 client.
+func blobStoreFromSettings(settings *config.Settings) (blobStore, error) {
+	if gcsobj.IsGCSBucket(settings.BlobBucket) {
+		c, err := gcsobj.New(context.Background(), s3RequestTimeout)
+		if err != nil {
+			return blobStore{}, fmt.Errorf("blob store: %w", err)
+		}
+		return blobStore{getter: c, presigner: c, bucket: gcsobj.BucketName(settings.BlobBucket)}, nil
+	}
+	c := s3ClientFromSettings(settings)
+	return blobStore{getter: c, presigner: s3.NewPresignClient(c), bucket: settings.BlobBucket}, nil
 }

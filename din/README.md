@@ -19,11 +19,17 @@ Raw events live in a DuckLake: parquet files under `DUCKLAKE_DATA_PATH`, tracked
 |---|---|---|
 | `DUCKLAKE_CATALOG_DSN` | `postgres://…` | production: multi-process catalog |
 | | `/data/lake/meta.ducklake` | single-node/dev: local file catalog |
-| `DUCKLAKE_DATA_PATH` | `s3://bucket/lake/` or `/data/lake/data` | where parquet lands; **immutable once the catalog exists** |
+| `DUCKLAKE_DATA_PATH` | `s3://bucket/lake/`, `gs://bucket/lake/` or `/data/lake/data` | where parquet lands; **immutable once the catalog exists** (see `DUCKLAKE_OVERRIDE_DATA_PATH`) |
 
 The table is partitioned by `(type, year(time), month(time), day(time))` and sorted by `(subject, time)`. The year/month/day triple is required for a date partition — DuckLake's `day(x)` alone extracts day-of-month (1–31), not a date. Bundles smaller than DuckLake's inlining threshold are stored as catalog rows and materialized to parquet by maintenance.
 
-Blobs (>1MB payloads) keep their own bucket: `BLOB_BUCKET` is an S3 bucket name or absolute local path (filesystem writes are crash-safe: temp file + fsync + atomic rename).
+Blobs (>1MB payloads) keep their own bucket: `BLOB_BUCKET` is an S3 bucket name, a `gs://` GCS bucket, or an absolute local path (filesystem writes are crash-safe: temp file + fsync + atomic rename).
+
+#### Credentials: none stored
+
+- **AWS:** with no `S3_AWS_ACCESS_KEY_ID`, the SDK and DuckDB's `credential_chain` take the pod's IRSA role (web identity).
+- **GCP:** a `gs://` `DUCKLAKE_DATA_PATH` / `BLOB_BUCKET` uses Application Default Credentials, i.e. the pod's Workload Identity service account. Blobs go through the native GCS client. DuckDB reaches the lake with a GCS secret holding an OAuth access token (`BEARER_TOKEN`), which din mints from ADC and replaces every minute when it changes, well before the hour-long token expires. No HMAC keys, no `S3_ENDPOINT`.
+- **Moving a GCS lake from HMAC to Workload Identity:** a lake created as `s3://bucket/lake/` (HMAC over the S3 XML API) keeps that path in its catalog. Set `DUCKLAKE_DATA_PATH=gs://bucket/lake/` and `DUCKLAKE_OVERRIDE_DATA_PATH=true` on din and dq together; data files are stored relative to the data path, so the same objects are read under the new scheme. Files registered by absolute `s3://` URL (`din lake-backfill`) are not rewritten and stay unreadable without keys.
 
 ### Maintenance
 
@@ -109,8 +115,9 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | Env | Required | Notes |
 |---|---|---|
 | `DUCKLAKE_CATALOG_DSN` | yes | PostgreSQL DSN, or local catalog file path (single-node) |
-| `DUCKLAKE_DATA_PATH` | yes | `s3://bucket/prefix/` or absolute local path |
-| `BLOB_BUCKET` | yes | bucket/path for >1MB payloads |
+| `DUCKLAKE_DATA_PATH` | yes | `s3://bucket/prefix/`, `gs://bucket/prefix/` or absolute local path |
+| `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
+| `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
 | `VEHICLE_NFT_ADDRESS` / `AFTERMARKET_NFT_ADDRESS` / `SYNTHETIC_NFT_ADDRESS` | yes | DID validation (values above = Polygon mainnet) |
 | `RPC_URL` | yes | attestation ERC-1271 checks |

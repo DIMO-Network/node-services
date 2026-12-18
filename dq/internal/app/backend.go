@@ -14,7 +14,6 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/rs/zerolog"
 )
@@ -72,11 +71,12 @@ func duckConfigFromSettings(settings *config.Settings) duck.Config {
 		S3AWSSecretAccessKey: settings.S3AWSSecretAccessKey,
 		S3Endpoint:           settings.LakeS3Endpoint(),
 		// DuckLake is the only backend — always attach the catalog.
-		DuckLakeEnabled: true,
-		CatalogDSN:      settings.DuckLakeCatalogDSN,
-		CatalogReadDSN:  settings.DuckLakeCatalogReadDSN,
-		DataPath:        settings.DuckLakeDataPath,
-		DuckLakeVersion: settings.DuckLakeVersion,
+		DuckLakeEnabled:  true,
+		CatalogDSN:       settings.DuckLakeCatalogDSN,
+		CatalogReadDSN:   settings.DuckLakeCatalogReadDSN,
+		DataPath:         settings.DuckLakeDataPath,
+		OverrideDataPath: settings.DuckLakeOverrideDataPath,
+		DuckLakeVersion:  settings.DuckLakeVersion,
 		// Only the single-writer materializer writes the lake. The read/query
 		// fleet attaches read-only when asked, which also lets it read from a
 		// Postgres read replica. Force read-only off for the materializer so the
@@ -247,14 +247,13 @@ func newQueryBackend(settings *config.Settings, logger zerolog.Logger) (reposito
 
 // newEventService builds the DuckLake cloudevent fetch backend (lake.raw_events).
 // duckSvc is the same catalog-attached service returned by newQueryBackend;
-// s3Client must be non-nil.
-func newEventService(settings *config.Settings, duckSvc *duck.Service, s3Client *s3.Client, _ zerolog.Logger) (eventrepo.EventService, error) {
-	presigner := s3.NewPresignClient(s3Client)
+// blobs serves externalized payloads (S3 or GCS, see blobStoreFromSettings).
+func newEventService(settings *config.Settings, duckSvc *duck.Service, blobs blobStore, _ zerolog.Logger) (eventrepo.EventService, error) {
 	cipher, err := blobcrypt.NewCipher(settings.BlobEncryptionKey)
 	if err != nil {
 		return nil, err
 	}
-	return duck.NewLakeEventService(duckSvc, s3Client, presigner, settings.BlobBucket).WithBlobCipher(cipher), nil
+	return duck.NewLakeEventService(duckSvc, blobs.getter, blobs.presigner, blobs.bucket).WithBlobCipher(cipher), nil
 }
 
 func closeDuck(duckSvc *duck.Service, logger zerolog.Logger) func() {
@@ -549,7 +548,12 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 		_ = duckSvc.Close()
 		return nil, nil, nil, fmt.Errorf("blob cipher: %w", err)
 	}
-	mat = mat.WithBlobStore(s3ClientFromSettings(settings), settings.BlobBucket).
+	blobs, err := blobStoreFromSettings(settings)
+	if err != nil {
+		_ = duckSvc.Close()
+		return nil, nil, nil, err
+	}
+	mat = mat.WithBlobStore(blobs.getter, blobs.bucket).
 		WithBlobCipher(blobCipher).
 		WithTempDir(settings.DuckDBTempDirectory) // stage batch parquet on the sized spill volume, not the root fs
 	// Only positive overrides: WithMaxSnapshotSpan treats non-positive as

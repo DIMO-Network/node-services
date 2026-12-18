@@ -12,12 +12,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	duckdb "github.com/duckdb/duckdb-go/v2"
+	zlog "github.com/rs/zerolog/log"
 )
 
 // Service wraps a DuckDB-backed *sql.DB.
 type Service struct {
 	db *sql.DB
+	// stopRefresh ends the GCS token refresher (gs:// DataPath only).
+	stopRefresh context.CancelFunc
 	// poison is the driver-level poison recovery when Config.PoisonRecovery
 	// is set (nil otherwise); kept for tests to observe/override escalation.
 	poison *poisonRecovery
@@ -37,14 +41,45 @@ type Service struct {
 	profileUnrecognized atomic.Bool
 }
 
+// gcsSecretPlaceholder marks where bootstrapQueries wants the GCS secret; the
+// connection init hook swaps in a statement carrying the current token.
+const gcsSecretPlaceholder = "-- gcs secret --"
+
 // NewService opens an in-memory DuckDB database and applies the bootstrap
-// configuration (pragmas, extensions, S3 secret) on every new connection.
+// configuration (pragmas, extensions, S3 or GCS secret) on every new connection.
 func NewService(cfg Config) (*Service, error) {
 	cfg = cfg.withDefaults()
 	bootstrap := bootstrapQueries(cfg)
 
+	var gcs *gcsauth.Secret
+	if gcsauth.IsGCSPath(cfg.DataPath) {
+		scope := gcsauth.ScopeReadWrite
+		if cfg.ReadOnly {
+			scope = gcsauth.ScopeReadOnly
+		}
+		var err error
+		gcs, err = gcsauth.New(context.Background(), gcsauth.Options{
+			Name:        "dq_gcs",
+			Scope:       scope,
+			TokenSource: cfg.GCSTokenSource,
+			Endpoint:    cfg.GCSEndpoint,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	connector, err := duckdb.NewConnector("", func(execer driver.ExecerContext) error {
 		for _, query := range bootstrap {
+			if query == gcsSecretPlaceholder {
+				if err := gcs.ExecWith(func(stmt string) error {
+					_, err := execer.ExecContext(context.Background(), stmt, nil)
+					return err
+				}); err != nil {
+					return err
+				}
+				continue
+			}
 			if _, err := execer.ExecContext(context.Background(), query, nil); err != nil {
 				if tempDirAlreadyPinned(execer, query, err, cfg.TempDirectory) {
 					continue
@@ -92,7 +127,17 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	poolStats.track(label, db)
 
-	return &Service{db: db, poison: rec, profileReads: cfg.ProfileReads, slowRead: cfg.SlowReadThreshold, tempDir: cfg.TempDirectory}, nil
+	svc := &Service{db: db, poison: rec, profileReads: cfg.ProfileReads, slowRead: cfg.SlowReadThreshold, tempDir: cfg.TempDirectory}
+	if gcs != nil {
+		// New connections write the current token themselves; this keeps it
+		// fresh for connections that stay open past the token's hour.
+		ctx, cancel := context.WithCancel(context.Background())
+		svc.stopRefresh = cancel
+		go gcs.Run(ctx, db, cfg.GCSRefreshInterval, func(err error) {
+			zlog.Warn().Err(err).Msg("duck: GCS token refresh failed; retrying")
+		})
+	}
+	return svc, nil
 }
 
 // DB returns the underlying *sql.DB.
@@ -102,6 +147,9 @@ func (s *Service) DB() *sql.DB {
 
 // Close closes the underlying database and its connector.
 func (s *Service) Close() error {
+	if s.stopRefresh != nil {
+		s.stopRefresh()
+	}
 	return s.db.Close()
 }
 
@@ -212,7 +260,11 @@ func bootstrapQueries(cfg Config) []string {
 		queries = append(queries, "SET geometry_always_xy = true")
 	}
 
-	if cfg.S3Enabled {
+	if gcsauth.IsGCSPath(cfg.DataPath) {
+		// GCS lake: a bearer-token secret minted from Workload Identity. Its
+		// token changes, so NewService writes it in place of the placeholder.
+		queries = append(queries, "INSTALL httpfs", "LOAD httpfs", gcsSecretPlaceholder)
+	} else if cfg.S3Enabled {
 		queries = append(queries,
 			"INSTALL httpfs",
 			"LOAD httpfs",
@@ -277,6 +329,9 @@ func attachDuckLakeSQL(cfg Config) string {
 		version = DefaultDuckLakeVersion
 	}
 	opts = append(opts, "DUCKLAKE_VERSION "+sqlString(version))
+	if cfg.OverrideDataPath && cfg.DataPath != "" {
+		opts = append(opts, "OVERRIDE_DATA_PATH true")
+	}
 	if cfg.Encrypted && !cfg.ReadOnly {
 		// Only the writable (materializer) attach needs ENCRYPTED: it can't then
 		// create a plaintext catalog din rejects. Read-only query pods read an
