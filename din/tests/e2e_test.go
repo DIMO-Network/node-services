@@ -1,5 +1,5 @@
 // Package tests exercises the full ingest path in-process: HTTP handler →
-// convert → split → JetStream → sink → DuckLake raw_events table, plus the
+// admit → split → JetStream → sink → DuckLake raw_events table, plus the
 // decodestream bridge feeding triggers-compatible subjects.
 package tests
 
@@ -49,12 +49,43 @@ func openTestLake(t *testing.T) *lake.Lake {
 	return l
 }
 
+// testRelay is the relay DID the tests' requests come from.
+const testRelay = "did:dimo:test-relay"
+
 // sourceInjector simulates the mTLS middleware: every request carries the
-// connection license address the cert CN would provide.
+// relay DID the client certificate's URI SAN would provide.
 func sourceInjector(source string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r.WithContext(server.WithSource(r.Context(), source)))
 	})
+}
+
+// passAdmitter stands in for internal/admit, whose signature and grant checks
+// need a directory and an org host (internal/admit tests those). It takes one
+// CloudEvent or an array, runs the shared header checks, and stamps the
+// relay as the source, so these tests cover everything downstream of
+// admission.
+type passAdmitter struct{}
+
+func (passAdmitter) Admit(_ context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
+	var events []cloudevent.RawEvent
+	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(body, &events); err != nil {
+			return nil, fmt.Errorf("%w: not a CloudEvent array: %w", convert.ErrValidation, err)
+		}
+	} else {
+		var ev cloudevent.RawEvent
+		if err := json.Unmarshal(body, &ev); err != nil {
+			return nil, fmt.Errorf("%w: not a CloudEvent: %w", convert.ErrValidation, err)
+		}
+		events = []cloudevent.RawEvent{ev}
+	}
+	for i := range events {
+		if err := convert.ValidateHeadersAndSetDefaults(&events[i].CloudEventHeader, source, "", events[i].DataBase64 != ""); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }
 
 func TestEndToEnd_DeviceToDuckLakeAndTriggers(t *testing.T) {
@@ -77,16 +108,13 @@ func TestEndToEnd_DeviceToDuckLakeAndTriggers(t *testing.T) {
 	blobStore, err := fsstore.New(t.TempDir())
 	require.NoError(t, err)
 
-	cfg := convert.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}
-	convert.RegisterModules(cfg)
-
 	handlers := &handler.Handlers{
-		Converter: convert.NewConverter(zerolog.Nop(), cfg),
+		Admitter:  passAdmitter{},
 		Splitter:  split.New(blobStore, "cloudevent/blobs/", 1<<20),
 		Publisher: stream.NewPublisher(js, 1),
 		Log:       zerolog.Nop(),
 	}
-	httpSrv := httptest.NewServer(sourceInjector("0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de", handlers.Connection()))
+	httpSrv := httptest.NewServer(sourceInjector(testRelay, handlers.Connection()))
 	t.Cleanup(httpSrv.Close)
 
 	// Sink.
@@ -114,7 +142,7 @@ func TestEndToEnd_DeviceToDuckLakeAndTriggers(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{
 		"type":        cloudevent.TypeStatus,
 		"subject":     subject,
-		"source":      "0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de",
+		"source":      testRelay,
 		"producer":    subject,
 		"id":          "device-msg-1",
 		"specversion": cloudevent.SpecVersion,

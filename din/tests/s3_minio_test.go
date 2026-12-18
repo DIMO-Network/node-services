@@ -30,7 +30,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
 	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
@@ -288,16 +287,13 @@ func TestMinIO_EndToEnd_DeviceToDuckLake(t *testing.T) {
 	rawStreams, err := stream.EnsureStreams(ctx, js, stream.DefaultConfig(), zerolog.Nop())
 	require.NoError(t, err)
 
-	cfg := convert.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}
-	convert.RegisterModules(cfg)
-
 	handlers := &handler.Handlers{
-		Converter: convert.NewConverter(zerolog.Nop(), cfg),
+		Admitter:  passAdmitter{},
 		Splitter:  split.New(blobStore, "cloudevent/blobs/", 1<<20),
 		Publisher: stream.NewPublisher(js, 1),
 		Log:       zerolog.Nop(),
 	}
-	httpSrv := httptest.NewServer(sourceInjector("0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de", handlers.Connection()))
+	httpSrv := httptest.NewServer(sourceInjector(testRelay, handlers.Connection()))
 	t.Cleanup(httpSrv.Close)
 
 	sinkConsumer, err := rawStreams[0].CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
@@ -319,7 +315,7 @@ func TestMinIO_EndToEnd_DeviceToDuckLake(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{
 		"type":        cloudevent.TypeStatus,
 		"subject":     subject,
-		"source":      "0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de",
+		"source":      testRelay,
 		"producer":    subject,
 		"id":          "device-msg-minio-1",
 		"specversion": cloudevent.SpecVersion,

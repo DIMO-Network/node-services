@@ -1,6 +1,8 @@
-// Package convert validates raw connection payloads and canonicalizes them
-// into DIMO CloudEvents. It is a pure-Go port of the DIS
-// cloudeventconvert processor with the Benthos message plumbing removed.
+// Package convert holds the CloudEvent header checks din applies to every
+// event it takes (relay events in internal/admit, documents in
+// internal/documents) and the validation error class they share. The
+// connection-license converter that once lived here (raw payloads rewritten
+// to did:erc721) is retired: din takes events only from relays.
 package convert
 
 import (

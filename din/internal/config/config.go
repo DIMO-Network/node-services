@@ -57,11 +57,9 @@ type Settings struct {
 	// DocumentsCORSOrigins are the browser origins that may call the route.
 	DocumentsCORSOrigins []string // DOCUMENTS_CORS_ORIGINS, comma-separated
 
-	// Chain / module registry.
-	ChainID               uint64 // DIMO_REGISTRY_CHAIN_ID
-	VehicleNFTAddress     common.Address
-	AftermarketNFTAddress common.Address
-	SyntheticNFTAddress   common.Address
+	// Chain: which did:erc721 subjects the decodestream bridge decodes.
+	ChainID           uint64 // DIMO_REGISTRY_CHAIN_ID
+	VehicleNFTAddress common.Address
 
 	// NATS.
 	NATSMode     string // embedded | external
@@ -261,12 +259,6 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	if s.VehicleNFTAddress, err = envAddress("VEHICLE_NFT_ADDRESS"); err != nil {
-		return s, err
-	}
-	if s.AftermarketNFTAddress, err = envAddress("AFTERMARKET_NFT_ADDRESS"); err != nil {
-		return s, err
-	}
-	if s.SyntheticNFTAddress, err = envAddress("SYNTHETIC_NFT_ADDRESS"); err != nil {
 		return s, err
 	}
 

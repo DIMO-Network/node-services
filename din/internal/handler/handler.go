@@ -1,5 +1,5 @@
 // Package handler implements the ingest business logic behind the HTTP
-// servers: convert → validate → split → publish, with dis-compatible
+// servers: admit → validate → split → publish, with dis-compatible
 // response semantics (200 only after JetStream ack).
 package handler
 
@@ -30,11 +30,6 @@ import (
 type Publisher interface {
 	Publish(ctx context.Context, event *cloudevent.StoredEvent) error
 	PublishBatch(ctx context.Context, events []*cloudevent.StoredEvent) error
-}
-
-// Converter turns raw connection payloads into validated events.
-type Converter interface {
-	Convert(ctx context.Context, sourceAddr string, body []byte) ([]cloudevent.RawEvent, error)
 }
 
 // Admitter checks events sent by a source (a relay whose certificate names
@@ -69,8 +64,7 @@ type Splitter interface {
 
 // Handlers builds the connection and documents http.Handlers.
 type Handlers struct {
-	Converter Converter
-	// Admitter takes events from DID sources; nil refuses them.
+	// Admitter takes events from relays; nil refuses them.
 	Admitter            Admitter
 	Splitter            Splitter
 	Publisher           Publisher
@@ -78,15 +72,24 @@ type Handlers struct {
 	Log                 zerolog.Logger
 }
 
-// Connection handles mTLS ingest. Source identity comes from the client
-// certificate, injected by the server middleware. A source that is a DID is a
-// relay sending signed CloudEvents, which go to the Admitter unchanged; any
-// other source is a connection license whose payloads the Converter rewrites.
+// Connection handles mTLS ingest. Source identity is the relay DID the client
+// certificate names, injected by the server middleware; the relay's signed
+// CloudEvents go to the Admitter unchanged. Connection-license ingest (a
+// license address as the source, its payloads rewritten to did:erc721) is
+// retired, so a source that is not a DID is refused.
 func (h *Handlers) Connection() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		source, ok := server.SourceFromContext(r.Context())
 		if !ok {
 			http.Error(w, "missing client identity", http.StatusUnauthorized)
+			return
+		}
+		if !strings.HasPrefix(source, "did:") {
+			http.Error(w, server.NotARelayMessage, http.StatusForbidden)
+			return
+		}
+		if h.Admitter == nil {
+			http.Error(w, "this node takes no events from relays", http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
@@ -95,16 +98,7 @@ func (h *Handlers) Connection() http.Handler {
 			return
 		}
 
-		var events []cloudevent.RawEvent
-		if strings.HasPrefix(source, "did:") {
-			if h.Admitter == nil {
-				http.Error(w, "this node takes no events from sources", http.StatusForbidden)
-				return
-			}
-			events, err = h.admit(r.Context(), source, body)
-		} else {
-			events, err = h.Converter.Convert(r.Context(), source, body)
-		}
+		events, err := h.admit(r.Context(), source, body)
 		if err != nil {
 			h.writeError(w, err)
 			return

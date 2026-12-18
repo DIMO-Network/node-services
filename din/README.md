@@ -46,7 +46,7 @@ With `ERASE_DIRECTORY_URL` set, the maintenance process tails did-directory's `/
 
 - **What is erased:** the car's final era, meaning raw rows whose envelope `time` is at or after `HardDeletedFrom`. When `HardDeletedFrom` is absent, the car was hard-deleted from genesis and everything under its DID goes. The car's WAL messages go first, then its blobs by the exact keys read from the rows (`data_index_key`), then the rows. A row DELETE only removes rows whose blob key was just deleted (or that have none), so a row that commits mid-pass keeps its blob reachable for the next pass.
 - **Time bounds:** serving stops at once (org host, dq). Tables, blobs and WAL clear within about 15 minutes: a second pass runs `ERASE_SETTLE` after the first to catch rows the sink still held in memory, and `lake_done_at` waits for a recount of zero. After that, every tick recounts the car's raw rows until it is physically done: rows that land late (a slow sink commit, events admitted after the WAL purge) are deleted again, and if they land after the rewrite, the rewrite runs again. The Parquet bytes go once the rewrite finishes (after dq is done too) and the replaced files age out past snapshot expiry (`LAKE_SNAPSHOT_RETENTION` + `LAKE_CLEANUP_GRACE` after the last rewrite; the release checks don't run before that).
-- **What stays:** data under legacy `did:erc721:` subjects (not linked to the car's `did:dimo` DID), catalog PITR backups and noncurrent bucket versions until their retention ends, and any copy a grantee already downloaded.
+- **What stays:** data under legacy `did:erc721:` subjects stored before connection-license ingest was retired (not linked to the car's `did:dimo` DID), catalog PITR backups and noncurrent bucket versions until their retention ends, and any copy a grantee already downloaded.
 - **Permissions:** the blob bucket role needs `s3:DeleteObject` (GCS: object delete).
 - **Alerts:** `DinErasureStalled` fires when a car's raw rows are not verified gone 2h after confirmation (`din_erase_oldest_unsettled_seconds`). `DinErasurePhysicalOverdue` fires when an erasure is not physically done past `LAKE_SNAPSHOT_RETENTION` + `LAKE_CLEANUP_GRACE` + 8h (80.5h by default). `DinErasureFeedFailing` fires when the export feed has kept failing for 1h: a failing line holds the cursor, so every later hard delete waits behind it.
 
@@ -66,14 +66,28 @@ INSERT INTO meta.din_consumer_progress VALUES ('dq-materializer', :last_snapshot
 
 With no consumer reporting, expiry falls back to pure time-based retention (current behavior), so this is inert until dq adopts it.
 
+## Ingest (:9443): relays only
+
+The mTLS connection port takes events only from **relays** (did-directory `docs/2026-10-24-sources.md`). A relay is a party with a DID in the directory and a `#signing` key. It sends:
+
+- **Certificate:** a client certificate issued by a CA in `TLS_CA_CERT_FILE` that names the relay's DID as a URI SAN (`URI:did:dimo:…`). That DID is the source. A certificate with no `did:` URI SAN, such as a connection-license certificate with the license address in its CN, is refused with **403** and a message pointing here.
+- **Body:** one CloudEvent or a JSON array of them, each with `source` = the certificate's DID, a DID `subject` (the vehicle), a telemetry `type` (`dimo.status`, `dimo.fingerprint`, `dimo.events`, `dimo.signals`, `dimo.raw.status`), and every header field set (`id`, `time`, `specversion`, `datacontenttype`): din fills in nothing, since the header is signed.
+- **Signatures:** the source's provenance signature over the header and the exact `data` bytes (and the producer's, when the producer is a DID).
+- **Grant:** the org host (`SOURCES_ORG_HOST_URL`) must answer that the relay holds `telemetry:write` on the subject. din stores the event as sent, plus `arrivedat` and `grant` extensions (`internal/admit`).
+
+With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
+
+**Connection-license ingest is retired.** It took a license address from the certificate CN, rewrote subject and producer to `did:erc721` and checked no grant; dq on a v2 node serves only `did:dimo` grants, so nothing it stored was readable, and erasure never reached it. A license sender becomes a relay: register a DID, get a certificate naming it, wrap each payload in a signed CloudEvent about the car's `did:dimo` DID, and hold a `telemetry:write` grant from the car's controller. `AFTERMARKET_NFT_ADDRESS` and `SYNTHETIC_NFT_ADDRESS` are no longer read.
+
 ## Run it locally (verified single-node quickstart)
 
-No S3, no Postgres, no NATS cluster, no Kubernetes. You need a TLS keypair for the mTLS port (self-signed is fine locally — the cert CN plays the connection-license role):
+No S3, no Postgres, no NATS cluster, no Kubernetes. You need a TLS keypair for the mTLS port (self-signed is fine locally; the URI SAN makes the same cert usable as a relay client cert):
 
 ```bash
 D=$(mktemp -d)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
-  -keyout $D/key.pem -out $D/cert.pem -days 365 -nodes -subj "/CN=0xYourConnLicense"
+  -keyout $D/key.pem -out $D/cert.pem -days 365 -nodes -subj "/CN=local relay" \
+  -addext "subjectAltName=DNS:localhost,URI:did:dimo:local-relay"
 
 NATS_MODE=embedded NATS_STORE_DIR=$D/nats \
 DUCKLAKE_CATALOG_DSN=$D/lake/meta.ducklake DUCKLAKE_DATA_PATH=$D/lake/data \
@@ -81,27 +95,12 @@ LAKE_MAINTENANCE_ENABLED=true \
 BLOB_BUCKET=$D/pipeline-blobs \
 TLS_CERT_FILE=$D/cert.pem TLS_KEY_FILE=$D/key.pem TLS_CA_CERT_FILE=$D/cert.pem \
 VEHICLE_NFT_ADDRESS=0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF \
-AFTERMARKET_NFT_ADDRESS=0x9c94C395cBcBDe662235E0A9d3bB87Ad708561BA \
-SYNTHETIC_NFT_ADDRESS=0x4804e8D1661cd1a1e5dDdE1ff458A7f878c0aC6D \
 go run ./cmd/din
 ```
 
-You should see `din started` with `connection: 0.0.0.0:9443`, `attestation: 0.0.0.0:9442`. Send a device payload over the mTLS port (the same cert doubles as the client cert):
+You should see `din started` with `connection: 0.0.0.0:9443`, `attestation: 0.0.0.0:9442`. Admitting events also needs the `SOURCES_*` settings (an org host, did-directory, dauth, and din's own DID and key) and a relay registered in that directory; without them the port answers 403. The e2e tests in `tests/` drive the same path in-process with a stand-in admitter.
 
-```bash
-SUBJECT="did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:42"
-NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-curl -sk --cert $D/cert.pem --key $D/key.pem https://localhost:9443 \
-  -H 'Content-Type: application/json' -d '{
-    "specversion":"1.0","type":"dimo.status","id":"local-1",
-    "source":"0xYourConnLicense","subject":"'$SUBJECT'","producer":"'$SUBJECT'",
-    "time":"'$NOW'","dataversion":"default/v1.0",
-    "data":{"signals":[{"name":"speed","timestamp":"'$NOW'","value":42.5}]}}'
-```
-
-This is the connection-license path: the cert CN is the license address and din rewrites the subject to `did:erc721`. dq on a v2 node serves only `did:dimo` grants, so data sent this way can't be read there; moving license ingest to `did:dimo` is open (a license has no DID a grant could name). A relay sends `did:dimo` events through the same port under a certificate naming its DID (`internal/admit`).
-
-A 200 means the event is JetStream-acked; within ~1 minute (sink `MaxAge`) the row is committed to the lake. Query it with the DuckDB CLI:
+Once admitted, a 200 means the event is JetStream-acked; within ~1 minute (sink `MaxAge`) the row is committed to the lake. Query it with the DuckDB CLI:
 
 ```bash
 duckdb -c "INSTALL ducklake; ATTACH 'ducklake:$D/lake/meta.ducklake' AS lake (READ_ONLY); SELECT * FROM lake.raw_events;"
@@ -118,7 +117,8 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
-| `VEHICLE_NFT_ADDRESS` / `AFTERMARKET_NFT_ADDRESS` / `SYNTHETIC_NFT_ADDRESS` | yes | DID validation (values above = Polygon mainnet) |
+| `VEHICLE_NFT_ADDRESS` | yes | which `did:erc721` vehicle subjects the decodestream bridge decodes (value above = Polygon mainnet) |
+| `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |

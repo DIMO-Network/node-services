@@ -35,14 +35,11 @@ func doSource(h *Handlers, source string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// A DID source goes to the admitter, never the converter.
+// A DID source goes to the admitter.
 func TestConnection_DIDSourceIsAdmitted(t *testing.T) {
 	pub := &fakePublisher{}
 	adm := &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a")}}
-	h := &Handlers{
-		Converter: &fakeConverter{err: fmt.Errorf("the converter must not run")},
-		Admitter:  adm, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop(),
-	}
+	h := &Handlers{Admitter: adm, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
 	rec := doSource(h, "did:dimo:flespi")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status: want 200, got %d %s", rec.Code, rec.Body)
@@ -70,6 +67,24 @@ func TestConnection_DIDSourceErrors(t *testing.T) {
 		if pub.batchCalls != 0 {
 			t.Errorf("nothing may be published on a refusal")
 		}
+	}
+}
+
+// A source that is not a DID (a connection-license address, the retired
+// path) is refused with 403 and never reaches the admitter or the publisher.
+func TestConnection_NonDIDSourceIsRefused(t *testing.T) {
+	pub := &fakePublisher{}
+	adm := &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a")}}
+	h := &Handlers{Admitter: adm, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
+	rec := doSource(h, "0x9c94C395cBcBDe662235E0A9d3bB87Ad708561BA")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("want 403, got %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "din takes events only from relays") {
+		t.Fatalf("the refusal must point at relays, got %q", rec.Body)
+	}
+	if adm.source != "" || pub.batchCalls != 0 {
+		t.Fatalf("a non-DID source must reach neither the admitter (%q) nor the publisher (%d)", adm.source, pub.batchCalls)
 	}
 }
 

@@ -2,8 +2,9 @@
 // certificate naming its DID and sends events about vehicles it holds a write
 // grant for (docs/2026-10-24-sources.md in did-directory).
 //
-// Unlike the connection-license path in package convert, nothing here rewrites
-// the event. The source and, when it has a DID, the producer sign the header
+// Relays are the only way events reach din's connection port (the
+// connection-license converter, which rewrote events, is retired). Nothing
+// here rewrites the event. The source and, when it has a DID, the producer sign the header
 // and the exact data, so din checks those signatures and the grant, then
 // stores the event as sent. It adds two extensions of its own, which no
 // signature covers: when the event arrived and which grant let it in.
@@ -148,7 +149,7 @@ func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawE
 	if !ok {
 		return fmt.Errorf("%w: unsupported type %q", convert.ErrValidation, ev.Type)
 	}
-	// The connection path's checks, minus its defaults: din may not fill in a
+	// The shared header checks, minus their defaults: din may not fill in a
 	// signed field, so a header the defaults would change is incomplete.
 	isBase64 := ev.DataBase64 != ""
 	check := ev.CloudEventHeader

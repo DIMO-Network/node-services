@@ -19,7 +19,7 @@ func TestConnectionServer_TLSTelemetry(t *testing.T) {
 	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	clientCert := ca.issue(t, testConnectionLicense, false)
+	clientCert := ca.issueRelay(t)
 
 	do := func(t *testing.T, maxVersion uint16) {
 		t.Helper()
