@@ -1,6 +1,7 @@
 package repositories_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -118,18 +119,35 @@ func TestGetSignal_UnderSizeCapPasses(t *testing.T) {
 	require.Len(t, result, buckets)
 }
 
-// sizeFake returns one row per bucket for each of the first dense float args,
-// every string arg and every location arg.
-func sizeFake(buckets, dense int) aggFake {
+// sizeRows shapes what sizeFake returns: one row per bucket for each of the
+// first dense float args, every string arg and every location arg.
+type sizeRows struct {
+	buckets int
+	dense   int
+	// str is the string value; empty means "COMBUSTION".
+	str string
+	// subSecond offsets bucket timestamps by a fraction of a second, which
+	// gqlgen writes with up to 9 more digits (RFC 3339 nano).
+	subSecond bool
+}
+
+func sizeFake(r sizeRows) aggFake {
+	str := r.str
+	if str == "" {
+		str = "COMBUSTION"
+	}
 	return aggFake{fn: func(a *model.AggregatedSignalArgs) ([]*qtypes.AggSignal, error) {
 		var out []*qtypes.AggSignal
-		for b := range buckets {
+		for b := range r.buckets {
 			ts := sizeT0.Add(time.Duration(b) * time.Minute)
-			for i := range a.FloatArgs[:min(dense, len(a.FloatArgs))] {
+			if r.subSecond {
+				ts = ts.Add(time.Duration(b%1000+1) * 123457 * time.Nanosecond)
+			}
+			for i := range a.FloatArgs[:min(r.dense, len(a.FloatArgs))] {
 				out = append(out, &qtypes.AggSignal{SignalType: qtypes.FloatType, SignalIndex: uint16(i), Timestamp: ts, ValueNumber: float64(b*7+i) / 3})
 			}
 			for i := range a.StringArgs {
-				out = append(out, &qtypes.AggSignal{SignalType: qtypes.StringType, SignalIndex: uint16(i), Timestamp: ts, ValueString: "COMBUSTION"})
+				out = append(out, &qtypes.AggSignal{SignalType: qtypes.StringType, SignalIndex: uint16(i), Timestamp: ts, ValueString: str})
 			}
 			for i := range a.LocationArgs {
 				out = append(out, &qtypes.AggSignal{SignalType: qtypes.LocType, SignalIndex: uint16(i), Timestamp: ts,
@@ -161,7 +179,7 @@ func signalsServer(t *testing.T, fake aggFake, maxBytes int) http.Handler {
 
 func postSignals(t *testing.T, h http.Handler, selection string) (int, string) {
 	t.Helper()
-	q := `{ signals(subject: "did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:1", interval: "1m", from: "2026-12-17T00:00:00Z", to: "2026-12-18T00:00:00Z") { timestamp ` + selection + ` } }`
+	q := `{ signals(subject: "did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:1", interval: "1m", from: "2026-12-17T00:00:00Z", to: "2026-12-18T00:00:00Z") { ` + selection + ` } }`
 	body, err := json.Marshal(map[string]string{"query": q})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/query", strings.NewReader(string(body)))
@@ -172,30 +190,48 @@ func postSignals(t *testing.T, h http.Handler, selection string) (int, string) {
 	return rec.Body.Len(), rec.Body.String()
 }
 
+func aliasedTimestamps(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "t%d: timestamp ", i)
+	}
+	return b.String()
+}
+
 // The size estimate must track what gqlgen really writes: a limit 1% above
 // the real size serves the query and a limit 1% below refuses it, so the
 // estimate is within 1% of the JSON. Covers dense and mostly-null floats,
-// aliases, strings and locations.
+// aliases, strings (escaped), locations, aliased timestamps, __typename and
+// sub-second bucket timestamps.
 func TestSignalSizeEstimateMatchesJSON(t *testing.T) {
 	floats := []string{"speed", "powertrainTransmissionTravelledDistance", "exteriorAirTemperature", "lowVoltageBatteryCurrentVoltage", "obdEngineLoad", "powertrainFuelSystemRelativeLevel"}
 	var floatSel strings.Builder
 	for _, f := range floats {
 		fmt.Fprintf(&floatSel, "%s(agg: AVG) ", f)
 	}
+	const loc = `currentLocationCoordinates(agg: AVG) { latitude longitude hdop } `
 	tests := []struct {
 		name      string
 		selection string
-		dense     int
+		rows      sizeRows
 	}{
-		{"dense floats", floatSel.String(), len(floats)},
-		{"mostly null floats", floatSel.String(), 1},
-		{"floats with aliases", "a: speed(agg: MAX) b: speed(agg: MIN) " + floatSel.String(), 8},
-		{"string and location", `powertrainType(agg: TOP) currentLocationCoordinates(agg: AVG) { latitude longitude hdop }`, 0},
-		{"mixed", `powertrainType(agg: TOP) currentLocationCoordinates(agg: AVG) { latitude longitude hdop } ` + floatSel.String(), 2},
+		{"dense floats", "timestamp " + floatSel.String(), sizeRows{dense: len(floats)}},
+		{"mostly null floats", "timestamp " + floatSel.String(), sizeRows{dense: 1}},
+		{"floats with aliases", "timestamp a: speed(agg: MAX) b: speed(agg: MIN) " + floatSel.String(), sizeRows{dense: 8}},
+		{"string and location", "timestamp powertrainType(agg: TOP) " + loc, sizeRows{}},
+		{"mixed", "timestamp powertrainType(agg: TOP) " + loc + floatSel.String(), sizeRows{dense: 2}},
+		{"no timestamp", floatSel.String(), sizeRows{dense: 3}},
+		{"aliased timestamps", aliasedTimestamps(20) + "speed(agg: AVG)", sizeRows{dense: 1}},
+		{"typename", "__typename timestamp speed(agg: AVG)", sizeRows{dense: 1}},
+		{"location subset and typename", `timestamp currentLocationCoordinates(agg: AVG) { lat: latitude __typename }`, sizeRows{}},
+		{"sub-second timestamps", "timestamp speed(agg: AVG)", sizeRows{dense: 1, subSecond: true}},
+		{"control characters", "timestamp powertrainType(agg: TOP)", sizeRows{str: strings.Repeat("\x01\"\\\n", 50)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := sizeFake(300, tt.dense)
+			rows := tt.rows
+			rows.buckets = 300
+			fake := sizeFake(rows)
 			size, body := postSignals(t, signalsServer(t, fake, 1<<30), tt.selection)
 			require.NotContains(t, body, `"errors"`)
 
@@ -207,4 +243,30 @@ func TestSignalSizeEstimateMatchesJSON(t *testing.T) {
 			require.Contains(t, body, "BAD_REQUEST")
 		})
 	}
+}
+
+// A selection made mostly of aliased timestamps writes a lot of JSON per
+// bucket though it requests a single signal; the estimate counts them.
+func TestGetSignal_AliasedTimestampsHitSizeCap(t *testing.T) {
+	fake := sizeFake(sizeRows{buckets: 300, dense: 1})
+	_, body := postSignals(t, signalsServer(t, fake, 100_000), aliasedTimestamps(60)+"speed(agg: AVG)")
+	require.Contains(t, body, "query response would be over 0.1 MB of JSON")
+	require.Contains(t, body, "BAD_REQUEST")
+}
+
+// Strings are counted at the length gqlgen writes them, escapes included: a
+// control character is six bytes (\u00XX), not one.
+func TestSignalStringJSONLen(t *testing.T) {
+	for _, s := range []string{
+		"",
+		"COMBUSTION",
+		strings.Repeat("\x01", 1000),
+		"tab\tcr\rnl\n quote\" backslash\\ nul\x00 unit\x1f del\x7f",
+		"ünïcödé ✓ \xff\xfe invalid utf-8",
+	} {
+		var buf bytes.Buffer
+		graphql.MarshalString(s).MarshalGQL(&buf)
+		require.Equal(t, buf.Len(), repositories.StringJSONLen(s), "%q", s)
+	}
+	require.Equal(t, 6002, repositories.StringJSONLen(strings.Repeat("\x01", 1000)))
 }

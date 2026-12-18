@@ -30,13 +30,15 @@ type Settings struct {
 	// unboundedly behind slow queries (H11). Size to a small multiple of
 	// DUCKDB_MAX_CONNS. 0 (default) disables it.
 	MaxConcurrentRequests int `yaml:"MAX_CONCURRENT_REQUESTS"`
-	// MaxSignalDataPoints caps the rows one signals query may read from
-	// DuckDB (one row per time bucket per requested aggregation that has
-	// data). It bounds memory while rows stream in. Unset or <= 0 means
+	// MaxSignalDataPoints caps the rows one GraphQL operation's signals
+	// queries may read from DuckDB (one row per time bucket per requested
+	// aggregation that has data), summed over aliased signals roots. It
+	// bounds memory while rows stream in. Unset or <= 0 means
 	// DefaultMaxSignalDataPoints.
 	MaxSignalDataPoints int `yaml:"MAX_SIGNAL_DATA_POINTS"`
-	// MaxSignalResponseBytes caps the estimated JSON size of one signals
-	// response. Unset or <= 0 means DefaultMaxSignalResponseBytes.
+	// MaxSignalResponseBytes caps the estimated signals JSON of one GraphQL
+	// operation, summed over aliased signals roots. Unset or <= 0 means
+	// DefaultMaxSignalResponseBytes.
 	MaxSignalResponseBytes int `yaml:"MAX_SIGNAL_RESPONSE_BYTES"`
 	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
 	// per caller: the access token's subject when a valid one is present, the

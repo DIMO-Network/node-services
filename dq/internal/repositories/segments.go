@@ -9,6 +9,7 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/DIMO-Network/node-services/dq/internal/service/qtypes"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 )
@@ -607,6 +608,11 @@ func (r *Repository) segmentSummary(ctx context.Context, did string, seg *model.
 		var err error
 		aggs, err = r.query.GetAggregatedSignals(ctx, did, aggArgs)
 		if err != nil {
+			// The data point cap is per operation, so segment signals
+			// count toward it too: tell the caller, don't mask it.
+			if duck.IsTooManyDataPoints(err) {
+				return nil, errorhandler.NewBadRequestError(ctx, err)
+			}
 			return nil, handleDBError(ctx, err)
 		}
 	}

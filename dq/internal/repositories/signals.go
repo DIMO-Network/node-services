@@ -9,6 +9,7 @@ import (
 
 	"github.com/DIMO-Network/model-garage/pkg/schema"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
@@ -67,7 +68,7 @@ type Option func(*Repository)
 
 // WithMaxSignalResponseBytes caps the estimated JSON size of one signals
 // response; over it, GetSignal refuses the query with a bad request. 0 or
-// less keeps the default (10 MB).
+// less keeps config.DefaultMaxSignalResponseBytes.
 func WithMaxSignalResponseBytes(n int) Option {
 	return func(r *Repository) {
 		if n > 0 {
@@ -93,7 +94,7 @@ func NewRepository(query QueryService, opts ...Option) (*Repository, error) {
 		query:                  query,
 		queryableSignals:       queryableSignals,
 		signalPrivileges:       signalPrivileges,
-		maxSignalResponseBytes: defaultMaxSignalResponseBytes,
+		maxSignalResponseBytes: config.DefaultMaxSignalResponseBytes,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -128,18 +129,18 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 	var currAggs *model.SignalAggregations
 	lastTS := time.Time{}
 
-	// Every bucket carries every requested field, null when the bucket has
-	// no value for it, so the size grows with buckets × requested fields.
-	emptyBucketBytes := emptySignalBucketJSONBytes(aggArgs)
-	estimatedBytes := 0
+	// Every bucket carries every selected field, null when the bucket has
+	// no value for it, so the size grows with buckets × selected fields.
+	shape := signalBucketShape(ctx, aggArgs)
+	meter := newResponseMeter(ctx, r.maxSignalResponseBytes)
 	var numBuf []byte
 
 	for _, signal := range signals {
 		if !lastTS.Equal(signal.Timestamp) {
-			if estimatedBytes > r.maxSignalResponseBytes {
+			if meter.over() {
 				return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
 			}
-			estimatedBytes += emptyBucketBytes
+			meter.add(shape.bucketBytes(&numBuf, signal.Timestamp))
 			lastTS = signal.Timestamp
 			currAggs = &model.SignalAggregations{
 				Timestamp:      signal.Timestamp,
@@ -156,26 +157,24 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 				return nil, fmt.Errorf("only %d float signal requests, but the query returned index %d", len(aggArgs.FloatArgs), signal.SignalIndex)
 			}
 			currAggs.ValueNumbers[aggArgs.FloatArgs[signal.SignalIndex].Alias] = signal.ValueNumber
-			estimatedBytes += floatJSONLen(&numBuf, signal.ValueNumber) - nullJSONBytes
+			meter.add(floatJSONLen(&numBuf, signal.ValueNumber) - nullJSONBytes)
 		case qtypes.StringType:
 			if len(aggArgs.StringArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d string signal requests, but the query returned index %d", len(aggArgs.StringArgs), signal.SignalIndex)
 			}
 			currAggs.ValueStrings[aggArgs.StringArgs[signal.SignalIndex].Alias] = signal.ValueString
-			estimatedBytes += len(signal.ValueString) + stringQuoteBytes - nullJSONBytes
+			meter.add(stringJSONLen(signal.ValueString) - nullJSONBytes)
 		case qtypes.LocType:
 			if len(aggArgs.LocationArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d location signal requests, but the query returned index %d", len(aggArgs.LocationArgs), signal.SignalIndex)
 			}
 			currAggs.ValueLocations[aggArgs.LocationArgs[signal.SignalIndex].Alias] = signal.ValueLocation
-			loc := signal.ValueLocation
-			estimatedBytes += locationJSONBytes + floatJSONLen(&numBuf, loc.Latitude) + floatJSONLen(&numBuf, loc.Longitude) +
-				floatJSONLen(&numBuf, loc.HDOP) - nullJSONBytes
+			meter.add(shape.locationBytes(&numBuf, aggArgs.LocationArgs[signal.SignalIndex].Alias, signal.ValueLocation))
 		default:
 			return nil, fmt.Errorf("scanned a row with unrecognized type number %d", signal.SignalType)
 		}
 	}
-	if estimatedBytes > r.maxSignalResponseBytes {
+	if meter.over() {
 		return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
 	}
 

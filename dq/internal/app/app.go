@@ -362,6 +362,9 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
 	// by field, so it cannot say which query is slow or how often it runs.
 	t.Use(rootFieldMetrics{})
+	// One signals budget per operation, so aliased signals roots share the
+	// data point and response size caps.
+	t.Use(signalsBudget{})
 	// Raw resolver and directive errors (DuckDB, S3, upstream text) reach the
 	// caller as a coded "internal server error"; coded gqlerrors pass, and so
 	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.

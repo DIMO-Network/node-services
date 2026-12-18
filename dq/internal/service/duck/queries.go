@@ -44,7 +44,8 @@ type Queries struct {
 	// explicitly-windowed signal/event range queries. 0 disables the floor.
 	sourceFilterLookback time.Duration
 
-	// maxDataPoints caps the rows GetAggregatedSignals reads for one query
+	// maxDataPoints caps the rows GetAggregatedSignals reads for one GraphQL
+	// operation (opbudget), or for one call outside an operation
 	// (WithMaxDataPoints). gqlgen holds about 1.5 KB of heap per row while it
 	// builds the response, so this bounds the memory one signals request can
 	// take while rows stream in. 0 disables the cap.
