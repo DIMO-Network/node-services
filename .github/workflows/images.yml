@@ -4,10 +4,24 @@ name: Images
 # both. workflow_dispatch rebuilds a commit whose push event was dropped, and a
 # re-run finishes a partial push. A pull request that touches how images are
 # built builds both platforms without pushing.
+#
+# The sign job signs each tag's multi-platform index with cosign keyless
+# (Sigstore, GitHub OIDC). dimo-node pins these digests only after
+#   cosign verify \
+#     --certificate-identity https://github.com/DIMO-Network/node-services/.github/workflows/images.yml@refs/heads/main \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     dimozone/<image>@sha256:...
+# passes. workflow_dispatch from main with `sign` set to a commit signs the
+# images that commit already published, for tags pushed before signing existed.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Only sign the images this main commit already published (7-40 hex); empty builds HEAD
+        required: false
+        default: ''
   pull_request:
     paths:
       - Dockerfile
@@ -37,27 +51,49 @@ jobs:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       missing: ${{ steps.plan.outputs.missing }}
+      images: ${{ steps.plan.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Signing an older commit checks that it is on main.
+          fetch-depth: ${{ inputs.sign == '' && 1 || 0 }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: plan
+        env:
+          SIGN: ${{ inputs.sign }}
         run: |
           export TAG="${GITHUB_SHA::7}"
+          if [[ -n "$SIGN" ]]; then
+            [[ "$SIGN" =~ ^[0-9a-f]{7,40}$ ]] || { echo "sign: want a commit SHA (7-40 hex), got '$SIGN'" >&2; exit 1; }
+            commit=$(git rev-parse --verify --quiet "$SIGN^{commit}") || { echo "sign: no commit $SIGN" >&2; exit 1; }
+            git merge-base --is-ancestor "$commit" HEAD || { echo "sign: $commit is not on main" >&2; exit 1; }
+            TAG="${commit::7}"
+            # The images that commit published, as its own bake file names them.
+            git checkout -q "$commit" -- docker-bake.hcl
+          fi
           docker buildx bake --print > bake.json
-          missing=() present=()
+          missing=() present=() images=()
           while IFS=$'\t' read -r target image; do
+            images+=("${image%:*}")
             if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
               present+=("$image")
             else
               missing+=("$target")
             fi
           done < <(jq -r '.target | to_entries[] | [.key, .value.tags[0]] | @tsv' bake.json)
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "missing=${missing[*]}" >> "$GITHUB_OUTPUT"
+          if [[ -n "$SIGN" && ${#missing[@]} -gt 0 ]]; then
+            echo "sign: $TAG is missing ${missing[*]}; dispatch without sign from that commit to publish them" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "missing=${missing[*]}"
+            echo "images=${images[*]}"
+          } >> "$GITHUB_OUTPUT"
           {
             echo "### Images for $TAG"
             echo ""
@@ -141,6 +177,56 @@ jobs:
               jq -r '[.manifests[].platform | select(.architecture != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
             [[ "$platforms" == "linux/amd64,linux/arm64" ]] || { echo "$image:$TAG has platforms '$platforms'" >&2; exit 1; }
             echo "- pushed \`$image:$TAG\` ($platforms)" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  # Signs every image of the tag by its index digest (the digest dimo-node
+  # pins) with cosign keyless: the short-lived certificate names this workflow
+  # on refs/heads/main, and the signature is logged in Sigstore's public Rekor.
+  # The signature is stored on Docker Hub as an OCI referrer of the index; no
+  # tag is written. An image this identity already signed is skipped, so a
+  # re-run or a backfill signs nothing twice. Runs when the merge job tagged
+  # the images, or when every tag already existed.
+  sign:
+    needs: [plan, merge]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.merge.result == 'success' || needs.plan.outputs.missing == '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Sign and verify each index
+        env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/images.yml@refs/heads/main
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          read -r -a images <<< "$IMAGES"
+          [[ ${#images[@]} -gt 0 ]] || { echo "no images to sign" >&2; exit 1; }
+          verify() {
+            cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$1" >/dev/null
+          }
+          for image in "${images[@]}"; do
+            digest=$(docker buildx imagetools inspect "$image:$TAG" | awk '$1 == "Digest:" { print $2; exit }')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no index digest for $image:$TAG" >&2; exit 1; }
+            ref="$image@$digest"
+            if verify "$ref" 2>/dev/null; then
+              echo "- already signed \`$image:$TAG\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            cosign sign --yes "$ref"
+            verify "$ref"
+            echo "- signed \`$image:$TAG\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
   # A pull request that changes the image build proves both platforms still

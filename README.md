@@ -48,6 +48,20 @@ runner (dq and din link DuckDB through cgo), pushes by digest, then writes each 
 as a multi-platform index. Commits before the change to multi-platform builds (up to
 `affa179`) are amd64 only.
 
+Each index is signed with [cosign](https://github.com/sigstore/cosign) keyless (Sigstore, GitHub
+OIDC; the signature is in the public Rekor log and on Docker Hub as an OCI referrer). Check an
+image before you pin it:
+
+```bash
+cosign verify \
+  --certificate-identity https://github.com/DIMO-Network/node-services/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  dimozone/dq@sha256:<index digest>
+```
+
+Images published before signing was added are signed by running the Images workflow from `main`
+with its `sign` input set to their commit.
+
 ## History
 
 The five services were separate repositories until December 2026 and were imported here with
