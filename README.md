@@ -59,8 +59,10 @@ cosign verify \
   dimozone/dq@sha256:<index digest>
 ```
 
-Images published before signing was added are signed by running the Images workflow from `main`
-with its `sign` input set to their commit.
+CI signs only digests it checked in the same run, never whatever a tag resolves to. Images
+published before signing was added are signed by running the Images workflow from `main` with
+`sign` set to their commit and `digests` set to every image's expected index digest
+(`dimozone/<svc>@sha256:...`, space-separated); it refuses if any tag resolves to anything else.
 
 ## History
 
