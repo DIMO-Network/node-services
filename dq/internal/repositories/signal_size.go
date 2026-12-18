@@ -49,6 +49,10 @@ type bucketShape struct {
 	fixed int
 	// timestamps is how many times the bucket timestamp is selected.
 	timestamps int
+	// cells is how many signal fields the bucket carries, nulls included.
+	// gqlgen holds about 1.5 KB of heap for each while it builds the
+	// response, so buckets × cells is what one response costs in memory.
+	cells int
 	// locations is the selected shape of each location signal, by alias.
 	locations map[string]locationShape
 }
@@ -118,6 +122,7 @@ func signalBucketShape(ctx context.Context, args *model.AggregatedSignalArgs) bu
 		case typenameField:
 			s.fixed += signalAggregationsTypenameBytes
 		default:
+			s.cells++
 			s.fixed += nullJSONBytes
 			if len(f.Selections) > 0 {
 				s.locations[f.Alias] = selectedLocationShape(opCtx, f)
@@ -152,6 +157,7 @@ func bucketShapeFromArgs(args *model.AggregatedSignalArgs) bucketShape {
 	s := bucketShape{
 		fixed:      objectJSONBytes + commaJSONBytes + len(timestampField) + keyJSONBytes,
 		timestamps: 1,
+		cells:      len(args.FloatArgs) + len(args.StringArgs) + len(args.LocationArgs),
 	}
 	field := func(alias string) int { return commaJSONBytes + len(alias) + keyJSONBytes + nullJSONBytes }
 	for _, a := range args.FloatArgs {
@@ -188,6 +194,33 @@ func (m *responseMeter) over() bool {
 	if m.budget != nil {
 		total = m.budget.AddBytes(int64(m.bytes - m.charged))
 		m.charged = m.bytes
+	}
+	return total > int64(m.limit)
+}
+
+// cellMeter totals the cells (buckets × selected signal fields, nulls
+// included) of one signals response against the data point cap, drawing
+// from the operation's budget when ctx carries one so that aliased signals
+// roots share the cap. The size cap does not bound memory on its own: a null
+// field under a short alias is about 10 bytes of JSON but about 1.5 KB of
+// gqlgen heap.
+type cellMeter struct {
+	limit  int
+	budget *opbudget.Budget
+	cells  int64
+}
+
+func newCellMeter(ctx context.Context, limit int) *cellMeter {
+	return &cellMeter{limit: limit, budget: opbudget.From(ctx)}
+}
+
+// addOver adds n cells and reports whether the response, or the operation,
+// has passed the cap.
+func (m *cellMeter) addOver(n int) bool {
+	total := m.cells + int64(n)
+	m.cells = total
+	if m.budget != nil {
+		total = m.budget.AddCells(int64(n))
 	}
 	return total > int64(m.limit)
 }

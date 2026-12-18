@@ -57,10 +57,14 @@ type Repository struct {
 	signalPrivileges map[string][]string
 	query            QueryService
 	// maxSignalResponseBytes caps the estimated JSON size of one signals
-	// response. gqlgen holds about 1.5 KB of heap for every field of every
-	// bucket while it builds the response, nulls included, so this is also
-	// what bounds the memory one signals request takes.
+	// response. It does not bound memory: a null field under a short alias
+	// is about 10 bytes of JSON but about 1.5 KB of gqlgen heap.
 	maxSignalResponseBytes int
+	// maxSignalDataPoints caps the cells of one signals response: buckets ×
+	// selected signal fields, nulls included. gqlgen holds about 1.5 KB of
+	// heap for each while it builds the response, so this is what bounds the
+	// memory one signals request takes.
+	maxSignalDataPoints int
 }
 
 // Option configures a Repository.
@@ -73,6 +77,19 @@ func WithMaxSignalResponseBytes(n int) Option {
 	return func(r *Repository) {
 		if n > 0 {
 			r.maxSignalResponseBytes = n
+		}
+	}
+}
+
+// WithMaxSignalDataPoints caps the cells (time buckets × selected signal
+// fields, nulls included) of one signals response, per GraphQL operation when
+// ctx carries an opbudget and per call otherwise; over it, GetSignal refuses
+// the query with the TooManyDataPoints bad request. 0 or less keeps
+// config.DefaultMaxSignalDataPoints.
+func WithMaxSignalDataPoints(n int) Option {
+	return func(r *Repository) {
+		if n > 0 {
+			r.maxSignalDataPoints = n
 		}
 	}
 }
@@ -95,6 +112,7 @@ func NewRepository(query QueryService, opts ...Option) (*Repository, error) {
 		queryableSignals:       queryableSignals,
 		signalPrivileges:       signalPrivileges,
 		maxSignalResponseBytes: config.DefaultMaxSignalResponseBytes,
+		maxSignalDataPoints:    config.DefaultMaxSignalDataPoints,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -130,13 +148,18 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 	lastTS := time.Time{}
 
 	// Every bucket carries every selected field, null when the bucket has
-	// no value for it, so the size grows with buckets × selected fields.
+	// no value for it, so the size and the heap grow with buckets × selected
+	// fields.
 	shape := signalBucketShape(ctx, aggArgs)
 	meter := newResponseMeter(ctx, r.maxSignalResponseBytes)
+	cells := newCellMeter(ctx, r.maxSignalDataPoints)
 	var numBuf []byte
 
 	for _, signal := range signals {
 		if !lastTS.Equal(signal.Timestamp) {
+			if cells.addOver(shape.cells) {
+				return nil, errorhandler.NewBadRequestError(ctx, &duck.TooManyDataPointsError{Limit: r.maxSignalDataPoints})
+			}
 			if meter.over() {
 				return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
 			}

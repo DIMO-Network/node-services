@@ -46,9 +46,11 @@ type Queries struct {
 
 	// maxDataPoints caps the rows GetAggregatedSignals reads for one GraphQL
 	// operation (opbudget), or for one call outside an operation
-	// (WithMaxDataPoints). gqlgen holds about 1.5 KB of heap per row while it
-	// builds the response, so this bounds the memory one signals request can
-	// take while rows stream in. 0 disables the cap.
+	// (WithMaxDataPoints), bounding the memory rows take while they stream
+	// in. The heap gqlgen takes to build the response grows with buckets ×
+	// selected fields, nulls included, not with rows; the repository caps
+	// those cells separately (repositories.WithMaxSignalDataPoints). 0
+	// disables the cap.
 	maxDataPoints int
 
 	// kvStore/kvMode/kvLog wire the NATS KV signals-latest cache into

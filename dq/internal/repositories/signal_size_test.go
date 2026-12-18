@@ -119,6 +119,45 @@ func TestGetSignal_UnderSizeCapPasses(t *testing.T) {
 	require.Len(t, result, buckets)
 }
 
+// The data point cap also counts response cells, buckets × requested
+// signals with nulls included: gqlgen holds heap for every one. A mostly-null
+// query reads few rows but is refused once its cells pass the cap; at the
+// cap it passes.
+func TestGetSignal_CellsOverDataPointCapIsBadRequest(t *testing.T) {
+	const aliases = 98
+	fake := func(buckets int) aggFake {
+		return aggFake{fn: func(*model.AggregatedSignalArgs) ([]*qtypes.AggSignal, error) {
+			return oneRowPerBucket(buckets), nil
+		}}
+	}
+	repo, err := repositories.NewRepository(fake(10), repositories.WithMaxSignalDataPoints(10*aliases))
+	require.NoError(t, err)
+	result, err := repo.GetSignal(context.Background(), minuteArgs(10, floatAliases(aliases)))
+	require.NoError(t, err)
+	require.Len(t, result, 10)
+
+	repo, err = repositories.NewRepository(fake(11), repositories.WithMaxSignalDataPoints(10*aliases))
+	require.NoError(t, err)
+	result, err = repo.GetSignal(context.Background(), minuteArgs(11, floatAliases(aliases)))
+	require.Nil(t, result)
+	gqlErr := requireBadRequest(t, err)
+	require.Contains(t, gqlErr.Message, fmt.Sprintf("more than %d data points", 10*aliases))
+	require.Contains(t, gqlErr.Message, duck.NarrowQueryHint)
+}
+
+// A dense query well under both caps passes with every value.
+func TestGetSignal_DenseQueryUnderCellCapPasses(t *testing.T) {
+	const buckets, signals = 1000, 6
+	repo, err := repositories.NewRepository(sizeFake(sizeRows{buckets: buckets, dense: signals}))
+	require.NoError(t, err)
+	result, err := repo.GetSignal(context.Background(), minuteArgs(buckets, floatAliases(signals)))
+	require.NoError(t, err)
+	require.Len(t, result, buckets)
+	for _, b := range result {
+		require.Len(t, b.ValueNumbers, signals)
+	}
+}
+
 // sizeRows shapes what sizeFake returns: one row per bucket for each of the
 // first dense float args, every string arg and every location arg.
 type sizeRows struct {
