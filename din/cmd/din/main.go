@@ -609,12 +609,10 @@ func run(log zerolog.Logger) error {
 			return err
 		}
 		bridge := decodestream.New(decodestream.Config{
-			ChainID:           settings.ChainID,
-			VehicleNFTAddress: settings.VehicleNFTAddress,
-			Replicas:          settings.NATSReplicas,
-			StreamPartitions:  settings.NATSStreamPartitions,
-			SignalsMaxBytes:   settings.SignalsMaxBytes,
-			EventsMaxBytes:    settings.EventsMaxBytes,
+			Replicas:         settings.NATSReplicas,
+			StreamPartitions: settings.NATSStreamPartitions,
+			SignalsMaxBytes:  settings.SignalsMaxBytes,
+			EventsMaxBytes:   settings.EventsMaxBytes,
 		}, bridgeJS, log)
 		if err := bridge.EnsureStreams(ctx); err != nil {
 			return err

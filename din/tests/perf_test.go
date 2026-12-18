@@ -128,7 +128,7 @@ func TestIngestPerformance(t *testing.T) {
 		go func(worker int) {
 			defer wg.Done()
 			for i := worker; i < totalEvents; i += concurrency {
-				subject := fmt.Sprintf("did:erc721:137:%s:%d", vehicleNFT.Hex(), i%vehicles)
+				subject := carDID(i % vehicles)
 				ts := base.Add(time.Duration(i) * time.Millisecond)
 				payload, _ := json.Marshal(map[string]any{
 					"type":        cloudevent.TypeStatus,

@@ -94,7 +94,6 @@ DUCKLAKE_CATALOG_DSN=$D/lake/meta.ducklake DUCKLAKE_DATA_PATH=$D/lake/data \
 LAKE_MAINTENANCE_ENABLED=true \
 BLOB_BUCKET=$D/pipeline-blobs \
 TLS_CERT_FILE=$D/cert.pem TLS_KEY_FILE=$D/key.pem TLS_CA_CERT_FILE=$D/cert.pem \
-VEHICLE_NFT_ADDRESS=0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF \
 go run ./cmd/din
 ```
 
@@ -117,7 +116,6 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
-| `VEHICLE_NFT_ADDRESS` | yes | which `did:erc721` vehicle subjects the decodestream bridge decodes (value above = Polygon mainnet) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
@@ -130,8 +128,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `LAKE_COMPRESSION` | no | parquet codec: `snappy` (default — fastest write) \| `zstd` (~1.6× smaller, ~30% slower) \| `lz4` \| `uncompressed` |
 | `LAKE_ROW_GROUP_SIZE` | no | rows per parquet row group, default `16384`; bounds what a by-id read fetches (parquet reads whole row groups). `0` keeps DuckDB's 122,880 |
 | `DUCKDB_EXTENSION_DIR` | no | pre-baked DuckDB extensions (set in the container image) |
-| `DECODESTREAM_ENABLED` | no | default true |
-| `DIMO_REGISTRY_CHAIN_ID` | no | default 137 |
+| `DECODESTREAM_ENABLED` | no | default true; the bridge that decodes status and event messages onto `DIMO_SIGNALS` / `DIMO_EVENTS` for vt. Status messages decode only for `did:dimo` subjects, the only ones relays write about; `VEHICLE_NFT_ADDRESS` and `DIMO_REGISTRY_CHAIN_ID`, which picked the `did:erc721` subjects it decoded, are no longer read |
 | `DOCUMENTS_TOKEN_ISSUER_URL` / `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` | no | turn on `POST /v2/documents` (below): dauth's `/exchange` issuer (its `EXCHANGE_ISSUER`, e.g. `https://dauth.dimo.zone/exchange`) and JWKS (`<dauth>/exchange/keys`). Set both or neither |
 | `DOCUMENTS_TOKEN_AUDIENCE` | no | the `aud` a documents token must carry, default `din` |
 | `DOCUMENTS_PUBLIC_URL` | no | the origin clients address the attestation listener at (e.g. `https://din-attest.dev.dimo.zone`), for the DPoP proof's `htu` behind a proxy; default: the request's `Host` and `X-Forwarded-Proto` |
