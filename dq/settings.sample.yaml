@@ -21,7 +21,12 @@ TRUSTED_PROXIES: ""
 # (boot fails fast if the DSN is empty): a Postgres connection string in prod, or
 # a local catalog-file path for single-node dev.
 DUCKLAKE_CATALOG_DSN: ""
+# s3://bucket/prefix/, gs://bucket/prefix/ or a local dir. gs:// reaches GCS with
+# Application Default Credentials (Workload Identity on GKE): no keys.
 DUCKLAKE_DATA_PATH: ""
+# true attaches with DuckLake OVERRIDE_DATA_PATH: for a GCS lake created as
+# s3://bucket/... and now read as gs://bucket/... Must match din.
+DUCKLAKE_OVERRIDE_DATA_PATH: false
 # Catalog format version requested on ATTACH: "1.0" or "1.1" (boot fails on
 # anything else; empty means "1.0"). Keep "1.0" while din on DuckDB 1.5 shares the
 # catalog. This protects a Postgres catalog only: a local catalog FILE that dq on
@@ -139,7 +144,9 @@ CORS_ALLOWED_ORIGINS: ""
 
 # Bucket holding din's externalized (>inline-threshold) cloudevent blob payloads,
 # required for externalized-payload reads (the fetch path downloads/presigns blobs
-# from here; the parquet lake lives separately at DUCKLAKE_DATA_PATH).
+# from here; the parquet lake lives separately at DUCKLAKE_DATA_PATH). A gs://
+# bucket reads GCS natively with Application Default Credentials and presigns via
+# the IAM signBlob API, so the service account needs signBlob on itself.
 BLOB_BUCKET: ""
 S3_AWS_REGION: ""
 S3_AWS_ACCESS_KEY_ID: ""

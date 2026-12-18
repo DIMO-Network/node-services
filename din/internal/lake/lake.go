@@ -20,7 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	duckdb "github.com/duckdb/duckdb-go/v2"
+	zlog "github.com/rs/zerolog/log"
+	"golang.org/x/oauth2"
 )
 
 // Config selects the catalog database and object storage for the lake.
@@ -29,9 +32,25 @@ type Config struct {
 	// (postgres://... or "host=... dbname=...") or a local path to a
 	// DuckDB catalog file for single-process dev/test use.
 	CatalogDSN string
-	// DataPath is where DuckLake writes Parquet: s3://bucket/prefix/ or
-	// an absolute local path. Immutable after the catalog is created.
+	// DataPath is where DuckLake writes Parquet: s3://bucket/prefix/,
+	// gs://bucket/prefix/ or an absolute local path. Immutable after the
+	// catalog is created, except through OverrideDataPath.
 	DataPath string
+	// OverrideDataPath attaches with DuckLake's OVERRIDE_DATA_PATH, so DataPath
+	// wins over the path stored in the catalog. For a GCS lake created as
+	// s3://bucket/... (HMAC) and now reached as gs://bucket/... (Workload
+	// Identity): data files are stored relative to the data path.
+	OverrideDataPath bool
+
+	// GCSTokenSource overrides Application Default Credentials for a gs://
+	// DataPath (tests). Nil uses ADC: the pod's Workload Identity on GKE.
+	GCSTokenSource oauth2.TokenSource
+	// GCSEndpoint points httpfs at a GCS-compatible endpoint other than
+	// storage.googleapis.com (tests and emulators only).
+	GCSEndpoint string
+	// GCSRefreshInterval is how often the token is checked; zero means
+	// gcsauth.DefaultInterval.
+	GCSRefreshInterval time.Duration
 
 	// S3 credentials/endpoint, reused from the existing S3_* settings.
 	// Endpoint (e.g. http://localhost:9000) switches to path-style
@@ -139,6 +158,8 @@ type Lake struct {
 	// pgCatalog records whether the catalog is PostgreSQL-backed, gating the
 	// boot-time connection-budget probe (CatalogMaxConnections).
 	pgCatalog bool
+	// stopRefresh ends the GCS token refresher (gs:// DataPath only).
+	stopRefresh context.CancelFunc
 }
 
 // lakeConnMaxLifetime recycles pooled DuckDB connections by age so a poisoned
@@ -196,7 +217,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 
 	l := &Lake{db: db, encrypted: cfg.Encrypted, pgCatalog: isPostgresDSN(cfg.CatalogDSN)}
 	if err := l.bootstrap(ctx, cfg); err != nil {
-		_ = db.Close()
+		_ = l.Close() // also stops a GCS token refresher bootstrap started
 		return nil, err
 	}
 	return l, nil
@@ -205,7 +226,12 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 // DB exposes the embedded DuckDB pool with the lake catalog attached.
 func (l *Lake) DB() *sql.DB { return l.db }
 
-func (l *Lake) Close() error { return l.db.Close() }
+func (l *Lake) Close() error {
+	if l.stopRefresh != nil {
+		l.stopRefresh()
+	}
+	return l.db.Close()
+}
 
 func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	var setup []string
@@ -239,6 +265,11 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	if strings.HasPrefix(cfg.DataPath, "s3://") {
 		setup = append(setup, "INSTALL httpfs", "LOAD httpfs", s3SecretSQL(cfg))
 	}
+	if gcsauth.IsGCSPath(cfg.DataPath) {
+		// The GCS bearer secret is written below, between these statements and
+		// the ATTACH, because its token is fetched at run time.
+		setup = append(setup, "INSTALL httpfs", "LOAD httpfs")
+	}
 	catalogDSN := withCatalogConnectTimeout(cfg.CatalogDSN)
 	// Same parts/Join shape as s3SecretSQL so adding a third ATTACH option later
 	// can't trip on a hand-managed separator.
@@ -247,12 +278,16 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 		version = DefaultDuckLakeVersion
 	}
 	attachParts := []string{"DATA_PATH " + sqlString(cfg.DataPath), "DUCKLAKE_VERSION " + sqlString(version)}
+	if cfg.OverrideDataPath {
+		attachParts = append(attachParts, "OVERRIDE_DATA_PATH true")
+	}
 	if cfg.Encrypted {
 		// ENCRYPTED makes DuckLake write every data file with Parquet AES-GCM
 		// encryption and keep its per-file key in the catalog. Pass it on every
 		// attach (not just creation) so the session writes/reads encrypted files.
 		attachParts = append(attachParts, "ENCRYPTED")
 	}
+	attachIdx := len(setup)
 	setup = append(setup, fmt.Sprintf("ATTACH IF NOT EXISTS %s AS lake (%s)",
 		sqlString(catalogURI(catalogDSN)), strings.Join(attachParts, ", ")))
 
@@ -264,7 +299,13 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	setup = append(setup, fmt.Sprintf("ATTACH IF NOT EXISTS %s AS meta%s",
 		sqlString(metaTarget(catalogDSN)), metaAttachOpts(catalogDSN)))
 
-	for _, q := range setup {
+	for i, q := range setup {
+		if i == attachIdx {
+			// After LOAD httpfs, before DuckLake touches the data path.
+			if err := l.startGCSAuth(ctx, cfg); err != nil {
+				return err
+			}
+		}
 		if _, err := l.db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("lake bootstrap %q: %w", redact(q), redactErr(q, err))
 		}
@@ -693,6 +734,32 @@ func withCatalogConnectTimeout(dsn string) string {
 		return fmt.Sprintf("%s%sconnect_timeout=%d", dsn, sep, pgCatalogConnectTimeout)
 	}
 	return fmt.Sprintf("%s connect_timeout=%d", dsn, pgCatalogConnectTimeout)
+}
+
+// startGCSAuth writes the GCS bearer secret for a gs:// DataPath and keeps it
+// fresh for the life of the Lake. No-op for any other DataPath.
+func (l *Lake) startGCSAuth(ctx context.Context, cfg Config) error {
+	if !gcsauth.IsGCSPath(cfg.DataPath) {
+		return nil
+	}
+	secret, err := gcsauth.New(ctx, gcsauth.Options{
+		Name:        "lake_gcs",
+		TokenSource: cfg.GCSTokenSource,
+		Endpoint:    cfg.GCSEndpoint,
+	})
+	if err != nil {
+		return fmt.Errorf("lake bootstrap: %w", err)
+	}
+	if err := secret.Apply(ctx, l.db); err != nil {
+		return fmt.Errorf("lake bootstrap: %w", err)
+	}
+	// The refresher outlives Open's ctx (often a boot timeout); Close stops it.
+	runCtx, cancel := context.WithCancel(context.Background())
+	l.stopRefresh = cancel
+	go secret.Run(runCtx, l.db, cfg.GCSRefreshInterval, func(err error) {
+		zlog.Warn().Err(err).Msg("lake: GCS token refresh failed; retrying")
+	})
+	return nil
 }
 
 // s3SecretSQL builds the DuckDB secret for the DataPath bucket. Static

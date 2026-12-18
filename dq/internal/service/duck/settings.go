@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // Default values applied by Config.withDefaults.
@@ -83,6 +85,18 @@ type Config struct {
 	// DataPath is where DuckLake writes parquet data files: an s3:// prefix
 	// in prod, a local directory in tests.
 	DataPath string `yaml:"DUCKLAKE_DATA_PATH"`
+	// OverrideDataPath attaches with OVERRIDE_DATA_PATH (see
+	// config.Settings.DuckLakeOverrideDataPath).
+	OverrideDataPath bool `yaml:"-"`
+	// GCSTokenSource overrides Application Default Credentials for a gs://
+	// DataPath (tests). Nil uses ADC: the pod's Workload Identity on GKE.
+	GCSTokenSource oauth2.TokenSource `yaml:"-"`
+	// GCSEndpoint points httpfs at a GCS-compatible endpoint other than
+	// storage.googleapis.com (tests and emulators only).
+	GCSEndpoint string `yaml:"-"`
+	// GCSRefreshInterval is how often the token is checked; zero means
+	// gcsauth.DefaultInterval.
+	GCSRefreshInterval time.Duration `yaml:"-"`
 	// DuckLakeVersion is the DuckLake catalog format version requested on every
 	// ATTACH; empty means DefaultDuckLakeVersion. See DefaultDuckLakeVersion for
 	// why it is pinned and when to change it. The catalog is shared with din, so

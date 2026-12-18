@@ -100,8 +100,11 @@ func New(settings config.Settings) (*App, error) {
 		}
 	}
 
-	s3Client := s3ClientFromSettings(&settings)
-	eventService, err := newEventService(&settings, duckSvc, s3Client, logger)
+	blobs, err := blobStoreFromSettings(&settings)
+	if err != nil {
+		return nil, err
+	}
+	eventService, err := newEventService(&settings, duckSvc, blobs, logger)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create event service: %w", err)
 	}
