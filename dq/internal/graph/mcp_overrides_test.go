@@ -2,6 +2,7 @@ package graph
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -383,4 +384,26 @@ func TestWrapper_NumbersSurviveRewrite(t *testing.T) {
 	_, got := rawCall(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dq_get_signals_time_series","arguments":{"subject":"s","n":12345678901234567890,"signalRequests":[{"name":"speed","agg":"AVG"}]}}}`)
 	require.Contains(t, got, "12345678901234567890")
 	require.Contains(t, got, `"alias":""`)
+}
+
+// The time series tool text lists exactly the kinds and aggregations the
+// template accepts: every agg enum value of every SignalAggregations kind,
+// string signals included.
+func TestTimeSeriesDescriptionMatchesTemplate(t *testing.T) {
+	tools, err := OverrideMCPTools([]mcpserver.ToolDefinition{{Name: toolTimeSeries}, {Name: toolLatest}})
+	require.NoError(t, err)
+	desc := tools[0].Description
+	require.Contains(t, desc, "float, location or string signals")
+	for kind, enum := range map[string]string{"float": "FloatAggregation", "location": "LocationAggregation", "string": "StringAggregation"} {
+		want := "for " + kind + " signals: " + strings.Join(enumNames(parsedSchema.Types[enum]), ", ")
+		require.Contains(t, desc, want)
+		require.Contains(t, tools[0].Args[len(tools[0].Args)-1].Description, want)
+	}
+	require.Contains(t, desc, "TOP")
+}
+
+// The too-many marker names the real cap.
+func TestRejectTooManyNamesTheCap(t *testing.T) {
+	require.Equal(t, fmt.Sprintf("tooManySignalsRequested_limit_%d", MaxMCPSignalEntries), rejectTooMany)
+	require.Contains(t, timeSeriesSelectionTemplate(), rejectTooMany)
 }

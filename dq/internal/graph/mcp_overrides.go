@@ -65,7 +65,8 @@ func OverrideMCPTools(tools []mcpserver.ToolDefinition) ([]mcpserver.ToolDefinit
 }
 
 func overrideSignalsTimeSeries(t *mcpserver.ToolDefinition) {
-	t.Description = "Get aggregated time series for a named list of float or location signals. Pass signalRequests as [{name, agg}] (e.g. [{name:\"speed\",agg:\"AVG\"},{name:\"currentLocationCoordinates\",agg:\"LAST\"}]). Returns buckets of {timestamp, <signal>: <value>, ...}; a signal requested with more than one aggregation comes back once per aggregation as <signal>_<AGG> (e.g. speed_MIN, speed_MAX); location signals yield {latitude, longitude, hdop} values. Signal names come from dq_get_available_signals. Aggregations for float signals: AVG, MED, MAX, MIN, RAND, FIRST, LAST; for location signals: AVG, RAND, FIRST, LAST."
+	kinds, aggs := timeSeriesAggregations()
+	t.Description = "Get aggregated time series for a named list of " + kinds + " signals. Pass signalRequests as [{name, agg}] (e.g. [{name:\"speed\",agg:\"AVG\"},{name:\"currentLocationCoordinates\",agg:\"LAST\"}]). Returns buckets of {timestamp, <signal>: <value>, ...}; a signal requested with more than one aggregation comes back once per aggregation as <signal>_<AGG> (e.g. speed_MIN, speed_MAX); location signals yield {latitude, longitude, hdop} values. Signal names come from dq_get_available_signals. Aggregations " + aggs + "."
 	t.Query = `query($subject: String!, $interval: String!, $from: Time!, $to: Time!, $filter: SignalFilter) { signals(subject: $subject, interval: $interval, from: $from, to: $to, filter: $filter) { __MCPGEN_SELECTION__ } }`
 	t.SelectionTemplate = timeSeriesSelectionTemplate()
 	t.Args = append(t.Args, mcpserver.ArgDefinition{
@@ -74,12 +75,12 @@ func overrideSignalsTimeSeries(t *mcpserver.ToolDefinition) {
 		ItemsType:   "object",
 		Required:    true,
 		ToolOnly:    true,
-		Description: "List of {name, agg} pairs specifying which signals to aggregate. Each `name` is a signal field name. For float signals `agg` is one of AVG, MED, MAX, MIN, RAND, FIRST, LAST; for location signals one of AVG, RAND, FIRST, LAST.",
+		Description: "List of {name, agg} pairs specifying which signals to aggregate. Each `name` is a signal field name; `agg` is one of the aggregations " + aggs + ".",
 	})
 }
 
 func overrideLatestSignals(t *mcpserver.ToolDefinition) {
-	t.Description = "Get the most recent value for a named list of signals. Pass signalNames as an array of strings (e.g. [\"speed\",\"currentLocationCoordinates\"]). Float signals return {timestamp, value}; location signals return {timestamp, value: {latitude, longitude, hdop}}. Signal names come from dq_get_available_signals."
+	t.Description = "Get the most recent value for a named list of signals. Pass signalNames as an array of strings (e.g. [\"speed\",\"currentLocationCoordinates\"]). Float and string signals return {timestamp, value}; location signals return {timestamp, value: {latitude, longitude, hdop}}. Signal names come from dq_get_available_signals."
 	t.Query = `query($subject: String!, $filter: SignalFilter) { signalsLatest(subject: $subject, filter: $filter) { __MCPGEN_SELECTION__ } }`
 	t.SelectionTemplate = latestSelectionTemplate()
 	t.Args = append(t.Args, mcpserver.ArgDefinition{
@@ -88,7 +89,7 @@ func overrideLatestSignals(t *mcpserver.ToolDefinition) {
 		ItemsType:   "string",
 		Required:    true,
 		ToolOnly:    true,
-		Description: "List of float- or location-signal field names to return the latest value for.",
+		Description: "List of float, string or location signal field names to return the latest value for.",
 	})
 }
 
@@ -101,8 +102,48 @@ const locationSelection = "{ latitude longitude hdop }"
 const (
 	rejectUnknownSignal = "unknownSignalName"
 	rejectBadAgg        = "invalidAggregationForSignal"
-	rejectTooMany       = "tooManySignalsRequested_limit_100"
 )
+
+// rejectTooMany is the marker for a list over MaxMCPSignalEntries.
+var rejectTooMany = fmt.Sprintf("tooManySignalsRequested_limit_%d", MaxMCPSignalEntries)
+
+// timeSeriesAggregations describes, from parsedSchema, the signal kinds the
+// time series template accepts ("float, location or string") and each kind's
+// aggregations ("for float signals: AVG, ...; for location signals: ..."),
+// so the tool text always matches what the template accepts.
+func timeSeriesAggregations() (kinds, aggs string) {
+	byKind := map[string][]string{}
+	if def := parsedSchema.Types["SignalAggregations"]; def != nil {
+		for _, f := range def.Fields {
+			a := aggArg(f)
+			if a == nil || strings.HasPrefix(f.Name, "__") {
+				continue
+			}
+			kind := strings.ToLower(f.Type.Name())
+			if _, seen := byKind[kind]; seen {
+				continue
+			}
+			byKind[kind] = enumNames(parsedSchema.Types[a.Type.Name()])
+		}
+	}
+	names := make([]string, 0, len(byKind))
+	for k := range byKind {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, k := range names {
+		parts[i] = "for " + k + " signals: " + strings.Join(byKind[k], ", ")
+	}
+	switch len(names) {
+	case 0:
+	case 1:
+		kinds = names[0]
+	default:
+		kinds = strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+	}
+	return kinds, strings.Join(parts, "; ")
+}
 
 type signalGroup struct {
 	names     []string
