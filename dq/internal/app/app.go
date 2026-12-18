@@ -204,10 +204,14 @@ func New(settings config.Settings) (*App, error) {
 		)
 	}
 
+	mcpTools, err := graph.OverrideMCPTools(graph.MCPTools)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't build MCP tools: %w", err)
+	}
 	mcpHandler, err := mcpserver.New(
 		newMCPExecutor(es),
 		"DIMO Query", "0.1.0", "dq",
-		mcpserver.WithTools(graph.MCPTools),
+		mcpserver.WithTools(mcpTools),
 		mcpserver.WithCondensedSchema(graph.CondensedSchema),
 	)
 	if err != nil {
