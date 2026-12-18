@@ -260,6 +260,9 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 
 	grpcPanic := metrics.GRPCPanicker{Logger: logger}
 	interceptors := []grpc.UnaryServerInterceptor{
+		// Outermost, so the logging middleware below keeps the full error and
+		// callers get only the code: DuckDB, S3 and panic text stays server-side.
+		rpc.MaskInternalErrors,
 		metrics.GRPCMetricsAndLogMiddleware(logger),
 		recovery.UnaryServerInterceptor(recovery.WithRecoveryHandler(grpcPanic.GRPCPanicRecoveryHandler)),
 		// Process-wide admission (shared with the HTTP chain): the fetch port
