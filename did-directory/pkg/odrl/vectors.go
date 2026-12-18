@@ -75,6 +75,14 @@ func GenerateVectors() (VectorFile, error) {
 		{"all-read-abilities", "3kallread0001", rec([]string{
 			"telemetry:read", "location:precise", "location:approximate", "events:read", "documents:read", "raw:read",
 		}, nil)},
+		{"with-event-scope", "3kevents00001", rec([]string{"raw:read", "documents:read"}, func(r *delegation.Record) {
+			r.DataWindow.From = at("2026-01-01T00:00:00Z")
+			r.Events = &delegation.EventScope{
+				Types:   []string{"dimo.attestation", "dimo.document.vehicle.registration"},
+				Sources: []string{"did:web:relay.example"},
+				IDs:     []string{"3aTqkJ7wW2VZ9cYx5RrP1mNd0Lh", "3aTqkJ7wW2VZ9cYx5RrP1mNd0Li"},
+			}
+		})},
 		{"validity-subsecond", "3ksubsecond01", rec([]string{"telemetry:read"}, func(r *delegation.Record) {
 			r.Validity.From = at("2026-03-04T05:06:07.123Z")
 			r.Validity.To = at("2026-09-04T05:06:07.123Z")

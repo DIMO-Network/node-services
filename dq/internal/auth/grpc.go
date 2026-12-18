@@ -102,10 +102,11 @@ func bearerFromMetadata(ctx context.Context) string {
 }
 
 // grpcHasRawDataAccess reports whether the token holds raw:read for any
-// subject; the per-subject check happens on each RPC.
+// subject, in full or under an event scope; the per-subject check, and the
+// scope, are applied on each RPC.
 func grpcHasRawDataAccess(tok *tokenclaims.Token) bool {
 	for _, s := range tok.Subjects() {
-		if _, ok := tok.Holds(s, tokenclaims.AbilityRawRead); ok {
+		if _, _, ok := tok.HoldsEvents(s, tokenclaims.AbilityRawRead); ok {
 			return true
 		}
 	}

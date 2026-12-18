@@ -9,6 +9,7 @@ package exchange
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -193,6 +194,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cov = cov.restrictTo(req.Abilities)
+	if err := cov.checkEvents(); err != nil {
+		// A scope the token could not carry faithfully is not dropped to mint a
+		// wider token, nor passed on for the data service to guess at.
+		h.Log.Error().Err(err).Str("grant", req.Grant).Msg("org host answered with an event scope the token cannot carry")
+		writeError(w, http.StatusBadGateway, "server_error", "the org host answered with an event scope that cannot be honoured")
+		return
+	}
 	grants := grantsFor(cov)
 	if len(grants) == 0 {
 		// The host answers 403 for empty coverage; this is belt and braces.
@@ -277,10 +285,34 @@ func (c *Coverage) restrictTo(abilities []string) *Coverage {
 	return &out
 }
 
+// checkEvents refuses coverage whose event scope the token cannot carry: one
+// that is malformed, or one beside an ability no event scope narrows. The host
+// writes neither (a scoped delegation holds only abilities that read cloud
+// events), so either is a host this issuer should not sign for.
+func (c *Coverage) checkEvents() error {
+	if c.Events == nil {
+		return nil
+	}
+	if err := c.Events.Validate(); err != nil {
+		return fmt.Errorf("event scope: %w", err)
+	}
+	for a := range c.Historical {
+		if !tokenclaims.ReadsCloudEvents(a) {
+			return fmt.Errorf("event scope beside %s, which it cannot narrow", a)
+		}
+	}
+	if len(c.Live) > 0 {
+		return fmt.Errorf("event scope beside live abilities %v, which it cannot narrow", c.Live)
+	}
+	return nil
+}
+
 // grantsFor turns coverage into token grants: one for the live abilities,
 // with no windows, and one per distinct window set for the historical ones,
 // so the token stays a flat list of what may be read when. Suspended
-// abilities are held but not usable now and are left out.
+// abilities are held but not usable now and are left out. The coverage's
+// event scope, when it has one, goes on every grant: checkEvents has made
+// sure each ability is one it narrows.
 func grantsFor(cov *Coverage) []tokenclaims.Grant {
 	var grants []tokenclaims.Grant
 	byWindows := map[string][]string{}
@@ -295,6 +327,7 @@ func grantsFor(cov *Coverage) []tokenclaims.Grant {
 		sort.Strings(abilities)
 		grants = append(grants, tokenclaims.Grant{
 			Subject: cov.Vehicle, Abilities: abilities, Windows: cov.Historical[abilities[0]], Chain: cov.Chain, Era: cov.Era,
+			Events: cov.Events,
 		})
 	}
 	// Earliest window first, a bounded window before an unbounded one that

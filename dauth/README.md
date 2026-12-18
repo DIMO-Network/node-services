@@ -363,6 +363,34 @@ the signature against `…/exchange/keys`, verifies the request's DPoP proof
 `pkg/tokenclaims.Token.Holds` and `Windows.Clamp` do the lookup and the range
 arithmetic.
 
+A grant minted from a delegation with an **event scope** also carries
+`events`, the cloud events its abilities are limited to:
+
+```json
+{
+  "subject": "did:dimo:veh…",
+  "abilities": ["raw:read"],
+  "windows": [["2026-09-01T00:00:00Z", null]],
+  "events": { "types": ["dimo.attestation"], "sources": ["did:web:relay.example"] }
+}
+```
+
+`types`, `sources` and `ids` are each optional; an event is in scope when it
+matches every list present. Only grants of `raw:read` and `documents:read`
+carry one, and every grant of one subject and ability carries the same one.
+The scope is the delegation's, as the org host answered it; dauth refuses to
+mint (502) when the host answers a scope it cannot carry faithfully, such as
+one beside an ability no scope narrows. A resource server serving cloud
+events asks `Token.HoldsEvents`, which returns the scope with the windows.
+`Token.Holds` does not count a scoped grant at all, so a check that knows
+nothing of scopes refuses one instead of reading past it.
+
+**Rollout order.** `events` is an optional field, so a dq built before it
+exists would ignore it and serve a scoped grant as full `raw:read`, and a
+dauth built before it would drop it from the host's answer. Upgrade dq first,
+then dauth, then the org host: no scoped delegation can exist until the org
+host accepts one, since the older codec refuses the constraints.
+
 ---
 
 # Configuration (environment)

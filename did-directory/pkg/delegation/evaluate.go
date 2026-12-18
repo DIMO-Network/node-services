@@ -219,6 +219,12 @@ type Coverage struct {
 	RecoveryUsed bool `json:"recoveryUsed,omitempty"`
 	// Chain lists record URIs from the evaluated record to its root.
 	Chain []string `json:"chain"`
+	// Events is the evaluated record's event scope: the historical abilities
+	// above read only the cloud events it admits. Nil is every event. It is the
+	// evaluated record's own and not an intersection along the chain, because a
+	// record is only evaluated over a basis whose scope it stays within
+	// (narrows).
+	Events *EventScope `json:"events,omitempty"`
 }
 
 // Empty reports whether the coverage grants nothing.
@@ -281,7 +287,7 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 	// custody, and Authorize is the path an issuer actually calls.
 	filtered := &Coverage{
 		Vehicle: vehicle, Historical: map[string]Set{},
-		RecoveryUsed: cov.RecoveryUsed, Chain: cov.Chain,
+		RecoveryUsed: cov.RecoveryUsed, Chain: cov.Chain, Events: cov.Events,
 	}
 	for _, a := range abilities {
 		if w, ok := cov.Historical[a]; ok && !w.IsEmpty() {
@@ -431,7 +437,7 @@ func (e *Evaluator) evaluate(ctx context.Context, s *Stored, vehicle, clientID s
 		return nil, err
 	}
 
-	cov := &Coverage{Vehicle: vehicle, Historical: map[string]Set{}, Chain: []string{s.URI}}
+	cov := &Coverage{Vehicle: vehicle, Historical: map[string]Set{}, Chain: []string{s.URI}, Events: rec.Events.Clone()}
 	base := member.Intersect(rec.DataWindow.Set())
 	if rec.NarrowToCustody {
 		held, err := e.custody(ctx, rec.From, vehicle, rec.To)
@@ -964,6 +970,12 @@ func narrows(child, parent *Record) error {
 	}
 	if !windowWithin(child.Validity, parent.Validity) {
 		return fmt.Errorf("%w: validity exceeds basis", ErrNotNarrowing)
+	}
+	// A basis that reads only some events cannot be redelegated into a record
+	// that reads others, or all of them: the child keeps or shrinks each list
+	// the basis set, and may add lists of its own.
+	if !child.Events.within(parent.Events) {
+		return fmt.Errorf("%w: event scope exceeds basis", ErrNotNarrowing)
 	}
 	return nil
 }

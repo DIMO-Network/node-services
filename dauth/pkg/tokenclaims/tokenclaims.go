@@ -50,6 +50,10 @@ type Grant struct {
 	// dq refuses the token once the vehicle's era has moved. A pointer so era
 	// 0 (genesis) stays distinct from no era.
 	Era *uint64 `json:"era,omitempty"`
+	// Events narrows the cloud events the abilities read to some types,
+	// sources or IDs; nil is every event. Only a grant whose abilities all read
+	// cloud events (ReadsCloudEvents) carries one.
+	Events *EventScope `json:"events,omitempty"`
 }
 
 // Validate implements the structural checks a validator applies before
@@ -57,7 +61,9 @@ type Grant struct {
 // tokens are always DPoP-bound), at least one grant, and every grant with a
 // DID subject, at least one ability and well-formed windows, which a grant of
 // historical abilities must carry: a missing window would read as no
-// restriction at all.
+// restriction at all. An event scope must be well formed, sit only beside
+// abilities it can narrow, and be the same on every grant of one subject and
+// ability, so that what the token reads is never a guess between two scopes.
 func (t *Token) Validate() error {
 	if t.Subject == "" {
 		return errors.New("sub is required")
@@ -87,31 +93,79 @@ func (t *Token) Validate() error {
 		if g.Windows == nil && slices.ContainsFunc(g.Abilities, IsHistorical) {
 			return fmt.Errorf("grants[%d]: historical abilities need windows", i)
 		}
+		if g.Events != nil {
+			if err := g.Events.Validate(); err != nil {
+				return fmt.Errorf("grants[%d]: events: %w", i, err)
+			}
+			for _, a := range g.Abilities {
+				if !ReadsCloudEvents(a) {
+					return fmt.Errorf("grants[%d]: an event scope cannot narrow %s", i, a)
+				}
+			}
+		}
+		for j, prev := range t.Grants[:i] {
+			if prev.Subject != g.Subject || prev.Events.Equal(g.Events) {
+				continue
+			}
+			for _, a := range g.Abilities {
+				if slices.Contains(prev.Abilities, a) {
+					return fmt.Errorf("grants[%d] and grants[%d]: %s for one subject under two event scopes", j, i, a)
+				}
+			}
+		}
 	}
 	return nil
 }
 
-// Holds reports whether the token grants ability over subject, and over which
-// windows. A nil Windows with ok true means no data-timestamp restriction: the
-// ability is live, or was granted without one. When several grants name the
-// subject and ability, their windows are unioned.
+// Holds reports whether the token grants ability over subject in full, and
+// over which windows. A nil Windows with ok true means no data-timestamp
+// restriction: the ability is live, or was granted without one. When several
+// grants name the subject and ability, their windows are unioned.
+//
+// A grant with an event scope does not count: it reads some cloud events, not
+// the ability in full, and a caller that asks here has no way to hear which.
+// So a check written before scopes existed, or one that has nothing to do with
+// cloud events, refuses a scoped grant instead of reading past its scope. The
+// cloud event reads ask HoldsEvents.
 func (t *Token) Holds(subject, ability string) (Windows, bool) {
+	ws, scope, ok := t.HoldsEvents(subject, ability)
+	if scope != nil {
+		return nil, false
+	}
+	return ws, ok
+}
+
+// HoldsEvents is Holds for a read of cloud events: it also counts grants with
+// an event scope, and returns the scope the read must stay inside, nil for
+// every event.
+//
+// Every grant of the subject and ability must carry the same scope, which
+// Validate checks. Given a token where they differ, it answers that nothing is
+// held: picking one of two scopes would be a guess.
+func (t *Token) HoldsEvents(subject, ability string) (Windows, *EventScope, bool) {
 	var out Windows
-	found := false
+	var scope *EventScope
+	found, unwindowed := false, false
 	for _, g := range t.Grants {
 		if g.Subject != subject || !slices.Contains(g.Abilities, ability) {
 			continue
 		}
-		if g.Windows == nil {
-			return nil, true
+		if found && !scope.Equal(g.Events) {
+			return nil, nil, false
 		}
-		found = true
+		found, scope = true, g.Events
+		if g.Windows == nil {
+			unwindowed = true
+		}
 		out = append(out, g.Windows...)
 	}
-	if !found {
-		return nil, false
+	switch {
+	case !found:
+		return nil, nil, false
+	case unwindowed:
+		return nil, scope, true
 	}
-	return out.normalize(), true
+	return out.normalize(), scope, true
 }
 
 // Covers reports whether any grant names subject.

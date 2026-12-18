@@ -33,6 +33,15 @@ latestCloudEvent(subject: "did:dimo:…", filter: {type: "dimo.document.thing.de
 
 `latestCloudEvent` is null when nothing matches. The fetch gRPC port takes the same token as a bearer without the DPoP check and scopes each read to the subjects it names. Set `GRPC_PORT: 0` to disable the fetch gRPC server entirely (it is not created or listened on; a negative value is rejected at boot). Every fetch RPC is capped at 30s server-side, so a longer client deadline is clamped, and shutdown force-stops gRPC if it has not drained after 25s.
 
+A `raw:read` or `documents:read` grant may carry an **event scope**, `events`: the types, sources and IDs the delegation behind it is limited to.
+
+```json
+{ "subject": "did:dimo:veh…", "abilities": ["raw:read"], "windows": [[null, null]],
+  "events": { "types": ["dimo.attestation"], "sources": ["did:web:relay.example"] } }
+```
+
+Cloud-event reads (`cloudEvents`, `latestCloudEvent`, `availableCloudEventTypes`, their MCP tools and the fetch gRPC calls) are narrowed to it the way `after`/`before` are clamped to the windows. Where the filter leaves a scoped dimension open, it is pinned to the grant's list, so the grant above reads attestations from that relay with no filter at all. Where the filter names a type, source or ID outside the scope, the read is refused; it is never served in part. A list missing from `events` leaves that dimension open. On the gRPC port, an `or` clause on a scoped dimension is refused, the plain `SearchOptions` must name a value where the scope allows several, and `ListCloudEventsFromIndex` checks the scope against the events as fetched. A scoped grant reads cloud events only: no decoded signal, event or location field counts it as holding `raw:read`.
+
 Each grant also carries `era`, the vehicle's control era the org host evaluated it in. With `DIRECTORY_URL` set, dq reads the vehicle's control state from did-directory (cached 5 seconds) and refuses a token whose era the vehicle has left, after a sale, a `revoke-since` or a tombstone, with 401 and `WWW-Authenticate: DPoP error="invalid_token", error_description="token_stale"` (gRPC: `Unauthenticated`, `token_stale`). Exchange again for a current token. When the directory cannot be read, dq serves each grant's windows only up to its last read that confirmed the era, drops live abilities, and answers 503 `control_unavailable` with `Retry-After` when nothing is left (gRPC: `Unavailable`). `REQUIRE_GRANT_ERA` (default false) also refuses grants without an era.
 
 A deleted car's tombstone ends its final era. dq reads the control state for grants without an era too, and applies the deletion, in this order:

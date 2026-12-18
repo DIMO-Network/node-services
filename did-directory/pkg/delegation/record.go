@@ -61,6 +61,10 @@ type Record struct {
 	Purpose         string     `json:"purpose,omitempty"`
 	Terms           string     `json:"terms,omitempty"`
 	ClientAllowlist []string   `json:"clientAllowlist,omitempty"`
+	// Events narrows the cloud events this record reads to some types, sources
+	// or IDs. Nil reads every event the abilities allow. Delegations only, and
+	// only ones whose abilities all read cloud events (ReadsCloudEvents).
+	Events *EventScope `json:"events,omitempty"`
 	// Exclusive lists live abilities this record holds exclusively while it is
 	// live: nobody else, the controller included, may exercise them over the same
 	// vehicle. Custody uses it, because an operator must not immobilise a car
@@ -199,6 +203,132 @@ func (c *RoleConstraints) check(rec *Record, coveredVehicles int) error {
 		return fmt.Errorf("%w: may not issue exclusive, recovery or exclusively redelegable grants", ErrExceedsRole)
 	}
 	return nil
+}
+
+// EventScope narrows which of a vehicle's cloud events a record reads. Each
+// list is one dimension, and an event is in scope when it matches every
+// dimension that is set: its type is one of Types, its source one of Sources,
+// its ID one of IDs. An empty list leaves that dimension unrestricted, so a
+// scope is only ever a restriction someone chose; a scope with every list
+// empty restricts nothing and is refused, since it would read as one that
+// does.
+//
+// The dimensions multiply: types [a, b] with sources [x] is a and b from x.
+// "a from x, or b from y" is two records.
+type EventScope struct {
+	// Types are CloudEvent types, such as dimo.attestation.
+	Types []string `json:"types,omitempty"`
+	// Sources are the DIDs of the sources that wrote the events. din stores an
+	// event under the source it authenticated, so this is who sent it.
+	Sources []string `json:"sources,omitempty"`
+	// IDs are CloudEvent IDs. An ID is unique only within its source, so a
+	// scope naming IDs usually names their source too.
+	IDs []string `json:"ids,omitempty"`
+}
+
+// Limits on an event scope. The scope travels in every access token minted
+// under the record, and a token travels in a request header, so what a record
+// may carry is bounded by what a header can.
+const (
+	// MaxEventScopeValues is the most values one dimension may list.
+	MaxEventScopeValues = 64
+	// MaxEventScopeBytes is the most bytes all of a scope's values may total.
+	MaxEventScopeBytes = 4096
+)
+
+// Abilities that read a vehicle's cloud events, and so can be narrowed by an
+// EventScope: raw:read reads every event, documents:read the dimo.document.*
+// ones.
+const (
+	AbilityRawRead       = "raw:read"
+	AbilityDocumentsRead = "documents:read"
+)
+
+// ReadsCloudEvents reports whether ability reads cloud events as such, which
+// is what an event scope narrows. The decoded reads (telemetry:read,
+// events:read, the location abilities) are not: nothing narrows a decoded
+// signal by the type or ID of the event it came from, so a scope on one would
+// be a term nobody enforces.
+func ReadsCloudEvents(ability string) bool {
+	return ability == AbilityRawRead || ability == AbilityDocumentsRead
+}
+
+// dimensions lists the scope's lists with the names they have in a record.
+func (s *EventScope) dimensions() [3]struct {
+	name   string
+	values []string
+} {
+	return [3]struct {
+		name   string
+		values []string
+	}{{"types", s.Types}, {"sources", s.Sources}, {"ids", s.IDs}}
+}
+
+// validate checks the scope's own shape: something restricted, no empty or
+// repeated value, and within the size limits.
+func (s *EventScope) validate() error {
+	total, set := 0, false
+	for _, d := range s.dimensions() {
+		if len(d.values) == 0 {
+			continue
+		}
+		set = true
+		if len(d.values) > MaxEventScopeValues {
+			return fmt.Errorf("events.%s lists %d values, limit %d", d.name, len(d.values), MaxEventScopeValues)
+		}
+		for i, v := range d.values {
+			if v == "" {
+				return fmt.Errorf("events.%s must not contain an empty string", d.name)
+			}
+			if slices.Contains(d.values[:i], v) {
+				return fmt.Errorf("events.%s must not repeat %q", d.name, v)
+			}
+			total += len(v)
+		}
+	}
+	if !set {
+		return errors.New("events must restrict at least one of types, sources or ids")
+	}
+	if total > MaxEventScopeBytes {
+		return fmt.Errorf("events values total %d bytes, limit %d", total, MaxEventScopeBytes)
+	}
+	return nil
+}
+
+// within reports whether s reads no event that outer does not: on every
+// dimension outer restricts, s is restricted too, to values outer lists. A nil
+// scope is unrestricted, so anything is within a nil outer and a nil s is
+// within nothing but a nil outer.
+func (s *EventScope) within(outer *EventScope) bool {
+	if outer == nil {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	inner := s.dimensions()
+	for i, d := range outer.dimensions() {
+		if len(d.values) == 0 {
+			continue
+		}
+		if len(inner[i].values) == 0 {
+			return false
+		}
+		for _, v := range inner[i].values {
+			if !slices.Contains(d.values, v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Clone returns a copy that shares no slice with s; nil for nil.
+func (s *EventScope) Clone() *EventScope {
+	if s == nil {
+		return nil
+	}
+	return &EventScope{Types: slices.Clone(s.Types), Sources: slices.Clone(s.Sources), IDs: slices.Clone(s.IDs)}
 }
 
 // Covers selects what a record applies to. Exactly one field is set.
@@ -382,6 +512,24 @@ func (r *Record) Validate() error {
 	}
 	if r.Recovery && !slices.ContainsFunc(r.Abilities, func(a string) bool { return ClassOf(a) == Live }) {
 		return errors.New("recovery requires at least one live ability")
+	}
+
+	if r.Events != nil {
+		if r.Type != TypeDelegation {
+			return errors.New("only delegations carry an event scope")
+		}
+		if err := r.Events.validate(); err != nil {
+			return err
+		}
+		// One permission, one scope: it would have to mean something for every
+		// ability beside it, and for a decoded or live ability it means nothing.
+		// Granting those as well takes a second record.
+		for _, a := range r.Abilities {
+			if !ReadsCloudEvents(a) {
+				return fmt.Errorf("an event scope narrows only %s and %s, and this record also grants %s",
+					AbilityRawRead, AbilityDocumentsRead, a)
+			}
+		}
 	}
 
 	if r.Constraints != nil {
