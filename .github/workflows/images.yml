@@ -282,6 +282,14 @@ jobs:
           verify() {
             cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$1" >/dev/null
           }
+          # Docker Hub's referrers list can trail a fresh signature by seconds.
+          verify_signed() {
+            for delay in 5 10 20 30; do
+              verify "$1" 2>/dev/null && return 0
+              sleep "$delay"
+            done
+            verify "$1"
+          }
           shopt -s nullglob
           files=(signed/*)
           [[ ${#files[@]} -gt 0 ]] || { echo "no digests to sign" >&2; exit 1; }
@@ -294,7 +302,7 @@ jobs:
               continue
             fi
             cosign sign --yes "$ref"
-            verify "$ref"
+            verify_signed "$ref"
             echo "- signed \`$REGISTRY/$t:$TAG\` \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
           done
 
