@@ -42,29 +42,42 @@ func recoverMiddleware(logger zerolog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// certSourceHandler extracts the source from the verified client certificate
-// (see certSource) and injects it into the request context.
+// NotARelayMessage is the 403 body for a client certificate that names no
+// relay DID. Connection-license certificates (a hex license address in the CN)
+// took this port until din retired license ingest: v2 nodes take events only
+// from relays, which sign them and write under a did:dimo grant.
+const NotARelayMessage = "this certificate names no relay DID: din takes events only from relays, " +
+	"whose certificate carries the relay's DID as a URI SAN and who send signed CloudEvents " +
+	"(connection-license ingest is retired; see docs/2026-10-24-sources.md in did-directory)"
+
+// certSourceHandler extracts the relay DID from the verified client
+// certificate (see certSource) and injects it into the request context. A
+// certificate without one is refused with 403.
 func certSourceHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
 			return
 		}
-		source := certSource(r.TLS.VerifiedChains[0][0])
+		source, ok := certSource(r.TLS.VerifiedChains[0][0])
+		if !ok {
+			http.Error(w, NotARelayMessage, http.StatusForbidden)
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(WithSource(r.Context(), source)))
 	})
 }
 
-// certSource is who a client certificate names. A source certificate carries
-// the relay's DID as a URI SAN (docs/2026-10-24-sources.md in did-directory);
-// a connection-license certificate has the license address as its CN.
-func certSource(leaf *x509.Certificate) string {
+// certSource is the relay a client certificate names: its did: URI SAN
+// (docs/2026-10-24-sources.md in did-directory). ok is false when the
+// certificate has none.
+func certSource(leaf *x509.Certificate) (string, bool) {
 	for _, u := range leaf.URIs {
 		if u.Scheme == "did" && u.Opaque != "" {
-			return u.String()
+			return u.String(), true
 		}
 	}
-	return leaf.Subject.CommonName
+	return "", false
 }
 
 // maxBytesMiddleware caps request body reads at limit bytes using
@@ -191,12 +204,14 @@ func remoteIPKey(r *http.Request) string {
 	return host
 }
 
-// certSourceKey keys rate limiting on the client certificate's source so each
-// relay or connection license gets its own bucket; falls back to the remote IP
-// when no verified chain is present.
+// certSourceKey keys rate limiting on the client certificate's relay DID so
+// each relay gets its own bucket; falls back to the remote IP when there is no
+// verified chain or the certificate names no DID (it is refused anyway).
 func certSourceKey(r *http.Request) string {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
-		return certSource(r.TLS.VerifiedChains[0][0])
+		if source, ok := certSource(r.TLS.VerifiedChains[0][0]); ok {
+			return source
+		}
 	}
 	return remoteIPKey(r)
 }

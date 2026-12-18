@@ -3,24 +3,22 @@
 // throughput in events/sec, the gate being 100k/s. It has three benches,
 // each gated by -replay so a normal `go test` skips them:
 //
-//	TestReplayHTTP    end-to-end HTTP → convert → JetStream-ack → sink → DuckLake,
+//	TestReplayHTTP    end-to-end HTTP → admit → JetStream-ack → sink → DuckLake,
 //	                  swept over WAL partitions and poster concurrency. This is
 //	                  "as http calls": the number a device fleet actually sees.
 //	TestReplayLake    the pure DuckLake parquet-write ceiling on the REAL dump
 //	                  bytes (bypasses HTTP+NATS) — the steady-state floor that
 //	                  caps everything downstream of the WAL.
-//	TestReplayStages  per-stage attribution: convert-only, per-event sync ack
+//	TestReplayStages  per-stage attribution: admit-only, per-event sync ack
 //	                  (today's handler model), and batched async ack (the
 //	                  pipelining headroom a batch endpoint would unlock).
 //
-// The stored dump is POST-conversion (data carries signals as an object map,
-// which the source-specific Ruptela/AutoPi modules produced from raw wire
-// formats we no longer have). Replaying it back through the *default* module
-// would tag it dimo.unknown and 400. So the HTTP bench rebuilds each event as a
-// default-module status payload sized to the real row's data bytes and reusing
-// the real subject/producer/time — keeping payload size and subject cardinality
-// (what actually bottlenecks TLS/convert/NATS/parquet) faithful. The lake bench
-// uses the real bytes verbatim.
+// The HTTP bench rebuilds each event as a dimo.status CloudEvent a relay
+// would send, sized to the real row's data bytes and reusing the real
+// subject/producer/time — keeping payload size and subject cardinality (what
+// actually bottlenecks TLS/admit/NATS/parquet) faithful. Admission is the
+// tests' passAdmitter (header checks only; no signature or grant round-trips).
+// The lake bench uses the real bytes verbatim.
 //
 // Run:
 //
@@ -49,7 +47,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
 	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
@@ -72,7 +69,7 @@ var (
 	replayConc = flag.Int("replay-conc", 256, "default concurrent HTTP posters")
 )
 
-const replaySource = "0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de"
+const replaySource = testRelay
 
 // loadedEvent is one real row from the dump, enough to rebuild a wire payload.
 type loadedEvent struct {
@@ -166,7 +163,7 @@ func statusPayload(e loadedEvent) []byte {
 	}
 	var sb strings.Builder
 	sb.Grow(target + 256)
-	sb.WriteString(`{"specversion":"1.0","id":`)
+	sb.WriteString(`{"specversion":"1.0","type":"dimo.status","id":`)
 	sb.WriteString(strconv.Quote(e.id))
 	sb.WriteString(`,"source":"` + replaySource + `","subject":`)
 	sb.WriteString(strconv.Quote(e.subject))
@@ -203,7 +200,7 @@ type pipeline struct {
 
 	// for the prototype batch endpoint
 	ctx        context.Context
-	converter  *convert.Converter
+	admitter   handler.Admitter
 	splitter   handler.Splitter
 	partitions int
 	batchSrv   *httptest.Server
@@ -236,11 +233,10 @@ func newPipeline(t *testing.T, partitions, writerConns int) *pipeline {
 
 	blobStore, err := fsstore.New(filepath.Join(dir, "blobs"))
 	require.NoError(t, err)
-	ccfg := convert.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}
-	converter := convert.NewConverter(zerolog.Nop(), ccfg)
+	admitter := passAdmitter{}
 	splitter := split.New(blobStore, "cloudevent/blobs/", 1<<20)
 	handlers := &handler.Handlers{
-		Converter: converter,
+		Admitter:  admitter,
 		Splitter:  splitter,
 		Publisher: stream.NewPublisher(js, partitions),
 		Log:       zerolog.Nop(),
@@ -250,7 +246,7 @@ func newPipeline(t *testing.T, partitions, writerConns int) *pipeline {
 	p := &pipeline{
 		url: httpSrv.URL, lk: lk, js: js, cancel: cancel,
 		httpSrv: httpSrv, natsSrv: natsSrv.Shutdown, connCl: conn.Close,
-		ctx: ctx, converter: converter, splitter: splitter, partitions: partitions,
+		ctx: ctx, admitter: admitter, splitter: splitter, partitions: partitions,
 	}
 	for i, rawStream := range rawStreams {
 		durable := "parquet-sink"
@@ -349,7 +345,7 @@ func (p *pipeline) close() {
 }
 
 // batchURL mounts a prototype batch ingest endpoint that accepts a JSON array of
-// device cloudevents in one request: convert each, split, publish every event
+// device cloudevents in one request: admit each, split, publish every event
 // async, then await all acks once before returning 200 (at-least-once preserved;
 // a 200 still implies every event is JetStream-durable). This is the endpoint
 // the report recommends — it amortizes HTTP overhead across the batch while the
@@ -370,7 +366,7 @@ func (p *pipeline) batchURL(t *testing.T) string {
 		}
 		futures := make([]jetstream.PubAckFuture, 0, len(arr))
 		for _, raw := range arr {
-			events, err := p.converter.Convert(r.Context(), source, raw)
+			events, err := p.admitter.Admit(r.Context(), source, raw)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -567,7 +563,7 @@ func TestReplayHTTP(t *testing.T) {
 		{4, 64},
 		{4, 512},
 	}
-	// Acked-rate sweep (fast): each config measures HTTP→convert→JetStream-ack
+	// Acked-rate sweep (fast): each config measures HTTP→admit→JetStream-ack
 	// throughput. Durable rate is measured once below (it is min(acked, lake);
 	// the lake ceiling bench shows lake ≫ acked, so durable tracks acked).
 	t.Logf("%-12s %-6s %12s %10s", "partitions", "conc", "acked ev/s", "failed")
@@ -624,7 +620,7 @@ func TestReplayLake(t *testing.T) {
 	}
 }
 
-// TestReplayStages attributes throughput per stage: convert-only (CPU ceiling),
+// TestReplayStages attributes throughput per stage: admit-only (CPU ceiling),
 // per-event synchronous ack (today's publishOne loop), and batched async ack
 // (the pipelining a batch endpoint would unlock).
 func TestReplayStages(t *testing.T) {
@@ -638,8 +634,8 @@ func TestReplayStages(t *testing.T) {
 	}
 	conc := *replayConc
 
-	// --- Stage 1: convert only (no NATS, no lake). CPU ceiling. ---
-	conv := convert.NewConverter(zerolog.Nop(), convert.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT})
+	// --- Stage 1: header checks only (no NATS, no lake). CPU ceiling. ---
+	conv := passAdmitter{}
 	{
 		var done atomic.Int64
 		var idx atomic.Int64
@@ -654,7 +650,7 @@ func TestReplayStages(t *testing.T) {
 					if int(i) >= len(payloads) {
 						return
 					}
-					evs, err := conv.Convert(context.Background(), replaySource, payloads[i])
+					evs, err := conv.Admit(context.Background(), replaySource, payloads[i])
 					if err == nil {
 						done.Add(int64(len(evs)))
 					}
@@ -663,7 +659,7 @@ func TestReplayStages(t *testing.T) {
 		}
 		wg.Wait()
 		eps := float64(done.Load()) / time.Since(start).Seconds()
-		t.Logf("convert-only:        %.0f events/s (conc %d)", eps, conc)
+		t.Logf("admit-only:          %.0f events/s (conc %d)", eps, conc)
 	}
 
 	// Build StoredEvents once for the publish benches.

@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,8 @@ func newMLDSACA(t *testing.T, commonName string) *mldsaCA {
 	return &mldsaCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 }
 
-// issueClient creates an ML-DSA-65 client leaf signed by the CA.
+// issueClient creates an ML-DSA-65 relay client leaf (testRelayDID as a URI
+// SAN) signed by the CA.
 func (ca *mldsaCA) issueClient(t *testing.T, commonName string) tls.Certificate {
 	t.Helper()
 	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
@@ -57,6 +59,7 @@ func (ca *mldsaCA) issueClient(t *testing.T, commonName string) tls.Certificate 
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{relayDIDURL(t)},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, key.PublicKey(), ca.key)
 	require.NoError(t, err)
@@ -91,18 +94,18 @@ func TestClientCAsBundleAcceptsBothRoots(t *testing.T) {
 	}
 
 	t.Run("leaf from the first root connects", func(t *testing.T) {
-		leaf := rootA.issue(t, testConnectionLicense, false)
+		leaf := rootA.issueRelay(t)
 		require.NoError(t, post(&leaf))
 	})
 
 	t.Run("leaf from an unrelated root is refused", func(t *testing.T) {
 		rogue := newTestCA(t, "rogue CA")
-		leaf := rogue.issue(t, testConnectionLicense, false)
+		leaf := rogue.issueRelay(t)
 		require.Error(t, post(&leaf))
 	})
 
 	t.Run("ML-DSA-65 leaf from the ML-DSA root connects", func(t *testing.T) {
-		leaf := mldsaRoot.issueClient(t, testConnectionLicense)
+		leaf := mldsaRoot.issueClient(t, "test relay")
 		require.NoError(t, post(&leaf))
 	})
 }

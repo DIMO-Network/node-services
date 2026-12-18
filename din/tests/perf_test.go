@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
 	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
@@ -95,15 +94,13 @@ func TestIngestPerformance(t *testing.T) {
 	lk := openTestLake(t)
 	blobStore, err := fsstore.New(t.TempDir())
 	require.NoError(t, err)
-	cfg := convert.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}
-
 	handlers := &handler.Handlers{
-		Converter: convert.NewConverter(zerolog.Nop(), cfg),
+		Admitter:  passAdmitter{},
 		Splitter:  split.New(blobStore, "cloudevent/blobs/", 1<<20),
 		Publisher: stream.NewPublisher(js, 1),
 		Log:       zerolog.Nop(),
 	}
-	httpSrv := httptest.NewServer(sourceInjector("0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de", handlers.Connection()))
+	httpSrv := httptest.NewServer(sourceInjector(testRelay, handlers.Connection()))
 	t.Cleanup(httpSrv.Close)
 
 	sinkConsumer, err := rawStreams[0].CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
@@ -136,7 +133,7 @@ func TestIngestPerformance(t *testing.T) {
 				payload, _ := json.Marshal(map[string]any{
 					"type":        cloudevent.TypeStatus,
 					"subject":     subject,
-					"source":      "0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de",
+					"source":      testRelay,
 					"producer":    subject,
 					"id":          fmt.Sprintf("perf-%d", i),
 					"specversion": cloudevent.SpecVersion,

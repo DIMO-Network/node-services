@@ -447,16 +447,9 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
-	// Conversion. Wire the validated time-skew tolerance so the
-	// converter uses the config-validated value rather than re-reading the env.
+	// Wire the validated time-skew tolerance so the header checks use the
+	// config-validated value rather than re-reading the env.
 	convert.SetAllowableTimeSkew(settings.AllowableTimeSkew)
-	convertCfg := convert.Config{
-		ChainID:               settings.ChainID,
-		VehicleNFTAddress:     settings.VehicleNFTAddress,
-		AftermarketNFTAddress: settings.AftermarketNFTAddress,
-		SyntheticNFTAddress:   settings.SyntheticNFTAddress,
-	}
-	converter := convert.NewConverter(log, convertCfg)
 
 	var admitter handler.Admitter
 	if settings.SourcesOrgHostURL != "" {
@@ -472,10 +465,11 @@ func run(log zerolog.Logger) error {
 			return err
 		}
 		admitter = a
+	} else {
+		log.Warn().Msg("SOURCES_ORG_HOST_URL is unset: the connection port takes events only from relays, so it refuses every request")
 	}
 
 	handlers := &handler.Handlers{
-		Converter:           converter,
 		Admitter:            admitter,
 		Splitter:            split.New(blobStore, settings.BlobPrefix, settings.DocumentSizeLimit),
 		Publisher:           stream.NewPublisher(js, settings.NATSStreamPartitions),

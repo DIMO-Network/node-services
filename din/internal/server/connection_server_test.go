@@ -18,6 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testRelayDID is the relay DID test client certificates carry as a URI SAN.
+const testRelayDID = "did:dimo:test-relay"
+
+// testConnectionLicense is a connection-license address: the CN of a
+// certificate from before relays, which din no longer takes.
 const testConnectionLicense = "0x9c94C395cBcBDe662235E0A9d3bB87Ad708561BA"
 
 // startConnectionServer builds a connection server from cfg and serves it
@@ -83,7 +88,7 @@ func TestConnectionServer_SourceFromClientCert(t *testing.T) {
 	})
 	baseURL := startConnectionServer(t, cfg, handler)
 
-	clientCert := ca.issue(t, testConnectionLicense, false)
+	clientCert := ca.issueRelay(t)
 	client := newMTLSClient(ca, &clientCert)
 
 	resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
@@ -92,7 +97,38 @@ func TestConnectionServer_SourceFromClientCert(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.True(t, gotOK, "source should be set in the request context")
-	assert.Equal(t, testConnectionLicense, gotSource, "source must be the client cert CN")
+	assert.Equal(t, testRelayDID, gotSource, "source must be the client cert's DID URI SAN")
+}
+
+// A connection-license certificate (license address in the CN, no DID URI
+// SAN) passes the TLS handshake but is refused with 403 before the handler,
+// with a message that points the sender at relays.
+func TestConnectionServer_RefusesCertWithoutDID(t *testing.T) {
+	t.Parallel()
+	ca, cfg := connectionTestSetup(t)
+
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("handler must not be reached by a certificate without a relay DID")
+	}))
+
+	https, err := url.Parse("https://license.example")
+	require.NoError(t, err)
+	for name, cert := range map[string]tls.Certificate{
+		"license address in the CN": ca.issue(t, testConnectionLicense, false),
+		"non-DID URI SAN":           ca.issueWithURIs(t, testConnectionLicense, false, https),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newMTLSClient(ca, &cert)
+			resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+			assert.Contains(t, string(body), "din takes events only from relays")
+			assert.Contains(t, string(body), "2026-10-24-sources.md")
+		})
+	}
 }
 
 // A source certificate names the relay's DID as a URI SAN, and that is the
@@ -145,7 +181,7 @@ func TestConnectionServer_RejectsUntrustedClientCert(t *testing.T) {
 	}))
 
 	otherCA := newTestCA(t, "rogue CA")
-	rogueCert := otherCA.issue(t, testConnectionLicense, false)
+	rogueCert := otherCA.issueRelay(t)
 	client := newMTLSClient(ca, &rogueCert)
 
 	//nolint:bodyclose // the request must fail before a body exists.
@@ -163,7 +199,7 @@ func TestConnectionServer_RateLimit(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	clientCert := ca.issue(t, testConnectionLicense, false)
+	clientCert := ca.issueRelay(t)
 	client := newMTLSClient(ca, &clientCert)
 
 	statuses := make([]int, 0, 3)
@@ -195,7 +231,7 @@ func TestConnectionServer_BodyLimit(t *testing.T) {
 	})
 	baseURL := startConnectionServer(t, cfg, handler)
 
-	clientCert := ca.issue(t, testConnectionLicense, false)
+	clientCert := ca.issueRelay(t)
 	client := newMTLSClient(ca, &clientCert)
 
 	// Small body passes.
@@ -256,7 +292,7 @@ func TestNewConnectionServer_ConfigErrors(t *testing.T) {
 func TestCertSourceHandler_Direct(t *testing.T) {
 	t.Parallel()
 	ca := newTestCA(t, "din test root CA")
-	leaf := ca.issue(t, testConnectionLicense, false)
+	leaf := ca.issueRelay(t)
 
 	var gotSource string
 	handler := certSourceHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +306,20 @@ func TestCertSourceHandler_Direct(t *testing.T) {
 
 		handler.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, testConnectionLicense, gotSource)
+		assert.Equal(t, testRelayDID, gotSource)
+	})
+
+	t.Run("certificate without a relay DID", func(t *testing.T) {
+		license := ca.issue(t, testConnectionLicense, false)
+		gotSource = ""
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{license.Leaf, ca.cert}}}
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+		assert.Equal(t, NotARelayMessage+"\n", rec.Body.String())
+		assert.Empty(t, gotSource, "the handler must not run")
 	})
 
 	t.Run("no TLS state", func(t *testing.T) {

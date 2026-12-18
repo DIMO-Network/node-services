@@ -60,6 +60,21 @@ func (ca *testCA) issue(t *testing.T, commonName string, server bool) tls.Certif
 	return ca.issueWithURIs(t, commonName, server)
 }
 
+// issueRelay creates a client leaf naming testRelayDID as a URI SAN, the
+// certificate a relay presents.
+func (ca *testCA) issueRelay(t *testing.T) tls.Certificate {
+	t.Helper()
+	return ca.issueWithURIs(t, "test relay", false, relayDIDURL(t))
+}
+
+// relayDIDURL is testRelayDID as a URI SAN.
+func relayDIDURL(t *testing.T) *url.URL {
+	t.Helper()
+	u, err := url.Parse(testRelayDID)
+	require.NoError(t, err)
+	return u
+}
+
 // issueWithURIs is issue with URI SANs, such as a relay's DID.
 func (ca *testCA) issueWithURIs(t *testing.T, commonName string, server bool, uris ...*url.URL) tls.Certificate {
 	t.Helper()

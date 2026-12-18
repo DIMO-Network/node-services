@@ -13,14 +13,13 @@ type contextKey struct{ name string }
 var sourceKey = &contextKey{name: "dimo_cloudevent_source"}
 
 // WithSource returns a copy of ctx carrying the authenticated source: a
-// relay's DID from the client certificate's URI SAN, or a connection license
-// address from its CN.
+// relay's DID from the client certificate's URI SAN.
 func WithSource(ctx context.Context, source string) context.Context {
 	return context.WithValue(ctx, sourceKey, source)
 }
 
-// SourceFromContext returns the authenticated source address injected by
-// the connection server's middleware.
+// SourceFromContext returns the authenticated relay DID injected by the
+// connection server's middleware.
 func SourceFromContext(ctx context.Context) (string, bool) {
 	source, ok := ctx.Value(sourceKey).(string)
 	return source, ok

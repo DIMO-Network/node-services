@@ -104,9 +104,10 @@ type OpsConfig struct {
 }
 
 // NewConnectionServer builds the mTLS ingest server. Clients must present a
-// certificate chaining to one of cfg.ClientCAFiles; the leaf certificate's
-// source (a relay's did: URI SAN, else the CommonName, a connection license
-// address) is injected into the request context and is available to handler via SourceFromContext. Start it with
+// certificate chaining to one of cfg.ClientCAFiles whose leaf names a relay
+// DID as a URI SAN; that DID is injected into the request context and is
+// available to handler via SourceFromContext. A certificate without one gets
+// 403 (connection-license ingest is retired). Start it with
 // srv.ListenAndServeTLS("", "") — the certificates are already loaded into
 // srv.TLSConfig.
 func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Server, error) {

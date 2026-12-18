@@ -36,16 +36,6 @@ func (f *fakePublisher) PublishBatch(_ context.Context, events []*cloudevent.Sto
 	return f.batchErr
 }
 
-// fakeConverter returns a fixed set of events (or a conversion error).
-type fakeConverter struct {
-	events []cloudevent.RawEvent
-	err    error
-}
-
-func (f *fakeConverter) Convert(context.Context, string, []byte) ([]cloudevent.RawEvent, error) {
-	return f.events, f.err
-}
-
 // passSplitter is an identity splitter — no externalization.
 type passSplitter struct{}
 
@@ -74,7 +64,7 @@ func statusEvent(id string) cloudevent.RawEvent {
 func TestConnection_SplitFailurePublishesGoodSiblings(t *testing.T) {
 	pub := &fakePublisher{}
 	h := &Handlers{
-		Converter: &fakeConverter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b"), statusEvent("c")}},
+		Admitter:  &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b"), statusEvent("c")}},
 		Splitter:  failOnSplitter{failID: "b"}, // the middle event fails to split
 		Publisher: pub,
 		Log:       zerolog.Nop(),
@@ -92,7 +82,7 @@ func TestConnection_SplitFailurePublishesGoodSiblings(t *testing.T) {
 func doConnection(t *testing.T, h *Handlers) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("body"))
-	req = req.WithContext(server.WithSource(req.Context(), "0xc0dec0dec0dec0dec0dec0dec0dec0dec0dec0de"))
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
 	rec := httptest.NewRecorder()
 	h.Connection().ServeHTTP(rec, req)
 	return rec
@@ -104,7 +94,7 @@ func doConnection(t *testing.T, h *Handlers) *httptest.ResponseRecorder {
 func TestConnection_MultiEventUsesPublishBatch(t *testing.T) {
 	pub := &fakePublisher{}
 	h := &Handlers{
-		Converter: &fakeConverter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b"), statusEvent("c")}},
+		Admitter:  &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b"), statusEvent("c")}},
 		Splitter:  passSplitter{},
 		Publisher: pub,
 		Log:       zerolog.Nop(),
@@ -140,7 +130,7 @@ func TestConnection_PublishErrorMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pub := &fakePublisher{batchErr: tc.err}
 			h := &Handlers{
-				Converter: &fakeConverter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b")}},
+				Admitter:  &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a"), statusEvent("b")}},
 				Splitter:  passSplitter{},
 				Publisher: pub,
 				Log:       zerolog.Nop(),
@@ -153,13 +143,13 @@ func TestConnection_PublishErrorMapping(t *testing.T) {
 	}
 }
 
-// A conversion failure is the caller's fault (400) and must never reach the
+// A malformed event is the caller's fault (400) and must never reach the
 // publisher.
-func TestConnection_ConversionErrorIs400(t *testing.T) {
+func TestConnection_ValidationErrorIs400(t *testing.T) {
 	pub := &fakePublisher{}
 	h := &Handlers{
 		// Joined so errors.Is(convert.ErrValidation) holds → writeError maps to 400.
-		Converter: &fakeConverter{err: errors.Join(convert.ErrValidation, errors.New("bad payload"))},
+		Admitter:  &fakeAdmitter{err: errors.Join(convert.ErrValidation, errors.New("bad payload"))},
 		Splitter:  passSplitter{},
 		Publisher: pub,
 		Log:       zerolog.Nop(),
@@ -169,6 +159,6 @@ func TestConnection_ConversionErrorIs400(t *testing.T) {
 		t.Fatalf("status: want 400, got %d", rec.Code)
 	}
 	if pub.batchCalls != 0 {
-		t.Fatalf("publisher must not be called on a conversion error, got %d batch calls", pub.batchCalls)
+		t.Fatalf("publisher must not be called on a validation error, got %d batch calls", pub.batchCalls)
 	}
 }
