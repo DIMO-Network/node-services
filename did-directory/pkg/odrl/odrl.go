@@ -15,6 +15,8 @@
 //	action                   abilities, as profile IRIs
 //	constraint dateTime      validity
 //	constraint dimo:dataTime the data window
+//	constraint dimo:eventType, dimo:eventSource, dimo:eventId
+//	                         the event scope: which cloud events are read
 //	duty                     what code cannot enforce: payment, retention, refunds
 //
 // Delegation, exclusivity, custody narrowing and issue constraints have no ODRL
@@ -162,6 +164,15 @@ const (
 	LeftPurpose  = "purpose"
 	LeftDataTime = "dimo:dataTime"
 	LeftClient   = "dimo:client"
+
+	// The event scope (delegation.EventScope), one constraint per dimension it
+	// restricts, each with isAnyOf and a list. They say which of the target's
+	// cloud events the permission reads: the event's type, the DID of the
+	// source that wrote it, its ID. A permission with none reads every event
+	// its actions allow.
+	LeftEventType   = "dimo:eventType"
+	LeftEventSource = "dimo:eventSource"
+	LeftEventID     = "dimo:eventId"
 )
 
 // Action converts an ability to its profile IRI. The colon becomes a dot so the
@@ -207,6 +218,13 @@ func ToPolicy(rec *delegation.Record, uid string, duties ...Duty) (*Policy, erro
 	}
 	if len(rec.ClientAllowlist) > 0 {
 		perm.Constraint = append(perm.Constraint, Constraint{LeftClient, OpIsAnyOf, rec.ClientAllowlist})
+	}
+	if ev := rec.Events; ev != nil {
+		for _, d := range eventDimensions(ev) {
+			if len(*d.values) > 0 {
+				perm.Constraint = append(perm.Constraint, Constraint{d.left, OpIsAnyOf, *d.values})
+			}
+		}
 	}
 
 	p := &Policy{
@@ -461,12 +479,61 @@ func applyConstraint(rec *delegation.Record, c Constraint) error {
 		}
 		rec.ClientAllowlist = list
 		return nil
+	case LeftEventType, LeftEventSource, LeftEventID:
+		return eventConstraint(rec, c)
 	default:
 		// An unknown constraint is a term this reader cannot honour. Refusing is
 		// the only safe answer: silently dropping it would grant more than the
 		// policy says.
 		return fmt.Errorf("%w: constraint %q", ErrUnsupported, c.LeftOperand)
 	}
+}
+
+// eventDimensions pairs each event-scope constraint with the list it carries.
+func eventDimensions(ev *delegation.EventScope) [3]struct {
+	left   string
+	values *[]string
+} {
+	return [3]struct {
+		left   string
+		values *[]string
+	}{{LeftEventType, &ev.Types}, {LeftEventSource, &ev.Sources}, {LeftEventID, &ev.IDs}}
+}
+
+// eventConstraint reads one dimension of the event scope.
+//
+// Two things a looser reader would let through are refused here, because each
+// reads a policy as wider than it is written. Any operator but isAnyOf: the
+// list is what may be read, and isNoneOf over the same list is everything else.
+// And a second constraint on the same operand: ODRL constraints hold together,
+// so two lists mean their intersection, and keeping the last one could keep
+// the wider.
+func eventConstraint(rec *delegation.Record, c Constraint) error {
+	if c.Operator != OpIsAnyOf {
+		return fmt.Errorf("%w: operator %q on %s, expected %q", ErrUnsupported, c.Operator, c.LeftOperand, OpIsAnyOf)
+	}
+	list, err := strList(c.RightOperand)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrNotODRL, c.LeftOperand, err)
+	}
+	if len(list) == 0 {
+		// An empty list would vanish on the way back out and leave the dimension
+		// unrestricted.
+		return fmt.Errorf("%w: %s lists nothing", ErrNotODRL, c.LeftOperand)
+	}
+	if rec.Events == nil {
+		rec.Events = &delegation.EventScope{}
+	}
+	for _, d := range eventDimensions(rec.Events) {
+		if d.left != c.LeftOperand {
+			continue
+		}
+		if len(*d.values) > 0 {
+			return fmt.Errorf("%w: %s is constrained twice", ErrUnsupported, c.LeftOperand)
+		}
+		*d.values = list
+	}
+	return nil
 }
 
 func timeBound(w *delegation.Window, c Constraint) error {

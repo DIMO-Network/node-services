@@ -264,6 +264,106 @@
       }
     },
     {
+      "name": "with-event-scope",
+      "uri": "at://did:dimo:bzpy22ybsc6kc2rnb2ts5sg5/network.dimo.delegation/3kevents00001",
+      "record": {
+        "$type": "network.dimo.delegation",
+        "from": "did:dimo:bzpy22ybsc6kc2rnb2ts5sg5",
+        "to": "did:dimo:jz3u26dfoc6wfi2bf5n3l6md",
+        "basis": null,
+        "covers": {
+          "vehicle": "did:dimo:kywzyh2cydvybgcx3pevq3hm"
+        },
+        "abilities": [
+          "raw:read",
+          "documents:read"
+        ],
+        "dataWindow": {
+          "from": "2026-01-01T00:00:00Z"
+        },
+        "validity": {
+          "from": "2026-01-01T00:00:00Z"
+        },
+        "redelegate": {
+          "mode": "none"
+        },
+        "events": {
+          "types": [
+            "dimo.attestation",
+            "dimo.document.vehicle.registration"
+          ],
+          "sources": [
+            "did:web:relay.example"
+          ],
+          "ids": [
+            "3aTqkJ7wW2VZ9cYx5RrP1mNd0Lh",
+            "3aTqkJ7wW2VZ9cYx5RrP1mNd0Li"
+          ]
+        },
+        "createdAt": "2026-01-01T00:00:00Z"
+      },
+      "odrl": {
+        "@context": [
+          "http://www.w3.org/ns/odrl.jsonld",
+          "https://schema.dimo.zone/odrl/v1"
+        ],
+        "@type": "Agreement",
+        "uid": "at://did:dimo:bzpy22ybsc6kc2rnb2ts5sg5/network.dimo.delegation/3kevents00001",
+        "profile": "https://schema.dimo.zone/odrl/v1",
+        "assigner": "did:dimo:bzpy22ybsc6kc2rnb2ts5sg5",
+        "assignee": "did:dimo:jz3u26dfoc6wfi2bf5n3l6md",
+        "permission": [
+          {
+            "target": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+            "@type": "Asset",
+            "action": [
+              "dimo:raw.read",
+              "dimo:documents.read"
+            ],
+            "constraint": [
+              {
+                "leftOperand": "dateTime",
+                "operator": "gteq",
+                "rightOperand": "2026-01-01T00:00:00Z"
+              },
+              {
+                "leftOperand": "dimo:dataTime",
+                "operator": "gteq",
+                "rightOperand": "2026-01-01T00:00:00Z"
+              },
+              {
+                "leftOperand": "dimo:eventType",
+                "operator": "isAnyOf",
+                "rightOperand": [
+                  "dimo.attestation",
+                  "dimo.document.vehicle.registration"
+                ]
+              },
+              {
+                "leftOperand": "dimo:eventSource",
+                "operator": "isAnyOf",
+                "rightOperand": [
+                  "did:web:relay.example"
+                ]
+              },
+              {
+                "leftOperand": "dimo:eventId",
+                "operator": "isAnyOf",
+                "rightOperand": [
+                  "3aTqkJ7wW2VZ9cYx5RrP1mNd0Lh",
+                  "3aTqkJ7wW2VZ9cYx5RrP1mNd0Li"
+                ]
+              }
+            ]
+          }
+        ],
+        "dimo:redelegate": {
+          "mode": "none"
+        },
+        "dcterms:issued": "2026-01-01T00:00:00Z"
+      }
+    },
+    {
       "name": "validity-subsecond",
       "uri": "at://did:dimo:bzpy22ybsc6kc2rnb2ts5sg5/network.dimo.delegation/3ksubsecond01",
       "record": {
