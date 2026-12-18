@@ -161,7 +161,7 @@ func TestNormalizeSignalToolCalls_Middleware(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		got = string(b)
 	})
-	h := NormalizeSignalToolCalls(next)
+	h := NormalizeSignalToolCalls(next, testMaxBody)
 	post := func(body string) *httptest.ResponseRecorder {
 		got = ""
 		rec := httptest.NewRecorder()
@@ -203,7 +203,7 @@ func TestNormalizeSignalToolCalls_EndToEnd(t *testing.T) {
 	exec := &recordingExec{}
 	mh, err := mcpserver.New(exec, "dq", "0", "dq", mcpserver.WithTools(tools), mcpserver.WithCondensedSchema("type Query { x: Int }"))
 	require.NoError(t, err)
-	h := NormalizeSignalToolCalls(mh)
+	h := NormalizeSignalToolCalls(mh, testMaxBody)
 
 	call := func(args string) *httptest.ResponseRecorder {
 		exec.query = ""
@@ -308,10 +308,45 @@ func rawCall(body string) (*httptest.ResponseRecorder, string) {
 	h := NormalizeSignalToolCalls(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got = string(b)
-	}))
+	}), testMaxBody)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body)))
 	return rec, got
+}
+
+// testMaxBody stands in for the server's body cap (app.MaxHTTPBodyBytes,
+// which graph cannot import).
+const testMaxBody = 4 << 20
+
+// errReader fails every read the way a client hang-up does.
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// The wrapper reads up to the cap it is given: a body over 1 MiB but under
+// the cap reaches the handler, a body over the cap is 413, and a read that
+// fails for any other reason is 400, not 413.
+func TestWrapper_BodyReadLimits(t *testing.T) {
+	var reached bool
+	h := NormalizeSignalToolCalls(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }), testMaxBody)
+	serve := func(body io.Reader) int {
+		reached = false
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", body))
+		return rec.Code
+	}
+	padded := func(n int) io.Reader {
+		return strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","pad":"` + strings.Repeat("x", n) + `"}`)
+	}
+
+	require.Equal(t, http.StatusOK, serve(padded(2<<20)))
+	require.True(t, reached, "a 2 MiB body is under the cap")
+
+	require.Equal(t, http.StatusRequestEntityTooLarge, serve(padded(testMaxBody)))
+	require.False(t, reached)
+
+	require.Equal(t, http.StatusBadRequest, serve(errReader{}))
+	require.False(t, reached)
 }
 
 func TestWrapper_FailsClosedOnEnvelopeVariants(t *testing.T) {

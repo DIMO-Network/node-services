@@ -39,6 +39,11 @@ var AppName = "dq"
 // ~50 MiB; the 4 MiB default would truncate them on the fetch path (CHD-22).
 const maxGRPCMessageBytes = 50 << 20 // 50 MiB
 
+// MaxHTTPBodyBytes caps a request body on the public query surface. GraphQL
+// queries/variables are small; this blunts a single oversized POST. The MCP
+// wrapper reads bodies under the same cap.
+const MaxHTTPBodyBytes = 4 << 20 // 4 MiB
+
 // App is the main application.
 type App struct {
 	Handler    http.Handler
@@ -237,7 +242,7 @@ func New(settings config.Settings) (*App, error) {
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
 		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
-		MCPHandler:    authChain("mcp", graph.NormalizeSignalToolCalls(mcpHandler)),
+		MCPHandler:    authChain("mcp", graph.NormalizeSignalToolCalls(mcpHandler, MaxHTTPBodyBytes)),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,

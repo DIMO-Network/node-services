@@ -20,7 +20,6 @@ const MaxMCPSignalEntries = 100
 const (
 	toolTimeSeries = "dq_get_signals_time_series"
 	toolLatest     = "dq_get_latest_signals"
-	maxMCPBody     = 1 << 20
 )
 
 // normalizeSignalArgs gives callers friendly errors for the free-form signal
@@ -170,16 +169,22 @@ func exactObject(raw []byte, guarded ...string) (map[string]json.RawMessage, err
 // selection template. It is not relied on for safety (the templates are);
 // it fails closed on anything it cannot parse exactly: array (batch) bodies
 // are all rejected, and an envelope with duplicate or wrongly-cased
-// method/params/name/arguments keys is a 400.
-func NormalizeSignalToolCalls(next http.Handler) http.Handler {
+// method/params/name/arguments keys is a 400. It reads at most maxBody bytes
+// of a body (413 over it; any other read error, such as a client hang-up, is
+// a 400); pass the server's own body cap so MCP takes what /query takes.
+func NormalizeSignalToolCalls(next http.Handler, maxBody int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Body == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxMCPBody))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		if err != nil {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "could not read request body", http.StatusBadRequest)
 			return
 		}
 		pass := func(b []byte) {
