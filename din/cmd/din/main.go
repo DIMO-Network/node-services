@@ -20,7 +20,6 @@ import (
 
 	dirclient "github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/din/internal/admit"
-	"github.com/DIMO-Network/node-services/din/internal/attest"
 	"github.com/DIMO-Network/node-services/din/internal/blobcrypt"
 	"github.com/DIMO-Network/node-services/din/internal/config"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
@@ -52,12 +51,12 @@ const publishAckTimeout = 10 * time.Second
 // write its 503+Retry-After before the socket deadline fires (scale review #5).
 const writeTimeoutMargin = 5 * time.Second
 
-// attestationPrePublishBudget covers the work the attestation handler does BEFORE the
-// publish ack — an on-chain ERC-1271 signature verify (erc1271CallTimeout, 5s) plus an
-// optional blob PUT — so the attestation WriteTimeout must budget it ON TOP of
-// publishAckTimeout, or a compound-slow attestation has its 503+Retry-After cut off mid-
+// documentsPrePublishBudget covers the work the documents handler does BEFORE the
+// publish ack — the token check (a JWKS refresh on an unknown kid) plus an optional
+// blob PUT — so the documents listener's WriteTimeout must budget it ON TOP of
+// publishAckTimeout, or a compound-slow write has its 503+Retry-After cut off mid-
 // write exactly like the mismatch #5 fixes for the connection path.
-const attestationPrePublishBudget = 15 * time.Second
+const documentsPrePublishBudget = 15 * time.Second
 
 func main() {
 	log := zerolog.New(os.Stdout).With().Timestamp().Str("app", "din").Logger()
@@ -448,7 +447,7 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
-	// Conversion + attestation. Wire the validated time-skew tolerance so the
+	// Conversion. Wire the validated time-skew tolerance so the
 	// converter uses the config-validated value rather than re-reading the env.
 	convert.SetAllowableTimeSkew(settings.AllowableTimeSkew)
 	convertCfg := convert.Config{
@@ -458,10 +457,6 @@ func run(log zerolog.Logger) error {
 		SyntheticNFTAddress:   settings.SyntheticNFTAddress,
 	}
 	converter := convert.NewConverter(log, convertCfg)
-	verifier, err := attest.NewVerifier(settings.RPCURL, settings.AttestRPCMaxConcurrent, log)
-	if err != nil {
-		return err
-	}
 
 	var admitter handler.Admitter
 	if settings.SourcesOrgHostURL != "" {
@@ -482,7 +477,6 @@ func run(log zerolog.Logger) error {
 	handlers := &handler.Handlers{
 		Converter:           converter,
 		Admitter:            admitter,
-		Attest:              verifier,
 		Splitter:            split.New(blobStore, settings.BlobPrefix, settings.DocumentSizeLimit),
 		Publisher:           stream.NewPublisher(js, settings.NATSStreamPartitions),
 		ValidateFingerprint: settings.FingerprintValidation,
@@ -512,22 +506,17 @@ func run(log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	attestationSrv, err := server.NewAttestationServer(server.AttestationConfig{
-		Addr:                   settings.AttestationAddr,
-		TokenExchangeIssuer:    settings.TokenExchangeIssuer,
-		TokenExchangeKeySetURL: settings.TokenExchangeKeySetURL,
-		TokenExchangeAudiences: settings.TokenExchangeAudiences,
-		MaxBodyBytes:           settings.MaxBodyBytes,
-		RateLimitRPS:           settings.RateLimitRPS,
-		RateLimitBurst:         settings.RateLimitBurst,
-		// Budget the pre-publish ERC-1271 verify + blob PUT on top of the ack budget (#5).
-		WriteTimeout: publishAckTimeout + attestationPrePublishBudget + writeTimeoutMargin,
+	// The attestation listener serves POST /v2/documents only; v1 attestation is
+	// retired and every other path answers 410 Gone.
+	attestationSrv := server.NewDocumentsServer(server.DocumentsServerConfig{
+		Addr:           settings.AttestationAddr,
+		RateLimitRPS:   settings.RateLimitRPS,
+		RateLimitBurst: settings.RateLimitBurst,
+		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).
+		WriteTimeout: publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin,
 		Logger:       log,
 		Documents:    documentsHandler,
-	}, postOnly(handlers.Attestation()))
-	if err != nil {
-		return err
-	}
+	})
 	// readyGate flips true once all wiring below is complete; /ready stays 503
 	// until then so Kubernetes withholds ingest traffic from a half-started pod.
 	var readyGate atomic.Bool

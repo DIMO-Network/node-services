@@ -77,7 +77,7 @@ func (c *Converter) Convert(ctx context.Context, sourceAddr string, body []byte)
 			// device-asserted and flows unsanitized into buildBlobKey for oversized
 			// payloads; a subject like "../../x" would otherwise control the blob's
 			// object-key prefix (path traversal on fsstore, cross-prefix write on S3).
-			// Parity with the attestation path, which already rejects non-DID subjects.
+			// Parity with the relay path (internal/admit), which rejects non-DID subjects.
 			return nil, fmt.Errorf("%w: invalid cloud event header (subject/producer must be a DID, source a hex address): %+v", ErrValidation, hdr)
 		}
 		events[i] = cloudevent.RawEvent{

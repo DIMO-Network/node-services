@@ -15,13 +15,11 @@ import (
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/admit"
-	"github.com/DIMO-Network/node-services/din/internal/attest"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/documents"
 	"github.com/DIMO-Network/node-services/din/internal/fpvalidate"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/rs/zerolog"
 )
 
@@ -37,11 +35,6 @@ type Publisher interface {
 // Converter turns raw connection payloads into validated events.
 type Converter interface {
 	Convert(ctx context.Context, sourceAddr string, body []byte) ([]cloudevent.RawEvent, error)
-}
-
-// AttestationParser verifies and parses attestation payloads.
-type AttestationParser interface {
-	Parse(ctx context.Context, jwtAddress common.Address, body []byte) (*attest.Attestation, error)
 }
 
 // Admitter checks events sent by a source (a relay whose certificate names
@@ -74,12 +67,11 @@ type Splitter interface {
 	MaybeSplit(ctx context.Context, event cloudevent.RawEvent) (cloudevent.StoredEvent, error)
 }
 
-// Handlers builds the connection and attestation http.Handlers.
+// Handlers builds the connection and documents http.Handlers.
 type Handlers struct {
 	Converter Converter
 	// Admitter takes events from DID sources; nil refuses them.
 	Admitter            Admitter
-	Attest              AttestationParser
 	Splitter            Splitter
 	Publisher           Publisher
 	ValidateFingerprint bool
@@ -136,7 +128,7 @@ func (h *Handlers) Connection() http.Handler {
 					continue
 				}
 			}
-			stored, err := h.split(r.Context(), events[i], "")
+			stored, err := h.split(r.Context(), events[i])
 			if err != nil {
 				// Don't abort the whole request on one event's split failure — the old
 				// serial loop published every sibling BEFORE the failing one, so aborting
@@ -166,35 +158,6 @@ func (h *Handlers) Connection() http.Handler {
 	})
 }
 
-// Attestation handles JWT-authenticated attestation ingest. Source identity
-// is the verified Ethereum address from the token.
-func (h *Handlers) Attestation() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		source, ok := server.SourceFromContext(r.Context())
-		if !ok {
-			http.Error(w, "missing client identity", http.StatusUnauthorized)
-			return
-		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			h.writeError(w, err)
-			return
-		}
-
-		attestation, err := h.Attest.Parse(r.Context(), common.HexToAddress(source), body)
-		if err != nil {
-			h.writeError(w, err)
-			return
-		}
-
-		if err := h.publishOne(r.Context(), attestation.RawEvent, attestation.VoidsID); err != nil {
-			h.writeError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})
-}
-
 // DocumentAuthenticator checks a /v2/documents request's access token and
 // DPoP proof; implemented by *documents.Checker.
 type DocumentAuthenticator interface {
@@ -208,8 +171,8 @@ type documentAccepted struct {
 
 // Documents handles POST /v2/documents: a document a person writes about a
 // did:dimo car they control, under an access token from dauth's /exchange
-// (internal/documents). The event is stored like an attestation, in the
-// lake table dq reads documents from, and answered 202 with its id.
+// (internal/documents). The event is stored in the lake table dq reads
+// documents from, and answered 202 with its id.
 func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -232,7 +195,7 @@ func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 			h.writeError(w, err)
 			return
 		}
-		if err := h.publishOne(r.Context(), event, ""); err != nil {
+		if err := h.publishOne(r.Context(), event); err != nil {
 			h.writeError(w, err)
 			return
 		}
@@ -244,21 +207,20 @@ func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 	})
 }
 
-// split externalizes an oversized payload and stamps the VoidsID, producing the
-// StoredEvent that will be published.
-func (h *Handlers) split(ctx context.Context, event cloudevent.RawEvent, voidsID string) (cloudevent.StoredEvent, error) {
+// split externalizes an oversized payload, producing the StoredEvent that will
+// be published.
+func (h *Handlers) split(ctx context.Context, event cloudevent.RawEvent) (cloudevent.StoredEvent, error) {
 	stored, err := h.Splitter.MaybeSplit(ctx, event)
 	if err != nil {
 		return cloudevent.StoredEvent{}, fmt.Errorf("splitting event %s: %w", event.ID, err)
 	}
-	stored.VoidsID = voidsID
 	return stored, nil
 }
 
-// publishOne splits and durably publishes a single event — the attestation path,
+// publishOne splits and durably publishes a single event — the documents path,
 // which never fans out.
-func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent, voidsID string) error {
-	stored, err := h.split(ctx, event, voidsID)
+func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent) error {
+	stored, err := h.split(ctx, event)
 	if err != nil {
 		return err
 	}
@@ -294,11 +256,7 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) {
 		http.Error(w, "authorization temporarily unavailable", http.StatusServiceUnavailable)
 	case errors.Is(err, convert.ErrValidation):
 		http.Error(w, err.Error(), http.StatusBadRequest)
-	// attest.ErrUnavailable is the same retryable class from the other side of
-	// the handler: the ERC-1271 eth_call concurrency cap was still full at the
-	// deadline (scale review #3), so shed with the identical 503+Retry-After
-	// contract rather than a hard 500.
-	case errors.Is(err, stream.ErrUnavailable), errors.Is(err, attest.ErrUnavailable):
+	case errors.Is(err, stream.ErrUnavailable):
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "ingest temporarily unavailable", http.StatusServiceUnavailable)
 	default:

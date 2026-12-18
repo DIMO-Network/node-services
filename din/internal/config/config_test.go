@@ -77,18 +77,6 @@ func TestLoad_NATSDuplicateWindowValidation(t *testing.T) {
 	}
 }
 
-// ATTEST_RPC_MAX_CONCURRENT caps concurrent ERC-1271 eth_calls — event.Source
-// (the call target) is caller-controlled, so the cap must exist out of the box
-// (scale review #3).
-func TestLoad_AttestRPCMaxConcurrent(t *testing.T) {
-	if got := loadWithRequiredEnv(t, nil).AttestRPCMaxConcurrent; got != 16 {
-		t.Fatalf("default AttestRPCMaxConcurrent = %d, want 16", got)
-	}
-	if got := loadWithRequiredEnv(t, map[string]string{"ATTEST_RPC_MAX_CONCURRENT": "4"}).AttestRPCMaxConcurrent; got != 4 {
-		t.Fatalf("AttestRPCMaxConcurrent override = %d, want 4", got)
-	}
-}
-
 // S3_KMS_KEY_ID must be a KMS ARN: DuckLake's S3 secret KMS_KEY_ID wants the full
 // ARN form, so a bare key-id or typo is rejected at config load rather than 400ing
 // at runtime (or CrashLooping the write tier).
