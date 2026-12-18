@@ -310,7 +310,7 @@ func TestMinIO_EndToEnd_DeviceToDuckLake(t *testing.T) {
 	}()
 
 	// POST a default-module status payload as a device would.
-	subject := fmt.Sprintf("did:erc721:137:%s:42", vehicleNFT.Hex())
+	subject := carDID(42)
 	ts := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	payload, _ := json.Marshal(map[string]any{
 		"type":        cloudevent.TypeStatus,

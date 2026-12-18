@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/ethereum/go-ethereum/common"
 )
 
 // Settings is the full runtime configuration.
@@ -56,10 +54,6 @@ type Settings struct {
 	DocumentsPublicURL string // DOCUMENTS_PUBLIC_URL
 	// DocumentsCORSOrigins are the browser origins that may call the route.
 	DocumentsCORSOrigins []string // DOCUMENTS_CORS_ORIGINS, comma-separated
-
-	// Chain: which did:erc721 subjects the decodestream bridge decodes.
-	ChainID           uint64 // DIMO_REGISTRY_CHAIN_ID
-	VehicleNFTAddress common.Address
 
 	// NATS.
 	NATSMode     string // embedded | external
@@ -252,14 +246,6 @@ func Load() (Settings, error) {
 		S3SecretAccessKey:    os.Getenv("S3_AWS_SECRET_ACCESS_KEY"),
 		S3Endpoint:           os.Getenv("S3_ENDPOINT"),
 		S3KMSKeyID:           os.Getenv("S3_KMS_KEY_ID"),
-	}
-
-	var err error
-	if s.ChainID, err = envUint("DIMO_REGISTRY_CHAIN_ID", 137); err != nil {
-		return s, err
-	}
-	if s.VehicleNFTAddress, err = envAddress("VEHICLE_NFT_ADDRESS"); err != nil {
-		return s, err
 	}
 
 	docLimit, err := envInt("DOCUMENT_SIZE_THRESHOLD", 1<<20)
@@ -581,23 +567,6 @@ func envDuration(key string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("parsing %s: %w", key, err)
 	}
 	return d, nil
-}
-
-// envAddress parses a required, non-zero Ethereum address. A zero address
-// would silently mint DIDs against 0x000...0 and corrupt every subject.
-func envAddress(key string) (common.Address, error) {
-	v := os.Getenv(key)
-	if v == "" {
-		return common.Address{}, fmt.Errorf("%s is required", key)
-	}
-	if !common.IsHexAddress(v) {
-		return common.Address{}, fmt.Errorf("%s is not a valid address: %q", key, v)
-	}
-	addr := common.HexToAddress(v)
-	if addr == (common.Address{}) {
-		return common.Address{}, fmt.Errorf("%s must not be the zero address", key)
-	}
-	return addr, nil
 }
 
 func env(key, def string) string {
