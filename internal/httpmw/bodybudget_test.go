@@ -102,3 +102,14 @@ func TestBodyBudget_Disabled(t *testing.T) {
 		assert.Equal(t, http.StatusOK, serveBudget(b.Middleware(10), budgetReq(1<<30)).Code)
 	}
 }
+
+// Content-Length 0 is a known empty body (an unknown length is -1), so it is
+// charged 1 byte, not maxBody: a flood of empty requests cannot hold the
+// budget a real post needs.
+func TestBodyBudget_EmptyBodyChargesOne(t *testing.T) {
+	t.Parallel()
+	mw := NewBodyBudget(100, nil).Middleware(60)
+	release := hold(t, mw, budgetReq(0))
+	defer release()
+	assert.Equal(t, http.StatusOK, serveBudget(mw, budgetReq(99)).Code)
+}

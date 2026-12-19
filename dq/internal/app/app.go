@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/era"
 	"github.com/DIMO-Network/node-services/dq/internal/fetch/rpc"
 	"github.com/DIMO-Network/node-services/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/scalars"
 	"github.com/DIMO-Network/node-services/dq/internal/limits"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
@@ -383,5 +384,8 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// caller as a coded "internal server error"; coded gqlerrors pass, and so
 	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
 	t.Use(maskRawErrors)
+	// A zero time resolves to null before marshalling, so a Time! field
+	// nulls its parent; dq's context-form Time scalar cannot do that alone.
+	t.Use(scalars.ZeroTimeIsNull{})
 	t.SetErrorPresenter(errorPresenter)
 }

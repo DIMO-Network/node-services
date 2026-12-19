@@ -31,6 +31,7 @@ func TestPresentLogLevel(t *testing.T) {
 		{"not found", codedErr(errorhandler.CodeNotFound), zerolog.DebugLevel},
 		{"parse", codedErr(errorhandler.CodeGraphQLParseFailed), zerolog.DebugLevel},
 		{"validation", codedErr(errorhandler.CodeGraphQLValidationFailed), zerolog.DebugLevel},
+		{"complexity limit", codedErr(codeComplexityLimitExceeded), zerolog.DebugLevel},
 		{"bad user input", codedErr(errorhandler.CodeBadUserInput), zerolog.WarnLevel},
 		{"bad request", codedErr(errorhandler.CodeBadRequest), zerolog.WarnLevel},
 		{"unauthorized", codedErr(errorhandler.CodeUnauthorized), zerolog.WarnLevel},

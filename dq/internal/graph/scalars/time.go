@@ -22,8 +22,12 @@ const timeInputMessage = "expected an RFC 3339 time string, e.g. 2026-01-02T15:0
 
 // MarshalTime writes t exactly as gqlgen's builtin Time does. It is the
 // context form only because gqlgen picks the context form of UnmarshalTime
-// from MarshalTime's return type. A zero time stays graphql.Null, so gqlgen
-// still reports a null in a non-null field.
+// from MarshalTime's return type.
+//
+// A zero time is graphql.Null here, but gqlgen wraps every context marshaler
+// before the parent object sees it, so on its own a zero time in a Time!
+// field would be written as null in place instead of nulling the parent.
+// ZeroTimeIsNull restores that; every executor must use it.
 func MarshalTime(t time.Time) graphql.ContextMarshaler {
 	m := graphql.MarshalTime(t)
 	if m == graphql.Null {
@@ -33,6 +37,38 @@ func MarshalTime(t time.Time) graphql.ContextMarshaler {
 		m.MarshalGQL(w)
 		return nil
 	})
+}
+
+// ZeroTimeIsNull is a field interceptor that turns a resolved zero time.Time
+// into nil, so gqlgen treats it as the null it is before marshalling: a Time!
+// field nulls its nearest nullable parent with the same error as
+// gqlgen's builtin Time, and a nullable Time field is written as null.
+type ZeroTimeIsNull struct{}
+
+var (
+	_ graphql.HandlerExtension = ZeroTimeIsNull{}
+	_ graphql.FieldInterceptor = ZeroTimeIsNull{}
+)
+
+// ExtensionName implements graphql.HandlerExtension.
+func (ZeroTimeIsNull) ExtensionName() string { return "ZeroTimeIsNull" }
+
+// Validate implements graphql.HandlerExtension.
+func (ZeroTimeIsNull) Validate(graphql.ExecutableSchema) error { return nil }
+
+// InterceptField implements graphql.FieldInterceptor.
+func (ZeroTimeIsNull) InterceptField(ctx context.Context, next graphql.Resolver) (any, error) {
+	res, err := next(ctx)
+	t, ok := res.(time.Time)
+	if !ok || err != nil || !t.IsZero() {
+		return res, err
+	}
+	// Report it as gqlgen's builtin Time did, as a marshaler's null, before
+	// gqlgen sees the nil and blames a nil struct field.
+	if fc := graphql.GetFieldContext(ctx); fc != nil && fc.Field.Definition != nil && fc.Field.Definition.Type.NonNull {
+		graphql.AddInvalidNullFromMarshaler(ctx, fc.Field.Definition.Type.String())
+	}
+	return nil, nil
 }
 
 // UnmarshalTime parses v as gqlgen's builtin Time does. A value it rejects,

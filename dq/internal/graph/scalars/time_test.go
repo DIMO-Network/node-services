@@ -40,8 +40,8 @@ func TestMarshalTime_MatchesGQLGen(t *testing.T) {
 		graphql.WrapContextMarshaler(context.Background(), MarshalTime(in)).MarshalGQL(&got)
 		assert.Equal(t, want.String(), got.String(), in)
 	}
-	// A zero time stays graphql.Null, so gqlgen still reports a null in a
-	// non-null field.
+	// A zero time stays graphql.Null; ZeroTimeIsNull is what makes gqlgen
+	// treat it as a null.
 	assert.Equal(t, graphql.ContextMarshaler(graphql.Null), MarshalTime(time.Time{}))
 }
 
@@ -69,6 +69,35 @@ func TestUnmarshalTime_ErrorIsCodedAndNamesTheInput(t *testing.T) {
 			require.True(t, ok, "%T", err)
 			assert.Equal(t, tc.want, gqlErr.Message)
 			assert.Equal(t, errorhandler.CodeBadUserInput, errorhandler.ErrCode(gqlErr))
+		})
+	}
+}
+
+func TestZeroTimeIsNull(t *testing.T) {
+	t.Parallel()
+
+	ts := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name    string
+		res     any
+		err     error
+		want    any
+		wantErr error
+	}{
+		{"zero time is nil", time.Time{}, nil, nil, nil},
+		{"set time passes", ts, nil, ts, nil},
+		{"pointer passes", &ts, nil, &ts, nil},
+		{"other types pass", "x", nil, "x", nil},
+		{"errors pass", time.Time{}, boom, time.Time{}, boom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ZeroTimeIsNull{}.InterceptField(context.Background(), func(context.Context) (any, error) {
+				return tc.res, tc.err
+			})
+			assert.Equal(t, tc.want, got)
+			assert.ErrorIs(t, err, tc.wantErr)
 		})
 	}
 }

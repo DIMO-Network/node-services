@@ -37,12 +37,13 @@ func NewBodyBudget(total int64, onReject func()) *BodyBudget {
 // Total is the budget's size in bytes; 0 when it is disabled.
 func (b *BodyBudget) Total() int64 { return b.total }
 
-// charge is what a request holds: its Content-Length when that is positive and
-// within maxBody, else maxBody, never more than the whole budget (a larger
-// charge could never be admitted).
+// charge is what a request holds: its Content-Length when that is known (0 is
+// a known empty body; the server reports an unknown length as -1) and within
+// maxBody, else maxBody, never less than 1 nor more than the whole budget (a
+// larger charge could never be admitted).
 func (b *BodyBudget) charge(contentLength, maxBody int64) int64 {
 	c := maxBody
-	if contentLength > 0 && contentLength <= maxBody {
+	if contentLength >= 0 && contentLength <= maxBody {
 		c = contentLength
 	}
 	return max(1, min(c, b.total))

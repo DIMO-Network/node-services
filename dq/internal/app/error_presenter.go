@@ -31,12 +31,17 @@ func errorPresenter(ctx context.Context, err error) *gqlerror.Error {
 	return gqlErr
 }
 
+// codeComplexityLimitExceeded is the code gqlgen's complexity limit gives a
+// query over maxQueryComplexity; gqlgen does not export it.
+const codeComplexityLimitExceeded = "COMPLEXITY_LIMIT_EXCEEDED"
+
 // presentLogLevel is the level errorPresenter logs gqlErr at.
 func presentLogLevel(gqlErr *gqlerror.Error) zerolog.Level {
 	switch errorhandler.ErrCode(gqlErr) {
 	case errorhandler.CodeNotFound,
 		errorhandler.CodeGraphQLParseFailed,
-		errorhandler.CodeGraphQLValidationFailed:
+		errorhandler.CodeGraphQLValidationFailed,
+		codeComplexityLimitExceeded:
 		return zerolog.DebugLevel
 	case errorhandler.CodeBadUserInput,
 		errorhandler.CodeBadRequest,

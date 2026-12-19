@@ -7,7 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/DIMO-Network/node-services/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/internal/service/qtypes"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +91,38 @@ func TestTimeScalarErrors_AreCodedInputErrors(t *testing.T) {
 			out, err := newMCPExecutor(mcpTestSchemaErr(nil)).Execute(context.Background(), tc.query, vars)
 			require.NoError(t, err)
 			check(t, out)
+		})
+	}
+}
+
+// zeroTimeFake answers signals with one dated bucket and one zero-time bucket.
+type zeroTimeFake struct{ repositories.QueryService }
+
+func (zeroTimeFake) GetAggregatedSignals(context.Context, string, *model.AggregatedSignalArgs) ([]*qtypes.AggSignal, error) {
+	t0 := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	return []*qtypes.AggSignal{
+		{SignalType: qtypes.FloatType, Timestamp: t0, ValueNumber: 1},
+		{SignalType: qtypes.FloatType, ValueNumber: 2},
+	}, nil
+}
+
+// A zero time in a Time! field nulls the nearest nullable parent, as it did
+// with gqlgen's builtin Time; it is never written as null in place.
+func TestZeroTimeInNonNullField_NullsParent(t *testing.T) {
+	schema := func(t *testing.T) *graph.Config { return signalsSchema(t, zeroTimeFake{}) }
+	for name, run := range budgetRunners(t, schema) {
+		t.Run(name, func(t *testing.T) {
+			var resp struct {
+				Data   map[string]json.RawMessage `json:"data"`
+				Errors []struct {
+					Message string `json:"message"`
+				} `json:"errors"`
+			}
+			body := run(`{ ` + budgetRoot + ` }`)
+			require.NoError(t, json.Unmarshal([]byte(body), &resp), body)
+			assert.JSONEq(t, `null`, string(resp.Data["signals"]), body)
+			require.Len(t, resp.Errors, 1, body)
+			assert.Equal(t, "cannot return null for non-null field SignalAggregations.timestamp (Time!): the marshaler returned null for a non-nil value", resp.Errors[0].Message)
 		})
 	}
 }

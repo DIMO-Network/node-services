@@ -42,7 +42,7 @@ func budgetSchema(t *testing.T) *graph.Config {
 
 // signalsSchema is dq's real schema, every auth directive passing, over a
 // repository on fake.
-func signalsSchema(t *testing.T, fake budgetFake, opts ...repositories.Option) *graph.Config {
+func signalsSchema(t *testing.T, fake repositories.QueryService, opts ...repositories.Option) *graph.Config {
 	t.Helper()
 	repo, err := repositories.NewRepository(fake, opts...)
 	require.NoError(t, err)
