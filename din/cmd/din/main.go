@@ -551,8 +551,7 @@ func run(log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// The attestation listener serves POST /v2/documents only; v1 attestation is
-	// retired and every other path answers 410 Gone.
+	// The attestation listener serves POST /v2/documents only.
 	attestationSrv := server.NewDocumentsServer(server.DocumentsServerConfig{
 		Addr:           settings.AttestationAddr,
 		BodyBudget:     documentsBudget,
@@ -662,12 +661,10 @@ func run(log zerolog.Logger) error {
 			return err
 		}
 		bridge := decodestream.New(decodestream.Config{
-			ChainID:           settings.ChainID,
-			VehicleNFTAddress: settings.VehicleNFTAddress,
-			Replicas:          settings.NATSReplicas,
-			StreamPartitions:  settings.NATSStreamPartitions,
-			SignalsMaxBytes:   settings.SignalsMaxBytes,
-			EventsMaxBytes:    settings.EventsMaxBytes,
+			Replicas:         settings.NATSReplicas,
+			StreamPartitions: settings.NATSStreamPartitions,
+			SignalsMaxBytes:  settings.SignalsMaxBytes,
+			EventsMaxBytes:   settings.EventsMaxBytes,
 		}, bridgeJS, log)
 		if err := bridge.EnsureStreams(ctx); err != nil {
 			return err

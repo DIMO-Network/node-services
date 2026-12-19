@@ -1,9 +1,11 @@
 // Package decodestream bridges the raw INGEST_RAW stream to the decoded
-// per-signal-name subjects vehicle-triggers-api consumes today
+// per-signal-name subjects vt (vehicle triggers) consumes
 // (dimo.signals.<name> / dimo.events.<name> with packed SignalCloudEvent /
-// EventCloudEvent payloads). It exists so triggers stay untouched at
-// cutover; once triggers consume raw directly this module is deleted.
-// Decoding here is off the HTTP hot path — it is just another consumer.
+// EventCloudEvent payloads). It is vt's only producer on a node; once vt
+// consumes raw directly this module is deleted. Status events decode only for
+// did:dimo subjects: din takes events only from relays, whose subjects are
+// did:dimo cars. Decoding here is off the HTTP hot path — it is just another
+// consumer.
 package decodestream
 
 import (
@@ -24,7 +26,6 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
@@ -64,10 +65,6 @@ var (
 
 // Config wires the bridge.
 type Config struct {
-	// ChainID and VehicleNFTAddress gate which raw events are vehicle
-	// signal messages, mirroring dis signalconvert.
-	ChainID           uint64
-	VehicleNFTAddress common.Address
 	// Replicas for the decoded streams.
 	Replicas int
 	// StreamPartitions is the WAL partition count to consume (must match
@@ -319,7 +316,7 @@ func (b *Bridge) decodeAndSubmit(ctx context.Context, msg jetstream.Msg) msgOutc
 
 	switch event.Type {
 	case cloudevent.TypeStatus:
-		if b.isVehicleSignalMessage(&event.RawEvent) {
+		if isVehicleSignalMessage(&event.RawEvent) {
 			futures, submitErr := b.submitSignals(ctx, &event.RawEvent)
 			return msgOutcome{msg: msg, futures: futures, submitErr: submitErr}
 		}
@@ -354,17 +351,12 @@ func (b *Bridge) ack(msg jetstream.Msg) {
 	}
 }
 
-func (b *Bridge) isVehicleSignalMessage(rawEvent *cloudevent.RawEvent) bool {
-	// A did:dimo subject comes from a source, and admit only lets a source
-	// write about a vehicle it holds a grant for.
-	if strings.HasPrefix(rawEvent.Subject, "did:dimo:") {
-		return true
-	}
-	did, err := cloudevent.DecodeERC721DID(rawEvent.Subject)
-	if err != nil {
-		return false
-	}
-	return did.ChainID == b.cfg.ChainID && did.ContractAddress.Cmp(b.cfg.VehicleNFTAddress) == 0
+// isVehicleSignalMessage reports whether a status event is about a did:dimo
+// car. Admit lets a relay write only about a vehicle it holds a grant for, and
+// grants cover did:dimo cars, so this holds for every status event din takes.
+// The did:erc721 subjects connection-license ingest wrote are retired with it.
+func isVehicleSignalMessage(rawEvent *cloudevent.RawEvent) bool {
+	return strings.HasPrefix(rawEvent.Subject, "did:dimo:")
 }
 
 // submitSignals mirrors dis signalconvert: convert, salvage partial decodes,
