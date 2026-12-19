@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DIMO-Network/node-services/internal/duckdbsize"
 )
 
 // Settings is the full runtime configuration.
@@ -138,16 +140,17 @@ type Settings struct {
 	// s3://bucket/... (HMAC over the S3 XML API) and now read as gs://bucket/...
 	// (Workload Identity). Files are stored relative to the data path, so the
 	// override changes only how they are reached. Must match dq's setting.
-	LakeOverrideDataPath bool
-	LakeTempDirectory    string // DUCKDB_TEMP_DIRECTORY: DuckDB spill volume (e.g. /tmp/duckdb)
-	LakeMemoryLimit      string // DUCKDB_MEMORY_LIMIT, e.g. "1GB"
-	LakeThreads          int    // DUCKDB_THREADS
-	LakeTargetFileSize   string // LAKE_TARGET_FILE_SIZE, e.g. "512MB"
-	LakeRowGroupSize     int    // LAKE_ROW_GROUP_SIZE: parquet rows per row group, raw_events only (default 16384)
-	LakeParquetVersion   string // LAKE_PARQUET_VERSION: "1" or "2" (default 2)
-	LakeCompression      string // LAKE_COMPRESSION: snappy (default) | zstd | lz4 | uncompressed
-	LakeExtensionDir     string // DUCKDB_EXTENSION_DIR: pre-baked DuckDB extensions
-	LakeVersion          string // DUCKLAKE_VERSION: catalog format version requested on ATTACH (default lake.DefaultDuckLakeVersion)
+	LakeOverrideDataPath     bool
+	LakeTempDirectory        string // DUCKDB_TEMP_DIRECTORY: DuckDB spill volume (e.g. /tmp/duckdb)
+	LakeMemoryLimit          string // DUCKDB_MEMORY_LIMIT, e.g. "1GB"
+	LakeMaxTempDirectorySize string // DUCKDB_MAX_TEMP_DIRECTORY_SIZE, e.g. "18GiB": caps DuckDB spill
+	LakeThreads              int    // DUCKDB_THREADS
+	LakeTargetFileSize       string // LAKE_TARGET_FILE_SIZE, e.g. "512MB"
+	LakeRowGroupSize         int    // LAKE_ROW_GROUP_SIZE: parquet rows per row group, raw_events only (default 16384)
+	LakeParquetVersion       string // LAKE_PARQUET_VERSION: "1" or "2" (default 2)
+	LakeCompression          string // LAKE_COMPRESSION: snappy (default) | zstd | lz4 | uncompressed
+	LakeExtensionDir         string // DUCKDB_EXTENSION_DIR: pre-baked DuckDB extensions
+	LakeVersion              string // DUCKLAKE_VERSION: catalog format version requested on ATTACH (default lake.DefaultDuckLakeVersion)
 	// LakeEncryptionEnabled turns on DuckLake's ENCRYPTED mode: every data file
 	// is written with Parquet AES-GCM encryption and its per-file key is kept in
 	// the catalog, so a leaked DataPath bucket is useless ciphertext without
@@ -240,39 +243,40 @@ type Settings struct {
 // Load reads Settings from the environment, applying defaults.
 func Load() (Settings, error) {
 	s := Settings{
-		LogLevel:             env("LOG_LEVEL", "info"),
-		ConnectionAddr:       env("DIS_CONNECTION_ADDRESS", "0.0.0.0:9443"),
-		AttestationAddr:      env("DIS_ATTESTATION_ADDRESS", "0.0.0.0:9442"),
-		OpsAddr:              env("OPS_ADDRESS", "0.0.0.0:8080"),
-		TLSCertFile:          os.Getenv("TLS_CERT_FILE"),
-		TLSKeyFile:           os.Getenv("TLS_KEY_FILE"),
-		TLSClientCAFile:      os.Getenv("TLS_CA_CERT_FILE"),
-		SourcesOrgHostURL:    os.Getenv("SOURCES_ORG_HOST_URL"),
-		SourcesDirectoryURL:  os.Getenv("SOURCES_DIRECTORY_URL"),
-		SourcesDauthURL:      os.Getenv("SOURCES_DAUTH_URL"),
-		SourcesDID:           os.Getenv("SOURCES_DID"),
-		SourcesKeyFile:       os.Getenv("SOURCES_KEY_FILE"),
-		NATSMode:             env("NATS_MODE", "external"),
-		NATSURL:              env("NATS_URL", "nats://localhost:4222"),
-		NATSStoreDir:         env("NATS_STORE_DIR", "/data/nats"),
-		BlobBucket:           os.Getenv("BLOB_BUCKET"),
-		BlobPrefix:           env("BLOB_PREFIX", "cloudevent/blobs/"),
-		BlobEncryptionKey:    os.Getenv("BLOB_ENCRYPTION_KEY"),
-		LakeCatalogDSN:       os.Getenv("DUCKLAKE_CATALOG_DSN"),
-		LakeDataPath:         os.Getenv("DUCKLAKE_DATA_PATH"),
-		LakeOverrideDataPath: os.Getenv("DUCKLAKE_OVERRIDE_DATA_PATH") == "true",
-		LakeTempDirectory:    os.Getenv("DUCKDB_TEMP_DIRECTORY"),
-		LakeMemoryLimit:      os.Getenv("DUCKDB_MEMORY_LIMIT"),
-		LakeTargetFileSize:   env("LAKE_TARGET_FILE_SIZE", "512MB"),
-		LakeParquetVersion:   env("LAKE_PARQUET_VERSION", "2"),
-		LakeCompression:      env("LAKE_COMPRESSION", "snappy"),
-		LakeExtensionDir:     os.Getenv("DUCKDB_EXTENSION_DIR"),
-		LakeVersion:          os.Getenv("DUCKLAKE_VERSION"),
-		S3Region:             os.Getenv("S3_AWS_REGION"),
-		S3AccessKeyID:        os.Getenv("S3_AWS_ACCESS_KEY_ID"),
-		S3SecretAccessKey:    os.Getenv("S3_AWS_SECRET_ACCESS_KEY"),
-		S3Endpoint:           os.Getenv("S3_ENDPOINT"),
-		S3KMSKeyID:           os.Getenv("S3_KMS_KEY_ID"),
+		LogLevel:                 env("LOG_LEVEL", "info"),
+		ConnectionAddr:           env("DIS_CONNECTION_ADDRESS", "0.0.0.0:9443"),
+		AttestationAddr:          env("DIS_ATTESTATION_ADDRESS", "0.0.0.0:9442"),
+		OpsAddr:                  env("OPS_ADDRESS", "0.0.0.0:8080"),
+		TLSCertFile:              os.Getenv("TLS_CERT_FILE"),
+		TLSKeyFile:               os.Getenv("TLS_KEY_FILE"),
+		TLSClientCAFile:          os.Getenv("TLS_CA_CERT_FILE"),
+		SourcesOrgHostURL:        os.Getenv("SOURCES_ORG_HOST_URL"),
+		SourcesDirectoryURL:      os.Getenv("SOURCES_DIRECTORY_URL"),
+		SourcesDauthURL:          os.Getenv("SOURCES_DAUTH_URL"),
+		SourcesDID:               os.Getenv("SOURCES_DID"),
+		SourcesKeyFile:           os.Getenv("SOURCES_KEY_FILE"),
+		NATSMode:                 env("NATS_MODE", "external"),
+		NATSURL:                  env("NATS_URL", "nats://localhost:4222"),
+		NATSStoreDir:             env("NATS_STORE_DIR", "/data/nats"),
+		BlobBucket:               os.Getenv("BLOB_BUCKET"),
+		BlobPrefix:               env("BLOB_PREFIX", "cloudevent/blobs/"),
+		BlobEncryptionKey:        os.Getenv("BLOB_ENCRYPTION_KEY"),
+		LakeCatalogDSN:           os.Getenv("DUCKLAKE_CATALOG_DSN"),
+		LakeDataPath:             os.Getenv("DUCKLAKE_DATA_PATH"),
+		LakeOverrideDataPath:     os.Getenv("DUCKLAKE_OVERRIDE_DATA_PATH") == "true",
+		LakeTempDirectory:        os.Getenv("DUCKDB_TEMP_DIRECTORY"),
+		LakeMemoryLimit:          os.Getenv("DUCKDB_MEMORY_LIMIT"),
+		LakeMaxTempDirectorySize: os.Getenv("DUCKDB_MAX_TEMP_DIRECTORY_SIZE"),
+		LakeTargetFileSize:       env("LAKE_TARGET_FILE_SIZE", "512MB"),
+		LakeParquetVersion:       env("LAKE_PARQUET_VERSION", "2"),
+		LakeCompression:          env("LAKE_COMPRESSION", "snappy"),
+		LakeExtensionDir:         os.Getenv("DUCKDB_EXTENSION_DIR"),
+		LakeVersion:              os.Getenv("DUCKLAKE_VERSION"),
+		S3Region:                 os.Getenv("S3_AWS_REGION"),
+		S3AccessKeyID:            os.Getenv("S3_AWS_ACCESS_KEY_ID"),
+		S3SecretAccessKey:        os.Getenv("S3_AWS_SECRET_ACCESS_KEY"),
+		S3Endpoint:               os.Getenv("S3_ENDPOINT"),
+		S3KMSKeyID:               os.Getenv("S3_KMS_KEY_ID"),
 	}
 
 	docLimit, err := envInt("DOCUMENT_SIZE_THRESHOLD", 1<<20)
@@ -372,6 +376,9 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	s.LakeThreads = threads
+	if err := duckdbsize.Validate("DUCKDB_MAX_TEMP_DIRECTORY_SIZE", s.LakeMaxTempDirectorySize); err != nil {
+		return s, err
+	}
 	if s.LakeMaintInterval, err = envDuration("LAKE_MAINTENANCE_INTERVAL", 15*time.Minute); err != nil {
 		return s, err
 	}

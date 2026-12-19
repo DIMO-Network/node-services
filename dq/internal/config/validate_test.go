@@ -120,3 +120,23 @@ func TestSettingsStallTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsValidate_TempDirectorySizes(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	ok := base
+	ok.DuckDBMaxTempDirectorySize, ok.DuckDBQueryMaxTempDirectorySize = "18GiB", "4500MiB"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid sizes rejected: %v", err)
+	}
+	for name, mut := range map[string]func(*Settings){
+		"DUCKDB_MAX_TEMP_DIRECTORY_SIZE":       func(s *Settings) { s.DuckDBMaxTempDirectorySize = "lots" },
+		"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE": func(s *Settings) { s.DuckDBQueryMaxTempDirectorySize = "1'; --" },
+	} {
+		s := base
+		mut(&s)
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

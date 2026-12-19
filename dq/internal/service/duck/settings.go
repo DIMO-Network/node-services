@@ -31,7 +31,11 @@ type Config struct {
 	// Empty means use the DuckDB default (80% of system memory).
 	DuckDBMemoryLimit string `yaml:"DUCKDB_MEMORY_LIMIT"`
 	// DuckDBThreads is the value for DuckDB's threads pragma. Zero means use the DuckDB default.
-	DuckDBThreads int `yaml:"DUCKDB_THREADS"`
+	// DuckDBMaxTempDirectorySize is the value for DuckDB's max_temp_directory_size, e.g. "18GiB".
+	// Empty means the DuckDB default (90% of the filesystem's free space, which can exceed
+	// the spill volume's emptyDir limit).
+	DuckDBMaxTempDirectorySize string `yaml:"DUCKDB_MAX_TEMP_DIRECTORY_SIZE"`
+	DuckDBThreads              int    `yaml:"DUCKDB_THREADS"`
 	// DuckDBExtensionDir is the directory DuckDB loads extensions from
 	// (extension_directory pragma). Empty means use the DuckDB default (~/.duckdb).
 	DuckDBExtensionDir string `yaml:"DUCKDB_EXTENSION_DIR"`

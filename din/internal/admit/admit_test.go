@@ -74,7 +74,7 @@ func (g *grants) Authorize(_ context.Context, source, vehicle string, abilities 
 }
 
 type fixture struct {
-	t        *testing.T
+	t        testing.TB
 	admit    *Admitter
 	grants   *grants
 	relay    provenance.Signer
@@ -84,7 +84,7 @@ type fixture struct {
 	now      time.Time
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t testing.TB) *fixture {
 	relayKey := newKey(t)
 	machineKey := newKey(t)
 	mid, err := didkey.Encode(&machineKey.PublicKey)
@@ -105,7 +105,7 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-func newKey(t *testing.T) *ecdsa.PrivateKey {
+func newKey(t testing.TB) *ecdsa.PrivateKey {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

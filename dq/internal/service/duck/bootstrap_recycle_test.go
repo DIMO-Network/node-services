@@ -15,10 +15,11 @@ import (
 // fresh connections, which must bootstrap cleanly.
 func TestBootstrap_NewConnAfterSpill(t *testing.T) {
 	svc, err := NewService(Config{
-		TempDirectory:     t.TempDir(),
-		DuckDBMemoryLimit: "64MiB",
-		DuckDBThreads:     1,
-		MaxConns:          2,
+		TempDirectory:              t.TempDir(),
+		DuckDBMemoryLimit:          "64MiB",
+		DuckDBThreads:              1,
+		DuckDBMaxTempDirectorySize: "2GiB",
+		MaxConns:                   2,
 	})
 	require.NoError(t, err)
 	defer svc.Close() //nolint:errcheck

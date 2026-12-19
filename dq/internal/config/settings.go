@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckdbsize"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
@@ -161,10 +162,18 @@ type Settings struct {
 	// two limits sum under the pod limit while the decode instance keeps its full
 	// budget. Ignored on a query pod (MATERIALIZER_ENABLED=false).
 	DuckDBQueryMemoryLimit string `yaml:"DUCKDB_QUERY_MEMORY_LIMIT"`
-	DuckDBThreads          int    `yaml:"DUCKDB_THREADS"`
-	DuckDBExtensionDir     string `yaml:"DUCKDB_EXTENSION_DIR"`
-	DuckDBTempDirectory    string `yaml:"DUCKDB_TEMP_DIRECTORY"`
-	DuckDBMaxConns         int    `yaml:"DUCKDB_MAX_CONNS"`
+	// DuckDBMaxTempDirectorySize caps DuckDB spill (max_temp_directory_size, e.g. "18GiB") so a
+	// runaway query fails instead of filling the spill emptyDir and getting the pod evicted.
+	// Empty keeps the DuckDB default (90% of free disk). Size it under the emptyDir limit.
+	DuckDBMaxTempDirectorySize string `yaml:"DUCKDB_MAX_TEMP_DIRECTORY_SIZE"`
+	// DuckDBQueryMaxTempDirectorySize overrides it for the idle QUERY instance on a materializer pod
+	// (MATERIALIZER_ENABLED), which shares the spill mount with the decode instance. Ignored on a
+	// query pod.
+	DuckDBQueryMaxTempDirectorySize string `yaml:"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE"`
+	DuckDBThreads                   int    `yaml:"DUCKDB_THREADS"`
+	DuckDBExtensionDir              string `yaml:"DUCKDB_EXTENSION_DIR"`
+	DuckDBTempDirectory             string `yaml:"DUCKDB_TEMP_DIRECTORY"`
+	DuckDBMaxConns                  int    `yaml:"DUCKDB_MAX_CONNS"`
 	// DuckDBProfileReads turns on DuckDB per-query profiling for lake reads,
 	// which backs dq_lake_rows_scanned / dq_lake_files_read. It pins a pooled
 	// connection for each read's lifetime, so it is an investigation switch to
@@ -463,6 +472,14 @@ func (s *Settings) Validate() error {
 	for name, port := range map[string]int{"PORT": s.Port, "MON_PORT": s.MonPort} {
 		if port <= 0 {
 			return fmt.Errorf("%s must be > 0, got %d (missing or malformed env?)", name, port)
+		}
+	}
+	for name, v := range map[string]string{
+		"DUCKDB_MAX_TEMP_DIRECTORY_SIZE":       s.DuckDBMaxTempDirectorySize,
+		"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE": s.DuckDBQueryMaxTempDirectorySize,
+	} {
+		if err := duckdbsize.Validate(name, v); err != nil {
+			return err
 		}
 	}
 	// GRPC_PORT=0 is valid: it disables the fetch gRPC server. Only negatives are rejected.

@@ -94,6 +94,12 @@ The service reads from a DuckLake catalog: decoded signals/events in `lake.signa
 
 Configure the catalog with `DUCKLAKE_CATALOG_DSN` (a Postgres DSN in prod for concurrent writers, or a local catalog-file path for single-node/tests) and `DUCKLAKE_DATA_PATH` (where parquet data files live — an `s3://` or `gs://` prefix in prod, a local directory in tests). `BLOB_BUCKET` is the bucket the fetch path presigns/downloads externalized cloudevent payloads from (`gs://name` for GCS). Neither needs stored keys: on AWS the IRSA role is picked up through the default credential chain; on GCP a `gs://` path uses Workload Identity (DuckDB gets a refreshed OAuth bearer token, blobs use the native GCS client, presigned URLs are signed through IAM signBlob). `DUCKLAKE_OVERRIDE_DATA_PATH=true` moves a GCS lake created as `s3://` to `gs://`; see the din README.
 
+### DuckDB spill cap
+
+`DUCKDB_TEMP_DIRECTORY` is where DuckDB spills past `DUCKDB_MEMORY_LIMIT`, normally a sized emptyDir. DuckDB's own cap on that spill defaults to 90% of the node filesystem's free space, which can be far more than the emptyDir, so a runaway query would get the pod evicted. `DUCKDB_MAX_TEMP_DIRECTORY_SIZE` (for example `18GiB`, `4500MiB`) sets `max_temp_directory_size`; a spill past it fails that query only. Keep it under the volume's `sizeLimit`.
+
+A materializer pod (`MATERIALIZER_ENABLED=true`) runs two DuckDB instances on the same mount: the decode instance uses `DUCKDB_MAX_TEMP_DIRECTORY_SIZE`, and the idle query instance uses `DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE` when set (mirroring `DUCKDB_QUERY_MEMORY_LIMIT`), so the two shares add up to less than the volume. A query pod ignores the override. Both are optional (unset keeps the DuckDB default) and are checked at startup: a value other than a number with a `B`, `KB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB` or `TiB` unit is rejected.
+
 ### Materializer stall watchdog
 
 A DuckDB call into the Postgres catalog ignores context deadlines, so a blackholed catalog or a row-lock wait can wedge a materializer pass forever while the pod stays Ready. The materializer therefore watches each loop iteration (the decode pass plus rollup flush, prune, raw-types refresh, erasure and daily refresh). If one runs longer than `MATERIALIZER_STALL_TIMEOUT`, the process logs a fatal error and exits so Kubernetes restarts it. That is safe: the cursor and the inserts commit in one transaction, and the intermediate rollup steps are idempotent.

@@ -2,6 +2,7 @@ package lake
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,4 +29,18 @@ func TestLake_EveryConnPinnedUTC(t *testing.T) {
 		require.NoError(t, c.QueryRowContext(ctx, "SELECT current_setting('TimeZone')").Scan(&tz))
 		require.Equalf(t, "UTC", tz, "pool conn %d must be pinned to UTC by the NewConnector init hook", i)
 	}
+}
+
+func TestLake_MaxTempDirectorySize(t *testing.T) {
+	dir := t.TempDir()
+	l, err := Open(context.Background(), Config{
+		CatalogDSN:           filepath.Join(dir, "meta.ducklake"),
+		DataPath:             filepath.Join(dir, "data"),
+		MaxTempDirectorySize: "4500MiB",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	var got string
+	require.NoError(t, l.DB().QueryRow(`SELECT current_setting('max_temp_directory_size')`).Scan(&got))
+	require.Equal(t, "4.3 GiB", got)
 }

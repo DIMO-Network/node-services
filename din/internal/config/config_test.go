@@ -383,3 +383,16 @@ func TestLoad_RelayEventLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_MaxTempDirectorySize(t *testing.T) {
+	if s := loadWithRequiredEnv(t, nil); s.LakeMaxTempDirectorySize != "" {
+		t.Fatalf("default = %q, want empty", s.LakeMaxTempDirectorySize)
+	}
+	if s := loadWithRequiredEnv(t, map[string]string{"DUCKDB_MAX_TEMP_DIRECTORY_SIZE": "18GiB"}); s.LakeMaxTempDirectorySize != "18GiB" {
+		t.Fatalf("got %q", s.LakeMaxTempDirectorySize)
+	}
+	_, err := loadWithRequiredEnvErr(t, map[string]string{"DUCKDB_MAX_TEMP_DIRECTORY_SIZE": "1'; --"})
+	if err == nil || !strings.Contains(err.Error(), "DUCKDB_MAX_TEMP_DIRECTORY_SIZE") {
+		t.Fatalf("err = %v", err)
+	}
+}
