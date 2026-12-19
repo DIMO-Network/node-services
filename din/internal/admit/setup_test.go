@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 // New wires the bounds, a key cache and one org-host client that keeps
@@ -30,7 +31,11 @@ func TestNew_Wiring(t *testing.T) {
 	assert.Equal(t, time.Hour, a.MaxEventAge)
 	assert.Equal(t, time.Minute, a.TimeSkew)
 	assert.Equal(t, 10, a.MaxEvents)
-	assert.IsType(t, &KeyCache{}, a.Keys)
+	require.IsType(t, &KeyCache{}, a.Keys)
+	require.NotNil(t, a.Upstream)
+	assert.Equal(t, rate.Limit(UpstreamRate), a.Upstream.Limit())
+	assert.Equal(t, UpstreamBurst, a.Upstream.Burst())
+	assert.Same(t, a.Upstream, a.Keys.(*KeyCache).upstream, "directory and org host calls share one limiter")
 
 	host, ok := a.Authorizer.(*OrgHost)
 	require.True(t, ok)

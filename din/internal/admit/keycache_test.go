@@ -14,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 // clock is a settable test clock.
@@ -39,7 +40,7 @@ func (c *clock) add(d time.Duration) {
 func relayDirectory(t *testing.T, f *fixture, clk *clock, waiting func()) (*directory, *KeyCache) {
 	t.Helper()
 	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
-	kc := newKeyCache(client.New(dir.srv.URL), time.Minute, clk.now, waiting)
+	kc := newKeyCache(client.New(dir.srv.URL), time.Minute, nil, clk.now, waiting)
 	f.admit.Keys = kc
 	return dir, kc
 }
@@ -229,4 +230,21 @@ func waitFor(t *testing.T, wg *sync.WaitGroup) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("callers never reached the shared read")
 	}
+}
+
+// Directory reads take from the upstream limiter; a wait that would outlast
+// the request is an outage, not cached.
+func TestKeyCache_UpstreamLimited(t *testing.T) {
+	f := newFixture(t)
+	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
+	lim := rate.NewLimiter(rate.Every(time.Hour), 1)
+	kc := NewKeyCache(client.New(dir.srv.URL), time.Minute, lim)
+	_, err := kc.Key(context.Background(), relay+"#signing")
+	require.NoError(t, err, "the burst admits the first read")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err = kc.Key(ctx, "did:dimo:other#signing")
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Equal(t, int32(1), dir.gets.Load(), "the limited read never reached the directory")
+	assert.Equal(t, 1, kc.docs.len(), "an outage is not cached")
 }

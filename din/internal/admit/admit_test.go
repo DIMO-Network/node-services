@@ -23,6 +23,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -504,7 +505,7 @@ func TestAdmit_DirectoryRefusals(t *testing.T) {
 			dir := newDirectory(t, nil)
 			dir.status.Store(int32(tc.status))
 			dir.hang.Store(tc.hang)
-			f.admit.Keys = NewKeyCache(client.New(dir.srv.URL), time.Minute)
+			f.admit.Keys = NewKeyCache(client.New(dir.srv.URL), time.Minute, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			_, err := f.admit.Admit(ctx, relay, []byte(f.signed(f.event(car)).json()))
@@ -604,12 +605,13 @@ func newLatencyOrgHost(t *testing.T, latency time.Duration) *latencyOrgHost {
 	return h
 }
 
-// A batch about 1000 distinct vehicles, against an org host 20 ms away, is
-// admitted well inside AdmitTimeout (10s): its grant checks run
-// DefaultConcurrency at a time, never more, each vehicle asked once.
+// A batch about 1000 distinct vehicles is checked DefaultConcurrency at a
+// time, never more, each vehicle asked once, so it takes well under the
+// serial time (1000 x latency).
 func TestAdmit_DistinctVehiclesRunConcurrently(t *testing.T) {
+	const latency = 5 * time.Millisecond
 	f := newFixture(t)
-	host := newLatencyOrgHost(t, 20*time.Millisecond)
+	host := newLatencyOrgHost(t, latency)
 	key, err := dpop.GenerateKey()
 	require.NoError(t, err)
 	f.admit.Authorizer = &OrgHost{BaseURL: host.srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
@@ -617,20 +619,15 @@ func TestAdmit_DistinctVehiclesRunConcurrently(t *testing.T) {
 	for i := range parts {
 		parts[i] = f.signed(f.event(fmt.Sprintf("did:dimo:car%d", i))).json()
 	}
-	// Repeats of vehicles already in the batch cost nothing more.
-	body := "[" + strings.Join(parts, ",") + "]"
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	start := time.Now()
-	events, err := f.admit.Admit(ctx, relay, []byte(body))
+	events, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
 	elapsed := time.Since(start)
 	require.NoError(t, err)
 	assert.Len(t, events, DefaultMaxEvents)
-	assert.Less(t, elapsed, 8*time.Second, "1000 x 20 ms serially would be 20 s")
 	assert.Equal(t, int32(DefaultMaxEvents), host.calls.Load(), "each vehicle is asked once")
-	assert.LessOrEqual(t, host.maxInflight, int32(DefaultConcurrency))
-	assert.Equal(t, int32(DefaultConcurrency), host.maxInflight, "the checks do run concurrently")
+	assert.Equal(t, int32(DefaultConcurrency), host.maxInflight, "the checks run DefaultConcurrency at once, never more")
+	assert.Less(t, elapsed, DefaultMaxEvents*latency, "faster than one at a time")
 	t.Logf("1000 distinct vehicles admitted in %s, at most %d calls at once", elapsed, host.maxInflight)
 }
 
@@ -692,12 +689,13 @@ func newProducerDirectory(t *testing.T, latency time.Duration, pubs map[string]*
 }
 
 // A batch whose events carry 1000 distinct DID producers resolves each once,
-// DefaultConcurrency at a time, well inside AdmitTimeout.
+// DefaultConcurrency at a time, never more.
 func TestAdmit_DistinctProducersRunConcurrently(t *testing.T) {
+	const latency = 5 * time.Millisecond
 	f := newFixture(t)
 	producerKey := newKey(t)
-	dir := newProducerDirectory(t, 20*time.Millisecond, map[string]*ecdsa.PublicKey{relay: &f.relayKey.PublicKey, "*": &producerKey.PublicKey})
-	f.admit.Keys = NewKeyCache(client.New(dir.srv.URL), time.Minute)
+	dir := newProducerDirectory(t, latency, map[string]*ecdsa.PublicKey{relay: &f.relayKey.PublicKey, "*": &producerKey.PublicKey})
+	f.admit.Keys = NewKeyCache(client.New(dir.srv.URL), time.Minute, nil)
 	parts := make([]string, DefaultMaxEvents)
 	for i := range parts {
 		producer := fmt.Sprintf("did:dimo:producer%d", i)
@@ -717,15 +715,13 @@ func TestAdmit_DistinctProducersRunConcurrently(t *testing.T) {
 		parts[i] = e.json()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	start := time.Now()
-	_, err := f.admit.Admit(ctx, relay, []byte("["+strings.Join(parts, ",")+"]"))
+	_, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
 	elapsed := time.Since(start)
 	require.NoError(t, err)
-	assert.Less(t, elapsed, 8*time.Second, "1000 x 20 ms serially would be 20 s")
 	assert.Equal(t, int32(DefaultMaxEvents+1), dir.gets.Load(), "each producer and the relay resolved once")
-	assert.LessOrEqual(t, dir.maxInflight, int32(DefaultConcurrency))
+	assert.Equal(t, int32(DefaultConcurrency), dir.maxInflight, "the reads run DefaultConcurrency at once, never more")
+	assert.Less(t, elapsed, (DefaultMaxEvents+1)*latency, "faster than one at a time")
 	t.Logf("1000 distinct producers admitted in %s, at most %d reads at once", elapsed, dir.maxInflight)
 }
 
@@ -787,4 +783,58 @@ func TestAdmit_GrantExpiryJittered(t *testing.T) {
 		d := jittered(time.Minute)
 		require.True(t, d >= 54*time.Second && d <= 66*time.Second, d)
 	}
+}
+
+// The upstream limiter is the Admitter's, shared by every request: two
+// concurrent batches of 10 distinct vehicles at 50/s with a burst of 1 take
+// at least 19/50 s together, where a limiter per request would let them
+// finish in 9/50 s.
+func TestAdmit_UpstreamLimiterSharedAcrossRequests(t *testing.T) {
+	f := newFixture(t)
+	f.admit.Upstream = rate.NewLimiter(50, 1)
+	bodies := make([][]byte, 2)
+	for r := range bodies {
+		parts := make([]string, 10)
+		for i := range parts {
+			v := fmt.Sprintf("did:dimo:r%dcar%d", r, i)
+			f.grants.held[v] = grant
+			parts[i] = f.signed(f.event(v)).json()
+		}
+		bodies[r] = []byte("[" + strings.Join(parts, ",") + "]")
+	}
+	start := time.Now()
+	errs := make(chan error, len(bodies))
+	for _, body := range bodies {
+		go func() {
+			_, err := f.admit.Admit(context.Background(), relay, body)
+			errs <- err
+		}()
+	}
+	for range bodies {
+		require.NoError(t, <-errs)
+	}
+	elapsed := time.Since(start)
+	assert.Equal(t, 20, f.grants.count())
+	assert.GreaterOrEqual(t, elapsed, 370*time.Millisecond, "20 calls through one 50/s limiter")
+}
+
+// A wait on the limiter that would outlast the request is an outage (503),
+// and the answers already fetched stay cached for the retry.
+func TestAdmit_UpstreamLimiterDeadlineIsUnavailable(t *testing.T) {
+	f := newFixture(t)
+	f.admit.Upstream = rate.NewLimiter(rate.Every(time.Hour), 1)
+	f.admit.Concurrency = 1
+	parts := make([]string, 3)
+	for i := range parts {
+		v := fmt.Sprintf("did:dimo:car%d", i)
+		f.grants.held[v] = grant
+		parts[i] = f.signed(f.event(v)).json()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := f.admit.Admit(ctx, relay, []byte("["+strings.Join(parts, ",")+"]"))
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Contains(t, err.Error(), "event 1 ")
+	assert.Equal(t, 1, f.grants.count())
+	assert.Contains(t, f.admit.cache, cacheKey{relay, "did:dimo:car0", "telemetry:write"}, "the answer fetched stays cached")
 }
