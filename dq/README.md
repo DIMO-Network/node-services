@@ -46,6 +46,10 @@ A car left with nothing after a cut is `token_stale`. A tombstone is final, so d
 
 In the charts, `TOKEN_EXCHANGE_ISSUER_URL` is dauth's `<public URL>/exchange` and `TOKEN_EXCHANGE_JWK_KEY_SET_URL` is `<public URL>/exchange/keys`; dev and prod read the directory in-cluster, at `http://did-directory-dev:8080` and `http://did-directory-prod:8080`, and leave `REQUIRE_GRANT_ERA` off.
 
+## Query limits
+
+`/query` and `/mcp` share one policy. A query over 3,000 lexer tokens is refused at parse time, a query reports at most 20 validation errors (plus one summary error), and a request body over 256 KiB is refused. Inline geofence polygons over about 400 vertices (7 tokens each) exceed the token limit; pass them as variables, which count toward the body cap but not the token limit.
+
 ## Migrating
 
 ### From Telemetry

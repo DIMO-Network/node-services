@@ -43,7 +43,7 @@ const maxGRPCMessageBytes = 50 << 20 // 50 MiB
 // MaxHTTPBodyBytes caps a request body on the public query surface. GraphQL
 // queries/variables are small; this blunts a single oversized POST. The MCP
 // wrapper reads bodies under the same cap.
-const MaxHTTPBodyBytes = 4 << 20 // 4 MiB
+const MaxHTTPBodyBytes = 256 << 10 // 256 KiB
 
 // App is the main application.
 type App struct {
@@ -359,6 +359,7 @@ func newMCPExecutor(es graphql.ExecutableSchema) mcpserver.GraphQLExecutor {
 type queryPolicyTarget interface {
 	Use(graphql.HandlerExtension)
 	SetErrorPresenter(graphql.ErrorPresenterFunc)
+	SetParserTokenLimit(int)
 }
 
 // maskRawErrors is the error masking every GraphQL entry point shares.
@@ -372,6 +373,15 @@ const maxQueryComplexity = 100
 // applyQueryPolicy installs the limits, metrics and error masking every
 // GraphQL entry point (HTTP and MCP) must share.
 func applyQueryPolicy(t queryPolicyTarget) {
+	// Bound parsing and validation before any resolver work: a token limit,
+	// and a cap on the validation errors one query can report.
+	t.SetParserTokenLimit(maxQueryTokens)
+	switch v := t.(type) {
+	case *handler.Server:
+		v.SetValidationRulesFn(cappedValidationRules)
+	case *executor.Executor:
+		v.SetDefaultRulesFn(cappedValidationRules)
+	}
 	t.Use(extension.FixedComplexityLimit(maxQueryComplexity))
 	t.Use(gqlmetrics.Tracer{})
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
