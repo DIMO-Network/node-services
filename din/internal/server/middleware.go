@@ -57,6 +57,7 @@ const NotARelayMessage = "this certificate names no relay DID: din takes events 
 func certSourceHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+			CountAdmit(OutcomeNotRelay)
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
 			return
 		}

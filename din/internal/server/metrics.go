@@ -95,8 +95,9 @@ func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // observeMiddleware counts each request's status bucket and times it, for
 // listener. Put it inside recoverMiddleware and outside everything that can
-// answer, so refusals count; a panic that unwinds through it counts as 5xx.
-func observeMiddleware(listener string) func(http.Handler) http.Handler {
+// answer, so refusals count; a panic that unwinds through it counts as 5xx and
+// calls onPanic (when non-nil), so a listener can count it in its own terms.
+func observeMiddleware(listener string, onPanic func()) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
@@ -106,6 +107,9 @@ func observeMiddleware(listener string) func(http.Handler) http.Handler {
 				status := sw.status
 				if !done {
 					status = http.StatusInternalServerError
+					if onPanic != nil {
+						onPanic()
+					}
 				} else if status == 0 {
 					status = http.StatusOK
 				}
@@ -117,4 +121,3 @@ func observeMiddleware(listener string) func(http.Handler) http.Handler {
 		})
 	}
 }
-

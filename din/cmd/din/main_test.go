@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/config"
+	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // maintConfig must copy every maintenance-tuning field from settings — in
@@ -141,5 +143,22 @@ func TestNewBodyBudgets_ConnectionPerSourceCap(t *testing.T) {
 	defer mu.Unlock()
 	if len(rejected) != 1 || rejected[0] != "connection" {
 		t.Fatalf("rejections = %v, want [connection]", rejected)
+	}
+}
+
+// A shed on the connection budget counts unavailable in din_admit_total once;
+// the documents budget is not connection admission and counts nothing.
+func TestOnBodyBudgetReject_AdmitOutcome(t *testing.T) {
+	unavailable := func() float64 {
+		return testutil.ToFloat64(server.AdmitTotal.WithLabelValues(server.OutcomeUnavailable))
+	}
+	before := unavailable()
+	onBodyBudgetReject("connection")
+	if got := unavailable() - before; got != 1 {
+		t.Fatalf("connection shed counted %v, want 1", got)
+	}
+	onBodyBudgetReject("documents")
+	if got := unavailable() - before; got != 1 {
+		t.Fatalf("documents shed changed din_admit_total: %v", got-1)
 	}
 }

@@ -61,6 +61,17 @@ var rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Requests rejected with 429 by a per-caller rate limit.",
 }, []string{"listener"})
 
+// onBodyBudgetReject counts a request a listener's body budget shed, on
+// arrival or part-way through its body. On the connection listener it also
+// ends the request as one din could not take; the handler does not count it
+// again.
+func onBodyBudgetReject(listener string) {
+	bodyBudgetRejected.WithLabelValues(listener).Inc()
+	if listener == "connection" {
+		server.CountAdmit(server.OutcomeUnavailable)
+	}
+}
+
 // relayEventKeys bounds how many relays the events-per-second limiter tracks.
 const relayEventKeys = 10_000
 
@@ -523,14 +534,7 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
-	connectionBudget, documentsBudget := newBodyBudgets(settings, func(listener string) {
-		bodyBudgetRejected.WithLabelValues(listener).Inc()
-		// A shed on arrival or part-way through a body ends the request as
-		// one din could not take; the handler does not count it again.
-		if listener == "connection" {
-			server.CountAdmit(server.OutcomeUnavailable)
-		}
-	})
+	connectionBudget, documentsBudget := newBodyBudgets(settings, onBodyBudgetReject)
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,
 		TLSCertFile:    settings.TLSCertFile,

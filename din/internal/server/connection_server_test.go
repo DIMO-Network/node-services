@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/internal/httpmw"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -515,4 +517,33 @@ func TestRateLimitMiddleware_RetryAfterAndCount(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, rec.Code)
 	assert.Equal(t, "2", rec.Header().Get("Retry-After"), "one token at 0.5/s")
 	assert.Equal(t, 1, limited)
+}
+
+// Through the real server, a request the rate limit refuses is a 429 in
+// din_http_requests_total, counts unavailable once in din_admit_total and still
+// reaches the caller's OnRateLimited hook. Not parallel: it reads global counters.
+func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
+	ca, cfg := connectionTestSetup(t)
+	cfg.RateLimitRPS = 0.001
+	cfg.RateLimitBurst = 1
+	var hooked atomic.Int64
+	cfg.OnRateLimited = func() { hooked.Add(1) }
+
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	clientCert := ca.issueRelay(t)
+	client := newMTLSClient(ca, &clientCert)
+
+	unavailable := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))
+	limited := testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))
+	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, want, resp.StatusCode)
+	}
+	assert.Equal(t, int64(1), hooked.Load())
+	assert.Equal(t, 1.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-unavailable)
+	assert.Equal(t, 1.0, testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))-limited)
 }

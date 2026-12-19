@@ -98,12 +98,12 @@ With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
 | outcome | answers |
 | --- | --- |
 | `ok` | 200 |
-| `not_relay` | 403 for a certificate or source that names no relay DID |
+| `not_relay` | 403 for a certificate or source that names no relay DID; 401 for a request with no verified client certificate or no client identity |
 | `forbidden` | 403 from admission (a refused relay, source or signature) or relay ingest being off |
 | `invalid` | 400 (malformed), 413 (body, event or batch count too large) |
-| `unavailable` | 429 request rate limit or relay events-per-second limit, 429 body-budget shed, 503 (directory, org host or publish), 500 (ours) |
+| `unavailable` | 429 request rate limit or relay events-per-second limit, 429 body-budget shed, 503 (directory, org host or publish), 500 (ours, a recovered panic included) |
 
-The body-budget shed is counted by the budget's own hook (`din_requests_rejected_body_budget_total` and this outcome together). A request refused before the handler by an expired or missing client certificate (401) is counted only in `din_http_requests_total`.
+The body-budget shed is counted by the budget's own hook (`din_requests_rejected_body_budget_total` and this outcome together).
 - A `forbidden` or `not_relay` refusal writes a Warn (`request refused`) with `source`, `reason` and `first_event_id`, at most 5 lines a minute per process. Events and signatures are never logged.
 
 ## Run it locally (verified single-node quickstart)

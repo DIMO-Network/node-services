@@ -160,6 +160,7 @@ func (h *Handlers) Connection() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		source, ok := server.SourceFromContext(r.Context())
 		if !ok {
+			server.CountAdmit(server.OutcomeNotRelay)
 			http.Error(w, "missing client identity", http.StatusUnauthorized)
 			return
 		}

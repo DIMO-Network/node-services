@@ -101,3 +101,13 @@ func TestConnection_ForbiddenWarnIsSampled(t *testing.T) {
 	require.Contains(t, lines[0], `"first_event_id":"evt-first"`)
 	require.NotContains(t, buf.String(), "SECRETSIG")
 }
+
+// The handler's own 401 (no source in the context) is a not_relay outcome.
+func TestConnection_MissingIdentityCountsNotRelay(t *testing.T) {
+	before := admitCount(server.OutcomeNotRelay)
+	h := &Handlers{Admitter: &fakeAdmitter{}, Log: zerolog.Nop()}
+	rec := httptest.NewRecorder()
+	h.Connection().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x")))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Equal(t, 1.0, admitCount(server.OutcomeNotRelay)-before)
+}
