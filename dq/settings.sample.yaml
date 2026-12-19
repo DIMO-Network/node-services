@@ -12,11 +12,17 @@ MAX_CONCURRENT_REQUESTS_PER_SUBJECT: 0
 MAX_CONCURRENT_REQUESTS: 0
 # Per operation: rows its signals queries may read (buckets with data x
 # requested signals) and cells of the response (buckets x selected signal
-# fields, nulls included); bounds memory. 0 = default (300000).
+# fields, nulls included, plus events rows x selected event fields); bounds
+# memory. 0 = default (300000).
 MAX_SIGNAL_DATA_POINTS: 0
 # Estimated JSON size cap for one signals response; over it the query is a
 # BAD_REQUEST pointing at the fetch API. 0 = default (10000000, 10 MB).
 MAX_SIGNAL_RESPONSE_BYTES: 0
+# Per operation: cloud event payload bytes (data, dataBase64) summed over
+# aliased cloudEvents/latestCloudEvent roots; over it the request is a
+# BAD_REQUEST. The fetch gRPC API keeps its per-call cap. 0 = default
+# (67108864, 64 MiB).
+MAX_OPERATION_PAYLOAD_BYTES: 0
 # Per-caller rate limit on /query and /mcp (each on its own): token subject, or
 # client address when anonymous. Empty = defaults (20/s, burst 40); RPS 0 = off.
 RATE_LIMIT_RPS: ""

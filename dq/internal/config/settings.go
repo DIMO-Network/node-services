@@ -34,15 +34,22 @@ type Settings struct {
 	// aliased signals roots, both the rows its signals queries may read from
 	// DuckDB (one row per time bucket per requested aggregation that has
 	// data) and the cells of the response (time buckets × selected signal
-	// fields, nulls included). The row count bounds memory while rows stream
-	// in; the cell count bounds the heap gqlgen takes to build the response.
-	// Unset or <= 0 means DefaultMaxSignalDataPoints.
+	// fields, nulls included, plus events rows × selected event fields). The
+	// row count bounds memory while rows stream in; the cell count bounds the
+	// heap gqlgen takes to build the response. Unset or <= 0 means
+	// DefaultMaxSignalDataPoints.
 	MaxSignalDataPoints int `yaml:"MAX_SIGNAL_DATA_POINTS"`
 	// MaxSignalResponseBytes caps the estimated signals JSON of one GraphQL
 	// operation, summed over aliased signals roots. It does not bound memory
 	// (MaxSignalDataPoints does). Unset or <= 0 means
 	// DefaultMaxSignalResponseBytes.
 	MaxSignalResponseBytes int `yaml:"MAX_SIGNAL_RESPONSE_BYTES"`
+	// MaxOperationPayloadBytes caps the cloud event payload bytes (data and
+	// dataBase64) one GraphQL operation may resolve, summed over its aliased
+	// cloudEvents and latestCloudEvent roots. Over it the request is a bad
+	// request. The fetch gRPC API keeps its per-call cap. Unset or 0 means
+	// DefaultMaxOperationPayloadBytes; negative is refused.
+	MaxOperationPayloadBytes int64 `yaml:"MAX_OPERATION_PAYLOAD_BYTES"`
 	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
 	// per caller: the access token's subject when a valid one is present, the
 	// client address otherwise. Empty takes the default (20 a second, bursts
@@ -327,6 +334,11 @@ const (
 	// when MAX_SIGNAL_RESPONSE_BYTES is unset: 10 MB of JSON. Bulk exports
 	// belong on the fetch API.
 	DefaultMaxSignalResponseBytes = 10_000_000
+	// DefaultMaxOperationPayloadBytes is the per-operation cloud event payload
+	// cap used when MAX_OPERATION_PAYLOAD_BYTES is unset: 64 MiB, so one
+	// 32 MiB document (din's body cap) fits. Same value as
+	// duck.DefaultMaxOperationPayloadBytes.
+	DefaultMaxOperationPayloadBytes = 64 << 20
 )
 
 // SignalDataPointLimit returns the effective cap on rows per signals query.
@@ -344,6 +356,15 @@ func (s Settings) SignalResponseByteLimit() int {
 		return DefaultMaxSignalResponseBytes
 	}
 	return s.MaxSignalResponseBytes
+}
+
+// OperationPayloadByteLimit returns the effective per-operation cloud event
+// payload cap.
+func (s Settings) OperationPayloadByteLimit() int64 {
+	if s.MaxOperationPayloadBytes <= 0 {
+		return DefaultMaxOperationPayloadBytes
+	}
+	return s.MaxOperationPayloadBytes
 }
 
 // RateLimit is RATE_LIMIT_RPS and RATE_LIMIT_BURST with their defaults.
@@ -427,6 +448,9 @@ func (s *Settings) Validate() error {
 		if !isOrigin(o) {
 			return fmt.Errorf("CORS_ALLOWED_ORIGINS entries must be lowercase scheme://host[:port] with no path, trailing slash or wildcard, as a browser sends Origin; got %q", o)
 		}
+	}
+	if s.MaxOperationPayloadBytes < 0 {
+		return fmt.Errorf("MAX_OPERATION_PAYLOAD_BYTES must be >= 0 (0 means the %d-byte default), got %d", DefaultMaxOperationPayloadBytes, s.MaxOperationPayloadBytes)
 	}
 	if _, _, err := s.RateLimit(); err != nil {
 		return fmt.Errorf("RATE_LIMIT_RPS / RATE_LIMIT_BURST: %w", err)

@@ -51,7 +51,10 @@ func IsObjectNotFound(err error) bool {
 }
 
 // downloadS3Object fetches an S3 object into memory, rejecting anything larger than maxSize bytes.
-func downloadS3Object(ctx context.Context, client ObjectGetter, bucket, key string, maxSize int64) ([]byte, error) {
+// A non-nil reserve is called with the object's size before its body is read
+// when S3 reports a Content-Length, after reading otherwise; its error aborts
+// the download and is returned unwrapped.
+func downloadS3Object(ctx context.Context, client ObjectGetter, bucket, key string, maxSize int64, reserve func(size int64) error) ([]byte, error) {
 	resp, err := client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
@@ -66,6 +69,11 @@ func downloadS3Object(ctx context.Context, client ObjectGetter, bucket, key stri
 		if size > maxSize {
 			return nil, fmt.Errorf("object %s/%s exceeds max size of %d bytes: %w", bucket, key, maxSize, ErrObjectTooLarge)
 		}
+		if reserve != nil {
+			if err := reserve(size); err != nil {
+				return nil, err
+			}
+		}
 		data := make([]byte, size)
 		if _, err := io.ReadFull(resp.Body, data); err != nil {
 			return nil, fmt.Errorf("read object %s/%s: %w", bucket, key, err)
@@ -79,6 +87,11 @@ func downloadS3Object(ctx context.Context, client ObjectGetter, bucket, key stri
 	if int64(len(data)) > maxSize {
 		return nil, fmt.Errorf("object %s/%s exceeds max size of %d bytes", bucket, key, maxSize)
 	}
+	if reserve != nil {
+		if err := reserve(int64(len(data))); err != nil {
+			return nil, err
+		}
+	}
 	return data, nil
 }
 
@@ -86,5 +99,14 @@ func downloadS3Object(ctx context.Context, client ObjectGetter, bucket, key stri
 // larger than the maximum single-object size (maxObjectSize). It is the
 // blob-payload resolution primitive used by the DuckLake LakeEventService.
 func DownloadObject(ctx context.Context, client ObjectGetter, bucket, key string) ([]byte, error) {
-	return downloadS3Object(ctx, client, bucket, key, maxObjectSize)
+	return downloadS3Object(ctx, client, bucket, key, maxObjectSize, nil)
+}
+
+// DownloadObjectReserving is DownloadObject that first calls reserve with
+// the object's size: before reading the body when S3 reports a
+// Content-Length, after reading it otherwise. An error from reserve aborts
+// the download and is returned as is, so a caller can stop concurrent
+// downloads from holding more bytes than its budget.
+func DownloadObjectReserving(ctx context.Context, client ObjectGetter, bucket, key string, reserve func(size int64) error) ([]byte, error) {
+	return downloadS3Object(ctx, client, bucket, key, maxObjectSize, reserve)
 }

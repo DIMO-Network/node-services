@@ -253,7 +253,9 @@ func newEventService(settings *config.Settings, duckSvc *duck.Service, blobs blo
 	if err != nil {
 		return nil, err
 	}
-	return duck.NewLakeEventService(duckSvc, blobs.getter, blobs.presigner, blobs.bucket).WithBlobCipher(cipher), nil
+	return duck.NewLakeEventService(duckSvc, blobs.getter, blobs.presigner, blobs.bucket).
+		WithBlobCipher(cipher).
+		WithMaxOperationPayloadBytes(settings.OperationPayloadByteLimit()), nil
 }
 
 func closeDuck(duckSvc *duck.Service, logger zerolog.Logger) func() {

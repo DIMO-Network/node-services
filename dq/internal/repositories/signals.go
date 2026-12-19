@@ -82,10 +82,11 @@ func WithMaxSignalResponseBytes(n int) Option {
 }
 
 // WithMaxSignalDataPoints caps the cells (time buckets × selected signal
-// fields, nulls included) of one signals response, per GraphQL operation when
-// ctx carries an opbudget and per call otherwise; over it, GetSignal refuses
-// the query with the TooManyDataPoints bad request. 0 or less keeps
-// config.DefaultMaxSignalDataPoints.
+// fields, nulls included, plus events rows × selected event fields) of the
+// signals and events responses, per GraphQL operation when ctx carries an
+// opbudget and per call otherwise; over it, GetSignal refuses the query with
+// the TooManyDataPoints bad request and GetEvents with a cells bad request.
+// 0 or less keeps config.DefaultMaxSignalDataPoints.
 func WithMaxSignalDataPoints(n int) Option {
 	return func(r *Repository) {
 		if n > 0 {
@@ -379,9 +380,19 @@ func (r *Repository) GetEvents(ctx context.Context, did string, from, to time.Ti
 	if err != nil {
 		return nil, errorhandler.NewBadRequestError(ctx, err)
 	}
+	// Events draw on the operation's cell budget, shared with signals: rows ×
+	// selected fields is what gqlgen holds heap for, so aliased events roots
+	// must not multiply it. An operation already over the cap reads nothing.
+	cells := newCellMeter(ctx, r.maxSignalDataPoints)
+	if cells.addOver(0) {
+		return nil, errorhandler.NewBadRequestError(ctx, tooManyEventCells(r.maxSignalDataPoints))
+	}
 	allEvents, err := r.query.GetEvents(ctx, did, from, to, filter, n)
 	if err != nil {
 		return nil, handleDBError(ctx, err)
+	}
+	if cells.addOver(len(allEvents) * selectedEventFields(ctx)) {
+		return nil, errorhandler.NewBadRequestError(ctx, tooManyEventCells(r.maxSignalDataPoints))
 	}
 	retEvents := make([]*model.Event, len(allEvents))
 	for i, event := range allEvents {

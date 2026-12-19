@@ -50,6 +50,8 @@ In the charts, `TOKEN_EXCHANGE_ISSUER_URL` is dauth's `<public URL>/exchange` an
 
 `/query` and `/mcp` share one policy. A query over 3,000 lexer tokens is refused at parse time, a query reports at most 20 validation errors (plus one summary error), and a request body over 256 KiB is refused. Inline geofence polygons over about 400 vertices (7 tokens each) exceed the token limit; pass them as variables, which count toward the body cap but not the token limit.
 
+Aliased root fields share one budget per operation. Signals and `events` draw on one cell budget, `MAX_SIGNAL_DATA_POINTS` (default 300,000): signals count time buckets × selected signal fields, `events` count rows × selected event fields. `cloudEvents` and `latestCloudEvent` draw on a payload budget, `MAX_OPERATION_PAYLOAD_BYTES` (default 67,108,864 bytes, 64 MiB), which counts the `data` and `dataBase64` bytes they resolve; blob payloads served as `dataUrl` cost nothing. Over either budget the request is a `BAD_REQUEST`. The fetch gRPC API is not a GraphQL operation and keeps its 256 MiB per-call payload cap. `cloudEvents` still clamps `limit` to 1,000.
+
 ## Migrating
 
 ### From Telemetry
