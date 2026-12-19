@@ -345,7 +345,7 @@ func TestCertSourceHandler_Direct(t *testing.T) {
 func TestRateLimitMiddleware_PerRemote(t *testing.T) {
 	t.Parallel()
 
-	mw := rateLimitMiddleware(1, 1, remoteIPKey)
+	mw := rateLimitMiddleware(1, 1, remoteIPKey, nil)
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -366,7 +366,7 @@ func TestRateLimitMiddleware_PerRemote(t *testing.T) {
 func TestRateLimitMiddleware_Disabled(t *testing.T) {
 	t.Parallel()
 
-	mw := rateLimitMiddleware(0, 0, remoteIPKey)
+	mw := rateLimitMiddleware(0, 0, remoteIPKey, nil)
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -494,4 +494,25 @@ func TestConnectionServer_BodyBudgetPerRelay(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "another relay")
+}
+
+// A limited request is told when to come back and is counted.
+func TestRateLimitMiddleware_RetryAfterAndCount(t *testing.T) {
+	t.Parallel()
+
+	var limited int
+	mw := rateLimitMiddleware(0.5, 1, remoteIPKey, func() { limited++ })
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	do := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "10.0.0.1:1111"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	require.Equal(t, http.StatusOK, do().Code)
+	rec := do()
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, "2", rec.Header().Get("Retry-After"), "one token at 0.5/s")
+	assert.Equal(t, 1, limited)
 }

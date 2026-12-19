@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -172,8 +173,10 @@ func (s *limiterShard) evictLocked(burst int) {
 }
 
 // rateLimitMiddleware enforces a per-remote token bucket keyed by keyFn,
-// answering 429 when the bucket is empty. rps <= 0 disables limiting.
-func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+// answering 429 with Retry-After (the time one token takes to refill, at
+// least a second) when the bucket is empty. onLimited, when non-nil, is
+// called for each refused request. rps <= 0 disables limiting.
+func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) string, onLimited func()) func(http.Handler) http.Handler {
 	if rps <= 0 {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -184,9 +187,14 @@ func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) strin
 		}
 	}
 	limiter := newRemoteLimiter(rps, burst)
+	retryAfter := strconv.Itoa(max(1, int(math.Ceil(1/rps))))
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !limiter.allow(keyFn(r)) {
+				if onLimited != nil {
+					onLimited()
+				}
+				w.Header().Set("Retry-After", retryAfter)
 				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 				return
 			}

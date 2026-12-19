@@ -50,7 +50,38 @@ var (
 	// ErrTooManyEvents is a request carrying more than MaxEvents events.
 	// The source must split it; resending it unchanged cannot succeed.
 	ErrTooManyEvents = errors.New("too many events")
+	// ErrRateLimited is a relay over its events-per-second share. It may
+	// retry after the delay in the *RateLimitedError.
+	ErrRateLimited = errors.New("too many events a second")
 )
+
+// RateLimitedError is the answer to a request over a relay's event rate:
+// ErrRateLimited, with how long until the same request would pass.
+type RateLimitedError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitedError) Error() string {
+	return fmt.Sprintf("%s: retry after %s", ErrRateLimited, e.RetryAfter.Round(time.Millisecond))
+}
+
+func (e *RateLimitedError) Is(target error) bool { return target == ErrRateLimited }
+
+type chargeKey struct{}
+
+// WithCharge returns a context whose Admit calls charge fn with the number
+// of events a request carries, once the body parses and before any other
+// check, so a request over budget costs no directory or org host call. A
+// non-nil error from fn (a *RateLimitedError) refuses the request.
+func WithCharge(ctx context.Context, fn func(events int) error) context.Context {
+	return context.WithValue(ctx, chargeKey{}, fn)
+}
+
+// Charge spends n events against ctx's WithCharge function; nil without one.
+func Charge(ctx context.Context, n int) error {
+	if fn, ok := ctx.Value(chargeKey{}).(func(int) error); ok {
+		return fn(n)
+	}
+	return nil
+}
 
 // didSyntax is a DID with no path, query or fragment and no percent-encoding.
 // The subject becomes part of blob keys (split.buildBlobKey), so it may not
@@ -156,6 +187,9 @@ const maxCached = 100_000
 func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
 	events, err := parse(body, cmp.Or(a.MaxEvents, DefaultMaxEvents))
 	if err != nil {
+		return nil, err
+	}
+	if err := Charge(ctx, len(events)); err != nil {
 		return nil, err
 	}
 	ctx = withSource(ctx, source) // whose share of the upstream pace the calls take

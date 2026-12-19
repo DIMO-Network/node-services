@@ -1012,3 +1012,37 @@ func TestAdmit_SpentShareFailsOnlyItsCaller(t *testing.T) {
 	require.NoError(t, err, "another relay's share is its own")
 	assert.Equal(t, map[string]int{relayA: 1, relay: 1}, g.calls)
 }
+
+// The relay is charged for the events it sent once they parse and before any
+// check, so a request over its event budget costs no directory or org host
+// call, and a request over the batch cap is refused before it is charged.
+func TestAdmit_ChargesParsedEventsBeforeAnyCall(t *testing.T) {
+	f := newFixture(t)
+	good := f.signed(f.event(car)).json()
+	body := []byte("[" + good + "," + good + "]")
+
+	var charged []int
+	ctx := WithCharge(context.Background(), func(n int) error {
+		charged = append(charged, n)
+		return nil
+	})
+	_, err := f.admit.Admit(ctx, relay, body)
+	require.NoError(t, err)
+	assert.Equal(t, []int{2}, charged)
+
+	f.grants.calls = 0
+	deny := &RateLimitedError{RetryAfter: 3 * time.Second}
+	ctx = WithCharge(context.Background(), func(int) error { return deny })
+	_, err = f.admit.Admit(ctx, relay, body)
+	require.ErrorIs(t, err, ErrRateLimited)
+	var limited *RateLimitedError
+	require.ErrorAs(t, err, &limited)
+	assert.Equal(t, 3*time.Second, limited.RetryAfter)
+	assert.Zero(t, f.grants.count(), "a limited request asks the org host nothing")
+
+	charged = nil
+	ctx = WithCharge(context.Background(), func(n int) error { charged = append(charged, n); return nil })
+	_, err = f.admit.Admit(ctx, relay, []byte("[]"))
+	assert.ErrorIs(t, err, convert.ErrValidation)
+	assert.Empty(t, charged, "a body that does not parse costs the relay nothing")
+}

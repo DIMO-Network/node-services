@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -42,6 +43,12 @@ type Settings struct {
 	MaxInflightDocumentBodyBytes int64
 	RateLimitRPS                 float64
 	RateLimitBurst               int
+	// RelayEventsPerSecond and RelayEventsBurst (RELAY_EVENTS_PER_SECOND,
+	// default 500; RELAY_EVENTS_BURST, default 2000) bound each relay's
+	// events on the connection port, per pod. The burst is at least
+	// MAX_EVENTS_PER_REQUEST so one full batch can always pass.
+	RelayEventsPerSecond float64
+	RelayEventsBurst     int
 
 	// Sources: relays whose certificate names their DID (did-directory
 	// docs/2026-10-24-sources.md). Empty SourcesOrgHostURL turns them away.
@@ -454,6 +461,16 @@ func Load() (Settings, error) {
 		return s, err
 	} else if s.SourcesMaxEvents < 1 {
 		return s, errors.New("MAX_EVENTS_PER_REQUEST must be at least 1")
+	}
+	if s.RelayEventsPerSecond, err = envFloat("RELAY_EVENTS_PER_SECOND", 500); err != nil {
+		return s, err
+	} else if !(s.RelayEventsPerSecond > 0) || math.IsInf(s.RelayEventsPerSecond, 0) {
+		return s, fmt.Errorf("RELAY_EVENTS_PER_SECOND must be a positive number: %q", os.Getenv("RELAY_EVENTS_PER_SECOND"))
+	}
+	if s.RelayEventsBurst, err = envInt("RELAY_EVENTS_BURST", 2000); err != nil {
+		return s, err
+	} else if s.RelayEventsBurst < s.SourcesMaxEvents {
+		return s, fmt.Errorf("RELAY_EVENTS_BURST (%d) must be at least MAX_EVENTS_PER_REQUEST (%d), or a full batch could never pass", s.RelayEventsBurst, s.SourcesMaxEvents)
 	}
 	if err := s.loadDocuments(); err != nil {
 		return s, err

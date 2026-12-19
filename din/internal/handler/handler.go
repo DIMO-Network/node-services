@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,6 +47,15 @@ const AdmitTimeout = 10 * time.Second
 // admit runs the Admitter under AdmitTimeout. A deadline the admitter did not
 // already classify is reported as admit.ErrUnavailable: a retryable 503.
 func (h *Handlers) admit(ctx context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
+	if h.EventLimit != nil {
+		ctx = admit.WithCharge(ctx, func(n int) error {
+			ok, wait := h.EventLimit.AllowNAfter(source, time.Now(), n)
+			if ok {
+				return nil
+			}
+			return &admit.RateLimitedError{RetryAfter: wait}
+		})
+	}
 	ctx, cancel := context.WithTimeout(ctx, AdmitTimeout)
 	defer cancel()
 	events, err := h.Admitter.Admit(ctx, source, body)
@@ -71,6 +82,13 @@ type Handlers struct {
 	Publisher           Publisher
 	ValidateFingerprint bool
 	Log                 zerolog.Logger
+	// EventLimit is each relay's events-per-second budget on the connection
+	// path, keyed on the relay DID and charged by the parsed batch length
+	// once the body parses and before admission (see admit.WithCharge). Nil
+	// turns it off.
+	EventLimit *httpmw.KeyedLimiter
+	// OnRateLimited counts a request EventLimit refused. May be nil.
+	OnRateLimited func()
 }
 
 // Connection handles mTLS ingest. Source identity is the relay DID the client
@@ -237,6 +255,17 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) {
 		// Shed part-way through the body; the budget already counted it.
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
+	case errors.Is(err, admit.ErrRateLimited):
+		var limited *admit.RateLimitedError
+		wait := time.Second
+		if errors.As(err, &limited) && limited.RetryAfter > 0 {
+			wait = limited.RetryAfter
+		}
+		if h.OnRateLimited != nil {
+			h.OnRateLimited()
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+		http.Error(w, "too many events a second, retry after the delay", http.StatusTooManyRequests)
 	case errors.Is(err, admit.ErrTooManyEvents):
 		// Deterministic like the size cap: the relay must split the batch.
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)

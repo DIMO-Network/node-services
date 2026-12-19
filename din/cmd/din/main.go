@@ -53,6 +53,17 @@ var bodyBudgetRejected = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Requests rejected with 429 by a listener's in-flight request-body budget.",
 }, []string{"listener"})
 
+// rateLimited counts requests answered 429 by a per-caller rate limit: the
+// request rate on each listener ("connection", "documents") and a relay's
+// events-per-second share ("connection"). dimo-node alerts read it.
+var rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "din_rate_limited_total",
+	Help: "Requests rejected with 429 by a per-caller rate limit.",
+}, []string{"listener"})
+
+// relayEventKeys bounds how many relays the events-per-second limiter tracks.
+const relayEventKeys = 10_000
+
 // publishAckTimeout bounds the wait for each JetStream publish ack (see jetstream.New).
 const publishAckTimeout = 10 * time.Second
 
@@ -503,6 +514,8 @@ func run(log zerolog.Logger) error {
 		Publisher:           stream.NewPublisher(js, settings.NATSStreamPartitions),
 		ValidateFingerprint: settings.FingerprintValidation,
 		Log:                 log,
+		EventLimit:          httpmw.NewKeyedLimiter(settings.RelayEventsPerSecond, settings.RelayEventsBurst, relayEventKeys),
+		OnRateLimited:       func() { rateLimited.WithLabelValues("connection").Inc() },
 	}
 
 	documentsHandler, err := documentsRoute(ctx, settings, handlers, log)
@@ -522,6 +535,7 @@ func run(log zerolog.Logger) error {
 		BodyBudget:     connectionBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
 		// Write budget must exceed the publish-ack budget: the handler blocks up to
 		// publishAckTimeout awaiting the JetStream ack before writing a 503+Retry-After,
 		// which the socket WriteTimeout must not cut short (scale review #5).
@@ -539,6 +553,7 @@ func run(log zerolog.Logger) error {
 		BodyBudget:     documentsBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("documents").Inc() },
 		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).
 		WriteTimeout: publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin,
 		Logger:       log,

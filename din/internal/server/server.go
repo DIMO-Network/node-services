@@ -65,6 +65,8 @@ type ConnectionConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// OnRateLimited counts a request the rate limit refused. May be nil.
+	OnRateLimited func()
 	// BodyBudget bounds the request-body bytes in flight on this listener; it
 	// is not shared with the documents listener. Key its per-source cap on
 	// CertSourceKey (the relay DID). Nil disables it.
@@ -89,6 +91,8 @@ type DocumentsServerConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// OnRateLimited counts a request the rate limit refused. May be nil.
+	OnRateLimited func()
 	// BodyBudget bounds the request-body bytes in flight on this listener, so
 	// unauthenticated slow bodies here cannot starve the mTLS relay port. It
 	// charges only DocumentsPath requests. Nil disables it.
@@ -151,7 +155,7 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
 	h = cfg.BodyBudget.Middleware(cfg.MaxBodyBytes)(h)
-	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, CertSourceKey)(h)
+	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, CertSourceKey, cfg.OnRateLimited)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{
@@ -194,7 +198,7 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 		})
 	}
 	h := routeDocuments(cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(docs), http.HandlerFunc(retiredV1))
-	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
+	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey, cfg.OnRateLimited)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{

@@ -356,3 +356,31 @@ func TestLoad_SourcesAdmissionBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_RelayEventLimit(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.RelayEventsPerSecond != 500 || s.RelayEventsBurst != 2000 {
+		t.Fatalf("defaults = %v / %d, want 500 / 2000", s.RelayEventsPerSecond, s.RelayEventsBurst)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"RELAY_EVENTS_PER_SECOND": "50.5", "RELAY_EVENTS_BURST": "1000"})
+	if s.RelayEventsPerSecond != 50.5 || s.RelayEventsBurst != 1000 {
+		t.Fatalf("overrides = %v / %d", s.RelayEventsPerSecond, s.RelayEventsBurst)
+	}
+	// The burst must admit one full legal batch.
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_EVENTS_PER_REQUEST": "50", "RELAY_EVENTS_BURST": "50"})
+	if s.RelayEventsBurst != 50 {
+		t.Fatalf("burst = %d, want 50", s.RelayEventsBurst)
+	}
+	for _, env := range []map[string]string{
+		{"RELAY_EVENTS_PER_SECOND": "0"}, {"RELAY_EVENTS_PER_SECOND": "-1"}, {"RELAY_EVENTS_PER_SECOND": "fast"},
+		{"RELAY_EVENTS_PER_SECOND": "NaN"}, {"RELAY_EVENTS_PER_SECOND": "Inf"},
+		{"RELAY_EVENTS_BURST": "0"}, {"RELAY_EVENTS_BURST": "-5"}, {"RELAY_EVENTS_BURST": "many"},
+		{"RELAY_EVENTS_BURST": "999"},      // below MAX_EVENTS_PER_REQUEST (1000)
+		{"MAX_EVENTS_PER_REQUEST": "3000"}, // above the default burst (2000)
+		{"MAX_EVENTS_PER_REQUEST": "51", "RELAY_EVENTS_BURST": "50"},
+	} {
+		if _, err := loadWithRequiredEnvErr(t, env); err == nil {
+			t.Errorf("%v loaded, want an error", env)
+		}
+	}
+}
