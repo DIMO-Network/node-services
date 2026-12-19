@@ -1,18 +1,23 @@
 package main
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/config"
+	"github.com/DIMO-Network/node-services/din/internal/handler"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 )
 
 // maintConfig must copy every maintenance-tuning field from settings — in
@@ -160,5 +165,123 @@ func TestOnBodyBudgetReject_AdmitOutcome(t *testing.T) {
 	onBodyBudgetReject("documents")
 	if got := unavailable() - before; got != 1 {
 		t.Fatalf("documents shed changed din_admit_total: %v", got-1)
+	}
+}
+
+// Shutdown drains for as long as any listener lets a handler write: a request
+// the connection or documents port accepted just before SIGTERM still gets
+// its answer.
+func TestShutdownTimeoutCoversWriteTimeouts(t *testing.T) {
+	if shutdownTimeout < connectionWriteTimeout {
+		t.Errorf("shutdownTimeout %v < connection WriteTimeout %v", shutdownTimeout, connectionWriteTimeout)
+	}
+	if shutdownTimeout < documentsWriteTimeout {
+		t.Errorf("shutdownTimeout %v < documents WriteTimeout %v", shutdownTimeout, documentsWriteTimeout)
+	}
+	if shutdownTimeout != 30*time.Second {
+		t.Errorf("shutdownTimeout = %v, want 30s (R14)", shutdownTimeout)
+	}
+}
+
+// Each handler's one request deadline ends before its listener's WriteTimeout,
+// so the 503 + Retry-After is written, never cut off.
+func TestRequestTimeoutsEndBeforeWriteTimeouts(t *testing.T) {
+	if connectionRequestTimeout <= 0 || connectionRequestTimeout >= connectionWriteTimeout {
+		t.Errorf("connection request timeout %v, write timeout %v", connectionRequestTimeout, connectionWriteTimeout)
+	}
+	if documentsRequestTimeout <= 0 || documentsRequestTimeout >= documentsWriteTimeout {
+		t.Errorf("documents request timeout %v, write timeout %v", documentsRequestTimeout, documentsWriteTimeout)
+	}
+	// Admission keeps its own bound inside the connection deadline, with the
+	// publish-ack wait still fitting after it.
+	if connectionRequestTimeout < handler.AdmitTimeout+publishAckTimeout {
+		t.Errorf("connection request timeout %v leaves no room for admission %v + ack %v",
+			connectionRequestTimeout, handler.AdmitTimeout, publishAckTimeout)
+	}
+}
+
+// A request in flight when the context cancels completes with its 200: the
+// server stops accepting and waits for the handler instead of cutting it.
+func TestServeHTTP_DrainsInFlightRequest(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	entered := make(chan struct{})
+	var finished atomic.Bool
+	srv := &http.Server{
+		Addr:              addr,
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(entered)
+			time.Sleep(300 * time.Millisecond)
+			finished.Store(true)
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- serveHTTP(ctx, srv, false, zerolog.Nop()) }()
+
+	// Wait for the listener.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := net.Dial("tcp", addr)
+		if err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server never listened: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	type result struct {
+		code int
+		err  error
+	}
+	got := make(chan result, 1)
+	go func() {
+		resp, err := http.Post("http://"+addr+"/", "text/plain", strings.NewReader("x"))
+		if err != nil {
+			got <- result{err: err}
+			return
+		}
+		_ = resp.Body.Close()
+		got <- result{code: resp.StatusCode}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request never reached the handler")
+	}
+	cancel()
+
+	select {
+	case r := <-got:
+		if r.err != nil {
+			t.Fatalf("in-flight request cut off: %v", r.err)
+		}
+		if r.code != http.StatusOK {
+			t.Fatalf("in-flight request = %d, want 200", r.code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight request never answered")
+	}
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("serveHTTP: %v", err)
+		}
+		if !finished.Load() {
+			t.Fatal("serveHTTP returned before the in-flight handler finished")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveHTTP never returned")
 	}
 }

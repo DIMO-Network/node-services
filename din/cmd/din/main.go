@@ -90,6 +90,35 @@ const writeTimeoutMargin = 5 * time.Second
 // write exactly like the mismatch #5 fixes for the connection path.
 const documentsPrePublishBudget = 15 * time.Second
 
+const (
+	// connectionWriteTimeout is the connection listener's WriteTimeout (25s).
+	// It must exceed the publish-ack budget: the handler blocks up to
+	// publishAckTimeout awaiting the JetStream ack before writing a
+	// 503+Retry-After, which the socket WriteTimeout must not cut short (scale
+	// review #5). A source's admission (handler.AdmitTimeout) runs before the
+	// publish (#5).
+	connectionWriteTimeout = publishAckTimeout + handler.AdmitTimeout + writeTimeoutMargin
+	// documentsWriteTimeout is the documents listener's WriteTimeout (30s): the
+	// pre-publish token check + blob PUT on top of the ack budget (#5).
+	documentsWriteTimeout = publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin
+
+	// connectionRequestTimeout and documentsRequestTimeout are each handler's
+	// one request deadline: the WriteTimeout less writeTimeoutMargin (20s and
+	// 25s). Admission, blob uploads and the publish-ack wait share it instead
+	// of stacking their own timeouts past the WriteTimeout (a blob PUT alone
+	// may take 30s), and the 5s left over is ample to write the 503 +
+	// Retry-After a spent deadline produces. 20s still holds a full
+	// AdmitTimeout followed by a full publishAckTimeout.
+	connectionRequestTimeout = connectionWriteTimeout - writeTimeoutMargin
+	documentsRequestTimeout  = documentsWriteTimeout - writeTimeoutMargin
+
+	// shutdownTimeout bounds the HTTP drain on SIGTERM: as long as any listener
+	// lets a handler write (30s), so a request accepted just before the signal
+	// still gets its answer (R14; dimo-node's preStop sleep keeps traffic coming
+	// while endpoints converge, and 5s + 30s fits the 60s grace period).
+	shutdownTimeout = max(connectionWriteTimeout, documentsWriteTimeout)
+)
+
 func main() {
 	log := zerolog.New(os.Stdout).With().Timestamp().Str("app", "din").Logger()
 	// Stamp the build commit on every log line so a running pod reports its version
@@ -527,6 +556,9 @@ func run(log zerolog.Logger) error {
 		Log:                 log,
 		EventLimit:          httpmw.NewKeyedLimiter(settings.RelayEventsPerSecond, settings.RelayEventsBurst, relayEventKeys),
 		OnRateLimited:       func() { rateLimited.WithLabelValues("connection").Inc() },
+		// One deadline per request, ending before the listener's WriteTimeout.
+		ConnectionRequestTimeout: connectionRequestTimeout,
+		DocumentsRequestTimeout:  documentsRequestTimeout,
 	}
 
 	documentsHandler, err := documentsRoute(ctx, settings, handlers, log)
@@ -545,12 +577,8 @@ func run(log zerolog.Logger) error {
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
-		// Write budget must exceed the publish-ack budget: the handler blocks up to
-		// publishAckTimeout awaiting the JetStream ack before writing a 503+Retry-After,
-		// which the socket WriteTimeout must not cut short (scale review #5).
-		// A source's admission (handler.AdmitTimeout) runs before the publish (#5).
-		WriteTimeout: publishAckTimeout + handler.AdmitTimeout + writeTimeoutMargin,
-		Logger:       log,
+		WriteTimeout:   connectionWriteTimeout,
+		Logger:         log,
 	}, postOnly(handlers.Connection()))
 	if err != nil {
 		return err
@@ -562,10 +590,9 @@ func run(log zerolog.Logger) error {
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		OnRateLimited:  func() { rateLimited.WithLabelValues("documents").Inc() },
-		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).
-		WriteTimeout: publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin,
-		Logger:       log,
-		Documents:    documentsHandler,
+		WriteTimeout:   documentsWriteTimeout,
+		Logger:         log,
+		Documents:      documentsHandler,
 	})
 	// readyGate flips true once all wiring below is complete; /ready stays 503
 	// until then so Kubernetes withholds ingest traffic from a half-started pod.
@@ -753,7 +780,9 @@ func newBaseObjectStore(ctx context.Context, settings config.Settings, bucket st
 	})
 }
 
-// serveHTTP runs srv until ctx cancels, then shuts it down gracefully.
+// serveHTTP runs srv until ctx cancels, then shuts it down gracefully: it stops
+// accepting and waits up to shutdownTimeout for in-flight handlers. Handlers
+// run on the server's own base context, so the cancel does not reach them.
 func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.Logger) error {
 	errCh := make(chan error, 1)
 	go func() {
@@ -773,7 +802,7 @@ func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.L
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Warn().Err(err).Str("addr", srv.Addr).Msg("graceful shutdown failed")

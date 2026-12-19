@@ -22,10 +22,12 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/documents"
 	"github.com/DIMO-Network/node-services/din/internal/fpvalidate"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 )
 
@@ -41,11 +43,22 @@ type Publisher interface {
 // Admitter checks events sent by a source (a relay whose certificate names
 // its DID) and stamps them; implemented by admit.Admitter.
 // AdmitTimeout bounds a source's admission (signature checks against the
-// directory, the org host's grant check) on the connection path. The
-// connection server's WriteTimeout budgets it on top of the publish-ack wait,
-// so a slow directory or org host still gets its 503 + Retry-After written
-// instead of a reset socket.
+// directory, the org host's grant check) on the connection path. It runs
+// inside the request's one deadline (Handlers.ConnectionRequestTimeout), which
+// budgets it on top of the publish-ack wait, so a slow directory or org host
+// still gets its 503 + Retry-After written instead of a reset socket.
 const AdmitTimeout = 10 * time.Second
+
+// splitConcurrency caps the blob uploads one request runs at once.
+const splitConcurrency = 4
+
+// withRequestTimeout gives a request its one deadline; d <= 0 sets none.
+func withRequestTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 // admit runs the Admitter under AdmitTimeout. A deadline the admitter did not
 // already classify is reported as admit.ErrUnavailable: a retryable 503.
@@ -92,6 +105,16 @@ type Handlers struct {
 	EventLimit *httpmw.KeyedLimiter
 	// OnRateLimited counts a request EventLimit refused. May be nil.
 	OnRateLimited func()
+	// ConnectionRequestTimeout is the one deadline a connection request runs
+	// under, from the handler's start: body read, admission (still capped by
+	// AdmitTimeout inside it), blob uploads and the publish-ack wait all share
+	// it, so their sum can't outrun the listener's WriteTimeout. main sets it
+	// below that WriteTimeout so the 503 + Retry-After a spent deadline
+	// produces is written, not cut off. Zero sets no deadline.
+	ConnectionRequestTimeout time.Duration
+	// DocumentsRequestTimeout is the same for POST /v2/documents (token check,
+	// blob upload, publish). Zero sets no deadline.
+	DocumentsRequestTimeout time.Duration
 
 	refusalOnce sync.Once
 	refusalLog  *rate.Limiter
@@ -158,7 +181,9 @@ func firstEventID(body []byte) string {
 // retired, so a source that is not a DID is refused.
 func (h *Handlers) Connection() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		source, ok := server.SourceFromContext(r.Context())
+		ctx, cancel := withRequestTimeout(r.Context(), h.ConnectionRequestTimeout)
+		defer cancel()
+		source, ok := server.SourceFromContext(ctx)
 		if !ok {
 			server.CountAdmit(server.OutcomeNotRelay)
 			http.Error(w, "missing client identity", http.StatusUnauthorized)
@@ -183,7 +208,7 @@ func (h *Handlers) Connection() http.Handler {
 			return
 		}
 
-		events, err := h.admit(r.Context(), source, body)
+		events, err := h.admit(ctx, source, body)
 		if err != nil {
 			h.refuse(w, source, body, err)
 			return
@@ -194,11 +219,12 @@ func (h *Handlers) Connection() http.Handler {
 		// events from the same payload are still persisted first. Split every
 		// surviving event up front, then PublishBatch pipelines all their acks
 		// in one round-trip window instead of blocking per event (load review #2).
-		var validationErr, splitErr error
-		toPublish := make([]*cloudevent.StoredEvent, 0, len(events))
-		for i := range events {
-			if h.ValidateFingerprint {
-				if err := fpvalidate.Validate(r.Context(), events[i]); err != nil {
+		var validationErr error
+		survivors := events
+		if h.ValidateFingerprint {
+			survivors = make([]cloudevent.RawEvent, 0, len(events))
+			for i := range events {
+				if err := fpvalidate.Validate(ctx, events[i]); err != nil {
 					if errors.Is(err, fpvalidate.ErrInvalidVIN) {
 						h.Log.Warn().Str("source", source).Str("id", events[i].ID).Msg("dropping fingerprint with invalid VIN")
 					} else {
@@ -206,22 +232,20 @@ func (h *Handlers) Connection() http.Handler {
 					}
 					continue
 				}
+				survivors = append(survivors, events[i])
 			}
-			stored, err := h.split(r.Context(), events[i])
-			if err != nil {
-				// Don't abort the whole request on one event's split failure — the old
-				// serial loop published every sibling BEFORE the failing one, so aborting
-				// here would silently drop those already-good events. Record the fault and
-				// keep collecting; the siblings that split are published below, then the
-				// split error is surfaced.
-				splitErr = errors.Join(splitErr, err)
-				continue
-			}
-			toPublish = append(toPublish, &stored)
+		}
+		toPublish, splitErr := h.splitAll(ctx, survivors)
+		// Past the deadline the acks can't be awaited: answer 503 now, while the
+		// response still fits the WriteTimeout. Blobs already uploaded are not
+		// orphans for long: the retry's identical keys overwrite them.
+		if err := ctx.Err(); err != nil {
+			h.refuse(w, source, body, fmt.Errorf("request deadline spent before publish: %w", err))
+			return
 		}
 		// Publish errors take precedence over split/validation faults, matching the old
 		// serial loop (which returned a publish error before checking anything else).
-		if err := h.Publisher.PublishBatch(r.Context(), toPublish); err != nil {
+		if err := h.Publisher.PublishBatch(ctx, toPublish); err != nil {
 			h.refuse(w, source, body, err)
 			return
 		}
@@ -255,6 +279,9 @@ type documentAccepted struct {
 // documents from, and answered 202 with its id.
 func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := withRequestTimeout(r.Context(), h.DocumentsRequestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "OPTIONS, POST")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -275,7 +302,7 @@ func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 			h.writeError(w, err)
 			return
 		}
-		if err := h.publishOne(r.Context(), event); err != nil {
+		if err := h.publishOne(ctx, event); err != nil {
 			h.writeError(w, err)
 			return
 		}
@@ -288,13 +315,44 @@ func (h *Handlers) Documents(auth DocumentAuthenticator) http.Handler {
 }
 
 // split externalizes an oversized payload, producing the StoredEvent that will
-// be published.
+// be published. A failure the splitter did not class as the sender's
+// (convert.ErrValidation) is a storage failure or a spent deadline:
+// objstore.ErrUnavailable, a retryable 503.
 func (h *Handlers) split(ctx context.Context, event cloudevent.RawEvent) (cloudevent.StoredEvent, error) {
 	stored, err := h.Splitter.MaybeSplit(ctx, event)
 	if err != nil {
+		if !errors.Is(err, convert.ErrValidation) && !errors.Is(err, objstore.ErrUnavailable) {
+			err = fmt.Errorf("%w: %w", objstore.ErrUnavailable, err)
+		}
 		return cloudevent.StoredEvent{}, fmt.Errorf("splitting event %s: %w", event.ID, err)
 	}
 	return stored, nil
+}
+
+// splitAll splits events at most splitConcurrency at a time under ctx and
+// returns the ones that split, in request order, with every failure joined.
+// One event's failure does not abort its siblings: the old serial loop
+// published every sibling before the failing one, so the caller publishes the
+// siblings that split and then surfaces the error.
+func (h *Handlers) splitAll(ctx context.Context, events []cloudevent.RawEvent) ([]*cloudevent.StoredEvent, error) {
+	stored := make([]cloudevent.StoredEvent, len(events))
+	errs := make([]error, len(events))
+	var g errgroup.Group
+	g.SetLimit(splitConcurrency)
+	for i := range events {
+		g.Go(func() error {
+			stored[i], errs[i] = h.split(ctx, events[i])
+			return nil
+		})
+	}
+	_ = g.Wait()
+	out := make([]*cloudevent.StoredEvent, 0, len(events))
+	for i := range stored {
+		if errs[i] == nil {
+			out = append(out, &stored[i])
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 // publishOne splits and durably publishes a single event — the documents path,
@@ -324,8 +382,10 @@ func (h *Handlers) refuse(w http.ResponseWriter, source string, body []byte, err
 // writeError maps error classes to HTTP statuses: validation faults are the
 // caller's (400), a body or batch over its cap is 413, a refused source 403,
 // a body read shed by the in-flight body budget 429, an unacknowledged
-// publish or unfinished admission is retryable (503), everything else is ours
-// (500). It returns the din_admit_total outcome of the answer: forbidden for a
+// publish, unfinished admission, failed blob upload or spent request deadline
+// is retryable (503), everything else is ours (500). A batch whose events
+// failed both ways answers the retryable 503, so the event the store dropped
+// is resent; the invalid one is refused on its own next time. It returns the din_admit_total outcome of the answer: forbidden for a
 // 403; invalid for a 400 or 413; unavailable for a 429, a 503 or a 500 (the
 // sender retries; the 500 is ours); "" for the documents answers (401, and
 // the documents 403 and 503, which belong to the documents listener) and for
@@ -381,6 +441,12 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
 		h.Log.Warn().Err(err).Msg("source admission unavailable")
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "authorization temporarily unavailable", http.StatusServiceUnavailable)
+		return server.OutcomeUnavailable
+	case errors.Is(err, objstore.ErrUnavailable),
+		errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		h.Log.Warn().Err(err).Msg("blob storage unavailable or request deadline spent")
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "ingest temporarily unavailable", http.StatusServiceUnavailable)
 		return server.OutcomeUnavailable
 	case errors.Is(err, convert.ErrValidation):
 		http.Error(w, err.Error(), http.StatusBadRequest)
