@@ -230,11 +230,27 @@ func New(settings config.Settings) (*App, error) {
 	if duckSvc != nil {
 		// Sustained NotReady exits the process (#21): liveness always passes, so a
 		// query pod poisoned by the din-maintenance/inlined-data collision would
-		// otherwise park Running-but-NotReady until manual deletion.
-		probe := exitOnSustainedFailure(duckReadiness(duckSvc), readySustainedFailureExit, func(err error) {
+		// otherwise park Running-but-NotReady until manual deletion. The exit is
+		// held while the catalog Postgres itself is unreachable (R15): a restart
+		// can't fix that and would only crash-loop the fleet. The ping uses the
+		// DSN the duck service attaches (the read replica for a read-only reader).
+		catalogDSN := queryDuckConfig(&settings).EffectiveCatalogDSN()
+		catalogDown := func(ctx context.Context) bool {
+			if !pingCatalog(ctx, catalogDSN) {
+				return false
+			}
+			logger.Warn().Dur("window", readySustainedFailureExit).
+				Msg("readiness failing for the whole window but the catalog is unreachable; staying NotReady, not exiting")
+			return true
+		}
+		// Single-flight innermost: a check hung on a blackholed catalog holds one
+		// pooled DuckDB connection, never one per probe, and later probes report
+		// it as a failure on time, so the exit window still runs.
+		check := singleFlight(duckReadiness(duckSvc), readyProbeTimeout)
+		probe := exitOnSustainedFailure(check, readySustainedFailureExit, func(err error) {
 			logger.Fatal().Err(err).Dur("window", readySustainedFailureExit).
 				Msg("readiness failing for the whole window; exiting so the pod supervisor restarts with a fresh DuckDB instance")
-		})
+		}, catalogDown)
 		// Wrap so query load can't flip a healthy pod to NotReady and cascade (CHD review).
 		readyCheck = loadTolerantReadiness(probe, readyCacheTTL, readyGraceWindow)
 	}
