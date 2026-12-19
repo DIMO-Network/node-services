@@ -232,8 +232,8 @@ func waitFor(t *testing.T, wg *sync.WaitGroup) {
 	}
 }
 
-// Directory reads take from the upstream limiter; a wait that would outlast
-// the request is an outage, not cached.
+// Directory reads take from the upstream limiter; a wait for the global turn
+// that would outlast its bound is an outage, not cached.
 func TestKeyCache_UpstreamLimited(t *testing.T) {
 	f := newFixture(t)
 	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
@@ -275,4 +275,90 @@ func TestKeyCache_LeaderLeavingDoesNotFailFollower(t *testing.T) {
 	assert.ErrorIs(t, <-leader, context.DeadlineExceeded)
 	require.NoError(t, <-follower, "the follower gets the shared read")
 	assert.Equal(t, int32(1), dir.gets.Load())
+}
+
+// The directory read of a DID is shared by every relay that needs it. A relay
+// whose share of the pace is spent waits on that share alone, before it
+// starts or joins the read: another relay reading the same DID is neither
+// held behind the share nor failed by it.
+func TestKeyCache_SpentShareDoesNotHoldOtherRelays(t *testing.T) {
+	const relayA = "did:dimo:relaya"
+	ctxA := withSource(context.Background(), relayA)
+	ctxB := withSource(context.Background(), relay)
+
+	t.Run("relay A would lead the read", func(t *testing.T) {
+		f := newFixture(t)
+		dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
+		// Global pace ample; each relay one call a second, burst 1.
+		p := NewPacer(10_000, 10_000, rate.Every(time.Second), 1, 100)
+		require.True(t, p.sources.get(relayA).Allow(), "relay A spends its share")
+		kc := NewKeyCache(client.New(dir.srv.URL), time.Minute, p)
+
+		doneA := make(chan error, 1)
+		go func() {
+			_, err := kc.Key(ctxA, relay+"#signing")
+			doneA <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // relay A is waiting on its share
+		start := time.Now()
+		_, err := kc.Key(ctxB, relay+"#signing")
+		require.NoError(t, err)
+		assert.Less(t, time.Since(start), 300*time.Millisecond, "relay B is not held behind relay A's share")
+		select {
+		case err := <-doneA:
+			t.Fatalf("relay A finished before its share refilled (err %v)", err)
+		default:
+		}
+		require.NoError(t, <-doneA, "relay A gets the document once its share refills")
+		assert.Equal(t, int32(1), dir.gets.Load(), "relay A finds relay B's read cached")
+	})
+
+	t.Run("relay A joins relay B's read", func(t *testing.T) {
+		f := newFixture(t)
+		dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
+		p := NewPacer(rate.Every(300*time.Millisecond), 1, rate.Every(time.Hour), 1, 100)
+		require.True(t, p.global.Allow(), "spend the global burst: relay B's read waits ~300 ms")
+		require.True(t, p.sources.get(relayA).Allow(), "relay A spends its share")
+		joined := make(chan struct{}, 2)
+		kc := newKeyCache(client.New(dir.srv.URL), time.Minute, p, time.Now, func() { joined <- struct{}{} })
+
+		doneB := make(chan error, 1)
+		go func() {
+			_, err := kc.Key(ctxB, relay+"#signing")
+			doneB <- err
+		}()
+		<-joined // relay B leads the read
+		ctx, cancel := context.WithTimeout(ctxA, 100*time.Millisecond)
+		defer cancel()
+		_, err := kc.Key(ctx, relay+"#signing")
+		require.ErrorIs(t, err, ErrUnavailable, "relay A's spent share fails relay A")
+		require.NoError(t, <-doneB, "relay B gets its read")
+		assert.Equal(t, int32(1), dir.gets.Load())
+		assert.Equal(t, 1, kc.docs.len())
+	})
+}
+
+// A directory read that waits for its global turn still gets its full read
+// timeout once the wait ends.
+func TestKeyCache_ReadGetsFullTimeoutAfterPaceWait(t *testing.T) {
+	p := NewPacer(rate.Every(300*time.Millisecond), 1, 1000, 1000, 100)
+	require.True(t, p.global.Allow(), "spend the burst: the read waits ~300 ms")
+	var (
+		left        time.Duration
+		hasDeadline bool
+	)
+	d := newDocCache(func(ctx context.Context, _ string) (string, error) {
+		var dl time.Time
+		dl, hasDeadline = ctx.Deadline()
+		left = time.Until(dl)
+		return "doc", nil
+	}, time.Minute, time.Now, nil)
+	d.upstream = p
+	start := time.Now()
+	doc, err := d.Resolve(withSource(context.Background(), relay), "did:dimo:x")
+	require.NoError(t, err)
+	assert.Equal(t, "doc", doc)
+	assert.GreaterOrEqual(t, time.Since(start), 250*time.Millisecond, "the read waited for its global turn")
+	require.True(t, hasDeadline)
+	assert.Greater(t, left, keyReadTimeout-100*time.Millisecond, "the read timeout starts after the wait")
 }

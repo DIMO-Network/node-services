@@ -29,10 +29,14 @@ const (
 	maxPacedSources = 10_000
 )
 
-// Pacer paces din's directory and org host calls: each call first takes a
-// turn from its relay's share, then from the pace of all relays together.
-// The relay is the source Admit put in the context; a call without one takes
-// only the global turn. It is safe for concurrent use.
+// Pacer paces din's directory and org host calls in two turns. Each caller
+// that needs a call takes a turn from its own relay's share, on its own
+// context, before it starts or joins the call (takeShare); a caller whose
+// share is spent waits or fails alone. The call itself, which may be shared
+// by callers from several relays, then takes one turn from the pace of all
+// relays together (takeGlobal), on a context of its own. The relay is the
+// source Admit put in the caller's context; a caller without one takes no
+// share turn. It is safe for concurrent use.
 type Pacer struct {
 	global  *rate.Limiter
 	sources *sourceLimiters
@@ -56,17 +60,40 @@ func newDefaultPacer() *Pacer {
 	return NewPacer(UpstreamRate, UpstreamBurst, SourceRate, SourceBurst, maxPacedSources)
 }
 
-// wait takes one call's turn, or fails with ErrUnavailable when the wait
-// would outlast ctx. A nil Pacer does not pace.
-func (p *Pacer) wait(ctx context.Context) error {
+// globalWaitTimeout bounds a shared call's wait for its global turn. The
+// wait runs on a context detached from every caller (a caller that gives up
+// must not fail the others), so it needs a bound of its own; the call then
+// gets its full read timeout, counted from the end of the wait.
+const globalWaitTimeout = 5 * time.Second
+
+// takeShare takes one turn from the share of the relay in ctx, on the
+// caller's own ctx, or fails with ErrUnavailable when the wait would outlast
+// it. A nil Pacer, or a ctx without a source, does not pace.
+func (p *Pacer) takeShare(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	if source, ok := ctx.Value(sourceKey{}).(string); ok {
-		if err := p.sources.get(source).Wait(ctx); err != nil {
-			return fmt.Errorf("%w: upstream rate limit for %s: %w", ErrUnavailable, source, err)
-		}
+	source, ok := ctx.Value(sourceKey{}).(string)
+	if !ok {
+		return nil
 	}
+	if err := p.sources.get(source).Wait(ctx); err != nil {
+		return fmt.Errorf("%w: upstream rate limit for %s: %w", ErrUnavailable, source, err)
+	}
+	return nil
+}
+
+// takeGlobal takes a shared call's turn from the pace of all relays, on a
+// context detached from ctx and bounded by globalWaitTimeout, or fails with
+// ErrUnavailable when the wait would outlast that bound. It never looks at
+// the source in ctx: the call may serve callers from several relays. A nil
+// Pacer does not pace.
+func (p *Pacer) takeGlobal(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), globalWaitTimeout)
+	defer cancel()
 	if err := p.global.Wait(ctx); err != nil {
 		return fmt.Errorf("%w: upstream rate limit: %w", ErrUnavailable, err)
 	}

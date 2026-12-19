@@ -22,10 +22,11 @@ const (
 	// deactivated, unusable) is remembered, and how stale a cached document
 	// may be before a kid it does not list sends din back to the directory.
 	keyRefusalTTL = 10 * time.Second
-	// keyReadTimeout bounds one directory read. The read is shared by every
-	// admission waiting on it, so it does not stop when one of them gives up;
-	// without a bound of its own a hung directory would hold them all for the
-	// client's 30 seconds.
+	// keyReadTimeout bounds one directory read, counted from the end of its
+	// wait for a global turn. The read is shared by every admission waiting
+	// on it, so it does not stop when one of them gives up; without a bound
+	// of its own a hung directory would hold them all for the client's 30
+	// seconds.
 	keyReadTimeout = 5 * time.Second
 	// maxKeyDocs bounds the DIDs the cache holds.
 	maxKeyDocs = 10_000
@@ -65,9 +66,9 @@ type docStore interface {
 }
 
 // NewKeyCache returns a KeyCache over the directory dir, reusing documents
-// for ttl (DefaultKeyTTL when zero). Each directory read first takes a turn
-// from upstream (the Admitter's Upstream; nil = no pacing), charged to the
-// relay whose admission leads the read.
+// for ttl (DefaultKeyTTL when zero). Directory reads are paced by upstream
+// (the Admitter's Upstream; nil = no pacing): each caller that misses takes a
+// turn from its own relay's share, and the read itself one global turn.
 func NewKeyCache(dir *client.Client, ttl time.Duration, upstream *Pacer) *KeyCache {
 	return newKeyCache(dir, ttl, upstream, time.Now, nil)
 }
@@ -125,8 +126,16 @@ func newDocCache[D any](resolve func(context.Context, string) (D, error), ttl ti
 
 // Resolve implements provenance.Resolver.
 func (c *docCache[D]) Resolve(ctx context.Context, did string) (D, error) {
+	var zero D
 	if e, ok := c.cached(did); ok {
 		return e.doc, e.err
+	}
+	// The caller's own relay share, on its own ctx, before it starts or
+	// joins the read: the read is keyed on the DID alone, so it may serve
+	// callers from other relays, and none of them may wait on this one's
+	// share.
+	if err := c.upstream.takeShare(ctx); err != nil {
+		return zero, err
 	}
 	ch := c.reads.DoChan(did, func() (any, error) {
 		// A read that finished after this caller missed has filled the cache.
@@ -138,7 +147,6 @@ func (c *docCache[D]) Resolve(ctx context.Context, did string) (D, error) {
 	if c.waiting != nil {
 		c.waiting()
 	}
-	var zero D
 	select {
 	case res := <-ch:
 		if res.Err != nil {
@@ -165,13 +173,14 @@ func (c *docCache[D]) cached(did string) (docEntry[D], bool) {
 // fetch reads did from the directory. A document or a refusal is cached and
 // returned as an entry; an outage is returned as the error, uncached.
 func (c *docCache[D]) fetch(ctx context.Context, did string) (docEntry[D], error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyReadTimeout)
-	defer cancel()
-	// The wait is the shared read's, bounded by its own timeout like the
-	// read: a leader that gives up must not fail the followers still waiting.
-	if err := c.upstream.wait(ctx); err != nil {
+	// The shared read's global turn, detached from the leader and bounded on
+	// its own; the read then gets its full timeout, so a long wait does not
+	// leave it too little time to answer.
+	if err := c.upstream.takeGlobal(ctx); err != nil {
 		return docEntry[D]{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyReadTimeout)
+	defer cancel()
 	doc, err := c.resolve(ctx, did)
 	now := c.now()
 	// Jittered, so the documents one batch fills do not all expire together.

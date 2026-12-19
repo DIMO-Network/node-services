@@ -818,7 +818,7 @@ func TestAdmit_UpstreamLimiterSharedAcrossRequests(t *testing.T) {
 	assert.GreaterOrEqual(t, elapsed, 370*time.Millisecond, "20 calls through one 50/s limiter")
 }
 
-// A wait on the limiter that would outlast the request is an outage (503),
+// A wait for the global turn that would outlast its bound is an outage (503),
 // and the answers already fetched stay cached for the retry.
 func TestAdmit_UpstreamLimiterDeadlineIsUnavailable(t *testing.T) {
 	f := newFixture(t)
@@ -910,11 +910,11 @@ func TestAdmit_PerSourcePaceIsolatesRelays(t *testing.T) {
 	assert.Equal(t, 5, g.calls[relayB])
 }
 
-// slowGrants answers after a delay.
-type slowGrants struct{ calls atomic.Int32 }
+// countingGrants grants every check and counts them.
+type countingGrants struct{ calls atomic.Int32 }
 
-func (s *slowGrants) Authorize(context.Context, string, string, []string) (string, error) {
-	s.calls.Add(1)
+func (g *countingGrants) Authorize(context.Context, string, string, []string) (string, error) {
+	g.calls.Add(1)
 	return grant, nil
 }
 
@@ -922,7 +922,7 @@ func (s *slowGrants) Authorize(context.Context, string, string, []string) (strin
 // still answers the follower that is waiting for it.
 func TestAdmit_LeaderLeavingDoesNotFailFollower(t *testing.T) {
 	f := newFixture(t)
-	g := &slowGrants{}
+	g := &countingGrants{}
 	f.admit.Authorizer = g
 	p := NewPacer(rate.Every(300*time.Millisecond), 1, 1000, 1000, 100)
 	require.True(t, p.global.Allow(), "spend the burst: the next call waits ~300 ms")
@@ -955,7 +955,60 @@ func TestPacer_SourcesBounded(t *testing.T) {
 	p := NewPacer(10_000, 10_000, 1, 1, 4)
 	for i := range 10 {
 		ctx := withSource(context.Background(), fmt.Sprintf("did:dimo:relay%d", i))
-		require.NoError(t, p.wait(ctx))
+		require.NoError(t, p.takeShare(ctx))
 		assert.LessOrEqual(t, p.sources.len(), 4)
 	}
+}
+
+// deadlineGrants grants every check and records how long the call had left.
+type deadlineGrants struct {
+	left        time.Duration
+	hasDeadline bool
+}
+
+func (g *deadlineGrants) Authorize(ctx context.Context, _, _ string, _ []string) (string, error) {
+	var dl time.Time
+	dl, g.hasDeadline = ctx.Deadline()
+	g.left = time.Until(dl)
+	return grant, nil
+}
+
+// An org host check that waits for its global turn still gets its full
+// timeout once the wait ends.
+func TestAdmit_GrantCheckGetsFullTimeoutAfterPaceWait(t *testing.T) {
+	f := newFixture(t)
+	g := &deadlineGrants{}
+	f.admit.Authorizer = g
+	p := NewPacer(rate.Every(300*time.Millisecond), 1, 1000, 1000, 100)
+	require.True(t, p.global.Allow(), "spend the burst: the check waits ~300 ms")
+	f.admit.Upstream = p
+	start := time.Now()
+	_, err := f.admit.Admit(context.Background(), relay, []byte(f.signed(f.event(car)).json()))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), 250*time.Millisecond, "the check waited for its global turn")
+	require.True(t, g.hasDeadline)
+	assert.Greater(t, g.left, grantReadTimeout-100*time.Millisecond, "the check's timeout starts after the wait")
+}
+
+// A relay whose share is spent fails on its own context before it reaches
+// the org host, and its answers already fetched stay cached.
+func TestAdmit_SpentShareFailsOnlyItsCaller(t *testing.T) {
+	f := newFixture(t)
+	g := &allGrants{}
+	f.admit.Authorizer = g
+	const relayA = "did:dimo:relaya"
+	keyA := newKey(t)
+	f.admit.Keys = keys{relay + "#signing": &f.relayKey.PublicKey, relayA + "#signing": &keyA.PublicKey}
+	f.admit.Upstream = NewPacer(10_000, 10_000, rate.Every(time.Hour), 1, 100)
+	f.admit.Concurrency = 1
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := f.admit.Admit(ctx, relayA, f.fromRelay(relayA, keyA, "a", 2))
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Contains(t, err.Error(), "event 1 ")
+	assert.Contains(t, err.Error(), relayA, "the error names the relay whose share ran out")
+	_, err = f.admit.Admit(ctx, relay, f.fromRelay(relay, f.relayKey, "b", 1))
+	require.NoError(t, err, "another relay's share is its own")
+	assert.Equal(t, map[string]int{relayA: 1, relay: 1}, g.calls)
 }

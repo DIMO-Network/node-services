@@ -97,9 +97,11 @@ type Admitter struct {
 	Concurrency int
 	// Upstream, when set, paces every directory and org host call of every
 	// request this Admitter serves, per relay and for all relays together;
-	// New sets it to the default Pacer and shares it with the KeyCache. A
-	// wait that would outlast a read's own timeout is ErrUnavailable. Nil
-	// means no pacing.
+	// New sets it to the default Pacer and shares it with the KeyCache. Each
+	// caller takes its relay's turn on its own context before it starts or
+	// joins a call; the call takes the global turn. A wait that would outlast
+	// the caller's context (relay turn) or globalWaitTimeout (global turn) is
+	// ErrUnavailable. Nil means no pacing.
 	Upstream *Pacer
 
 	// waiting, when set, is called by each caller once it waits on a shared
@@ -127,9 +129,9 @@ const (
 	DefaultConcurrency = 4
 )
 
-// grantReadTimeout bounds one org host check. Like keyReadTimeout, the check
-// is shared by every admission waiting on it, so it does not stop when one
-// of them gives up.
+// grantReadTimeout bounds one org host check, counted from the end of its
+// wait for a global turn. Like keyReadTimeout, the check is shared by every
+// admission waiting on it, so it does not stop when one of them gives up.
 const grantReadTimeout = 10 * time.Second
 
 type cacheKey struct{ source, vehicle, ability string }
@@ -153,10 +155,10 @@ const maxCached = 100_000
 // so a batch with one malformed event costs no directory or org host call.
 func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
 	events, err := parse(body, cmp.Or(a.MaxEvents, DefaultMaxEvents))
-	ctx = withSource(ctx, source) // whose share of the upstream pace the calls take
 	if err != nil {
 		return nil, err
 	}
+	ctx = withSource(ctx, source) // whose share of the upstream pace the calls take
 	arrived := a.now().UTC()
 	abilities := make([]string, len(events))
 	for i := range events {
@@ -379,6 +381,11 @@ func (a *Admitter) authorize(ctx context.Context, source, vehicle, ability strin
 	if c, ok := a.cached(key); ok {
 		return c.grant, c.refusal
 	}
+	// The caller's own relay share, on its own ctx, before it starts or
+	// joins the check.
+	if err := a.Upstream.takeShare(ctx); err != nil {
+		return "", err
+	}
 	// Concurrent misses on one key ask the host once. A DID holds no NUL, so
 	// the flight key is unambiguous.
 	ch := a.grants.DoChan(source+"\x00"+vehicle+"\x00"+ability, func() (any, error) {
@@ -413,13 +420,13 @@ func (a *Admitter) cached(key cacheKey) (cached, bool) {
 // ask asks the host about key and caches a grant or a refusal; an outage is
 // returned as the error and not remembered.
 func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantReadTimeout)
-	defer cancel()
-	// The wait is the shared check's, bounded by its own timeout like the
-	// call: a leader that gives up must not fail the followers still waiting.
-	if err := a.Upstream.wait(ctx); err != nil {
+	// The shared check's global turn, detached from the leader and bounded on
+	// its own; the call then gets its full timeout.
+	if err := a.Upstream.takeGlobal(ctx); err != nil {
 		return cached{}, err
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantReadTimeout)
+	defer cancel()
 	now := a.now()
 	grant, err := a.Authorizer.Authorize(ctx, key.source, key.vehicle, []string{key.ability})
 	var refusal error
