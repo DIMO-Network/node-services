@@ -15,7 +15,6 @@ func loadWithRequiredEnvErr(t *testing.T, extra map[string]string) (Settings, er
 	base := map[string]string{
 		"DUCKLAKE_CATALOG_DSN": filepath.Join(dir, "meta.ducklake"),
 		"DUCKLAKE_DATA_PATH":   filepath.Join(dir, "data"),
-		"VEHICLE_NFT_ADDRESS":  "0x45fbCD3ef7361d156e8b16F5538AE36DEdf61Da8",
 	}
 	for k, v := range base {
 		t.Setenv(k, v)

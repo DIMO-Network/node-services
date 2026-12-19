@@ -26,14 +26,14 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/sink"
 	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var vehicleNFT = common.HexToAddress("0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF")
+// carDID is a did:dimo car, the only subject relays write about.
+func carDID(n int) string { return fmt.Sprintf("did:dimo:car%d", n) }
 
 // openTestLake opens a Lake on a local file catalog — the same code path
 // production uses, minus Postgres and S3.
@@ -132,12 +132,12 @@ func TestEndToEnd_DeviceToDuckLakeAndTriggers(t *testing.T) {
 	}()
 
 	// Decodestream bridge.
-	bridge := decodestream.New(decodestream.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 	go func() { _ = bridge.Run(ctx) }()
 
 	// POST a default-module status payload as a device would.
-	subject := fmt.Sprintf("did:erc721:137:%s:42", vehicleNFT.Hex())
+	subject := carDID(42)
 	ts := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	payload, _ := json.Marshal(map[string]any{
 		"type":        cloudevent.TypeStatus,

@@ -94,7 +94,6 @@ DUCKLAKE_CATALOG_DSN=$D/lake/meta.ducklake DUCKLAKE_DATA_PATH=$D/lake/data \
 LAKE_MAINTENANCE_ENABLED=true \
 BLOB_BUCKET=$D/pipeline-blobs \
 TLS_CERT_FILE=$D/cert.pem TLS_KEY_FILE=$D/key.pem TLS_CA_CERT_FILE=$D/cert.pem \
-VEHICLE_NFT_ADDRESS=0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF \
 go run ./cmd/din
 ```
 
@@ -117,7 +116,6 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
-| `VEHICLE_NFT_ADDRESS` | yes | which `did:erc721` vehicle subjects the decodestream bridge decodes (value above = Polygon mainnet) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
 | `MAX_BODY_BYTES` / `MAX_INFLIGHT_BODY_BYTES` | no | per-request body cap on :9443 (default 32 MiB) / bytes of request bodies in flight on :9443 (default 128 MiB, 0 = off). A request is charged its Content-Length (its cap if unknown) while it runs; one that cannot fit within 100 ms gets 429 + `Retry-After: 1` and counts `din_requests_rejected_body_budget_total{listener}`. Size it under the pod's memory limit |
 | `MAX_INFLIGHT_DOCUMENT_BODY_BYTES` | no | the same bound for `POST /v2/documents` on :9442, a separate budget so unauthenticated slow bodies cannot starve :9443 (default 16 MiB, 0 = off) |
@@ -132,20 +130,15 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `LAKE_COMPRESSION` | no | parquet codec: `snappy` (default — fastest write) \| `zstd` (~1.6× smaller, ~30% slower) \| `lz4` \| `uncompressed` |
 | `LAKE_ROW_GROUP_SIZE` | no | rows per parquet row group, default `16384`; bounds what a by-id read fetches (parquet reads whole row groups). `0` keeps DuckDB's 122,880 |
 | `DUCKDB_EXTENSION_DIR` | no | pre-baked DuckDB extensions (set in the container image) |
-| `DECODESTREAM_ENABLED` | no | default true |
-| `DIMO_REGISTRY_CHAIN_ID` | no | default 137 |
+| `DECODESTREAM_ENABLED` | no | default true; the bridge that decodes status and event messages onto `DIMO_SIGNALS` / `DIMO_EVENTS` for vt. Status messages decode only for `did:dimo` subjects, the only ones relays write about; `VEHICLE_NFT_ADDRESS` and `DIMO_REGISTRY_CHAIN_ID`, which picked the `did:erc721` subjects it decoded, are no longer read |
 | `DOCUMENTS_TOKEN_ISSUER_URL` / `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` | no | turn on `POST /v2/documents` (below): dauth's `/exchange` issuer (its `EXCHANGE_ISSUER`, e.g. `https://dauth.dimo.zone/exchange`) and JWKS (`<dauth>/exchange/keys`). Set both or neither |
 | `DOCUMENTS_TOKEN_AUDIENCE` | no | the `aud` a documents token must carry, default `din` |
 | `DOCUMENTS_PUBLIC_URL` | no | the origin clients address the attestation listener at (e.g. `https://din-attest.dev.dimo.zone`), for the DPoP proof's `htu` behind a proxy; default: the request's `Host` and `X-Forwarded-Proto` |
 | `DOCUMENTS_CORS_ORIGINS` | no | comma-separated browser origins allowed on `/v2/documents`, default `https://login.dev.dimo.org,http://localhost:3000` |
 
-### The attestation listener (:9442): v1 retired
-
-v1 attestation (`POST /` with a token-exchange Bearer JWT carrying `ethereum_address`, about a `did:erc721` or `did:ethr` subject, checked on chain with ERC-1271) is retired. It took no token a v2 node issues and no subject dq serves. The listener now serves only `POST /v2/documents`; every other path answers **410 Gone** with a pointer to `/v2/documents`, and `/v2/documents` answers 404 when documents are off. `RPC_URL`, `TOKEN_EXCHANGE_ISSUER_URL`, `TOKEN_EXCHANGE_JWK_KEY_SET_URL`, `TOKEN_EXCHANGE_AUDIENCE` and `ATTEST_RPC_MAX_CONCURRENT` are no longer read.
-
 ### v2 documents (`POST /v2/documents`)
 
-With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, the attestation listener takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
+The attestation listener (:9442) serves only `POST /v2/documents`; every other path is 404, and so is `/v2/documents` while documents are off. With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, it takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
 
 - **Auth:** `Authorization: DPoP <token>` and one `DPoP: <proof>` header. The token comes from dauth's `POST /exchange {"vehicle": <car>, "abilities": ["documents:write"], "audience": ["din"]}` as the car's controller. din checks its RS256 signature against dauth's JWKS, `iss`, `aud` (`DOCUMENTS_TOKEN_AUDIENCE`), `exp` (30 s leeway), and the proof (did-directory `pkg/dpop`: `htm` POST, `htu` this URL, `ath` over the token, signed by the key in `cnf.jkt`, accepted once per replica).
 - **Body:** one CloudEvent, at most 16 KiB: `specversion` `1.0`, a UUID v4 `id`, a `did:dimo` `subject` the token holds `documents:write` on, the `type` `dimo.document.thing.definition` (the only document type this path takes for now), a `time` not in the future, and `data`, which is `{"name": 1-100 characters, "make"?, "model"?, "year"?: 1900-2100, "vin"?: 17 characters with a valid check digit when North American, "definitionId"?}` and nothing else.

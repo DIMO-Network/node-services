@@ -12,17 +12,15 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/decodestream"
 	"github.com/DIMO-Network/node-services/din/internal/natsembed"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-var vehicleNFT = common.HexToAddress("0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF")
-
-func vehicleDID(tokenID int) string {
-	return fmt.Sprintf("did:erc721:137:%s:%d", vehicleNFT.Hex(), tokenID)
+// vehicleDID is a did:dimo car: relays write only about did:dimo cars.
+func vehicleDID(n int) string {
+	return fmt.Sprintf("did:dimo:car%d", n)
 }
 
 func setup(t *testing.T) jetstream.JetStream {
@@ -65,10 +63,7 @@ func TestBridge_StatusToPerNameSignalSubjects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	bridge := decodestream.New(decodestream.Config{
-		ChainID:           137,
-		VehicleNFTAddress: vehicleNFT,
-	}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 
 	done := make(chan error, 1)
@@ -116,7 +111,7 @@ func TestBridge_DecodesSourceEvents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	bridge := decodestream.New(decodestream.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 	done := make(chan error, 1)
 	go func() { done <- bridge.Run(ctx) }()
@@ -169,7 +164,7 @@ func TestBridge_BatchOfManyStatusEvents(t *testing.T) {
 		)))
 	}
 
-	bridge := decodestream.New(decodestream.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 	done := make(chan error, 1)
 	go func() { done <- bridge.Run(ctx) }()
@@ -203,10 +198,7 @@ func TestBridge_IgnoresNonVehicleSubjects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	bridge := decodestream.New(decodestream.Config{
-		ChainID:           137,
-		VehicleNFTAddress: vehicleNFT,
-	}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 
 	done := make(chan error, 1)
@@ -214,10 +206,13 @@ func TestBridge_IgnoresNonVehicleSubjects(t *testing.T) {
 
 	ts := time.Now().UTC().Add(-time.Minute)
 	pub := stream.NewPublisher(js, 1)
-	// Wrong contract address: must not produce signals.
-	require.NoError(t, pub.Publish(ctx, rawStatus("evt-x", "did:erc721:137:0x0000000000000000000000000000000000000001:7", ts,
-		map[string]any{"name": "speed", "timestamp": ts.Format(time.RFC3339Nano), "value": 1.0},
-	)))
+	// Not a did:dimo car (a retired connection-license subject, or no DID at
+	// all): must not produce signals.
+	for i, subject := range []string{"did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:7", "0xNotADID"} {
+		require.NoError(t, pub.Publish(ctx, rawStatus(fmt.Sprintf("evt-x%d", i), subject, ts,
+			map[string]any{"name": "speed", "timestamp": ts.Format(time.RFC3339Nano), "value": 1.0},
+		)))
+	}
 
 	time.Sleep(2 * time.Second)
 	sigStream, err := js.Stream(ctx, decodestream.SignalsStreamName)
@@ -236,7 +231,7 @@ func TestBridge_PrunesDuplicateSignals(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	bridge := decodestream.New(decodestream.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}, js, zerolog.Nop())
+	bridge := decodestream.New(decodestream.Config{}, js, zerolog.Nop())
 	require.NoError(t, bridge.EnsureStreams(ctx))
 	done := make(chan error, 1)
 	go func() { done <- bridge.Run(ctx) }()

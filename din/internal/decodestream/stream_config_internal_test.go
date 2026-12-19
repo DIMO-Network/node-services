@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +16,7 @@ import (
 // Nats-Msg-Id) depends on (scale review #16).
 func TestStreamConfigs_ExplicitDuplicateWindow(t *testing.T) {
 	t.Parallel()
-	b := New(Config{ChainID: 137, VehicleNFTAddress: common.HexToAddress("0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF")}, nil, zerolog.Nop())
+	b := New(Config{}, nil, zerolog.Nop())
 
 	configs := b.streamConfigs()
 	require.Len(t, configs, 2, "signals + events")
