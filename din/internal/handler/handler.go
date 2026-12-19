@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
@@ -24,6 +26,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
+	"golang.org/x/time/rate"
 )
 
 // Publisher is the durability point; implemented by stream.Publisher.
@@ -89,6 +92,63 @@ type Handlers struct {
 	EventLimit *httpmw.KeyedLimiter
 	// OnRateLimited counts a request EventLimit refused. May be nil.
 	OnRateLimited func()
+
+	refusalOnce sync.Once
+	refusalLog  *rate.Limiter
+}
+
+// refusalLogsPerMinute caps the Warn lines a process writes for refused
+// requests, so a relay hammering a refusal cannot flood the log.
+const refusalLogsPerMinute = 5
+
+// logRefusal writes one sampled Warn for a request the node refused as
+// forbidden or not from a relay: the source, the reason and the first event's
+// id, never the events or their signatures. firstEvent is only called when the
+// line is written.
+func (h *Handlers) logRefusal(source, reason string, firstEvent func() string) {
+	h.refusalOnce.Do(func() {
+		h.refusalLog = rate.NewLimiter(rate.Every(time.Minute/refusalLogsPerMinute), refusalLogsPerMinute)
+	})
+	if !h.refusalLog.Allow() {
+		return
+	}
+	ev := h.Log.Warn().Str("source", source).Str("reason", truncate(reason, 200))
+	if firstEvent != nil {
+		ev = ev.Str("first_event_id", truncate(firstEvent(), 100))
+	}
+	ev.Msg("request refused")
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// firstEventID is the id of the first event in a request body, "" when it does
+// not parse as a CloudEvent or an array of them.
+func firstEventID(body []byte) string {
+	trimmed := bytes.TrimLeft(body, " \t\r\n")
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var head struct {
+		ID string `json:"id"`
+	}
+	if trimmed[0] == '[' {
+		var events []struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(trimmed, &events) != nil || len(events) == 0 {
+			return ""
+		}
+		return events[0].ID
+	}
+	if json.Unmarshal(trimmed, &head) != nil {
+		return ""
+	}
+	return head.ID
 }
 
 // Connection handles mTLS ingest. Source identity is the relay DID the client
@@ -104,23 +164,27 @@ func (h *Handlers) Connection() http.Handler {
 			return
 		}
 		if !strings.HasPrefix(source, "did:") {
+			server.CountAdmit(server.OutcomeNotRelay)
+			h.logRefusal(source, "source names no relay DID", nil)
 			http.Error(w, server.NotARelayMessage, http.StatusForbidden)
 			return
 		}
 		// nodectl e2e matches this text (relay ingest is off on this din).
 		if h.Admitter == nil {
+			server.CountAdmit(server.OutcomeForbidden)
+			h.logRefusal(source, "relay ingest is off on this node", nil)
 			http.Error(w, "this node takes no events from sources", http.StatusForbidden)
 			return
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			h.writeError(w, err)
+			h.refuse(w, source, nil, err)
 			return
 		}
 
 		events, err := h.admit(r.Context(), source, body)
 		if err != nil {
-			h.writeError(w, err)
+			h.refuse(w, source, body, err)
 			return
 		}
 
@@ -157,17 +221,18 @@ func (h *Handlers) Connection() http.Handler {
 		// Publish errors take precedence over split/validation faults, matching the old
 		// serial loop (which returned a publish error before checking anything else).
 		if err := h.Publisher.PublishBatch(r.Context(), toPublish); err != nil {
-			h.writeError(w, err)
+			h.refuse(w, source, body, err)
 			return
 		}
 		if splitErr != nil {
-			h.writeError(w, splitErr)
+			h.refuse(w, source, body, splitErr)
 			return
 		}
 		if validationErr != nil {
-			h.writeError(w, validationErr)
+			h.refuse(w, source, body, validationErr)
 			return
 		}
+		server.CountAdmit(server.OutcomeOK)
 		w.WriteHeader(http.StatusOK)
 	})
 }
@@ -241,20 +306,40 @@ func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent) er
 	return h.Publisher.Publish(ctx, &stored)
 }
 
+// refuse answers a failed connection request and counts it in din_admit_total
+// under the outcome writeError reports. A forbidden request also gets a
+// sampled Warn.
+func (h *Handlers) refuse(w http.ResponseWriter, source string, body []byte, err error) {
+	outcome := h.writeError(w, err)
+	if outcome == "" {
+		return
+	}
+	server.CountAdmit(outcome)
+	if outcome == server.OutcomeForbidden {
+		h.logRefusal(source, err.Error(), func() string { return firstEventID(body) })
+	}
+}
+
 // writeError maps error classes to HTTP statuses: validation faults are the
 // caller's (400), a body or batch over its cap is 413, a refused source 403,
 // a body read shed by the in-flight body budget 429, an unacknowledged
 // publish or unfinished admission is retryable (503), everything else is ours
-// (500).
-func (h *Handlers) writeError(w http.ResponseWriter, err error) {
+// (500). It returns the din_admit_total outcome of the answer: forbidden for a
+// 403; invalid for a 400 or 413; unavailable for a 429, a 503 or a 500 (the
+// sender retries; the 500 is ours); "" for the documents answers (401, and
+// the documents 403 and 503, which belong to the documents listener) and for
+// a body-budget shed, which the budget's own hook already counted.
+func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
 	var maxBytes *http.MaxBytesError
 	switch {
 	case errors.As(err, &maxBytes):
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+		return server.OutcomeInvalid
 	case errors.Is(err, httpmw.ErrBodyBudget):
 		// Shed part-way through the body; the budget already counted it.
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return ""
 	case errors.Is(err, admit.ErrRateLimited):
 		var limited *admit.RateLimitedError
 		wait := time.Second
@@ -266,35 +351,46 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) {
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 		http.Error(w, "too many events a second, retry after the delay", http.StatusTooManyRequests)
+		return server.OutcomeUnavailable
 	case errors.Is(err, admit.ErrTooManyEvents):
 		// Deterministic like the size cap: the relay must split the batch.
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return server.OutcomeInvalid
 	case errors.Is(err, stream.ErrPayloadTooLarge):
 		// Deterministic — the event exceeds NATS max_payload. Map to 413, not the
 		// retryable 503, so the device doesn't re-send the identical oversized
 		// payload forever.
 		http.Error(w, "event exceeds maximum payload size", http.StatusRequestEntityTooLarge)
+		return server.OutcomeInvalid
 	case errors.Is(err, documents.ErrUnauthorized):
 		w.Header().Set("WWW-Authenticate", `DPoP algs="ES256 RS256"`)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return ""
 	case errors.Is(err, documents.ErrForbidden):
 		http.Error(w, err.Error(), http.StatusForbidden)
+		return ""
 	case errors.Is(err, documents.ErrUnavailable):
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "documents temporarily unavailable", http.StatusServiceUnavailable)
+		return ""
 	case errors.Is(err, admit.ErrForbidden):
 		http.Error(w, err.Error(), http.StatusForbidden)
+		return server.OutcomeForbidden
 	case errors.Is(err, admit.ErrUnavailable):
 		h.Log.Warn().Err(err).Msg("source admission unavailable")
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "authorization temporarily unavailable", http.StatusServiceUnavailable)
+		return server.OutcomeUnavailable
 	case errors.Is(err, convert.ErrValidation):
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return server.OutcomeInvalid
 	case errors.Is(err, stream.ErrUnavailable):
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "ingest temporarily unavailable", http.StatusServiceUnavailable)
+		return server.OutcomeUnavailable
 	default:
 		h.Log.Error().Err(err).Msg("ingest request failed")
 		http.Error(w, "internal error", http.StatusInternalServerError)
+		return server.OutcomeUnavailable
 	}
 }

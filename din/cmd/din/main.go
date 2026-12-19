@@ -525,6 +525,11 @@ func run(log zerolog.Logger) error {
 
 	connectionBudget, documentsBudget := newBodyBudgets(settings, func(listener string) {
 		bodyBudgetRejected.WithLabelValues(listener).Inc()
+		// A shed on arrival or part-way through a body ends the request as
+		// one din could not take; the handler does not count it again.
+		if listener == "connection" {
+			server.CountAdmit(server.OutcomeUnavailable)
+		}
 	})
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,

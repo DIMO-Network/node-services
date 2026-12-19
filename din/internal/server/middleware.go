@@ -62,6 +62,7 @@ func certSourceHandler(next http.Handler) http.Handler {
 		}
 		source, ok := certSource(r.TLS.VerifiedChains[0][0])
 		if !ok {
+			CountAdmit(OutcomeNotRelay)
 			http.Error(w, NotARelayMessage, http.StatusForbidden)
 			return
 		}

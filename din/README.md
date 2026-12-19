@@ -90,6 +90,22 @@ With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
 
 **Connection-license ingest is retired.** It took a license address from the certificate CN, rewrote subject and producer to `did:erc721` and checked no grant; dq on a v2 node serves only `did:dimo` grants, so nothing it stored was readable, and erasure never reached it. A license sender becomes a relay: register a DID, get a certificate naming it, wrap each payload in a signed CloudEvent about the car's `did:dimo` DID, and hold a `telemetry:write` grant from the car's controller. `AFTERMARKET_NFT_ADDRESS` and `SYNTHETIC_NFT_ADDRESS` are no longer read.
 
+### Metrics and refusal logs
+
+- `din_http_requests_total{listener,code}`: every request on the `connection` (:9443) and `documents` (:9442) listeners, refusals from the rate limit and the body budget included. `code` is `2xx`, `4xx`, `429`, `5xx` or `503`; 429 and 503 are not in the 4xx and 5xx buckets. `din_http_request_seconds{listener}` is the duration histogram.
+- `din_admit_total{outcome}`: how each :9443 request ended. `ok` counts once per batch published and acknowledged (`DinIngestStopped` reads it).
+
+| outcome | answers |
+| --- | --- |
+| `ok` | 200 |
+| `not_relay` | 403 for a certificate or source that names no relay DID |
+| `forbidden` | 403 from admission (a refused relay, source or signature) or relay ingest being off |
+| `invalid` | 400 (malformed), 413 (body, event or batch count too large) |
+| `unavailable` | 429 request rate limit or relay events-per-second limit, 429 body-budget shed, 503 (directory, org host or publish), 500 (ours) |
+
+The body-budget shed is counted by the budget's own hook (`din_requests_rejected_body_budget_total` and this outcome together). A request refused before the handler by an expired or missing client certificate (401) is counted only in `din_http_requests_total`.
+- A `forbidden` or `not_relay` refusal writes a Warn (`request refused`) with `source`, `reason` and `first_event_id`, at most 5 lines a minute per process. Events and signatures are never logged.
+
 ## Run it locally (verified single-node quickstart)
 
 No S3, no Postgres, no NATS cluster, no Kubernetes. You need a TLS keypair for the mTLS port (self-signed is fine locally; the URI SAN makes the same cert usable as a relay client cert):

@@ -151,11 +151,20 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 		return nil, err
 	}
 
+	// A request the rate limit refuses never reaches the handler, so it is
+	// counted here as one din could not take.
+	onLimited := func() {
+		CountAdmit(OutcomeUnavailable)
+		if cfg.OnRateLimited != nil {
+			cfg.OnRateLimited()
+		}
+	}
 	h := certSourceHandler(handler)
 	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
 	h = cfg.BodyBudget.Middleware(cfg.MaxBodyBytes)(h)
-	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, CertSourceKey, cfg.OnRateLimited)(h)
+	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, CertSourceKey, onLimited)(h)
+	h = observeMiddleware("connection")(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{
@@ -199,6 +208,7 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 	}
 	h := routeDocuments(cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(docs), http.HandlerFunc(retiredV1))
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey, cfg.OnRateLimited)(h)
+	h = observeMiddleware("documents")(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{
