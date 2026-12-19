@@ -134,13 +134,9 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DOCUMENTS_PUBLIC_URL` | no | the origin clients address the attestation listener at (e.g. `https://din-attest.dev.dimo.zone`), for the DPoP proof's `htu` behind a proxy; default: the request's `Host` and `X-Forwarded-Proto` |
 | `DOCUMENTS_CORS_ORIGINS` | no | comma-separated browser origins allowed on `/v2/documents`, default `https://login.dev.dimo.org,http://localhost:3000` |
 
-### The attestation listener (:9442): v1 retired
-
-v1 attestation (`POST /` with a token-exchange Bearer JWT carrying `ethereum_address`, about a `did:erc721` or `did:ethr` subject, checked on chain with ERC-1271) is retired. It took no token a v2 node issues and no subject dq serves. The listener now serves only `POST /v2/documents`; every other path answers **410 Gone** with a pointer to `/v2/documents`, and `/v2/documents` answers 404 when documents are off. `RPC_URL`, `TOKEN_EXCHANGE_ISSUER_URL`, `TOKEN_EXCHANGE_JWK_KEY_SET_URL`, `TOKEN_EXCHANGE_AUDIENCE` and `ATTEST_RPC_MAX_CONCURRENT` are no longer read.
-
 ### v2 documents (`POST /v2/documents`)
 
-With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, the attestation listener takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
+The attestation listener (:9442) serves only `POST /v2/documents`; every other path is 404, and so is `/v2/documents` while documents are off. With `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` set, it takes `POST /v2/documents`: a document a person writes about a `did:dimo` car they control, such as its details (`dimo.document.thing.definition`). The contract is accounts `docs/superpowers/specs/2026-12-01-v2-car-details-contract.md`, "din: the write".
 
 - **Auth:** `Authorization: DPoP <token>` and one `DPoP: <proof>` header. The token comes from dauth's `POST /exchange {"vehicle": <car>, "abilities": ["documents:write"], "audience": ["din"]}` as the car's controller. din checks its RS256 signature against dauth's JWKS, `iss`, `aud` (`DOCUMENTS_TOKEN_AUDIENCE`), `exp` (30 s leeway), and the proof (did-directory `pkg/dpop`: `htm` POST, `htu` this URL, `ath` over the token, signed by the key in `cnf.jkt`, accepted once per replica).
 - **Body:** one CloudEvent, at most 16 KiB: `specversion` `1.0`, a UUID v4 `id`, a `did:dimo` `subject` the token holds `documents:write` on, the `type` `dimo.document.thing.definition` (the only document type this path takes for now), a `time` not in the future, and `data`, which is `{"name": 1-100 characters, "make"?, "model"?, "year"?: 1900-2100, "vin"?: 17 characters with a valid check digit when North American, "definitionId"?}` and nothing else.

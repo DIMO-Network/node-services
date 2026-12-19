@@ -67,9 +67,8 @@ type ConnectionConfig struct {
 	Logger zerolog.Logger
 }
 
-// DocumentsServerConfig configures the attestation listener (":9442"). Since
-// v1 attestation was retired it serves one route, DocumentsPath, and answers
-// every other path 410 Gone.
+// DocumentsServerConfig configures the attestation listener (":9442"). It
+// serves one route, DocumentsPath; every other path is 404.
 type DocumentsServerConfig struct {
 	// Addr is the listen address; defaults to ":9442".
 	Addr string
@@ -161,10 +160,7 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 }
 
 // NewDocumentsServer builds the attestation listener. It serves
-// DocumentsPath and nothing else: v1 attestation (a token-exchange Bearer JWT
-// carrying ethereum_address, and a did:erc721 or did:ethr subject) is retired,
-// and every other path gets 410 Gone, so a caller still sending v1
-// attestations sees why instead of a bare 401 or 404.
+// DocumentsPath and nothing else; every other path is 404.
 func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultAttestationAddr
@@ -182,7 +178,7 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 			http.Error(w, "documents are not enabled on this node", http.StatusNotFound)
 		})
 	}
-	h := routeDocuments(docs, http.HandlerFunc(retiredV1))
+	h := routeDocuments(docs)
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
@@ -197,24 +193,16 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 	}
 }
 
-// RetiredV1Message is the 410 body for any path but DocumentsPath.
-const RetiredV1Message = "v1 attestation is retired on this node; send documents to POST " + DocumentsPath
-
-// retiredV1 answers every path that used to be v1 attestation.
-func retiredV1(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, RetiredV1Message, http.StatusGone)
-}
-
-// routeDocuments sends exactly DocumentsPath to docs and everything else to
-// other. It is a plain comparison, not a ServeMux, so there is no path
+// routeDocuments sends exactly DocumentsPath to docs and answers every other
+// path 404. It is a plain comparison, not a ServeMux, so there is no path
 // cleaning or redirect.
-func routeDocuments(docs, other http.Handler) http.Handler {
+func routeDocuments(docs http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == DocumentsPath {
 			docs.ServeHTTP(w, r)
 			return
 		}
-		other.ServeHTTP(w, r)
+		http.NotFound(w, r)
 	})
 }
 
