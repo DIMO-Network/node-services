@@ -12,7 +12,6 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
@@ -28,6 +27,12 @@ type Config struct {
 	KeyFile string
 	// GrantTTL is Admitter.GrantTTL.
 	GrantTTL time.Duration
+	// MaxEventAge, TimeSkew and MaxEvents are the Admitter's.
+	MaxEventAge, TimeSkew time.Duration
+	MaxEvents             int
+	// KeyTTL is how long a source's DID document is reused (DefaultKeyTTL
+	// when zero).
+	KeyTTL time.Duration
 }
 
 // New builds an Admitter over the directory and org host in cfg.
@@ -48,9 +53,12 @@ func New(cfg Config) (*Admitter, error) {
 		Audience: []string{strings.TrimRight(cfg.OrgHostURL, "/")}, Scope: "read",
 	}}
 	return &Admitter{
-		Keys:       provenance.DIDKeys{Directory: client.New(cfg.DirectoryURL)},
-		Authorizer: &OrgHost{BaseURL: cfg.OrgHostURL, Identity: identity.Token, Key: key},
-		GrantTTL:   cfg.GrantTTL,
+		Keys:        NewKeyCache(client.New(cfg.DirectoryURL), cfg.KeyTTL),
+		Authorizer:  &OrgHost{BaseURL: cfg.OrgHostURL, Identity: identity.Token, Key: key, HTTP: orgHostClient},
+		GrantTTL:    cfg.GrantTTL,
+		MaxEventAge: cfg.MaxEventAge,
+		TimeSkew:    cfg.TimeSkew,
+		MaxEvents:   cfg.MaxEvents,
 	}, nil
 }
 

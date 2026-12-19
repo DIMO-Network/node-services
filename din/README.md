@@ -74,6 +74,17 @@ The mTLS connection port takes events only from **relays** (did-directory `docs/
 - **Body:** one CloudEvent or a JSON array of them, each with `source` = the certificate's DID, a DID `subject` (the vehicle), a telemetry `type` (`dimo.status`, `dimo.fingerprint`, `dimo.events`, `dimo.signals`, `dimo.raw.status`), and every header field set (`id`, `time`, `specversion`, `datacontenttype`): din fills in nothing, since the header is signed.
 - **Signatures:** the source's provenance signature over the header and the exact `data` bytes (and the producer's, when the producer is a DID).
 - **Grant:** the org host (`SOURCES_ORG_HOST_URL`) must answer that the relay holds `telemetry:write` on the subject. din stores the event as sent, plus `arrivedat` and `grant` extensions (`internal/admit`).
+- **Time:** each event's `time` must lie within `[arrival - MAX_EVENT_AGE, arrival + ALLOWABLE_TIME_SKEW]` (default 365 days back, 5 minutes ahead), bounds included. An event outside it is **400**: din does not rewrite a signed time, so a broken relay clock is refused rather than stored in a stray day partition.
+- **Batch size:** at most `MAX_EVENTS_PER_REQUEST` events (default 1000) per request; more is **413** with a message naming the cap. Split larger batches.
+
+A batch is admitted whole or not at all; an error names the first failing event's index and id. Every event's header and time are checked before any signature or grant. The answers:
+
+- **400** malformed event, or a time outside the window.
+- **403** wrong source, missing or bad signature, a kid the DID does not list, no grant, or a DID the directory refuses (404 unknown, 410 deactivated, 422 unusable, any other 4xx but 408/429). Deactivating a relay's DID cuts it off; din does not ask it to retry.
+- **413** body over `MAX_BODY_BYTES`, or more than `MAX_EVENTS_PER_REQUEST` events.
+- **503** + `Retry-After: 5` the directory or org host did not answer (429, 408, 5xx, timeout).
+
+din caches each source's DID document for `SOURCES_KEY_TTL` (default 1m) and a directory refusal for 10s, so a batch costs one directory read per DID rather than one per event. A kid the cached document does not list is rechecked once the document is 10s old. Outages are never cached. Grant answers are cached for `SOURCES_GRANT_TTL` (refusals 10s). Concurrent misses on one DID or one grant share one call.
 
 With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
 
@@ -119,6 +130,10 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
 | `VEHICLE_NFT_ADDRESS` | yes | which `did:erc721` vehicle subjects the decodestream bridge decodes (value above = Polygon mainnet) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
+| `SOURCES_GRANT_TTL` | no | how long an org host answer is reused per (source, vehicle, ability), default `1m`; bounds how late a grant revocation takes effect. Refusals are reused for 10s |
+| `SOURCES_KEY_TTL` | no | how long a source's DID document (its signing keys) is reused, default `1m`, > 0; bounds how late a key revocation takes effect. Directory refusals are reused for 10s, outages never |
+| `MAX_EVENT_AGE` | no | oldest relay event `time` admitted, default `8760h` (365 days), > 0. The future bound is `ALLOWABLE_TIME_SKEW` (default `5m`, not negative). Outside the window: 400 |
+| `MAX_EVENTS_PER_REQUEST` | no | most events one relay request may carry, default `1000`, at least 1. More: 413 naming the cap |
 | `MAX_BODY_BYTES` / `MAX_INFLIGHT_BODY_BYTES` | no | per-request body cap on :9443 (default 32 MiB) / bytes of request bodies in flight on :9443 (default 128 MiB, 0 = off). A request is charged its Content-Length (its cap if unknown) while it runs; one that cannot fit within 100 ms gets 429 + `Retry-After: 1` and counts `din_requests_rejected_body_budget_total{listener}`. Size it under the pod's memory limit |
 | `MAX_INFLIGHT_DOCUMENT_BODY_BYTES` | no | the same bound for `POST /v2/documents` on :9442, a separate budget so unauthenticated slow bodies cannot starve :9443 (default 16 MiB, 0 = off) |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |

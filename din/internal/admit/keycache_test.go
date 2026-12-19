@@ -1,0 +1,232 @@
+package admit
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// clock is a settable test clock.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// relayDirectory serves the fixture's relay key and points the admitter at
+// it through a key cache on clk.
+func relayDirectory(t *testing.T, f *fixture, clk *clock, waiting func()) (*directory, *KeyCache) {
+	t.Helper()
+	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
+	kc := newKeyCache(client.New(dir.srv.URL), time.Minute, clk.now, waiting)
+	f.admit.Keys = kc
+	return dir, kc
+}
+
+// A batch of 100 events from one source resolves the source's DID once, and
+// the next batch within the TTL not at all.
+func TestKeyCache_OneGETPerSource(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, _ := relayDirectory(t, f, clk, nil)
+	good := f.signed(f.event(car)).json()
+	parts := make([]string, 100)
+	for i := range parts {
+		parts[i] = good
+	}
+	body := []byte("[" + strings.Join(parts, ",") + "]")
+
+	_, err := f.admit.Admit(context.Background(), relay, body)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), dir.gets.Load())
+	_, err = f.admit.Admit(context.Background(), relay, body)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), dir.gets.Load())
+}
+
+// A cached document expires after the TTL and is fetched again, so a key the
+// source revoked stops verifying within the TTL.
+func TestKeyCache_TTLExpiryRefetches(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, kc := relayDirectory(t, f, clk, nil)
+	kid := relay + "#signing"
+
+	_, err := kc.Key(context.Background(), kid)
+	require.NoError(t, err)
+	clk.add(59 * time.Second)
+	_, err = kc.Key(context.Background(), kid)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), dir.gets.Load(), "fresh within the TTL")
+
+	dir.setKeys(t, nil) // the key is revoked
+	clk.add(time.Second)
+	_, err = kc.Key(context.Background(), kid)
+	assert.ErrorIs(t, err, provenance.ErrUnknownKey)
+	assert.Equal(t, int32(2), dir.gets.Load())
+}
+
+// A DID the directory refuses (404) is remembered for the negative TTL, 10s.
+func TestKeyCache_NotFoundIsNegativeCached(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, kc := relayDirectory(t, f, clk, nil)
+	dir.status.Store(http.StatusNotFound)
+	kid := relay + "#signing"
+
+	for range 3 {
+		_, err := kc.Key(context.Background(), kid)
+		require.ErrorIs(t, err, client.ErrNotFound)
+	}
+	assert.Equal(t, int32(1), dir.gets.Load())
+
+	dir.status.Store(0) // registered since
+	clk.add(9 * time.Second)
+	_, err := kc.Key(context.Background(), kid)
+	require.ErrorIs(t, err, client.ErrNotFound)
+	clk.add(time.Second)
+	_, err = kc.Key(context.Background(), kid)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), dir.gets.Load())
+}
+
+// An outage is never remembered: each check asks again.
+func TestKeyCache_OutageIsNotCached(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		f := newFixture(t)
+		clk := &clock{t: f.now}
+		dir, kc := relayDirectory(t, f, clk, nil)
+		dir.status.Store(int32(status))
+		for range 3 {
+			_, err := kc.Key(context.Background(), relay+"#signing")
+			var se *client.StatusError
+			require.ErrorAs(t, err, &se)
+		}
+		assert.Equal(t, int32(3), dir.gets.Load(), status)
+	}
+}
+
+// A kid the cached document does not list is rechecked once the document is
+// older than the negative TTL, so a key the source just added verifies within
+// 10s rather than the full TTL.
+func TestKeyCache_UnknownKeyRechecksAfterNegativeTTL(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, kc := relayDirectory(t, f, clk, nil)
+	added := newKey(t)
+	kid := relay + "#added"
+
+	_, err := kc.Key(context.Background(), kid)
+	require.ErrorIs(t, err, provenance.ErrUnknownKey)
+	dir.setKeys(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey, kid: &added.PublicKey})
+	clk.add(5 * time.Second)
+	_, err = kc.Key(context.Background(), kid)
+	require.ErrorIs(t, err, provenance.ErrUnknownKey)
+	assert.Equal(t, int32(1), dir.gets.Load())
+
+	clk.add(5 * time.Second)
+	_, err = kc.Key(context.Background(), kid)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), dir.gets.Load())
+	_, err = kc.Key(context.Background(), relay+"#signing")
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), dir.gets.Load(), "the refreshed document serves the other kid")
+}
+
+// Concurrent misses on one DID share one directory read.
+func TestKeyCache_ConcurrentMissesCollapse(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	const n = 8
+	var waiting sync.WaitGroup
+	waiting.Add(n)
+	dir, kc := relayDirectory(t, f, clk, waiting.Done)
+	dir.hang.Store(true)
+
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			_, err := kc.Key(context.Background(), relay+"#signing")
+			errs <- err
+		}()
+	}
+	waitFor(t, &waiting) // every caller has joined the read
+	dir.release()
+	for range n {
+		require.NoError(t, <-errs)
+	}
+	assert.Equal(t, int32(1), dir.gets.Load())
+}
+
+// did:key identifiers never reach the directory.
+func TestKeyCache_DIDKeyIsLocal(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, kc := relayDirectory(t, f, clk, nil)
+	_, err := kc.Key(context.Background(), f.machine.KID)
+	require.NoError(t, err)
+	assert.Zero(t, dir.gets.Load())
+}
+
+// The cache is bounded, and dropping makes room from expired entries first.
+func TestKeyCache_Bounded(t *testing.T) {
+	f := newFixture(t)
+	clk := &clock{t: f.now}
+	dir, kc := relayDirectory(t, f, clk, nil)
+	kc.docs.setMax(4)
+	_, err := kc.Key(context.Background(), relay+"#signing")
+	require.NoError(t, err)
+	for i := range 3 { // unknown DIDs: 404, negative-cached
+		_, err := kc.Key(context.Background(), fmt.Sprintf("did:dimo:gone%d#signing", i))
+		require.ErrorIs(t, err, client.ErrNotFound)
+	}
+	assert.Equal(t, 4, kc.docs.len())
+
+	clk.add(11 * time.Second) // the refusals expire, the relay's document does not
+	_, err = kc.Key(context.Background(), "did:dimo:gone9#signing")
+	require.ErrorIs(t, err, client.ErrNotFound)
+	assert.Equal(t, 2, kc.docs.len(), "expired entries go first")
+	gets := dir.gets.Load()
+	_, err = kc.Key(context.Background(), relay+"#signing")
+	require.NoError(t, err)
+	assert.Equal(t, gets, dir.gets.Load(), "the live document was kept")
+
+	for i := range 10 { // all live: the cache still stays within its bound
+		_, _ = kc.Key(context.Background(), fmt.Sprintf("did:dimo:more%d#signing", i))
+		assert.LessOrEqual(t, kc.docs.len(), 4)
+	}
+}
+
+// waitFor waits for wg, failing the test rather than hanging when the code
+// under test never reaches the hook.
+func waitFor(t *testing.T, wg *sync.WaitGroup) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("callers never reached the shared read")
+	}
+}

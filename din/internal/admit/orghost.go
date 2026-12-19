@@ -35,8 +35,20 @@ type OrgHost struct {
 	Identity func(ctx context.Context) (string, error)
 	// Key is the DPoP key that token is bound to.
 	Key *dpop.Key
-	// HTTP is the client to send with; nil means a 10s-timeout client.
+	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
+}
+
+// orgHostClient is the one client every org host call shares, so concurrent
+// admissions reuse connections: DefaultTransport keeps only 2 idle
+// connections per host, and every call past that opens a new TLS
+// connection through Cloudflare.
+var orgHostClient = &http.Client{Timeout: 10 * time.Second, Transport: orgHostTransport()}
+
+func orgHostTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 16
+	return tr
 }
 
 type authorizeRequest struct {
@@ -72,7 +84,7 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 	req.Header.Set(dpop.HeaderName, proof)
 	client := h.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = orgHostClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

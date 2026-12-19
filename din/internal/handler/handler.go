@@ -223,13 +223,17 @@ func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent) er
 }
 
 // writeError maps error classes to HTTP statuses: validation faults are the
-// caller's (400), an unacknowledged publish is retryable (503), everything
-// else is ours (500).
+// caller's (400), a body or batch over its cap is 413, a refused source 403,
+// an unacknowledged publish or unfinished admission is retryable (503),
+// everything else is ours (500).
 func (h *Handlers) writeError(w http.ResponseWriter, err error) {
 	var maxBytes *http.MaxBytesError
 	switch {
 	case errors.As(err, &maxBytes):
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, admit.ErrTooManyEvents):
+		// Deterministic like the size cap: the relay must split the batch.
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, stream.ErrPayloadTooLarge):
 		// Deterministic — the event exceeds NATS max_payload. Map to 413, not the
 		// retryable 503, so the device doesn't re-send the identical oversized

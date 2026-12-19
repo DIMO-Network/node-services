@@ -49,6 +49,15 @@ type Settings struct {
 	// SourcesGrantTTL is how long a grant answer is reused per (source,
 	// vehicle); it bounds how late a revocation takes effect.
 	SourcesGrantTTL time.Duration // SOURCES_GRANT_TTL, default 1m
+	// SourcesMaxEventAge is the oldest event time a relay may send; the
+	// future bound is AllowableTimeSkew.
+	SourcesMaxEventAge time.Duration // MAX_EVENT_AGE, default 8760h
+	// SourcesMaxEvents is the most events one relay request may carry (413
+	// past it).
+	SourcesMaxEvents int // MAX_EVENTS_PER_REQUEST, default 1000
+	// SourcesKeyTTL is how long a source's DID document (its signing keys)
+	// is reused; it bounds how late a key revocation takes effect.
+	SourcesKeyTTL time.Duration // SOURCES_KEY_TTL, default 1m
 
 	// Documents: POST /v2/documents on the attestation listener, where a
 	// person writes documents about a did:dimo car they control, under an
@@ -425,6 +434,17 @@ func Load() (Settings, error) {
 	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", "1m")); err != nil || s.SourcesGrantTTL <= 0 {
 		return s, fmt.Errorf("SOURCES_GRANT_TTL must be a positive duration: %q", os.Getenv("SOURCES_GRANT_TTL"))
 	}
+	if s.SourcesKeyTTL, err = time.ParseDuration(env("SOURCES_KEY_TTL", "1m")); err != nil || s.SourcesKeyTTL <= 0 {
+		return s, fmt.Errorf("SOURCES_KEY_TTL must be a positive duration: %q", os.Getenv("SOURCES_KEY_TTL"))
+	}
+	if s.SourcesMaxEventAge, err = time.ParseDuration(env("MAX_EVENT_AGE", "8760h")); err != nil || s.SourcesMaxEventAge <= 0 {
+		return s, fmt.Errorf("MAX_EVENT_AGE must be a positive duration: %q", os.Getenv("MAX_EVENT_AGE"))
+	}
+	if s.SourcesMaxEvents, err = envInt("MAX_EVENTS_PER_REQUEST", 1000); err != nil {
+		return s, err
+	} else if s.SourcesMaxEvents < 1 {
+		return s, errors.New("MAX_EVENTS_PER_REQUEST must be at least 1")
+	}
 	if err := s.loadDocuments(); err != nil {
 		return s, err
 	}
@@ -434,6 +454,9 @@ func Load() (Settings, error) {
 	skew := env("ALLOWABLE_TIME_SKEW", "5m")
 	if s.AllowableTimeSkew, err = time.ParseDuration(skew); err != nil {
 		return s, fmt.Errorf("parsing ALLOWABLE_TIME_SKEW: %w", err)
+	}
+	if s.AllowableTimeSkew < 0 {
+		return s, fmt.Errorf("ALLOWABLE_TIME_SKEW must not be negative: %s", s.AllowableTimeSkew)
 	}
 
 	if s.LakeCatalogDSN == "" {

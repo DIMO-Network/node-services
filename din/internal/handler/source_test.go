@@ -115,3 +115,27 @@ func TestConnection_DIDSourceAdmissionIsBounded(t *testing.T) {
 		t.Fatalf("admission deadline %s, want within AdmitTimeout %s", adm.deadline, AdmitTimeout)
 	}
 }
+
+// More events than the admitter's cap is a 413 that names the cap, decided
+// before any signature is checked (the admitter here has no keys at all).
+func TestConnection_TooManyEventsIs413(t *testing.T) {
+	pub := &fakePublisher{}
+	h := &Handlers{Admitter: &admit.Admitter{}, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
+	events := make([]string, admit.DefaultMaxEvents+1)
+	for i := range events {
+		events[i] = `{"specversion":"1.0","id":"x","source":"did:dimo:flespi","subject":"did:dimo:car1","type":"dimo.status"}`
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("["+strings.Join(events, ",")+"]"))
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	h.Connection().ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "at most 1000") {
+		t.Fatalf("the refusal must name the cap, got %q", rec.Body)
+	}
+	if pub.batchCalls != 0 {
+		t.Fatal("nothing may be published")
+	}
+}

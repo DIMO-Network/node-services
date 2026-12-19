@@ -310,3 +310,24 @@ func TestLoad_InflightBodyBudgets(t *testing.T) {
 		t.Fatal("malformed MAX_INFLIGHT_DOCUMENT_BODY_BYTES loaded, want an error")
 	}
 }
+
+func TestLoad_SourcesAdmissionBounds(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.SourcesMaxEventAge != 8760*time.Hour || s.SourcesMaxEvents != 1000 || s.SourcesKeyTTL != time.Minute {
+		t.Fatalf("defaults = %s / %d / %s, want 8760h / 1000 / 1m", s.SourcesMaxEventAge, s.SourcesMaxEvents, s.SourcesKeyTTL)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_EVENT_AGE": "720h", "MAX_EVENTS_PER_REQUEST": "50", "SOURCES_KEY_TTL": "30s"})
+	if s.SourcesMaxEventAge != 720*time.Hour || s.SourcesMaxEvents != 50 || s.SourcesKeyTTL != 30*time.Second {
+		t.Fatalf("overrides = %s / %d / %s", s.SourcesMaxEventAge, s.SourcesMaxEvents, s.SourcesKeyTTL)
+	}
+	for _, tc := range []struct{ key, val string }{
+		{"MAX_EVENT_AGE", "0s"}, {"MAX_EVENT_AGE", "-1h"}, {"MAX_EVENT_AGE", "year"},
+		{"MAX_EVENTS_PER_REQUEST", "0"}, {"MAX_EVENTS_PER_REQUEST", "-1"}, {"MAX_EVENTS_PER_REQUEST", "many"},
+		{"SOURCES_KEY_TTL", "0s"}, {"SOURCES_KEY_TTL", "-1m"},
+		{"ALLOWABLE_TIME_SKEW", "-1m"},
+	} {
+		if _, err := loadWithRequiredEnvErr(t, map[string]string{tc.key: tc.val}); err == nil {
+			t.Errorf("%s=%s loaded, want an error", tc.key, tc.val)
+		}
+	}
+}

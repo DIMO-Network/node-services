@@ -23,9 +23,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"golang.org/x/sync/singleflight"
 )
 
 // Extensions din sets on every admitted event, replacing any the source sent.
@@ -46,6 +46,9 @@ var (
 	// ErrUnavailable is a check din could not finish: the directory or the
 	// org host did not answer. The source may retry.
 	ErrUnavailable = errors.New("authorization unavailable")
+	// ErrTooManyEvents is a request carrying more than MaxEvents events.
+	// The source must split it; resending it unchanged cannot succeed.
+	ErrTooManyEvents = errors.New("too many events")
 )
 
 // didSyntax is a DID with no path, query or fragment and no percent-encoding.
@@ -81,10 +84,38 @@ type Admitter struct {
 	GrantTTL, RefusalTTL time.Duration
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
+	// MaxEventAge and TimeSkew bound an event's time: it must lie within
+	// [arrival-MaxEventAge, arrival+TimeSkew]. Defaults DefaultMaxEventAge
+	// and DefaultTimeSkew.
+	MaxEventAge, TimeSkew time.Duration
+	// MaxEvents is the most events one request may carry; past it the
+	// request is refused with ErrTooManyEvents. Default DefaultMaxEvents.
+	MaxEvents int
+
+	// waiting, when set, is called by each caller once it waits on a shared
+	// grant check, for tests.
+	waiting func()
+	grants  singleflight.Group
 
 	mu    sync.Mutex
 	cache map[cacheKey]cached
 }
+
+// Defaults for the Admitter's bounds.
+const (
+	// DefaultMaxEventAge is the oldest event time admitted: a year, the
+	// sink's broken-clock window.
+	DefaultMaxEventAge = 365 * 24 * time.Hour
+	// DefaultTimeSkew is how far ahead of din's clock an event time may be.
+	DefaultTimeSkew = 5 * time.Minute
+	// DefaultMaxEvents is the most events one request may carry.
+	DefaultMaxEvents = 1000
+)
+
+// grantReadTimeout bounds one org host check. Like keyReadTimeout, the check
+// is shared by every admission waiting on it, so it does not stop when one
+// of them gives up.
+const grantReadTimeout = 10 * time.Second
 
 type cacheKey struct{ source, vehicle, ability string }
 
@@ -94,28 +125,38 @@ type cached struct {
 	until   time.Time
 }
 
-// maxCached bounds the answer cache; past it the cache starts over.
+// maxCached bounds the answer cache; past it expired answers are dropped
+// first.
 const maxCached = 100_000
 
 // Admit parses body, one CloudEvent or a JSON array of them, sent by source,
 // and returns the events ready to store. It admits all of them or none.
 // Errors wrap convert.ErrValidation for a malformed event, ErrForbidden or
-// ErrUnavailable.
+// ErrUnavailable, or ErrTooManyEvents.
+//
+// Every event's header and time are checked before any signature or grant,
+// so a batch with one malformed event costs no directory or org host call.
 func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
-	events, err := parse(body)
+	events, err := parse(body, cmp.Or(a.MaxEvents, DefaultMaxEvents))
 	if err != nil {
 		return nil, err
 	}
 	arrived := a.now().UTC()
+	abilities := make([]string, len(events))
 	for i := range events {
-		if err := a.admit(ctx, source, &events[i], arrived); err != nil {
+		if abilities[i], err = a.check(source, &events[i], arrived); err != nil {
+			return nil, fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
+		}
+	}
+	for i := range events {
+		if err := a.admit(ctx, source, &events[i], abilities[i], arrived); err != nil {
 			return nil, fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
 		}
 	}
 	return events, nil
 }
 
-func parse(body []byte) ([]cloudevent.RawEvent, error) {
+func parse(body []byte, maxEvents int) ([]cloudevent.RawEvent, error) {
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("%w: empty body", convert.ErrValidation)
@@ -135,19 +176,24 @@ func parse(body []byte) ([]cloudevent.RawEvent, error) {
 	if len(events) == 0 {
 		return nil, fmt.Errorf("%w: no events", convert.ErrValidation)
 	}
+	if len(events) > maxEvents {
+		return nil, fmt.Errorf("%w: %d in one request, at most %d", ErrTooManyEvents, len(events), maxEvents)
+	}
 	return events, nil
 }
 
-func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawEvent, arrived time.Time) error {
+// check is what din can decide about ev without asking anyone: who sent it,
+// its header, and its time. It returns the ability writing ev takes.
+func (a *Admitter) check(source string, ev *cloudevent.RawEvent, arrived time.Time) (string, error) {
 	if ev.Source != source {
-		return fmt.Errorf("%w: source %q is not the certificate's %q", ErrForbidden, ev.Source, source)
+		return "", fmt.Errorf("%w: source %q is not the certificate's %q", ErrForbidden, ev.Source, source)
 	}
 	if !didSyntax.MatchString(ev.Subject) {
-		return fmt.Errorf("%w: subject must be the vehicle's DID", convert.ErrValidation)
+		return "", fmt.Errorf("%w: subject must be the vehicle's DID", convert.ErrValidation)
 	}
 	ability, ok := abilities[ev.Type]
 	if !ok {
-		return fmt.Errorf("%w: unsupported type %q", convert.ErrValidation, ev.Type)
+		return "", fmt.Errorf("%w: unsupported type %q", convert.ErrValidation, ev.Type)
 	}
 	// The shared header checks, minus their defaults: din may not fill in a
 	// signed field, so a header the defaults would change is incomplete.
@@ -155,14 +201,27 @@ func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawE
 	check := ev.CloudEventHeader
 	check.Extras = nil
 	if err := convert.ValidateHeadersAndSetDefaults(&check, source, "", isBase64); err != nil {
-		return err
+		return "", err
 	}
 	sent := ev.CloudEventHeader
 	sent.Extras = nil
 	if !reflect.DeepEqual(check, sent) {
-		return fmt.Errorf("%w: id, time, subject, specversion and datacontenttype must all be set", convert.ErrValidation)
+		return "", fmt.Errorf("%w: id, time, subject, specversion and datacontenttype must all be set", convert.ErrValidation)
 	}
+	// The time partitions the stored row (by day) and makes it a vehicle's
+	// latest, so a broken or runaway relay clock is refused here; the sink's
+	// clamp does not touch signed relay events.
+	if skew := cmp.Or(a.TimeSkew, DefaultTimeSkew); ev.Time.After(arrived.Add(skew)) {
+		return "", fmt.Errorf("%w: time %s is more than %s ahead of din's clock", convert.ErrValidation, ev.Time.Format(time.RFC3339), skew)
+	}
+	if age := cmp.Or(a.MaxEventAge, DefaultMaxEventAge); ev.Time.Before(arrived.Add(-age)) {
+		return "", fmt.Errorf("%w: time %s is more than %s old", convert.ErrValidation, ev.Time.Format(time.RFC3339), age)
+	}
+	return ability, nil
+}
 
+// admit checks ev's signatures and the grant, then stamps it.
+func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawEvent, ability string, arrived time.Time) error {
 	sigs := provenance.Signatures{
 		Source:   extraString(ev.Extras, provenance.SourceSignatureAttr),
 		Producer: extraString(ev.Extras, provenance.ProducerSignatureAttr),
@@ -188,14 +247,17 @@ func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawE
 }
 
 // signatureError sorts a provenance failure: the source's fault, or a
-// directory that did not answer.
+// directory that did not answer (429, 408, 5xx, a timeout).
 func signatureError(err error) error {
 	switch {
 	case errors.Is(err, provenance.ErrInvalidHeader):
 		return fmt.Errorf("%w: %w", convert.ErrValidation, err)
 	case errors.Is(err, provenance.ErrMissingSignature), errors.Is(err, provenance.ErrWrongSigner),
 		errors.Is(err, provenance.ErrBadSignature), errors.Is(err, provenance.ErrUnknownKey),
-		errors.Is(err, client.ErrNotFound):
+		directoryRefused(err):
+		// directoryRefused: an unknown, deactivated or unusable DID. Cutting
+		// a relay off is done by deactivating its DID, so that is final, not
+		// an outage to retry.
 		return fmt.Errorf("%w: %w", ErrForbidden, err)
 	default:
 		return fmt.Errorf("%w: checking signatures: %w", ErrUnavailable, err)
@@ -204,34 +266,70 @@ func signatureError(err error) error {
 
 func (a *Admitter) authorize(ctx context.Context, source, vehicle, ability string) (string, error) {
 	key := cacheKey{source, vehicle, ability}
-	now := a.now()
-	a.mu.Lock()
-	c, ok := a.cache[key]
-	a.mu.Unlock()
-	if ok && now.Before(c.until) {
+	if c, ok := a.cached(key); ok {
 		return c.grant, c.refusal
 	}
+	// Concurrent misses on one key ask the host once. A DID holds no NUL, so
+	// the flight key is unambiguous.
+	ch := a.grants.DoChan(source+"\x00"+vehicle+"\x00"+ability, func() (any, error) {
+		if c, ok := a.cached(key); ok {
+			return c, nil
+		}
+		return a.ask(ctx, key)
+	})
+	if a.waiting != nil {
+		a.waiting()
+	}
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		c := res.Val.(cached)
+		return c.grant, c.refusal
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
 
-	grant, err := a.Authorizer.Authorize(ctx, source, vehicle, []string{ability})
+func (a *Admitter) cached(key cacheKey) (cached, bool) {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c, ok := a.cache[key]
+	return c, ok && now.Before(c.until)
+}
+
+// ask asks the host about key and caches a grant or a refusal; an outage is
+// returned as the error and not remembered.
+func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantReadTimeout)
+	defer cancel()
+	now := a.now()
+	grant, err := a.Authorizer.Authorize(ctx, key.source, key.vehicle, []string{key.ability})
 	var refusal error
 	switch {
 	case err == nil:
 	case errorsAsRefusal(err):
 		refusal = fmt.Errorf("%w: %w", ErrForbidden, err)
 	default:
-		return "", err // an outage is not remembered
+		return cached{}, err
 	}
 	ttl := cmp.Or(a.GrantTTL, time.Minute)
 	if refusal != nil {
 		ttl = cmp.Or(a.RefusalTTL, 10*time.Second)
 	}
+	c := cached{grant: grant, refusal: refusal, until: now.Add(ttl)}
 	a.mu.Lock()
-	if a.cache == nil || len(a.cache) >= maxCached {
+	defer a.mu.Unlock()
+	if a.cache == nil {
 		a.cache = map[cacheKey]cached{}
 	}
-	a.cache[key] = cached{grant: grant, refusal: refusal, until: now.Add(ttl)}
-	a.mu.Unlock()
-	return grant, refusal
+	if _, ok := a.cache[key]; !ok && len(a.cache) >= maxCached {
+		makeRoom(a.cache, maxCached, now, func(c cached) time.Time { return c.until })
+	}
+	a.cache[key] = c
+	return c, nil
 }
 
 func (a *Admitter) now() time.Time {

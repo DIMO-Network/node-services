@@ -481,6 +481,10 @@ func run(log zerolog.Logger) error {
 			DID:          settings.SourcesDID,
 			KeyFile:      settings.SourcesKeyFile,
 			GrantTTL:     settings.SourcesGrantTTL,
+			KeyTTL:       settings.SourcesKeyTTL,
+			MaxEventAge:  settings.SourcesMaxEventAge,
+			TimeSkew:     settings.AllowableTimeSkew,
+			MaxEvents:    settings.SourcesMaxEvents,
 		})
 		if err != nil {
 			return err
