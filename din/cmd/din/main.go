@@ -53,6 +53,28 @@ var bodyBudgetRejected = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Requests rejected with 429 by a listener's in-flight request-body budget.",
 }, []string{"listener"})
 
+// rateLimited counts requests answered 429 by a per-caller rate limit: the
+// request rate on each listener ("connection", "documents") and a relay's
+// events-per-second share ("connection"). dimo-node alerts read it.
+var rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "din_rate_limited_total",
+	Help: "Requests rejected with 429 by a per-caller rate limit.",
+}, []string{"listener"})
+
+// onBodyBudgetReject counts a request a listener's body budget shed, on
+// arrival or part-way through its body. On the connection listener it also
+// ends the request as limited in din_admit_total; the handler does not count
+// it again.
+func onBodyBudgetReject(listener string) {
+	bodyBudgetRejected.WithLabelValues(listener).Inc()
+	if listener == "connection" {
+		server.CountAdmit(server.OutcomeLimited)
+	}
+}
+
+// relayEventKeys bounds how many relays the events-per-second limiter tracks.
+const relayEventKeys = 10_000
+
 // publishAckTimeout bounds the wait for each JetStream publish ack (see jetstream.New).
 const publishAckTimeout = 10 * time.Second
 
@@ -67,6 +89,35 @@ const writeTimeoutMargin = 5 * time.Second
 // publishAckTimeout, or a compound-slow write has its 503+Retry-After cut off mid-
 // write exactly like the mismatch #5 fixes for the connection path.
 const documentsPrePublishBudget = 15 * time.Second
+
+const (
+	// connectionWriteTimeout is the connection listener's WriteTimeout (25s).
+	// It must exceed the publish-ack budget: the handler blocks up to
+	// publishAckTimeout awaiting the JetStream ack before writing a
+	// 503+Retry-After, which the socket WriteTimeout must not cut short (scale
+	// review #5). A source's admission (handler.AdmitTimeout) runs before the
+	// publish (#5).
+	connectionWriteTimeout = publishAckTimeout + handler.AdmitTimeout + writeTimeoutMargin
+	// documentsWriteTimeout is the documents listener's WriteTimeout (30s): the
+	// pre-publish token check + blob PUT on top of the ack budget (#5).
+	documentsWriteTimeout = publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin
+
+	// connectionRequestTimeout and documentsRequestTimeout are each handler's
+	// one request deadline: the WriteTimeout less writeTimeoutMargin (20s and
+	// 25s). Admission, blob uploads and the publish-ack wait share it instead
+	// of stacking their own timeouts past the WriteTimeout (a blob PUT alone
+	// may take 30s), and the 5s left over is ample to write the 503 +
+	// Retry-After a spent deadline produces. 20s still holds a full
+	// AdmitTimeout followed by a full publishAckTimeout.
+	connectionRequestTimeout = connectionWriteTimeout - writeTimeoutMargin
+	documentsRequestTimeout  = documentsWriteTimeout - writeTimeoutMargin
+
+	// shutdownTimeout bounds the HTTP drain on SIGTERM: as long as any listener
+	// lets a handler write (30s), so a request accepted just before the signal
+	// still gets its answer (R14; dimo-node's preStop sleep keeps traffic coming
+	// while endpoints converge, and 5s + 30s fits the 60s grace period).
+	shutdownTimeout = max(connectionWriteTimeout, documentsWriteTimeout)
+)
 
 func main() {
 	log := zerolog.New(os.Stdout).With().Timestamp().Str("app", "din").Logger()
@@ -286,25 +337,26 @@ func newEraser(ctx context.Context, settings config.Settings, lk *lake.Lake, js 
 
 func lakeConfig(settings config.Settings) lake.Config {
 	return lake.Config{
-		CatalogDSN:        settings.LakeCatalogDSN,
-		DataPath:          settings.LakeDataPath,
-		OverrideDataPath:  settings.LakeOverrideDataPath,
-		S3Region:          settings.S3Region,
-		S3AccessKeyID:     settings.S3AccessKeyID,
-		S3SecretAccessKey: settings.S3SecretAccessKey,
-		S3Endpoint:        settings.S3Endpoint,
-		S3KMSKeyID:        settings.S3KMSKeyID,
-		Encrypted:         settings.LakeEncryptionEnabled,
-		MemoryLimit:       settings.LakeMemoryLimit,
-		Threads:           settings.LakeThreads,
-		TargetFileSize:    settings.LakeTargetFileSize,
-		RowGroupSize:      settings.LakeRowGroupSize,
-		ParquetVersion:    settings.LakeParquetVersion,
-		Compression:       settings.LakeCompression,
-		ExtensionDir:      settings.LakeExtensionDir,
-		DuckLakeVersion:   settings.LakeVersion,
-		TempDirectory:     settings.LakeTempDirectory,
-		MaxConns:          settings.NATSStreamPartitions*settings.LakeWriterConnections + 2,
+		CatalogDSN:           settings.LakeCatalogDSN,
+		DataPath:             settings.LakeDataPath,
+		OverrideDataPath:     settings.LakeOverrideDataPath,
+		S3Region:             settings.S3Region,
+		S3AccessKeyID:        settings.S3AccessKeyID,
+		S3SecretAccessKey:    settings.S3SecretAccessKey,
+		S3Endpoint:           settings.S3Endpoint,
+		S3KMSKeyID:           settings.S3KMSKeyID,
+		Encrypted:            settings.LakeEncryptionEnabled,
+		MemoryLimit:          settings.LakeMemoryLimit,
+		Threads:              settings.LakeThreads,
+		TargetFileSize:       settings.LakeTargetFileSize,
+		RowGroupSize:         settings.LakeRowGroupSize,
+		ParquetVersion:       settings.LakeParquetVersion,
+		Compression:          settings.LakeCompression,
+		ExtensionDir:         settings.LakeExtensionDir,
+		DuckLakeVersion:      settings.LakeVersion,
+		TempDirectory:        settings.LakeTempDirectory,
+		MaxTempDirectorySize: settings.LakeMaxTempDirectorySize,
+		MaxConns:             settings.NATSStreamPartitions*settings.LakeWriterConnections + 2,
 	}
 }
 
@@ -344,11 +396,14 @@ func logCatalogConnBudget(ctx context.Context, lk *lake.Lake, settings config.Se
 
 // newBodyBudgets returns one in-flight body budget per listener, sized from
 // MAX_INFLIGHT_BODY_BYTES and MAX_INFLIGHT_DOCUMENT_BODY_BYTES, so the public
-// documents port cannot exhaust the relay (connection) port's. onReject gets
-// the shedding listener's name, "connection" or "documents".
+// documents port cannot exhaust the relay (connection) port's. On the
+// connection port each relay (certificate DID) holds at most
+// MAX_INFLIGHT_BODY_BYTES_PER_SOURCE of it. onReject gets the shedding
+// listener's name, "connection" or "documents".
 func newBodyBudgets(settings config.Settings, onReject func(listener string)) (connection, documents *httpmw.BodyBudget) {
 	reject := func(listener string) func() { return func() { onReject(listener) } }
-	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"))
+	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"),
+		httpmw.WithPerKeyCap(server.CertSourceKey, settings.MaxInflightBodyBytesPerSource))
 	documents = httpmw.NewBodyBudget(settings.MaxInflightDocumentBodyBytes, reject("documents"))
 	return connection, documents
 }
@@ -481,11 +536,17 @@ func run(log zerolog.Logger) error {
 			DID:          settings.SourcesDID,
 			KeyFile:      settings.SourcesKeyFile,
 			GrantTTL:     settings.SourcesGrantTTL,
+			KeyTTL:       settings.SourcesKeyTTL,
+			MaxEventAge:  settings.SourcesMaxEventAge,
+			TimeSkew:     settings.AllowableTimeSkew,
+			MaxEvents:    settings.SourcesMaxEvents,
 		})
 		if err != nil {
 			return err
 		}
 		admitter = a
+		// A gauge only: it never gates /ready and never ends the process.
+		go runAdmitProbe(ctx, a.Probe, admitProbeInterval, admitProbeMinBackoff, admitProbeInterval, log)
 	} else {
 		log.Warn().Msg("SOURCES_ORG_HOST_URL is unset: the connection port takes events only from relays, so it refuses every request")
 	}
@@ -496,6 +557,11 @@ func run(log zerolog.Logger) error {
 		Publisher:           stream.NewPublisher(js, settings.NATSStreamPartitions),
 		ValidateFingerprint: settings.FingerprintValidation,
 		Log:                 log,
+		EventLimit:          httpmw.NewKeyedLimiter(settings.RelayEventsPerSecond, settings.RelayEventsBurst, relayEventKeys),
+		OnRateLimited:       func() { rateLimited.WithLabelValues("connection").Inc() },
+		// One deadline per request, ending before the listener's WriteTimeout.
+		ConnectionRequestTimeout: connectionRequestTimeout,
+		DocumentsRequestTimeout:  documentsRequestTimeout,
 	}
 
 	documentsHandler, err := documentsRoute(ctx, settings, handlers, log)
@@ -503,9 +569,7 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
-	connectionBudget, documentsBudget := newBodyBudgets(settings, func(listener string) {
-		bodyBudgetRejected.WithLabelValues(listener).Inc()
-	})
+	connectionBudget, documentsBudget := newBodyBudgets(settings, onBodyBudgetReject)
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,
 		TLSCertFile:    settings.TLSCertFile,
@@ -515,12 +579,9 @@ func run(log zerolog.Logger) error {
 		BodyBudget:     connectionBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
-		// Write budget must exceed the publish-ack budget: the handler blocks up to
-		// publishAckTimeout awaiting the JetStream ack before writing a 503+Retry-After,
-		// which the socket WriteTimeout must not cut short (scale review #5).
-		// A source's admission (handler.AdmitTimeout) runs before the publish (#5).
-		WriteTimeout: publishAckTimeout + handler.AdmitTimeout + writeTimeoutMargin,
-		Logger:       log,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
+		WriteTimeout:   connectionWriteTimeout,
+		Logger:         log,
 	}, postOnly(handlers.Connection()))
 	if err != nil {
 		return err
@@ -531,10 +592,10 @@ func run(log zerolog.Logger) error {
 		BodyBudget:     documentsBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
-		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).
-		WriteTimeout: publishAckTimeout + documentsPrePublishBudget + writeTimeoutMargin,
-		Logger:       log,
-		Documents:    documentsHandler,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("documents").Inc() },
+		WriteTimeout:   documentsWriteTimeout,
+		Logger:         log,
+		Documents:      documentsHandler,
 	})
 	// readyGate flips true once all wiring below is complete; /ready stays 503
 	// until then so Kubernetes withholds ingest traffic from a half-started pod.
@@ -675,9 +736,12 @@ func documentsRoute(ctx context.Context, settings config.Settings, handlers *han
 }
 
 // postOnly rejects non-POST requests, mirroring dis's allowed_verbs: [POST].
+// It wraps the connection handler only, so its 405 counts invalid in
+// din_admit_total.
 func postOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
+			server.CountAdmit(server.OutcomeInvalid)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
@@ -722,7 +786,9 @@ func newBaseObjectStore(ctx context.Context, settings config.Settings, bucket st
 	})
 }
 
-// serveHTTP runs srv until ctx cancels, then shuts it down gracefully.
+// serveHTTP runs srv until ctx cancels, then shuts it down gracefully: it stops
+// accepting and waits up to shutdownTimeout for in-flight handlers. Handlers
+// run on the server's own base context, so the cancel does not reach them.
 func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.Logger) error {
 	errCh := make(chan error, 1)
 	go func() {
@@ -742,7 +808,7 @@ func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.L
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			log.Warn().Err(err).Str("addr", srv.Addr).Msg("graceful shutdown failed")

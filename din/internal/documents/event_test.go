@@ -44,7 +44,7 @@ func event() map[string]any {
 	}
 }
 
-func body(t *testing.T, ev any) []byte {
+func body(t testing.TB, ev any) []byte {
 	t.Helper()
 	b, err := json.Marshal(ev)
 	if err != nil {

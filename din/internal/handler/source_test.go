@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/admit"
 	"github.com/DIMO-Network/node-services/din/internal/server"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
 )
 
@@ -113,5 +114,70 @@ func TestConnection_DIDSourceAdmissionIsBounded(t *testing.T) {
 	}
 	if adm.deadline <= 0 || adm.deadline > AdmitTimeout {
 		t.Fatalf("admission deadline %s, want within AdmitTimeout %s", adm.deadline, AdmitTimeout)
+	}
+}
+
+// More events than the admitter's cap is a 413 that names the cap, decided
+// before any signature is checked (the admitter here has no keys at all).
+func TestConnection_TooManyEventsIs413(t *testing.T) {
+	pub := &fakePublisher{}
+	h := &Handlers{Admitter: &admit.Admitter{}, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
+	events := make([]string, admit.DefaultMaxEvents+1)
+	for i := range events {
+		events[i] = `{"specversion":"1.0","id":"x","source":"did:dimo:flespi","subject":"did:dimo:car1","type":"dimo.status"}`
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("["+strings.Join(events, ",")+"]"))
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	h.Connection().ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "at most 1000") {
+		t.Fatalf("the refusal must name the cap, got %q", rec.Body)
+	}
+	if pub.batchCalls != 0 {
+		t.Fatal("nothing may be published")
+	}
+}
+
+// budgetBody fails every read the way the in-flight body budget does when a
+// chunk cannot get budget.
+type budgetBody struct{}
+
+func (budgetBody) Read([]byte) (int, error) { return 0, httpmw.ErrBodyBudget }
+
+// A body read shed by the in-flight budget mid-body is a retryable 429 with
+// Retry-After 1, and nothing reaches admission.
+func TestConnection_BodyBudgetMidBodyIs429(t *testing.T) {
+	adm := &fakeAdmitter{}
+	h := &Handlers{Admitter: adm, Splitter: passSplitter{}, Publisher: &fakePublisher{}, Log: zerolog.Nop()}
+	req := httptest.NewRequest(http.MethodPost, "/", budgetBody{})
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	// The connection server caps the body outside the handler, as here.
+	req.Body = http.MaxBytesReader(rec, req.Body, 1<<20)
+	h.Connection().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("want 429 + Retry-After 1, got %d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if adm.source != "" {
+		t.Fatal("a shed body must not reach admission")
+	}
+}
+
+// Over the size cap is still 413 with the budget wrapping the body.
+func TestConnection_OverCapThroughBudgetIs413(t *testing.T) {
+	h := &Handlers{Admitter: &fakeAdmitter{}, Splitter: passSplitter{}, Publisher: &fakePublisher{}, Log: zerolog.Nop()}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 16)
+		h.Connection().ServeHTTP(w, r)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 64)))
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	httpmw.NewBodyBudget(1<<20, nil).Middleware(16)(inner).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d %s", rec.Code, rec.Body)
 	}
 }

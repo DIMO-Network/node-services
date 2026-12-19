@@ -31,7 +31,7 @@ latestCloudEvent(subject: "did:dimo:…", filter: {type: "dimo.document.thing.de
 }
 ```
 
-`latestCloudEvent` is null when nothing matches. The fetch gRPC port takes the same token as a bearer without the DPoP check and scopes each read to the subjects it names.
+`latestCloudEvent` is null when nothing matches. The fetch gRPC port takes the same token as a bearer without the DPoP check and scopes each read to the subjects it names. Set `GRPC_PORT: 0` to disable the fetch gRPC server entirely (it is not created or listened on; a negative value is rejected at boot). Every fetch RPC is capped at 30s server-side, so a longer client deadline is clamped, and shutdown force-stops gRPC if it has not drained after 25s.
 
 Each grant also carries `era`, the vehicle's control era the org host evaluated it in. With `DIRECTORY_URL` set, dq reads the vehicle's control state from did-directory (cached 5 seconds) and refuses a token whose era the vehicle has left, after a sale, a `revoke-since` or a tombstone, with 401 and `WWW-Authenticate: DPoP error="invalid_token", error_description="token_stale"` (gRPC: `Unauthenticated`, `token_stale`). Exchange again for a current token. When the directory cannot be read, dq serves each grant's windows only up to its last read that confirmed the era, drops live abilities, and answers 503 `control_unavailable` with `Retry-After` when nothing is left (gRPC: `Unavailable`). `REQUIRE_GRANT_ERA` (default false) also refuses grants without an era.
 
@@ -45,6 +45,12 @@ A deleted car's tombstone ends its final era. dq reads the control state for gra
 A car left with nothing after a cut is `token_stale`. A tombstone is final, so during a directory outage the last read that found the car deleted decides it the same way; a grant without an era and no read on file within 2 hours 10 minutes gets `control_unavailable`. Metrics: `dq_token_era_missing_total` counts subjects whose grants carry no era, served unchecked; `dq_token_closed_era_total{mode="soft"|"hard"}` counts those served cut because the car was deleted, which `REQUIRE_GRANT_ERA` keeps serving.
 
 In the charts, `TOKEN_EXCHANGE_ISSUER_URL` is dauth's `<public URL>/exchange` and `TOKEN_EXCHANGE_JWK_KEY_SET_URL` is `<public URL>/exchange/keys`; dev and prod read the directory in-cluster, at `http://did-directory-dev:8080` and `http://did-directory-prod:8080`, and leave `REQUIRE_GRANT_ERA` off.
+
+## Query limits
+
+`/query` and `/mcp` share one policy. A query over 3,000 lexer tokens is refused at parse time, a query reports at most 20 validation errors (plus one summary error), and a request body over 256 KiB is refused. Inline geofence polygons over about 400 vertices (7 tokens each) exceed the token limit; pass them as variables, which count toward the body cap but not the token limit.
+
+Aliased root fields share one budget per operation. Signals and `events` draw on one cell budget, `MAX_SIGNAL_DATA_POINTS` (default 300,000): signals count time buckets × selected signal fields, `events` count rows × selected event fields. `cloudEvents` and `latestCloudEvent` draw on a payload budget, `MAX_OPERATION_PAYLOAD_BYTES` (default 67,108,864 bytes, 64 MiB), which counts the `data` and `dataBase64` bytes they resolve; blob payloads served as `dataUrl` cost nothing. Over either budget the request is a `BAD_REQUEST`. The fetch gRPC API is not a GraphQL operation and keeps its 256 MiB per-call payload cap. `cloudEvents` still clamps `limit` to 1,000.
 
 ## Migrating
 
@@ -87,6 +93,20 @@ The queries `indexes` and `latestIndex` have been removed. If a client does not 
 The service reads from a DuckLake catalog: decoded signals/events in `lake.signals`/`lake.events` and raw cloudevents in `lake.raw_events`, written by din and the materializer. DuckLake is the only backend — there is no query-backend switch.
 
 Configure the catalog with `DUCKLAKE_CATALOG_DSN` (a Postgres DSN in prod for concurrent writers, or a local catalog-file path for single-node/tests) and `DUCKLAKE_DATA_PATH` (where parquet data files live — an `s3://` or `gs://` prefix in prod, a local directory in tests). `BLOB_BUCKET` is the bucket the fetch path presigns/downloads externalized cloudevent payloads from (`gs://name` for GCS). Neither needs stored keys: on AWS the IRSA role is picked up through the default credential chain; on GCP a `gs://` path uses Workload Identity (DuckDB gets a refreshed OAuth bearer token, blobs use the native GCS client, presigned URLs are signed through IAM signBlob). `DUCKLAKE_OVERRIDE_DATA_PATH=true` moves a GCS lake created as `s3://` to `gs://`; see the din README.
+
+### DuckDB spill cap
+
+`DUCKDB_TEMP_DIRECTORY` is where DuckDB spills past `DUCKDB_MEMORY_LIMIT`, normally a sized emptyDir. DuckDB's own cap on that spill defaults to 90% of the node filesystem's free space, which can be far more than the emptyDir, so a runaway query would get the pod evicted. `DUCKDB_MAX_TEMP_DIRECTORY_SIZE` (for example `18GiB`, `4500MiB`) sets `max_temp_directory_size`; a spill past it fails that query only. Keep it under the volume's `sizeLimit`.
+
+A materializer pod (`MATERIALIZER_ENABLED=true`) runs two DuckDB instances on the same mount: the decode instance uses `DUCKDB_MAX_TEMP_DIRECTORY_SIZE`, and the idle query instance uses `DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE` when set (mirroring `DUCKDB_QUERY_MEMORY_LIMIT`), so the two shares add up to less than the volume. A query pod ignores the override. Both are optional (unset keeps the DuckDB default) and are checked at startup: a value other than a number with a `B`, `KB`, `MB`, `GB`, `TB`, `KiB`, `MiB`, `GiB` or `TiB` unit is rejected.
+
+### Materializer stall watchdog
+
+A DuckDB call into the Postgres catalog ignores context deadlines, so a blackholed catalog or a row-lock wait can wedge a materializer pass forever while the pod stays Ready. The materializer therefore watches each loop iteration (the decode pass plus rollup flush, prune, raw-types refresh, erasure and daily refresh). If one runs longer than `MATERIALIZER_STALL_TIMEOUT`, the process logs a fatal error and exits so Kubernetes restarts it. That is safe: the cursor and the inserts commit in one transaction, and the intermediate rollup steps are idempotent.
+
+`MATERIALIZER_STALL_TIMEOUT` is a Go duration. Empty means the default, `30m`. `0` disables the watchdog. Any other value must be at least `5m`. Startup rejects anything else. The boot-time rollup rebuild (`LAKE_REBUILD_ROLLUP_ON_BOOT`) runs before the loop and is not covered.
+
+`dq_materializer_loop_heartbeat_timestamp_seconds` is set to the current Unix time at the start and end of every iteration, and only materializer processes register it. A value that stops advancing means a wedged iteration (`DQMaterializerLoopStuck`).
 
 ### Erasure of hard-deleted cars
 

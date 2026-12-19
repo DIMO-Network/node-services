@@ -2,6 +2,7 @@ package httpmw
 
 import (
 	"hash/fnv"
+	"math"
 	"sync"
 	"time"
 
@@ -49,7 +50,21 @@ func NewKeyedLimiter(perSecond float64, burst, maxKeys int) *KeyedLimiter {
 
 // Allow reports whether key may have one more event now, and spends it.
 func (l *KeyedLimiter) Allow(key string) bool {
-	now := l.now()
+	ok, _ := l.AllowNAfter(key, l.now(), 1)
+	return ok
+}
+
+// AllowN reports whether key may have n more events at now, and spends them.
+// A refused charge spends nothing. More than the burst never passes.
+func (l *KeyedLimiter) AllowN(key string, now time.Time, n int) bool {
+	ok, _ := l.AllowNAfter(key, now, n)
+	return ok
+}
+
+// AllowNAfter is AllowN that also says how long until n events would pass
+// when they do not: the time the bucket needs to refill the shortfall. The
+// wait is negative when n exceeds the burst, since no wait helps.
+func (l *KeyedLimiter) AllowNAfter(key string, now time.Time, n int) (bool, time.Duration) {
 	s := l.shard(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -61,7 +76,14 @@ func (l *KeyedLimiter) Allow(key string) bool {
 		lim = rate.NewLimiter(l.limit, l.burst)
 		s.limiters[key] = lim
 	}
-	return lim.AllowN(now, 1)
+	if lim.AllowN(now, n) {
+		return true, 0
+	}
+	if n > l.burst || l.limit <= 0 {
+		return false, -1
+	}
+	short := float64(n) - lim.TokensAt(now)
+	return false, time.Duration(math.Ceil(short / float64(l.limit) * float64(time.Second)))
 }
 
 // Len is how many keys the limiter tracks.

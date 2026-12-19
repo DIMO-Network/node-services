@@ -83,3 +83,21 @@ func TestSlowReadThreshold_ParsedOnBaseConfig(t *testing.T) {
 		duckConfigFromSettings(&config.Settings{DuckDBSlowReadThreshold: "nope"}).SlowReadThreshold,
 		"a typo falls back to the default rather than disabling the slow-read log")
 }
+
+// The materializer pod runs two DuckDB instances on one spill mount; the idle
+// query instance takes DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE, the decode instance
+// keeps DUCKDB_MAX_TEMP_DIRECTORY_SIZE. A query pod ignores the override.
+func TestQueryDuckConfig_MaterializerTempCap(t *testing.T) {
+	t.Parallel()
+	s := config.Settings{DuckDBMaxTempDirectorySize: "16GiB", DuckDBQueryMaxTempDirectorySize: "2GiB"}
+
+	s.MaterializerEnabled = false
+	assert.Equal(t, "16GiB", queryDuckConfig(&s).DuckDBMaxTempDirectorySize)
+
+	s.MaterializerEnabled = true
+	assert.Equal(t, "2GiB", queryDuckConfig(&s).DuckDBMaxTempDirectorySize)
+	assert.Equal(t, "16GiB", duckConfigFromSettings(&s).DuckDBMaxTempDirectorySize, "decode instance keeps the full share")
+
+	s.DuckDBQueryMaxTempDirectorySize = ""
+	assert.Equal(t, "16GiB", queryDuckConfig(&s).DuckDBMaxTempDirectorySize)
+}

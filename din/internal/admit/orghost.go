@@ -14,6 +14,15 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 )
 
+var (
+	// ErrIdentity is din failing to get its identity token (dauth) or sign
+	// its DPoP proof, before any org host call. It also wraps ErrUnavailable.
+	ErrIdentity = errors.New("din identity unavailable")
+	// ErrNotIssuer is the org host refusing din itself (a 403 with no code):
+	// din's DID is not one of its issuers. It also wraps ErrUnavailable.
+	ErrNotIssuer = errors.New("org host does not list din as an issuer")
+)
+
 // Refusal is the org host declining: no grant lets the source write about
 // the vehicle. Code is the host's refusal code (not_covered, exclusive_hold).
 type Refusal struct {
@@ -35,8 +44,20 @@ type OrgHost struct {
 	Identity func(ctx context.Context) (string, error)
 	// Key is the DPoP key that token is bound to.
 	Key *dpop.Key
-	// HTTP is the client to send with; nil means a 10s-timeout client.
+	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
+}
+
+// orgHostClient is the one client every org host call shares, so concurrent
+// admissions reuse connections: DefaultTransport keeps only 2 idle
+// connections per host, and every call past that opens a new TLS
+// connection through Cloudflare.
+var orgHostClient = &http.Client{Timeout: 10 * time.Second, Transport: orgHostTransport()}
+
+func orgHostTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 16
+	return tr
 }
 
 type authorizeRequest struct {
@@ -52,7 +73,7 @@ type authorizeRequest struct {
 func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: din's identity token: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %w: din's identity token: %w", ErrUnavailable, ErrIdentity, err)
 	}
 	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: source, Vehicle: vehicle, Abilities: abilities})
 	if err != nil {
@@ -65,14 +86,14 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 	}
 	proof, err := h.Key.Proof(http.MethodPost, url, token, time.Now())
 	if err != nil {
-		return "", fmt.Errorf("%w: DPoP proof: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %w: DPoP proof: %w", ErrUnavailable, ErrIdentity, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", dpop.TokenType+" "+token)
 	req.Header.Set(dpop.HeaderName, proof)
 	client := h.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = orgHostClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -98,9 +119,11 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 		return answer.Chain[0], nil
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
+	case resp.StatusCode == http.StatusForbidden:
+		// A 403 with no code is the host refusing din itself (not configured
+		// as an issuer): an outage, not the source's fault.
+		return "", fmt.Errorf("%w: %w: %s: %s", ErrUnavailable, ErrNotIssuer, resp.Status, strings.TrimSpace(string(data)))
 	default:
-		// Includes a 403 with no code, which is the host refusing din itself
-		// (not configured as an issuer): an outage, not the source's fault.
 		return "", fmt.Errorf("%w: org host: %s: %s", ErrUnavailable, resp.Status, strings.TrimSpace(string(data)))
 	}
 }

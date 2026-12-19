@@ -225,6 +225,31 @@ func (m *cellMeter) addOver(n int) bool {
 	return total > int64(m.limit)
 }
 
+// eventFieldCount is how many fields an Event has. Outside a GraphQL events
+// field (direct calls, tests) every one counts as selected.
+const eventFieldCount = 5
+
+// selectedEventFields is how many response cells one event fills: the
+// fields selected on the events field in ctx, __typename aside, at least one.
+func selectedEventFields(ctx context.Context) int {
+	fc := graphql.GetFieldContext(ctx)
+	if fc == nil || fc.Field.Field == nil || fc.Field.Definition == nil ||
+		fc.Field.Definition.Type.Name() != "Event" || !graphql.HasOperationContext(ctx) {
+		return eventFieldCount
+	}
+	n := 0
+	for _, f := range graphql.CollectFieldsCtx(ctx, []string{"Event"}) {
+		if f.Name != typenameField {
+			n++
+		}
+	}
+	return max(n, 1)
+}
+
+func tooManyEventCells(limit int) error {
+	return ValidationError(fmt.Sprintf("query returns more than %d cells (events × selected fields, counted with the signals cells of the same request): use a shorter range, a lower limit or fewer fields or aliases", limit))
+}
+
 // floatJSONLen is the length of v as gqlgen writes it (%g).
 func floatJSONLen(buf *[]byte, v float64) int {
 	*buf = strconv.AppendFloat((*buf)[:0], v, 'g', -1, 64)
