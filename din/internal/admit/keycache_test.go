@@ -237,8 +237,7 @@ func waitFor(t *testing.T, wg *sync.WaitGroup) {
 func TestKeyCache_UpstreamLimited(t *testing.T) {
 	f := newFixture(t)
 	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
-	lim := rate.NewLimiter(rate.Every(time.Hour), 1)
-	kc := NewKeyCache(client.New(dir.srv.URL), time.Minute, lim)
+	kc := NewKeyCache(client.New(dir.srv.URL), time.Minute, NewPacer(rate.Every(time.Hour), 1, 1000, 1000, 100))
 	_, err := kc.Key(context.Background(), relay+"#signing")
 	require.NoError(t, err, "the burst admits the first read")
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -247,4 +246,33 @@ func TestKeyCache_UpstreamLimited(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnavailable)
 	assert.Equal(t, int32(1), dir.gets.Load(), "the limited read never reached the directory")
 	assert.Equal(t, 1, kc.docs.len(), "an outage is not cached")
+}
+
+// A shared directory read whose leader gives up while it waits on the pace
+// still answers the follower that is waiting for it.
+func TestKeyCache_LeaderLeavingDoesNotFailFollower(t *testing.T) {
+	f := newFixture(t)
+	dir := newDirectory(t, map[string]*ecdsa.PublicKey{relay + "#signing": &f.relayKey.PublicKey})
+	p := NewPacer(rate.Every(300*time.Millisecond), 1, 1000, 1000, 100)
+	require.True(t, p.global.Allow(), "spend the burst: the next read waits ~300 ms")
+	joined := make(chan struct{}, 2)
+	kc := newKeyCache(client.New(dir.srv.URL), time.Minute, p, time.Now, func() { joined <- struct{}{} })
+
+	leaderCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	leader := make(chan error, 1)
+	go func() {
+		_, err := kc.Key(leaderCtx, relay+"#signing")
+		leader <- err
+	}()
+	<-joined
+	follower := make(chan error, 1)
+	go func() {
+		_, err := kc.Key(context.Background(), relay+"#signing")
+		follower <- err
+	}()
+	<-joined
+	assert.ErrorIs(t, <-leader, context.DeadlineExceeded)
+	require.NoError(t, <-follower, "the follower gets the shared read")
+	assert.Equal(t, int32(1), dir.gets.Load())
 }

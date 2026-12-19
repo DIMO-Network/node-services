@@ -791,7 +791,7 @@ func TestAdmit_GrantExpiryJittered(t *testing.T) {
 // finish in 9/50 s.
 func TestAdmit_UpstreamLimiterSharedAcrossRequests(t *testing.T) {
 	f := newFixture(t)
-	f.admit.Upstream = rate.NewLimiter(50, 1)
+	f.admit.Upstream = NewPacer(50, 1, 1000, 1000, 100)
 	bodies := make([][]byte, 2)
 	for r := range bodies {
 		parts := make([]string, 10)
@@ -822,7 +822,7 @@ func TestAdmit_UpstreamLimiterSharedAcrossRequests(t *testing.T) {
 // and the answers already fetched stay cached for the retry.
 func TestAdmit_UpstreamLimiterDeadlineIsUnavailable(t *testing.T) {
 	f := newFixture(t)
-	f.admit.Upstream = rate.NewLimiter(rate.Every(time.Hour), 1)
+	f.admit.Upstream = NewPacer(rate.Every(time.Hour), 1, 1000, 1000, 100)
 	f.admit.Concurrency = 1
 	parts := make([]string, 3)
 	for i := range parts {
@@ -837,4 +837,125 @@ func TestAdmit_UpstreamLimiterDeadlineIsUnavailable(t *testing.T) {
 	assert.Contains(t, err.Error(), "event 1 ")
 	assert.Equal(t, 1, f.grants.count())
 	assert.Contains(t, f.admit.cache, cacheKey{relay, "did:dimo:car0", "telemetry:write"}, "the answer fetched stays cached")
+}
+
+// allGrants grants every (source, vehicle), counting calls per source.
+type allGrants struct {
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (g *allGrants) Authorize(_ context.Context, source, _ string, _ []string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.calls == nil {
+		g.calls = map[string]int{}
+	}
+	g.calls[source]++
+	return grant, nil
+}
+
+// fromRelay is a batch from source, signed by key under source#signing,
+// about n distinct vehicles named with prefix.
+func (f *fixture) fromRelay(source string, key *ecdsa.PrivateKey, prefix string, n int) []byte {
+	signer := provenance.Signer{Key: key, KID: source + "#signing"}
+	parts := make([]string, n)
+	for i := range parts {
+		e := f.event(fmt.Sprintf("did:dimo:%s%d", prefix, i))
+		e.hdr.Source, e.hdr.Producer = source, source
+		jws, err := signer.Sign(e.hdr, []byte(data))
+		require.NoError(f.t, err)
+		e.extra[provenance.SourceSignatureAttr] = jws
+		parts[i] = e.json()
+	}
+	return []byte("[" + strings.Join(parts, ",") + "]")
+}
+
+// A relay that has spent its share of the upstream pace waits on it alone:
+// another relay's batch goes through at the global pace meanwhile.
+func TestAdmit_PerSourcePaceIsolatesRelays(t *testing.T) {
+	f := newFixture(t)
+	const relayB = "did:dimo:relayb"
+	keyB := newKey(t)
+	f.admit.Keys = keys{relay + "#signing": &f.relayKey.PublicKey, relayB + "#signing": &keyB.PublicKey}
+	g := &allGrants{}
+	f.admit.Authorizer = g
+	// Global pace ample; each relay 20/s with a burst of 5.
+	f.admit.Upstream = NewPacer(10_000, 10_000, 20, 5, 100)
+
+	bodyA := f.fromRelay(relay, f.relayKey, "a", 25) // 20 past its burst: ~1 s
+	bodyB := f.fromRelay(relayB, keyB, "b", 5)       // within its burst
+	doneA := make(chan error, 1)
+	startA := time.Now()
+	go func() {
+		_, err := f.admit.Admit(context.Background(), relay, bodyA)
+		doneA <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // A has spent its burst and is waiting
+
+	startB := time.Now()
+	_, err := f.admit.Admit(context.Background(), relayB, bodyB)
+	require.NoError(t, err)
+	elapsedB := time.Since(startB)
+	select {
+	case err := <-doneA:
+		t.Fatalf("relay A finished before relay B was admitted (err %v): its share did not hold it back", err)
+	default:
+	}
+	require.NoError(t, <-doneA)
+	elapsedA := time.Since(startA)
+	assert.Less(t, elapsedB, 200*time.Millisecond, "relay B is not held behind relay A")
+	assert.GreaterOrEqual(t, elapsedA, 900*time.Millisecond, "relay A is paced at 20/s past its burst")
+	assert.Equal(t, 25, g.calls[relay])
+	assert.Equal(t, 5, g.calls[relayB])
+}
+
+// slowGrants answers after a delay.
+type slowGrants struct{ calls atomic.Int32 }
+
+func (s *slowGrants) Authorize(context.Context, string, string, []string) (string, error) {
+	s.calls.Add(1)
+	return grant, nil
+}
+
+// A shared grant check whose leader gives up while it waits on the pace
+// still answers the follower that is waiting for it.
+func TestAdmit_LeaderLeavingDoesNotFailFollower(t *testing.T) {
+	f := newFixture(t)
+	g := &slowGrants{}
+	f.admit.Authorizer = g
+	p := NewPacer(rate.Every(300*time.Millisecond), 1, 1000, 1000, 100)
+	require.True(t, p.global.Allow(), "spend the burst: the next call waits ~300 ms")
+	f.admit.Upstream = p
+	joined := make(chan struct{}, 2)
+	f.admit.waiting = func() { joined <- struct{}{} }
+	body := []byte(f.signed(f.event(car)).json())
+
+	leaderCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	leader := make(chan error, 1)
+	go func() {
+		_, err := f.admit.Admit(leaderCtx, relay, body)
+		leader <- err
+	}()
+	<-joined
+	follower := make(chan error, 1)
+	go func() {
+		_, err := f.admit.Admit(context.Background(), relay, body)
+		follower <- err
+	}()
+	<-joined
+	assert.ErrorIs(t, <-leader, context.DeadlineExceeded, "the leader returns at its own deadline")
+	require.NoError(t, <-follower, "the follower gets the shared answer")
+	assert.Equal(t, int32(1), g.calls.Load())
+}
+
+// The per-source limiters are bounded.
+func TestPacer_SourcesBounded(t *testing.T) {
+	p := NewPacer(10_000, 10_000, 1, 1, 4)
+	for i := range 10 {
+		ctx := withSource(context.Background(), fmt.Sprintf("did:dimo:relay%d", i))
+		require.NoError(t, p.wait(ctx))
+		assert.LessOrEqual(t, p.sources.len(), 4)
+	}
 }

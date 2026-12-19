@@ -27,7 +27,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"golang.org/x/sync/singleflight"
-	"golang.org/x/time/rate"
 )
 
 // Extensions din sets on every admitted event, replacing any the source sent.
@@ -97,10 +96,11 @@ type Admitter struct {
 	// at once. Default DefaultConcurrency.
 	Concurrency int
 	// Upstream, when set, paces every directory and org host call of every
-	// request this Admitter serves; New sets it to UpstreamRate with
-	// UpstreamBurst and shares it with the KeyCache. A wait that would
-	// outlast the request is ErrUnavailable. Nil means no pacing.
-	Upstream *rate.Limiter
+	// request this Admitter serves, per relay and for all relays together;
+	// New sets it to the default Pacer and shares it with the KeyCache. A
+	// wait that would outlast a read's own timeout is ErrUnavailable. Nil
+	// means no pacing.
+	Upstream *Pacer
 
 	// waiting, when set, is called by each caller once it waits on a shared
 	// grant check, for tests.
@@ -126,31 +126,6 @@ const (
 	// requests together keep is Upstream's.
 	DefaultConcurrency = 4
 )
-
-// The shared upstream pace. din reaches the directory and the org host on
-// their public URLs, through Cloudflare and Traefik's rate limit, which
-// counts per client IP (100/s average, burst 300), and every caller on the
-// node shares one egress IP. Past that limit calls come back 429, which
-// fails the whole batch with a 503; pacing below it keeps admissions
-// answering instead. 80/s leaves room for the node's other callers, and a
-// burst of 200 lets a cold batch start at once without draining Traefik's
-// 300.
-const (
-	UpstreamRate  = 80
-	UpstreamBurst = 200
-)
-
-// waitUpstream takes one call's turn from lim, or fails with ErrUnavailable
-// when the wait would outlast ctx.
-func waitUpstream(ctx context.Context, lim *rate.Limiter) error {
-	if lim == nil {
-		return nil
-	}
-	if err := lim.Wait(ctx); err != nil {
-		return fmt.Errorf("%w: upstream rate limit: %w", ErrUnavailable, err)
-	}
-	return nil
-}
 
 // grantReadTimeout bounds one org host check. Like keyReadTimeout, the check
 // is shared by every admission waiting on it, so it does not stop when one
@@ -178,6 +153,7 @@ const maxCached = 100_000
 // so a batch with one malformed event costs no directory or org host call.
 func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]cloudevent.RawEvent, error) {
 	events, err := parse(body, cmp.Or(a.MaxEvents, DefaultMaxEvents))
+	ctx = withSource(ctx, source) // whose share of the upstream pace the calls take
 	if err != nil {
 		return nil, err
 	}
@@ -437,12 +413,13 @@ func (a *Admitter) cached(key cacheKey) (cached, bool) {
 // ask asks the host about key and caches a grant or a refusal; an outage is
 // returned as the error and not remembered.
 func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
-	// The wait counts against the request that leads the check.
-	if err := waitUpstream(ctx, a.Upstream); err != nil {
-		return cached{}, err
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantReadTimeout)
 	defer cancel()
+	// The wait is the shared check's, bounded by its own timeout like the
+	// call: a leader that gives up must not fail the followers still waiting.
+	if err := a.Upstream.wait(ctx); err != nil {
+		return cached{}, err
+	}
 	now := a.now()
 	grant, err := a.Authorizer.Authorize(ctx, key.source, key.vehicle, []string{key.ability})
 	var refusal error

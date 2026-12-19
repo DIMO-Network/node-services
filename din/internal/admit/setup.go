@@ -13,7 +13,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
-	"golang.org/x/time/rate"
 )
 
 // Config is what din needs to take events from sources.
@@ -54,7 +53,7 @@ func New(cfg Config) (*Admitter, error) {
 		Audience: []string{strings.TrimRight(cfg.OrgHostURL, "/")}, Scope: "read",
 	}}
 	// One pace for every directory and org host call din makes.
-	upstream := rate.NewLimiter(UpstreamRate, UpstreamBurst)
+	upstream := newDefaultPacer()
 	return &Admitter{
 		Upstream:    upstream,
 		Keys:        NewKeyCache(client.New(cfg.DirectoryURL), cfg.KeyTTL, upstream),

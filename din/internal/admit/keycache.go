@@ -12,7 +12,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"golang.org/x/sync/singleflight"
-	"golang.org/x/time/rate"
 )
 
 const (
@@ -51,7 +50,7 @@ const (
 type KeyCache struct {
 	keys     provenance.Keys
 	docs     docStore
-	upstream *rate.Limiter
+	upstream *Pacer
 }
 
 // docStore is the part of docCache that KeyCache reaches past the Resolver
@@ -67,14 +66,15 @@ type docStore interface {
 
 // NewKeyCache returns a KeyCache over the directory dir, reusing documents
 // for ttl (DefaultKeyTTL when zero). Each directory read first takes a turn
-// from upstream (the Admitter's Upstream; nil = no pacing).
-func NewKeyCache(dir *client.Client, ttl time.Duration, upstream *rate.Limiter) *KeyCache {
+// from upstream (the Admitter's Upstream; nil = no pacing), charged to the
+// relay whose admission leads the read.
+func NewKeyCache(dir *client.Client, ttl time.Duration, upstream *Pacer) *KeyCache {
 	return newKeyCache(dir, ttl, upstream, time.Now, nil)
 }
 
 // newKeyCache is NewKeyCache with a clock and a hook called by each caller
 // once it waits on a directory read, for tests.
-func newKeyCache(dir *client.Client, ttl time.Duration, upstream *rate.Limiter, now func() time.Time, waiting func()) *KeyCache {
+func newKeyCache(dir *client.Client, ttl time.Duration, upstream *Pacer, now func() time.Time, waiting func()) *KeyCache {
 	d := newDocCache(dir.Resolve, ttl, now, waiting)
 	d.upstream = upstream
 	return &KeyCache{keys: provenance.DIDKeys{Directory: d}, docs: d, upstream: upstream}
@@ -97,7 +97,7 @@ var _ provenance.Keys = (*KeyCache)(nil)
 // document type, inferred from the resolve function.
 type docCache[D any] struct {
 	resolve  func(ctx context.Context, did string) (D, error)
-	upstream *rate.Limiter
+	upstream *Pacer
 	ttl      time.Duration
 	now      func() time.Time
 	waiting  func()
@@ -165,12 +165,13 @@ func (c *docCache[D]) cached(did string) (docEntry[D], bool) {
 // fetch reads did from the directory. A document or a refusal is cached and
 // returned as an entry; an outage is returned as the error, uncached.
 func (c *docCache[D]) fetch(ctx context.Context, did string) (docEntry[D], error) {
-	// The wait counts against the request that leads the read.
-	if err := waitUpstream(ctx, c.upstream); err != nil {
-		return docEntry[D]{}, err
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyReadTimeout)
 	defer cancel()
+	// The wait is the shared read's, bounded by its own timeout like the
+	// read: a leader that gives up must not fail the followers still waiting.
+	if err := c.upstream.wait(ctx); err != nil {
+		return docEntry[D]{}, err
+	}
 	doc, err := c.resolve(ctx, did)
 	now := c.now()
 	// Jittered, so the documents one batch fills do not all expire together.
