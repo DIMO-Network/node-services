@@ -13,6 +13,8 @@ import (
 	jwtmiddleware "github.com/auth0/go-jwt-middleware/v2"
 	"github.com/auth0/go-jwt-middleware/v2/jwks"
 	"github.com/auth0/go-jwt-middleware/v2/validator"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 )
 
@@ -112,8 +114,30 @@ func GetValidatedClaims(ctx context.Context) (*validator.ValidatedClaims, bool) 
 	return vc, ok
 }
 
-// ErrorHandler logs JWT errors and delegates to the default error handler.
+var jwtRejectedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "dq_jwt_rejected_total",
+	Help: "Requests whose access token was rejected, by reason: missing, malformed_header or invalid.",
+}, []string{"reason"})
+
+// rejectReason maps a middleware error onto the bounded counter label.
+func rejectReason(err error) string {
+	switch {
+	case errors.Is(err, jwtmiddleware.ErrJWTMissing):
+		return "missing"
+	case errors.Is(err, jwtmiddleware.ErrJWTInvalid):
+		return "invalid"
+	default:
+		// The only other error the middleware raises is a token extraction failure.
+		return "malformed_header"
+	}
+}
+
+// ErrorHandler counts a rejected token, logs it at debug (any caller can
+// trigger it, so it must not flood the error log) and delegates to the default
+// error handler, which fixes the HTTP response.
 func ErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	zerolog.Ctx(r.Context()).Error().Err(err).Msg("error validating token")
+	reason := rejectReason(err)
+	jwtRejectedTotal.WithLabelValues(reason).Inc()
+	zerolog.Ctx(r.Context()).Debug().Err(err).Str("reason", reason).Msg("token rejected")
 	jwtmiddleware.DefaultErrorHandler(w, r, err)
 }
