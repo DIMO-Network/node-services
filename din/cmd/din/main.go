@@ -342,10 +342,6 @@ func logCatalogConnBudget(ctx context.Context, lk *lake.Lake, settings config.Se
 	evt.Msg("PG catalog connection budget: worst case is (partitions*writer_conns+2)*2 libpq conns per pod")
 }
 
-// maintConfig builds the maintainer config from settings. Single source of
-// truth so every caller plumbs the same fields — notably ConsumerStaleness,
-// which gates how long a lagging consumer (dq) is protected from snapshot
-// expiry before its cursor range is reclaimed (SR-2).
 // newBodyBudgets returns one in-flight body budget per listener, sized from
 // MAX_INFLIGHT_BODY_BYTES and MAX_INFLIGHT_DOCUMENT_BODY_BYTES, so the public
 // documents port cannot exhaust the relay (connection) port's. onReject gets
@@ -357,6 +353,10 @@ func newBodyBudgets(settings config.Settings, onReject func(listener string)) (c
 	return connection, documents
 }
 
+// maintConfig builds the maintainer config from settings. Single source of
+// truth so every caller plumbs the same fields — notably ConsumerStaleness,
+// which gates how long a lagging consumer (dq) is protected from snapshot
+// expiry before its cursor range is reclaimed (SR-2).
 func maintConfig(settings config.Settings) lake.MaintConfig {
 	return lake.MaintConfig{
 		Interval:               settings.LakeMaintInterval,
