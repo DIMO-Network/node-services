@@ -109,15 +109,15 @@ func TestObserveMiddleware_KeepsFlush(t *testing.T) {
 // A request the rate limiter refuses is counted both as a 429 and as an
 // admission din could not take.
 func TestRateLimitedRequestIsCounted(t *testing.T) {
-	before := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))
-	h := observeMiddleware("obs-rl", nil)(rateLimitMiddleware(0.001, 1, remoteIPKey, func() { CountAdmit(OutcomeUnavailable) })(
+	before := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))
+	h := observeMiddleware("obs-rl", nil)(rateLimitMiddleware(0.001, 1, remoteIPKey, func() { CountAdmit(OutcomeLimited) })(
 		http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
 	for range 3 {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	}
 	require.Equal(t, 1.0, requestCount("obs-rl", "2xx"))
 	require.Equal(t, 2.0, requestCount("obs-rl", "429"))
-	require.Equal(t, 2.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-before)
+	require.Equal(t, 2.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))-before)
 }
 
 // A panic is a request din could not take: the connection listener counts it

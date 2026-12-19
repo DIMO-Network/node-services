@@ -16,6 +16,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
 	"github.com/DIMO-Network/node-services/din/internal/documents"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
@@ -389,5 +390,106 @@ func TestDocuments_RunsInsideRequestDeadline(t *testing.T) {
 	}
 	if a.left <= 0 || a.left > time.Second {
 		t.Fatalf("documents deadline %v away, want within the 1s request budget", a.left)
+	}
+}
+
+// onceStore takes each key once and refuses a second write to it, the way
+// GCS answers 429 to a second write of one object within a second.
+type onceStore struct {
+	mu   sync.Mutex
+	puts map[string]int
+}
+
+func (s *onceStore) PutObject(_ context.Context, key string, _ []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.puts == nil {
+		s.puts = map[string]int{}
+	}
+	s.puts[key]++
+	if s.puts[key] > 1 {
+		return errors.New("429: object mutation rate exceeded")
+	}
+	return nil
+}
+
+// Two identical large events in one batch upload their blob once and the
+// batch is admitted: the duplicate would race the same object key and, on
+// GCS, 503 the relay into resending the same batch forever. JetStream's
+// Msg-Id dedupe drops the duplicate publish anyway.
+func TestConnection_DuplicateLargeEventsPutOnce(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 64))
+	other := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 64))
+	store := &onceStore{}
+	pub := &fakePublisher{}
+	h := &Handlers{
+		Admitter: &fakeAdmitter{events: []cloudevent.RawEvent{
+			bigEvent("a", data), bigEvent("b", data), bigEvent("a", data), bigEvent("a", other),
+		}},
+		Splitter:  split.New(store, "", 16),
+		Publisher: pub,
+		Log:       zerolog.Nop(),
+	}
+	rec := doConnection(t, h)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: want 200, got %d", rec.Code)
+	}
+	total := 0
+	for key, n := range store.puts {
+		if n != 1 {
+			t.Fatalf("key %s written %d times", key, n)
+		}
+		total += n
+	}
+	// a, b and a-with-other-data are distinct; the second a is the duplicate.
+	if total != 3 {
+		t.Fatalf("puts: want 3, got %d", total)
+	}
+	if len(pub.lastBatch) != 3 {
+		t.Fatalf("batch: want 3 events, got %d", len(pub.lastBatch))
+	}
+	for i, id := range []string{"a", "b", "a"} {
+		if pub.lastBatch[i].ID != id {
+			t.Fatalf("batch[%d] = %s, want %s: first occurrence order lost", i, pub.lastBatch[i].ID, id)
+		}
+	}
+}
+
+// writeError's precedence: a batch that failed both validation and storage
+// answers the retryable 503, a cancelled request is 503, and a documents
+// split failure the splitter did not class is a storage 503.
+func TestWriteError_Precedence(t *testing.T) {
+	docsSplitErr := (&Handlers{Splitter: failOnSplitter{failID: "d"}, Publisher: &fakePublisher{}}).
+		publishOne(context.Background(), statusEvent("d"))
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"validation joined with storage", errors.Join(
+			fmt.Errorf("%w: bad fingerprint", convert.ErrValidation),
+			fmt.Errorf("splitting event x: %w", objstore.ErrUnavailable))},
+		{"storage joined with validation", errors.Join(
+			fmt.Errorf("splitting event x: %w", objstore.ErrUnavailable),
+			fmt.Errorf("%w: bad fingerprint", convert.ErrValidation))},
+		{"context canceled", fmt.Errorf("request deadline spent before publish: %w", context.Canceled)},
+		{"documents split error", docsSplitErr},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("no error to map")
+			}
+			rec := httptest.NewRecorder()
+			outcome := (&Handlers{Log: zerolog.Nop()}).writeError(rec, tc.err)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status: want 503, got %d", rec.Code)
+			}
+			if got := rec.Header().Get("Retry-After"); got != "5" {
+				t.Fatalf("Retry-After: want 5, got %q", got)
+			}
+			if outcome != server.OutcomeUnavailable {
+				t.Fatalf("outcome: want unavailable, got %q", outcome)
+			}
+		})
 	}
 }

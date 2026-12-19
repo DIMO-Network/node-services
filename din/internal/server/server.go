@@ -150,9 +150,9 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	}
 
 	// A request the rate limit refuses never reaches the handler, so it is
-	// counted here as one din could not take.
+	// counted here, as limited (not unavailable, which reads as an outage).
 	onLimited := func() {
-		CountAdmit(OutcomeUnavailable)
+		CountAdmit(OutcomeLimited)
 		if cfg.OnRateLimited != nil {
 			cfg.OnRateLimited()
 		}

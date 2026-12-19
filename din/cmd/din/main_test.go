@@ -151,20 +151,43 @@ func TestNewBodyBudgets_ConnectionPerSourceCap(t *testing.T) {
 	}
 }
 
-// A shed on the connection budget counts unavailable in din_admit_total once;
-// the documents budget is not connection admission and counts nothing.
+// A shed on the connection budget counts limited in din_admit_total once
+// (never unavailable, which reads as an outage); the documents budget is not
+// connection admission and counts nothing.
 func TestOnBodyBudgetReject_AdmitOutcome(t *testing.T) {
-	unavailable := func() float64 {
-		return testutil.ToFloat64(server.AdmitTotal.WithLabelValues(server.OutcomeUnavailable))
+	count := func(outcome string) float64 {
+		return testutil.ToFloat64(server.AdmitTotal.WithLabelValues(outcome))
 	}
-	before := unavailable()
+	limited, unavailable := count(server.OutcomeLimited), count(server.OutcomeUnavailable)
 	onBodyBudgetReject("connection")
-	if got := unavailable() - before; got != 1 {
-		t.Fatalf("connection shed counted %v, want 1", got)
+	if got := count(server.OutcomeLimited) - limited; got != 1 {
+		t.Fatalf("connection shed counted limited %v, want 1", got)
+	}
+	if got := count(server.OutcomeUnavailable) - unavailable; got != 0 {
+		t.Fatalf("connection shed counted unavailable %v, want 0", got)
 	}
 	onBodyBudgetReject("documents")
-	if got := unavailable() - before; got != 1 {
+	if got := count(server.OutcomeLimited) - limited; got != 1 {
 		t.Fatalf("documents shed changed din_admit_total: %v", got-1)
+	}
+}
+
+// A non-POST on the connection port is a 405 counted invalid: every
+// connection request lands in one outcome.
+func TestPostOnly_CountsInvalid(t *testing.T) {
+	invalid := testutil.ToFloat64(server.AdmitTotal.WithLabelValues(server.OutcomeInvalid))
+	reached := false
+	h := postOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET = %d, want 405", rec.Code)
+	}
+	if reached {
+		t.Fatal("GET reached the handler")
+	}
+	if got := testutil.ToFloat64(server.AdmitTotal.WithLabelValues(server.OutcomeInvalid)) - invalid; got != 1 {
+		t.Fatalf("405 counted invalid %v, want 1", got)
 	}
 }
 

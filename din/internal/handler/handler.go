@@ -6,6 +6,8 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,7 +127,7 @@ type Handlers struct {
 const refusalLogsPerMinute = 5
 
 // logRefusal writes one sampled Warn for a request the node refused as
-// forbidden or not from a relay: the source, the reason and the first event's
+// forbidden or not from a relay, or whose body it never received: the source, the reason and the first event's
 // id, never the events or their signatures. firstEvent is only called when the
 // line is written.
 func (h *Handlers) logRefusal(source, reason string, firstEvent func() string) {
@@ -204,7 +206,7 @@ func (h *Handlers) Connection() http.Handler {
 		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			h.refuse(w, source, nil, err)
+			h.refuseBodyRead(w, source, err)
 			return
 		}
 
@@ -235,7 +237,7 @@ func (h *Handlers) Connection() http.Handler {
 				survivors = append(survivors, events[i])
 			}
 		}
-		toPublish, splitErr := h.splitAll(ctx, survivors)
+		toPublish, splitErr := h.splitAll(ctx, dedupe(survivors))
 		// Past the deadline the acks can't be awaited: answer 503 now, while the
 		// response still fits the WriteTimeout. Blobs already uploaded are not
 		// orphans for long: the retry's identical keys overwrite them.
@@ -365,6 +367,64 @@ func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent) er
 	return h.Publisher.Publish(ctx, &stored)
 }
 
+// refuseBodyRead answers a connection request whose body could not be read.
+// A body over its cap (413) or shed by the body budget (429) maps as usual;
+// anything else is the sender not finishing its body (the listener's
+// ReadTimeout, a disconnect, a broken connection): 408, counted invalid and
+// logged through the sampled refusal Warn, since a stalled relay is no din
+// failure.
+func (h *Handlers) refuseBodyRead(w http.ResponseWriter, source string, err error) {
+	var maxBytes *http.MaxBytesError
+	if errors.As(err, &maxBytes) || errors.Is(err, httpmw.ErrBodyBudget) {
+		h.refuse(w, source, nil, err)
+		return
+	}
+	server.CountAdmit(server.OutcomeInvalid)
+	h.logRefusal(source, "reading request body: "+err.Error(), nil)
+	http.Error(w, "request body not received in time", http.StatusRequestTimeout)
+}
+
+// dedupe drops every event identical to an earlier one in the batch, keeping
+// the first: the same JetStream Msg-Id (header key) and the same data. Such a
+// duplicate splits to the same blob key, so two uploads of one object race
+// (GCS refuses a second write to an object within about a second, which would
+// 503 the relay into resending the same batch forever), and JetStream's
+// Msg-Id dedupe would drop its publish anyway.
+func dedupe(events []cloudevent.RawEvent) []cloudevent.RawEvent {
+	if len(events) < 2 {
+		return events
+	}
+	type eventKey struct {
+		msgID string
+		data  [sha256.Size]byte
+	}
+	seen := make(map[eventKey]struct{}, len(events))
+	out := events[:0:0]
+	for i := range events {
+		k := eventKey{msgID: stream.MsgID(&events[i].CloudEventHeader), data: dataDigest(&events[i])}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, events[i])
+	}
+	return out
+}
+
+// dataDigest is a SHA-256 over an event's data and data_base64, kept apart
+// by a length prefix.
+func dataDigest(ev *cloudevent.RawEvent) [sha256.Size]byte {
+	d := sha256.New()
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], uint64(len(ev.Data)))
+	d.Write(n[:])
+	d.Write(ev.Data)
+	d.Write([]byte(ev.DataBase64))
+	var sum [sha256.Size]byte
+	d.Sum(sum[:0])
+	return sum
+}
+
 // refuse answers a failed connection request and counts it in din_admit_total
 // under the outcome writeError reports. A forbidden request also gets a
 // sampled Warn.
@@ -385,9 +445,11 @@ func (h *Handlers) refuse(w http.ResponseWriter, source string, body []byte, err
 // publish, unfinished admission, failed blob upload or spent request deadline
 // is retryable (503), everything else is ours (500). A batch whose events
 // failed both ways answers the retryable 503, so the event the store dropped
-// is resent; the invalid one is refused on its own next time. It returns the din_admit_total outcome of the answer: forbidden for a
-// 403; invalid for a 400 or 413; unavailable for a 429, a 503 or a 500 (the
-// sender retries; the 500 is ours); "" for the documents answers (401, and
+// is resent; the invalid one is refused on its own next time. It returns the
+// din_admit_total outcome of the answer: forbidden for a 403; invalid for a
+// 400 or 413; limited for the relay events-per-second 429; unavailable for a
+// 503 or a 500 (the sender retries; the 500 is ours); "" for the documents
+// answers (401, and
 // the documents 403 and 503, which belong to the documents listener) and for
 // a body-budget shed, which the budget's own hook already counted.
 func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
@@ -412,7 +474,7 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
 		http.Error(w, "too many events a second, retry after the delay", http.StatusTooManyRequests)
-		return server.OutcomeUnavailable
+		return server.OutcomeLimited
 	case errors.Is(err, admit.ErrTooManyEvents):
 		// Deterministic like the size cap: the relay must split the batch.
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -54,12 +56,12 @@ func TestConnection_CountsAdmitOutcome(t *testing.T) {
 		{"payload too large", &Handlers{Admitter: &fakeAdmitter{events: ev}, Publisher: &fakePublisher{batchErr: stream.ErrPayloadTooLarge}}, "did:dimo:r", 413, server.OutcomeInvalid},
 		{"admission unavailable", &Handlers{Admitter: &fakeAdmitter{err: admit.ErrUnavailable}}, "did:dimo:r", 503, server.OutcomeUnavailable},
 		{"publish unavailable", &Handlers{Admitter: &fakeAdmitter{events: ev}, Publisher: &fakePublisher{batchErr: stream.ErrUnavailable}}, "did:dimo:r", 503, server.OutcomeUnavailable},
-		{"relay event rate", &Handlers{Admitter: &fakeAdmitter{err: &admit.RateLimitedError{RetryAfter: time.Second}}}, "did:dimo:r", 429, server.OutcomeUnavailable},
+		{"relay event rate", &Handlers{Admitter: &fakeAdmitter{err: &admit.RateLimitedError{RetryAfter: time.Second}}}, "did:dimo:r", 429, server.OutcomeLimited},
 		{"internal", &Handlers{Admitter: &fakeAdmitter{events: ev}, Publisher: &fakePublisher{batchErr: errors.New("boom")}}, "did:dimo:r", 500, server.OutcomeUnavailable},
 		// The body budget's own hook counts a shed, so the handler adds nothing.
 		{"body budget shed", &Handlers{Admitter: &fakeAdmitter{err: httpmw.ErrBodyBudget}}, "did:dimo:r", 429, ""},
 	}
-	outcomes := []string{server.OutcomeOK, server.OutcomeForbidden, server.OutcomeInvalid, server.OutcomeUnavailable, server.OutcomeNotRelay}
+	outcomes := []string{server.OutcomeOK, server.OutcomeForbidden, server.OutcomeInvalid, server.OutcomeUnavailable, server.OutcomeLimited, server.OutcomeNotRelay}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.h.Splitter = passSplitter{}
@@ -110,4 +112,44 @@ func TestConnection_MissingIdentityCountsNotRelay(t *testing.T) {
 	h.Connection().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x")))
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 	require.Equal(t, 1.0, admitCount(server.OutcomeNotRelay)-before)
+}
+
+// failingBody fails its first Read, the way a stalled relay hits the
+// listener's ReadTimeout or a client disconnects part-way through the body.
+type failingBody struct{ err error }
+
+func (b failingBody) Read([]byte) (int, error) { return 0, b.err }
+
+// A body that cannot be read (timeout, disconnect) is the sender's: 408,
+// counted invalid, logged through the sampled refusal Warn, never an Error.
+// A body over its cap stays 413.
+func TestConnection_BodyReadFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"read timeout", os.ErrDeadlineExceeded, http.StatusRequestTimeout},
+		{"client gone", io.ErrUnexpectedEOF, http.StatusRequestTimeout},
+		{"over the cap", &http.MaxBytesError{Limit: 10}, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf syncBuf
+			h := &Handlers{Admitter: &fakeAdmitter{}, Splitter: passSplitter{}, Log: zerolog.New(&buf)}
+			invalid, unavailable := admitCount(server.OutcomeInvalid), admitCount(server.OutcomeUnavailable)
+			req := httptest.NewRequest(http.MethodPost, "/", failingBody{err: tc.err})
+			req = req.WithContext(server.WithSource(req.Context(), "did:dimo:r"))
+			rec := httptest.NewRecorder()
+			h.Connection().ServeHTTP(rec, req)
+			require.Equal(t, tc.want, rec.Code)
+			require.Equal(t, 1.0, admitCount(server.OutcomeInvalid)-invalid)
+			require.Equal(t, 0.0, admitCount(server.OutcomeUnavailable)-unavailable)
+			require.NotContains(t, buf.String(), `"level":"error"`)
+			if tc.want == http.StatusRequestTimeout {
+				require.Contains(t, buf.String(), `"level":"warn"`)
+				require.Contains(t, buf.String(), "request refused")
+			}
+		})
+	}
 }

@@ -16,11 +16,18 @@ const (
 	// OutcomeForbidden is a relay or an event the node refuses.
 	OutcomeForbidden = "forbidden"
 	// OutcomeInvalid is a request the sender must change: malformed, too
-	// large or too many events.
+	// large, too many events, a body it did not finish sending (408) or a
+	// method other than POST (405).
 	OutcomeInvalid = "invalid"
-	// OutcomeUnavailable is a request din could not take now: a 429 shed or
-	// rate limit, a 503, or our own failure. The sender retries.
+	// OutcomeUnavailable is a request din could not take or store now: an
+	// upstream (directory, org host, dauth), the blob store or the NATS publish
+	// failed, the request deadline ran out, or din itself failed (500). The
+	// sender retries.
 	OutcomeUnavailable = "unavailable"
+	// OutcomeLimited is a 429: the request-rate limit, the relay's
+	// events-per-second limit or the in-flight body budget. The sender slows
+	// down and retries.
+	OutcomeLimited = "limited"
 	// OutcomeNotRelay is a client certificate or source that names no relay DID.
 	OutcomeNotRelay = "not_relay"
 )
@@ -29,7 +36,7 @@ const (
 // alerts read it (DinIngestStopped watches outcome="ok").
 var AdmitTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "din_admit_total",
-	Help: "Connection-port requests by admission outcome: ok, forbidden, invalid, unavailable, not_relay.",
+	Help: "Connection-port requests by admission outcome: ok, forbidden, invalid, limited, unavailable, not_relay.",
 }, []string{"outcome"})
 
 var httpRequests = promauto.NewCounterVec(prometheus.CounterOpts{

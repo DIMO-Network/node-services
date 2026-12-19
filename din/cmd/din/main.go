@@ -63,12 +63,12 @@ var rateLimited = promauto.NewCounterVec(prometheus.CounterOpts{
 
 // onBodyBudgetReject counts a request a listener's body budget shed, on
 // arrival or part-way through its body. On the connection listener it also
-// ends the request as one din could not take; the handler does not count it
-// again.
+// ends the request as limited in din_admit_total; the handler does not count
+// it again.
 func onBodyBudgetReject(listener string) {
 	bodyBudgetRejected.WithLabelValues(listener).Inc()
 	if listener == "connection" {
-		server.CountAdmit(server.OutcomeUnavailable)
+		server.CountAdmit(server.OutcomeLimited)
 	}
 }
 
@@ -736,9 +736,12 @@ func documentsRoute(ctx context.Context, settings config.Settings, handlers *han
 }
 
 // postOnly rejects non-POST requests, mirroring dis's allowed_verbs: [POST].
+// It wraps the connection handler only, so its 405 counts invalid in
+// din_admit_total.
 func postOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
+			server.CountAdmit(server.OutcomeInvalid)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}

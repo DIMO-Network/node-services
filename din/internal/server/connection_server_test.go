@@ -520,7 +520,8 @@ func TestRateLimitMiddleware_RetryAfterAndCount(t *testing.T) {
 }
 
 // Through the real server, a request the rate limit refuses is a 429 in
-// din_http_requests_total, counts unavailable once in din_admit_total and still
+// din_http_requests_total, counts limited once in din_admit_total (never
+// unavailable, which reads as an outage) and still
 // reaches the caller's OnRateLimited hook. Not parallel: it reads global counters.
 func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
 	ca, cfg := connectionTestSetup(t)
@@ -536,6 +537,7 @@ func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
 	client := newMTLSClient(ca, &clientCert)
 
 	unavailable := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))
+	admitLimited := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))
 	limited := testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))
 	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
@@ -544,6 +546,7 @@ func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
 		require.Equal(t, want, resp.StatusCode)
 	}
 	assert.Equal(t, int64(1), hooked.Load())
-	assert.Equal(t, 1.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-unavailable)
+	assert.Equal(t, 0.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-unavailable)
+	assert.Equal(t, 1.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))-admitLimited)
 	assert.Equal(t, 1.0, testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))-limited)
 }
