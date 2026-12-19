@@ -126,13 +126,20 @@ func singleFlight(check func(context.Context) error, timeout time.Duration) func
 			f = &flight{done: make(chan struct{})}
 			inflight = f
 			go func() {
+				// A panicking check fails the probe: nothing above this
+				// goroutine recovers, so it would end the process.
+				defer func() {
+					if r := recover(); r != nil {
+						f.err = fmt.Errorf("readiness check panicked: %v", r)
+					}
+					mu.Lock()
+					inflight = nil
+					mu.Unlock()
+					close(f.done)
+				}()
 				checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 				defer cancel()
 				f.err = check(checkCtx)
-				mu.Lock()
-				inflight = nil
-				mu.Unlock()
-				close(f.done)
 			}()
 		}
 		mu.Unlock()

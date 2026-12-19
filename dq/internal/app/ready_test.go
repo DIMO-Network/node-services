@@ -298,6 +298,23 @@ func TestSingleFlight_SharesResult(t *testing.T) {
 // TestSingleFlight_CheckGetsDetachedContext: the backing check must outlive
 // the caller that started it (other probes may be waiting on it), so the
 // caller's cancellation doesn't reach it; its own timeout does.
+// A check that panics fails the probe instead of crashing the process from
+// the flight goroutine, and the next probe starts a fresh check.
+func TestSingleFlight_PanicFailsCheck(t *testing.T) {
+	var calls atomic.Int32
+	check := singleFlight(func(context.Context) error {
+		if calls.Add(1) == 1 {
+			panic("duckdb exploded")
+		}
+		return nil
+	}, time.Second)
+	err := check(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "duckdb exploded")
+	require.NoError(t, check(context.Background()), "the flight is cleared after a panic")
+	assert.Equal(t, int32(2), calls.Load())
+}
+
 func TestSingleFlight_CheckGetsDetachedContext(t *testing.T) {
 	got := make(chan context.Context, 1)
 	sf := singleFlight(func(ctx context.Context) error { got <- ctx; <-ctx.Done(); return ctx.Err() }, 30*time.Millisecond)

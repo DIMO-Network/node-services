@@ -114,7 +114,7 @@ func main() {
 			logger.Fatal().Err(err).Int("port", cfg.GRPCPort).Msg("Couldn't listen for gRPC.")
 		}
 		logger.Info().Msgf("gRPC server started on port: %d", cfg.GRPCPort)
-		runnerGroup.Go(func() error { return runGRPC(runnerCtx, rpcServer, lis, grpcStopTimeout) })
+		runnerGroup.Go(func() error { return runGRPC(runnerCtx, rpcServer, lis, grpcStopTimeout, logger) })
 	} else {
 		logger.Info().Msg("gRPC server disabled (GRPC_PORT=0).")
 	}
@@ -185,8 +185,9 @@ const grpcStopTimeout = 25 * time.Second
 // runGRPC serves srv on lis until ctx is cancelled, then drains with GracefulStop.
 // The vendored runner.RunGRPC's GracefulStop is unbounded: a client holding a
 // long RPC open (a deadline longer than the pod's grace period) would hang
-// shutdown until SIGKILL. After stopTimeout this falls back to a hard Stop.
-func runGRPC(ctx context.Context, srv *grpc.Server, lis net.Listener, stopTimeout time.Duration) error {
+// shutdown until SIGKILL. After stopTimeout this falls back to a hard Stop,
+// logged on logger.
+func runGRPC(ctx context.Context, srv *grpc.Server, lis net.Listener, stopTimeout time.Duration, logger zerolog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(lis) }()
 
@@ -207,7 +208,7 @@ func runGRPC(ctx context.Context, srv *grpc.Server, lis net.Listener, stopTimeou
 	select {
 	case <-stopped:
 	case <-time.After(stopTimeout):
-		zerolog.Ctx(ctx).Warn().Dur("timeout", stopTimeout).Msg("gRPC server did not drain in time; forcing stop")
+		logger.Warn().Dur("timeout", stopTimeout).Msg("gRPC server did not drain in time; forcing stop")
 		srv.Stop()
 		<-stopped
 	}

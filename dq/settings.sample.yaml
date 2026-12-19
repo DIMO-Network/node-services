@@ -56,6 +56,12 @@ DUCKDB_THREADS: 0
 DUCKDB_MAX_CONNS: 0
 DUCKDB_EXTENSION_DIR: ""
 DUCKDB_TEMP_DIRECTORY: ""
+# Cap on DuckDB's spill to DUCKDB_TEMP_DIRECTORY (e.g. 18GiB, 4500MiB); keep it
+# under the volume's sizeLimit. Empty keeps DuckDB's default (90% of free disk).
+DUCKDB_MAX_TEMP_DIRECTORY_SIZE: ""
+# Materializer only: the idle query instance's spill cap on the same mount.
+# Empty uses DuckDB's default.
+DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE: ""
 DUCKDB_S3_ENDPOINT: ""
 # Query fleet: how far back a source-filtered latest/availableSignals/dataSummary/
 # snapshot read scans (those bypass the signals_latest rollup). A Go duration —
