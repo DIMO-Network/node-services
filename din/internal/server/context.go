@@ -1,6 +1,6 @@
 // Package server provides the HTTP listeners for the din ingest path: an
-// mTLS connection server, the attestation listener (which since v1 attestation
-// was retired serves only POST /v2/documents), and an operational server
+// mTLS connection server, the attestation listener (which serves only
+// POST /v2/documents), and an operational server
 // (ping/ready/metrics). On the connection server, middleware injects the
 // verified client certificate's source into the request context; the business
 // handler is supplied by the caller.

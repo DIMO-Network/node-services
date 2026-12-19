@@ -36,9 +36,9 @@ func TestDocumentsServer_DocumentsRoute(t *testing.T) {
 	assert.Equal(t, 2, docsReached)
 }
 
-// v1 attestation is retired: every other path, with or without a Bearer
-// token, is 410 Gone and says where documents go now.
-func TestDocumentsServer_V1PathsAreGone(t *testing.T) {
+// Every other path, with or without a Bearer token, is 404 and never reaches
+// the documents handler.
+func TestDocumentsServer_OtherPathsNotFound(t *testing.T) {
 	docs := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("only /v2/documents reaches the documents handler")
 	})
@@ -46,19 +46,16 @@ func TestDocumentsServer_V1PathsAreGone(t *testing.T) {
 
 	for _, path := range []string{"/", "/v2/documents/", "/v2/documents/x", "/v2/document", "/V2/documents", "/attestation"} {
 		for _, bearer := range []string{"", "eyJhbGciOiJSUzI1NiJ9.e30.sig"} {
-			rec := serve(srv, http.MethodPost, path, bearer)
-			assert.Equal(t, http.StatusGone, rec.Code, path)
-			assert.Contains(t, rec.Body.String(), RetiredV1Message, path)
+			assert.Equal(t, http.StatusNotFound, serve(srv, http.MethodPost, path, bearer).Code, path)
 		}
 	}
 }
 
-// Without a documents handler, /v2/documents is 404 and the v1 paths are
-// still 410.
+// Without a documents handler, /v2/documents is 404 like every other path.
 func TestDocumentsServer_NoDocumentsHandler(t *testing.T) {
 	srv := NewDocumentsServer(DocumentsServerConfig{})
 	assert.Equal(t, http.StatusNotFound, serve(srv, http.MethodPost, "/v2/documents", "").Code)
-	assert.Equal(t, http.StatusGone, serve(srv, http.MethodPost, "/", "").Code)
+	assert.Equal(t, http.StatusNotFound, serve(srv, http.MethodPost, "/", "").Code)
 }
 
 // The listener is rate limited per remote address.

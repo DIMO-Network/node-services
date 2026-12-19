@@ -19,8 +19,8 @@ type Settings struct {
 
 	// HTTP servers.
 	ConnectionAddr string // DIS_CONNECTION_ADDRESS
-	// AttestationAddr is the attestation listener, which since v1
-	// attestation was retired serves only POST /v2/documents.
+	// AttestationAddr is the attestation listener, which serves only
+	// POST /v2/documents.
 	AttestationAddr string // DIS_ATTESTATION_ADDRESS
 	OpsAddr         string
 	TLSCertFile     string

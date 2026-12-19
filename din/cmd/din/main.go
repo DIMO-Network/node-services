@@ -500,8 +500,7 @@ func run(log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// The attestation listener serves POST /v2/documents only; v1 attestation is
-	// retired and every other path answers 410 Gone.
+	// The attestation listener serves POST /v2/documents only.
 	attestationSrv := server.NewDocumentsServer(server.DocumentsServerConfig{
 		Addr:           settings.AttestationAddr,
 		RateLimitRPS:   settings.RateLimitRPS,
