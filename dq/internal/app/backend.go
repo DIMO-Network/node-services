@@ -141,7 +141,7 @@ func newQueryBackend(settings *config.Settings, logger zerolog.Logger) (reposito
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("couldn't create DuckDB service: %w", err)
 	}
-	queries := duck.NewLakeQueries(duckSvc)
+	queries := duck.NewLakeQueries(duckSvc).WithMaxDataPoints(settings.SignalDataPointLimit())
 	cleanup := closeDuck(duckSvc, logger)
 	// Source-filtered latest/summary fallback floor (scale review R3 #9).
 	// Unset keeps duck.DefaultSourceFilterLookback; "0" disables the floor.

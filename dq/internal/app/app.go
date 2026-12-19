@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/era"
 	"github.com/DIMO-Network/node-services/dq/internal/fetch/rpc"
 	"github.com/DIMO-Network/node-services/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/scalars"
 	"github.com/DIMO-Network/node-services/dq/internal/limits"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
@@ -38,6 +39,11 @@ var AppName = "dq"
 // maxGRPCMessageBytes bounds gRPC message size. Cloudevent blob payloads reach
 // ~50 MiB; the 4 MiB default would truncate them on the fetch path (CHD-22).
 const maxGRPCMessageBytes = 50 << 20 // 50 MiB
+
+// MaxHTTPBodyBytes caps a request body on the public query surface. GraphQL
+// queries/variables are small; this blunts a single oversized POST. The MCP
+// wrapper reads bodies under the same cap.
+const MaxHTTPBodyBytes = 4 << 20 // 4 MiB
 
 // App is the main application.
 type App struct {
@@ -88,7 +94,9 @@ func New(settings config.Settings) (*App, error) {
 		}
 	}()
 
-	signalRepo, err := repositories.NewRepository(backend)
+	signalRepo, err := repositories.NewRepository(backend,
+		repositories.WithMaxSignalResponseBytes(settings.SignalResponseByteLimit()),
+		repositories.WithMaxSignalDataPoints(settings.SignalDataPointLimit()))
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create signal repository: %w", err)
 	}
@@ -204,10 +212,14 @@ func New(settings config.Settings) (*App, error) {
 		)
 	}
 
+	mcpTools, err := graph.OverrideMCPTools(graph.MCPTools)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't build MCP tools: %w", err)
+	}
 	mcpHandler, err := mcpserver.New(
 		newMCPExecutor(es),
 		"DIMO Query", "0.1.0", "dq",
-		mcpserver.WithTools(graph.MCPTools),
+		mcpserver.WithTools(mcpTools),
 		mcpserver.WithCondensedSchema(graph.CondensedSchema),
 	)
 	if err != nil {
@@ -231,7 +243,7 @@ func New(settings config.Settings) (*App, error) {
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
 		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
-		MCPHandler:    authChain("mcp", mcpHandler),
+		MCPHandler:    authChain("mcp", graph.NormalizeSignalToolCalls(mcpHandler, MaxHTTPBodyBytes)),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,
@@ -260,6 +272,9 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 
 	grpcPanic := metrics.GRPCPanicker{Logger: logger}
 	interceptors := []grpc.UnaryServerInterceptor{
+		// Outermost, so the logging middleware below keeps the full error and
+		// callers get only the code: DuckDB, S3 and panic text stays server-side.
+		rpc.MaskInternalErrors,
 		metrics.GRPCMetricsAndLogMiddleware(logger),
 		recovery.UnaryServerInterceptor(recovery.WithRecoveryHandler(grpcPanic.GRPCPanicRecoveryHandler)),
 		// Process-wide admission (shared with the HTTP chain): the fetch port
@@ -362,9 +377,15 @@ func applyQueryPolicy(t queryPolicyTarget) {
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
 	// by field, so it cannot say which query is slow or how often it runs.
 	t.Use(rootFieldMetrics{})
+	// One signals budget per operation, so aliased signals roots share the
+	// data point and response size caps.
+	t.Use(signalsBudget{})
 	// Raw resolver and directive errors (DuckDB, S3, upstream text) reach the
 	// caller as a coded "internal server error"; coded gqlerrors pass, and so
 	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
 	t.Use(maskRawErrors)
-	t.SetErrorPresenter(errorhandler.ErrorPresenter)
+	// A zero time resolves to null before marshalling, so a Time! field
+	// nulls its parent; dq's context-form Time scalar cannot do that alone.
+	t.Use(scalars.ZeroTimeIsNull{})
+	t.SetErrorPresenter(errorPresenter)
 }

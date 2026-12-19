@@ -10,6 +10,13 @@ MAX_REQUEST_DURATION: 30s
 MAX_CONCURRENT_REQUESTS_PER_SUBJECT: 0
 # Process-wide in-flight cap (HTTP+gRPC), the pool admission control (H11). 0 disables.
 MAX_CONCURRENT_REQUESTS: 0
+# Per operation: rows its signals queries may read (buckets with data x
+# requested signals) and cells of the response (buckets x selected signal
+# fields, nulls included); bounds memory. 0 = default (300000).
+MAX_SIGNAL_DATA_POINTS: 0
+# Estimated JSON size cap for one signals response; over it the query is a
+# BAD_REQUEST pointing at the fetch API. 0 = default (10000000, 10 MB).
+MAX_SIGNAL_RESPONSE_BYTES: 0
 # Per-caller rate limit on /query and /mcp (each on its own): token subject, or
 # client address when anonymous. Empty = defaults (20/s, burst 40); RPS 0 = off.
 RATE_LIMIT_RPS: ""

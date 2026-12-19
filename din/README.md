@@ -117,6 +117,8 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
+| `MAX_BODY_BYTES` / `MAX_INFLIGHT_BODY_BYTES` | no | per-request body cap on :9443 (default 32 MiB) / bytes of request bodies in flight on :9443 (default 128 MiB, 0 = off). A request is charged its Content-Length (its cap if unknown) while it runs; one that cannot fit within 100 ms gets 429 + `Retry-After: 1` and counts `din_requests_rejected_body_budget_total{listener}`. Size it under the pod's memory limit |
+| `MAX_INFLIGHT_DOCUMENT_BODY_BYTES` | no | the same bound for `POST /v2/documents` on :9442, a separate budget so unauthenticated slow bodies cannot starve :9443 (default 16 MiB, 0 = off) |
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |

@@ -30,6 +30,19 @@ type Settings struct {
 	// unboundedly behind slow queries (H11). Size to a small multiple of
 	// DUCKDB_MAX_CONNS. 0 (default) disables it.
 	MaxConcurrentRequests int `yaml:"MAX_CONCURRENT_REQUESTS"`
+	// MaxSignalDataPoints caps, per GraphQL operation and summed over
+	// aliased signals roots, both the rows its signals queries may read from
+	// DuckDB (one row per time bucket per requested aggregation that has
+	// data) and the cells of the response (time buckets × selected signal
+	// fields, nulls included). The row count bounds memory while rows stream
+	// in; the cell count bounds the heap gqlgen takes to build the response.
+	// Unset or <= 0 means DefaultMaxSignalDataPoints.
+	MaxSignalDataPoints int `yaml:"MAX_SIGNAL_DATA_POINTS"`
+	// MaxSignalResponseBytes caps the estimated signals JSON of one GraphQL
+	// operation, summed over aliased signals roots. It does not bound memory
+	// (MaxSignalDataPoints does). Unset or <= 0 means
+	// DefaultMaxSignalResponseBytes.
+	MaxSignalResponseBytes int `yaml:"MAX_SIGNAL_RESPONSE_BYTES"`
 	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
 	// per caller: the access token's subject when a valid one is present, the
 	// client address otherwise. Empty takes the default (20 a second, bursts
@@ -300,6 +313,38 @@ const (
 	DefaultRateLimitRPS   = 20
 	DefaultRateLimitBurst = 40
 )
+
+// Signals query caps used when their settings are unset.
+const (
+	// DefaultMaxSignalDataPoints is the row and cell cap used when
+	// MAX_SIGNAL_DATA_POINTS is unset. gqlgen holds about 1.5 KB of heap per
+	// response cell, nulls included, while it builds a signals response, so
+	// 300k cells is about 450 MB for one operation. A cell is 10-150 bytes
+	// of JSON, so a dense query normally hits the response size cap below
+	// first and a wide, mostly-null one hits this cap.
+	DefaultMaxSignalDataPoints = 300_000
+	// DefaultMaxSignalResponseBytes is the signals response size cap used
+	// when MAX_SIGNAL_RESPONSE_BYTES is unset: 10 MB of JSON. Bulk exports
+	// belong on the fetch API.
+	DefaultMaxSignalResponseBytes = 10_000_000
+)
+
+// SignalDataPointLimit returns the effective cap on rows per signals query.
+func (s Settings) SignalDataPointLimit() int {
+	if s.MaxSignalDataPoints <= 0 {
+		return DefaultMaxSignalDataPoints
+	}
+	return s.MaxSignalDataPoints
+}
+
+// SignalResponseByteLimit returns the effective cap on the estimated JSON
+// size of one signals response.
+func (s Settings) SignalResponseByteLimit() int {
+	if s.MaxSignalResponseBytes <= 0 {
+		return DefaultMaxSignalResponseBytes
+	}
+	return s.MaxSignalResponseBytes
+}
 
 // RateLimit is RATE_LIMIT_RPS and RATE_LIMIT_BURST with their defaults.
 func (s *Settings) RateLimit() (perSecond float64, burst int, err error) {

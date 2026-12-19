@@ -133,10 +133,6 @@ func runBackfillAndExit(cfg config.Settings, fromStr, toStr string, logger zerol
 	}
 }
 
-// maxHTTPBodyBytes caps a request body on the public query surface. GraphQL
-// queries/variables are small; this blunts a single oversized POST.
-const maxHTTPBodyBytes = 4 << 20 // 4 MiB
-
 // serveHTTP runs handler on addr with production timeouts and a body-size cap,
 // draining gracefully on ctx cancel via a FRESH bounded context. The vendored
 // runner.RunHandler set no timeouts (slowloris / idle exhaustion) and shut down
@@ -146,7 +142,7 @@ const maxHTTPBodyBytes = 4 << 20 // 4 MiB
 func serveHTTP(ctx context.Context, group *errgroup.Group, log zerolog.Logger, handler http.Handler, addr string) {
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           http.MaxBytesHandler(handler, maxHTTPBodyBytes),
+		Handler:           http.MaxBytesHandler(handler, app.MaxHTTPBodyBytes),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,

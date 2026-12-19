@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/DIMO-Network/node-services/din/internal/documents"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog"
 )
@@ -63,6 +65,9 @@ type ConnectionConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// BodyBudget bounds the request-body bytes in flight on this listener; it
+	// is not shared with the documents listener. Nil disables it.
+	BodyBudget *httpmw.BodyBudget
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
 }
@@ -82,6 +87,10 @@ type DocumentsServerConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// BodyBudget bounds the request-body bytes in flight on this listener, so
+	// unauthenticated slow bodies here cannot starve the mTLS relay port. It
+	// charges only DocumentsPath requests. Nil disables it.
+	BodyBudget *httpmw.BodyBudget
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
 	// Documents serves DocumentsPath: v2 documents, which carry a dauth
@@ -139,6 +148,7 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	h := certSourceHandler(handler)
 	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
+	h = cfg.BodyBudget.Middleware(cfg.MaxBodyBytes)(h)
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, certSourceKey)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
@@ -178,7 +188,7 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 			http.Error(w, "documents are not enabled on this node", http.StatusNotFound)
 		})
 	}
-	h := routeDocuments(docs)
+	h := routeDocuments(cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(docs))
 	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 

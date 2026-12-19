@@ -37,11 +37,21 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/sink"
 	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 )
+
+// bodyBudgetRejected counts requests shed by the in-flight body budget. It is a
+// load-shed answered before any handler runs, so it is not an ingest failure.
+var bodyBudgetRejected = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "din_requests_rejected_body_budget_total",
+	Help: "Requests rejected with 429 by a listener's in-flight request-body budget.",
+}, []string{"listener"})
 
 // publishAckTimeout bounds the wait for each JetStream publish ack (see jetstream.New).
 const publishAckTimeout = 10 * time.Second
@@ -332,6 +342,17 @@ func logCatalogConnBudget(ctx context.Context, lk *lake.Lake, settings config.Se
 	evt.Msg("PG catalog connection budget: worst case is (partitions*writer_conns+2)*2 libpq conns per pod")
 }
 
+// newBodyBudgets returns one in-flight body budget per listener, sized from
+// MAX_INFLIGHT_BODY_BYTES and MAX_INFLIGHT_DOCUMENT_BODY_BYTES, so the public
+// documents port cannot exhaust the relay (connection) port's. onReject gets
+// the shedding listener's name, "connection" or "documents".
+func newBodyBudgets(settings config.Settings, onReject func(listener string)) (connection, documents *httpmw.BodyBudget) {
+	reject := func(listener string) func() { return func() { onReject(listener) } }
+	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"))
+	documents = httpmw.NewBodyBudget(settings.MaxInflightDocumentBodyBytes, reject("documents"))
+	return connection, documents
+}
+
 // maintConfig builds the maintainer config from settings. Single source of
 // truth so every caller plumbs the same fields — notably ConsumerStaleness,
 // which gates how long a lagging consumer (dq) is protected from snapshot
@@ -482,12 +503,16 @@ func run(log zerolog.Logger) error {
 		return err
 	}
 
+	connectionBudget, documentsBudget := newBodyBudgets(settings, func(listener string) {
+		bodyBudgetRejected.WithLabelValues(listener).Inc()
+	})
 	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
 		Addr:           settings.ConnectionAddr,
 		TLSCertFile:    settings.TLSCertFile,
 		TLSKeyFile:     settings.TLSKeyFile,
 		ClientCAFiles:  []string{settings.TLSClientCAFile},
 		MaxBodyBytes:   settings.MaxBodyBytes,
+		BodyBudget:     connectionBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		// Write budget must exceed the publish-ack budget: the handler blocks up to
@@ -503,6 +528,7 @@ func run(log zerolog.Logger) error {
 	// The attestation listener serves POST /v2/documents only.
 	attestationSrv := server.NewDocumentsServer(server.DocumentsServerConfig{
 		Addr:           settings.AttestationAddr,
+		BodyBudget:     documentsBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,
 		// Budget the pre-publish token check + blob PUT on top of the ack budget (#5).

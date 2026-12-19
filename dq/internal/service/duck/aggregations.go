@@ -10,6 +10,7 @@ import (
 
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/opbudget"
 	"github.com/DIMO-Network/node-services/dq/internal/service/qtypes"
 )
 
@@ -96,12 +97,30 @@ func (q *Queries) GetAggregatedSignals(ctx context.Context, subject string, aggA
 		" GROUP BY group_timestamp, signal_type, signal_index" +
 		" ORDER BY group_timestamp ASC, signal_type ASC, signal_index ASC"
 
+	// Cancelling interrupts DuckDB when the data point cap is hit instead of
+	// letting it finish a result nobody will read.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	rows, err := q.svc.queryLake(ctx, "signalsRange", stmt, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed querying duckdb for aggregated signals: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck
+	// Inside a GraphQL operation the cap holds for the whole operation, so
+	// aliased signals roots share it; elsewhere it holds per call.
+	budget := opbudget.From(ctx)
 	for rows.Next() {
+		if q.maxDataPoints > 0 {
+			n := int64(len(signals) + 1)
+			if budget != nil {
+				n = budget.AddRows(1)
+			}
+			if n > int64(q.maxDataPoints) {
+				cancel()
+				_ = rows.Close()
+				return nil, &TooManyDataPointsError{Limit: q.maxDataPoints}
+			}
+		}
 		var signal qtypes.AggSignal
 		var ts time.Time
 		var loc vss.Location
