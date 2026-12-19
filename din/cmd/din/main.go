@@ -544,6 +544,8 @@ func run(log zerolog.Logger) error {
 			return err
 		}
 		admitter = a
+		// A gauge only: it never gates /ready and never ends the process.
+		go runAdmitProbe(ctx, a.Probe, admitProbeInterval, admitProbeMinBackoff, admitProbeInterval, log)
 	} else {
 		log.Warn().Msg("SOURCES_ORG_HOST_URL is unset: the connection port takes events only from relays, so it refuses every request")
 	}

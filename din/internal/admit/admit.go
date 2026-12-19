@@ -135,6 +135,9 @@ type Admitter struct {
 	// ErrUnavailable. Nil means no pacing.
 	Upstream *Pacer
 
+	// ProbeCaller is the caller Probe asks the org host about: din's own DID.
+	ProbeCaller string
+
 	// waiting, when set, is called by each caller once it waits on a shared
 	// grant check, for tests.
 	waiting func()

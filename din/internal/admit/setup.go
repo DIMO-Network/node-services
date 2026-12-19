@@ -58,6 +58,7 @@ func New(cfg Config) (*Admitter, error) {
 		Upstream:    upstream,
 		Keys:        NewKeyCache(client.New(cfg.DirectoryURL), cfg.KeyTTL, upstream),
 		Authorizer:  &OrgHost{BaseURL: cfg.OrgHostURL, Identity: identity.Token, Key: key, HTTP: orgHostClient},
+		ProbeCaller: cfg.DID,
 		GrantTTL:    cfg.GrantTTL,
 		MaxEventAge: cfg.MaxEventAge,
 		TimeSkew:    cfg.TimeSkew,
