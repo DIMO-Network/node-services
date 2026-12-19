@@ -4,11 +4,10 @@ import "testing"
 
 // TestWithCatalogConnectTimeout pins the options added to a Postgres catalog
 // DSN: connect_timeout, so a boot against an unreachable catalog fails in
-// seconds, and libpq TCP keepalives. On a blackholed catalog (TCP open,
-// nothing answering) DuckDB ignores its ctx and a catalog read blocks for
-// minutes; keepalives turn the dead peer into an error in about a minute
-// (30s idle + 3 x 10s probes). Options the DSN already sets are kept; only
-// missing ones are added.
+// seconds, and libpq TCP keepalives, which turn a dead peer or dropped network
+// path on an idle connection into an error in about a minute (30s idle +
+// 3 x 10s probes). Options the DSN already sets are kept; only missing ones
+// are added.
 func TestWithCatalogConnectTimeout(t *testing.T) {
 	const ka = "keepalives=1 keepalives_idle=30 keepalives_interval=10 keepalives_count=3"
 	const kaURL = "keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3"

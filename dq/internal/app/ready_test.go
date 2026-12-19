@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -246,8 +247,29 @@ func TestReadyHandler_SingleFlightWhileHung(t *testing.T) {
 	require.Equal(t, int32(1), h.calls.Load(), "no second check while one is in flight")
 
 	close(h.release) // the hung check finally returns nil
-	require.Eventually(t, func() bool { return probe() == http.StatusOK }, time.Second, 5*time.Millisecond)
-	require.Equal(t, int32(2), h.calls.Load(), "a new check starts once the hung one is done")
+	// A probe right after the release may still join the old flight (200 with
+	// one call) before it clears; keep probing until one has started a fresh
+	// check. Each probe starts at most one, so the count lands on exactly 2.
+	require.Eventually(t, func() bool { return probe() == http.StatusOK && h.calls.Load() == 2 },
+		time.Second, 5*time.Millisecond, "a new check starts once the hung one is done")
+}
+
+// joinSpy is a ctx that signals the first time Done is called. singleFlight
+// calls Done only in its final select, after the caller has started or joined
+// the flight, so joined closing means the caller is waiting on that flight.
+type joinSpy struct {
+	context.Context
+	once   sync.Once
+	joined chan struct{}
+}
+
+func newJoinSpy() *joinSpy {
+	return &joinSpy{Context: context.Background(), joined: make(chan struct{})}
+}
+
+func (j *joinSpy) Done() <-chan struct{} {
+	j.once.Do(func() { close(j.joined) })
+	return j.Context.Done()
 }
 
 // TestSingleFlight_SharesResult: concurrent callers share one backing check
@@ -258,11 +280,14 @@ func TestSingleFlight_SharesResult(t *testing.T) {
 	sf := singleFlight(h.check, time.Minute)
 
 	errs := make(chan error, 4)
+	var joined sync.WaitGroup
 	for range 4 {
-		go func() { errs <- sf(context.Background()) }()
+		ctx := newJoinSpy()
+		joined.Add(1)
+		go func() { errs <- sf(ctx) }()
+		go func() { <-ctx.joined; joined.Done() }()
 	}
-	require.Eventually(t, func() bool { return h.calls.Load() == 1 }, time.Second, time.Millisecond)
-	time.Sleep(10 * time.Millisecond) // let the other callers join the in-flight check
+	joined.Wait() // every caller is waiting on the in-flight check
 	close(h.release)
 	for range 4 {
 		require.ErrorIs(t, <-errs, h.result)
@@ -336,8 +361,7 @@ func TestPingCatalog(t *testing.T) {
 // TestCatalogPingConfig_DropsLibpqOnlyOptions: pgx forwards unknown DSN keys
 // to the server as runtime parameters, and Postgres rejects libpq client
 // options like keepalives as unrecognized. If those reached the server, every
-// ping would fail, the catalog would always look down, and the backstop would
-// never fire.
+// ping would be a refused login instead of a real connect + ping.
 func TestCatalogPingConfig_DropsLibpqOnlyOptions(t *testing.T) {
 	cfg, err := catalogPingConfig("host=h dbname=db user=u keepalives=1 keepalives_idle=30 keepalives_interval=10 keepalives_count=3 tcp_user_timeout=5000 application_name=dq")
 	require.NoError(t, err)
@@ -408,4 +432,47 @@ func TestPingCatalog_Postgres(t *testing.T) {
 		opts = strings.ReplaceAll(opts, " ", "&")
 	}
 	require.False(t, pingCatalog(context.Background(), dsn+sep+opts), "keepalive options must not make a reachable catalog look down")
+}
+
+// pgErrorServer is a fake Postgres that answers every startup with an
+// ErrorResponse carrying code, the way a real server rejects a login.
+func pgErrorServer(t *testing.T, code string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				be := pgproto3.NewBackend(c, c)
+				if _, err := be.ReceiveStartupMessage(); err != nil {
+					return
+				}
+				be.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: code, Message: "rejected by test server"})
+				_ = be.Flush()
+			}(c)
+		}
+	}()
+	return "postgres://u@" + ln.Addr().String() + "/db?sslmode=disable"
+}
+
+// TestPingCatalog_ServerErrorIsReachable: a server that answers with a
+// Postgres error (bad password, unknown database or runtime parameter, too
+// many connections) is reachable. Calling that "down" would hold the exit
+// forever on a config or capacity problem a restart might fix, silently
+// disarming the backstop. The 57P0x shutdown/startup codes are the exception:
+// the catalog is going down or not up yet, which is the outage case.
+func TestPingCatalog_ServerErrorIsReachable(t *testing.T) {
+	ctx := context.Background()
+	for _, code := range []string{"28P01", "3D000", "42704", "53300"} {
+		assert.False(t, pingCatalog(ctx, pgErrorServer(t, code)), "SQLSTATE %s: the server answered, so the catalog is reachable", code)
+	}
+	for _, code := range []string{"57P01", "57P02", "57P03"} {
+		assert.True(t, pingCatalog(ctx, pgErrorServer(t, code)), "SQLSTATE %s: the catalog is shutting down or starting up", code)
+	}
 }

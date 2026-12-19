@@ -172,11 +172,15 @@ const pgCatalogConnectTimeout = 10
 //
 //   - connect_timeout: a boot against an unreachable catalog fails in seconds
 //     (pod restarts + retries) instead of blocking on the OS TCP timeout.
-//   - keepalives*: on a blackholed catalog (TCP open, nothing answering)
-//     DuckDB ignores its ctx and a catalog read blocks until the OS gives up,
-//     which took minutes in the probe. TCP keepalives turn a dead peer into
-//     an error in about a minute (30s idle + 3 probes 10s apart). The
-//     postgres extension passes them through to libpq.
+//   - keepalives*: TCP keepalives detect a dead peer or a dropped network
+//     path on an idle connection (catalog host gone, failover to a new
+//     address, a NAT or conntrack entry dropped) and turn it into an error in
+//     about a minute (30s idle + 3 probes 10s apart) instead of the OS
+//     default of hours. They do not help when the peer's TCP stack is alive
+//     but Postgres doesn't answer (a paused or wedged PG still ACKs the
+//     probes), nor while unacknowledged data is in flight (tcp_user_timeout
+//     covers that). The postgres extension passes them through to libpq, in
+//     URL and keyword form alike.
 var catalogConnOptions = []struct{ key, value string }{
 	{"connect_timeout", strconv.Itoa(pgCatalogConnectTimeout)},
 	{"keepalives", "1"},

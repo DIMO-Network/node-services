@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // readyProbeTimeout bounds the catalog readiness query so a wedged catalog
@@ -146,8 +149,9 @@ func singleFlight(check func(context.Context) error, timeout time.Duration) func
 // pingCatalog reports whether the catalog Postgres is unreachable, with a
 // direct pgx connect + ping bounded by catalogPingTimeout. It gates the
 // sustained-NotReady exit (R15), so anything that is not a Postgres outage
-// answers false and leaves the backstop armed: a file catalog, no DSN, or a
-// DSN pgx can't parse.
+// answers false and leaves the backstop armed: a file catalog, no DSN, a DSN
+// pgx can't parse, or a server that answers with an error (see
+// catalogAnswered).
 func pingCatalog(ctx context.Context, dsn string) bool {
 	if !duck.IsPostgresDSN(dsn) {
 		return false
@@ -160,15 +164,34 @@ func pingCatalog(ctx context.Context, dsn string) bool {
 	defer cancel()
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return true
+		return !catalogAnswered(err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	return conn.Ping(ctx) != nil
+	if err := conn.Ping(ctx); err != nil {
+		return !catalogAnswered(err)
+	}
+	return false
+}
+
+// catalogAnswered reports whether err is a Postgres error response, meaning
+// the server is reachable and answering: a bad password, an unknown database
+// or runtime parameter, too many connections. Treating those as "down" would
+// hold the exit forever on a config or capacity problem and silently disarm
+// the backstop. The exception is SQLSTATE class 57P (admin_shutdown,
+// crash_shutdown, cannot_connect_now): the catalog is shutting down or not up
+// yet, which is the outage case.
+func catalogAnswered(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return !strings.HasPrefix(pgErr.Code, "57P")
 }
 
 // libpqOnlyOptions are libpq client options that pgx doesn't know and would
 // otherwise send to the server as runtime parameters, which Postgres rejects
-// ("unrecognized configuration parameter"), failing every ping.
+// ("unrecognized configuration parameter"). Dropping them keeps the ping a
+// real connect + ping rather than a login the server refuses.
 var libpqOnlyOptions = []string{"keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout"}
 
 // catalogPingConfig parses the catalog DSN (URL or libpq keyword form) for
