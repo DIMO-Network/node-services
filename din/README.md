@@ -93,6 +93,12 @@ With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
 
 **Connection-license ingest is retired.** It took a license address from the certificate CN, rewrote subject and producer to `did:erc721` and checked no grant; dq on a v2 node serves only `did:dimo` grants, so nothing it stored was readable, and erasure never reached it. A license sender becomes a relay: register a DID, get a certificate naming it, wrap each payload in a signed CloudEvent about the car's `did:dimo` DID, and hold a `telemetry:write` grant from the car's controller. `AFTERMARKET_NFT_ADDRESS` and `SYNTHETIC_NFT_ADDRESS` are no longer read.
 
+### Certificate and client CA reload
+
+din rereads `TLS_CERT_FILE`, `TLS_KEY_FILE` and `TLS_CA_CERT_FILE` without a restart, so a cert-manager renewal or a new CA root (an ML-DSA root next to the P-256 one) takes effect on a running pod. A :9443 handshake checks the files at most every 30s (no background goroutine) and compares their bytes, which follows a Kubernetes secret volume's `..data` symlink swap. New material replaces the old only once it loads: the certificate must parse with a key that matches it, and every block of the CA file must be a certificate that parses. A half-written file, or a new certificate whose key has not been written yet, keeps the last good certificate and CA pool serving, and logs an Error (`TLS reload failed`, with `kind` `server certificate` or `client CAs`) at most every 5 minutes per kind until the files load; the next good load logs an Info (`reloaded the TLS server certificate` / `reloaded the TLS client CAs`). Connections already open keep the certificate they started with. At startup the files must load or din exits.
+
+- `din_tls_cert_not_after_seconds{kind="server"}`: the served :9443 certificate's NotAfter in unix seconds, set at startup and on each reload. A rotation that never loads leaves it at the old expiry; dimo-node's `DinTLSCertExpiring` fires when it is less than 14 days away.
+
 ### Metrics and refusal logs
 
 - `din_http_requests_total{listener,code}`: every request on the `connection` (:9443) and `documents` (:9442) listeners, refusals from the rate limit and the body budget included. `code` is `2xx`, `4xx`, `429`, `5xx` or `503`; 429 and 503 are not in the 4xx and 5xx buckets. `din_http_request_seconds{listener}` is the duration histogram.
@@ -145,7 +151,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DUCKLAKE_DATA_PATH` | yes | `s3://bucket/prefix/`, `gs://bucket/prefix/` or absolute local path |
 | `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
-| `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443 |
+| `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443; reread on change, see [certificate and client CA reload](#certificate-and-client-ca-reload) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
 | `SOURCES_GRANT_TTL` | no | how long an org host answer is reused per (source, vehicle, ability), default `1m`; bounds how late a grant revocation takes effect. Refusals are reused for 10s |
 | `SOURCES_KEY_TTL` | no | how long a source's DID document (its signing keys) is reused, default `1m`, > 0; bounds how late a key revocation takes effect. Directory refusals are reused for 10s, outages never |
