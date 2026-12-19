@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,5 +102,44 @@ func TestNewBodyBudgets_OnePerListener(t *testing.T) {
 	defer mu.Unlock()
 	if len(rejected) != 1 || rejected[0] != "documents" {
 		t.Fatalf("rejections = %v, want [documents]", rejected)
+	}
+}
+
+// The connection budget caps each source's share at
+// MaxInflightBodyBytesPerSource: with the total far from full, a second
+// request from the source holding its whole share is shed.
+func TestNewBodyBudgets_ConnectionPerSourceCap(t *testing.T) {
+	var mu sync.Mutex
+	var rejected []string
+	conn, _ := newBodyBudgets(config.Settings{MaxInflightBodyBytes: 1 << 20, MaxInflightBodyBytesPerSource: 100}, func(l string) {
+		mu.Lock()
+		defer mu.Unlock()
+		rejected = append(rejected, l)
+	})
+	body := strings.Repeat("x", 100)
+	read, unblock := make(chan struct{}), make(chan struct{})
+	defer close(unblock)
+	go conn.Middleware(100)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		close(read)
+		<-unblock
+	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first connection request never read its body")
+	}
+
+	rec := httptest.NewRecorder()
+	conn.Middleware(100)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("same source over its share = %d, want 429", rec.Code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(rejected) != 1 || rejected[0] != "connection" {
+		t.Fatalf("rejections = %v, want [connection]", rejected)
 	}
 }

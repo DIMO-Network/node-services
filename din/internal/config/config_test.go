@@ -311,6 +311,31 @@ func TestLoad_InflightBodyBudgets(t *testing.T) {
 	}
 }
 
+// A source's share of the connection budget defaults to one full request
+// (MAX_BODY_BYTES), follows MAX_BODY_BYTES when only that is set, and 0 turns
+// the per-source cap off.
+func TestLoad_InflightBodyBytesPerSource(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.MaxInflightBodyBytesPerSource != 32<<20 {
+		t.Fatalf("default = %d, want MAX_BODY_BYTES (32 MiB)", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_BODY_BYTES": "1048576"})
+	if s.MaxInflightBodyBytesPerSource != 1<<20 {
+		t.Fatalf("with MAX_BODY_BYTES=1MiB = %d, want 1 MiB", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "0"})
+	if s.MaxInflightBodyBytesPerSource != 0 {
+		t.Fatalf("0 did not disable: %d", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "67108864"})
+	if s.MaxInflightBodyBytesPerSource != 64<<20 {
+		t.Fatalf("override = %d, want 64 MiB", s.MaxInflightBodyBytesPerSource)
+	}
+	if _, err := loadWithRequiredEnvErr(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "-1"}); err == nil {
+		t.Fatal("negative MAX_INFLIGHT_BODY_BYTES_PER_SOURCE loaded, want an error")
+	}
+}
+
 func TestLoad_SourcesAdmissionBounds(t *testing.T) {
 	s := loadWithRequiredEnv(t, nil)
 	if s.SourcesMaxEventAge != 8760*time.Hour || s.SourcesMaxEvents != 1000 || s.SourcesKeyTTL != time.Minute {

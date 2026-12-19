@@ -204,10 +204,11 @@ func remoteIPKey(r *http.Request) string {
 	return host
 }
 
-// certSourceKey keys rate limiting on the client certificate's relay DID so
-// each relay gets its own bucket; falls back to the remote IP when there is no
-// verified chain or the certificate names no DID (it is refused anyway).
-func certSourceKey(r *http.Request) string {
+// CertSourceKey keys per-relay limits (the rate limiter, the body budget's
+// per-source share) on the client certificate's relay DID so each relay gets
+// its own bucket; falls back to the remote IP when there is no verified chain
+// or the certificate names no DID (it is refused anyway).
+func CertSourceKey(r *http.Request) string {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
 		if source, ok := certSource(r.TLS.VerifiedChains[0][0]); ok {
 			return source

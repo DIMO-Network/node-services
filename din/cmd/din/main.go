@@ -344,11 +344,14 @@ func logCatalogConnBudget(ctx context.Context, lk *lake.Lake, settings config.Se
 
 // newBodyBudgets returns one in-flight body budget per listener, sized from
 // MAX_INFLIGHT_BODY_BYTES and MAX_INFLIGHT_DOCUMENT_BODY_BYTES, so the public
-// documents port cannot exhaust the relay (connection) port's. onReject gets
-// the shedding listener's name, "connection" or "documents".
+// documents port cannot exhaust the relay (connection) port's. On the
+// connection port each relay (certificate DID) holds at most
+// MAX_INFLIGHT_BODY_BYTES_PER_SOURCE of it. onReject gets the shedding
+// listener's name, "connection" or "documents".
 func newBodyBudgets(settings config.Settings, onReject func(listener string)) (connection, documents *httpmw.BodyBudget) {
 	reject := func(listener string) func() { return func() { onReject(listener) } }
-	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"))
+	connection = httpmw.NewBodyBudget(settings.MaxInflightBodyBytes, reject("connection"),
+		httpmw.WithPerKeyCap(server.CertSourceKey, settings.MaxInflightBodyBytesPerSource))
 	documents = httpmw.NewBodyBudget(settings.MaxInflightDocumentBodyBytes, reject("documents"))
 	return connection, documents
 }

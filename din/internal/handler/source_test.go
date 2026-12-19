@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/admit"
 	"github.com/DIMO-Network/node-services/din/internal/server"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
 )
 
@@ -137,5 +138,46 @@ func TestConnection_TooManyEventsIs413(t *testing.T) {
 	}
 	if pub.batchCalls != 0 {
 		t.Fatal("nothing may be published")
+	}
+}
+
+// budgetBody fails every read the way the in-flight body budget does when a
+// chunk cannot get budget.
+type budgetBody struct{}
+
+func (budgetBody) Read([]byte) (int, error) { return 0, httpmw.ErrBodyBudget }
+
+// A body read shed by the in-flight budget mid-body is a retryable 429 with
+// Retry-After 1, and nothing reaches admission.
+func TestConnection_BodyBudgetMidBodyIs429(t *testing.T) {
+	adm := &fakeAdmitter{}
+	h := &Handlers{Admitter: adm, Splitter: passSplitter{}, Publisher: &fakePublisher{}, Log: zerolog.Nop()}
+	req := httptest.NewRequest(http.MethodPost, "/", budgetBody{})
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	// The connection server caps the body outside the handler, as here.
+	req.Body = http.MaxBytesReader(rec, req.Body, 1<<20)
+	h.Connection().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("want 429 + Retry-After 1, got %d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+	if adm.source != "" {
+		t.Fatal("a shed body must not reach admission")
+	}
+}
+
+// Over the size cap is still 413 with the budget wrapping the body.
+func TestConnection_OverCapThroughBudgetIs413(t *testing.T) {
+	h := &Handlers{Admitter: &fakeAdmitter{}, Splitter: passSplitter{}, Publisher: &fakePublisher{}, Log: zerolog.Nop()}
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 16)
+		h.Connection().ServeHTTP(w, r)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 64)))
+	req = req.WithContext(server.WithSource(req.Context(), "did:dimo:flespi"))
+	rec := httptest.NewRecorder()
+	httpmw.NewBodyBudget(1<<20, nil).Middleware(16)(inner).ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("want 413, got %d %s", rec.Code, rec.Body)
 	}
 }

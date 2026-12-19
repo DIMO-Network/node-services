@@ -435,3 +435,63 @@ func TestConnectionServer_BodyBudgetWired(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
 }
+
+// On the connection port a relay's share of the body budget is keyed on its
+// certificate DID: while one relay's full-size request is in flight its next
+// is shed, and a relay with another DID still gets through.
+func TestConnectionServer_BodyBudgetPerRelay(t *testing.T) {
+	t.Parallel()
+	const maxBody = 256 << 10
+	ca, cfg := connectionTestSetup(t)
+	cfg.MaxBodyBytes = maxBody
+	cfg.BodyBudget = httpmw.NewBodyBudget(4<<20, nil, httpmw.WithPerKeyCap(CertSourceKey, maxBody))
+
+	read := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
+		if src, _ := SourceFromContext(r.Context()); src == testRelayDID {
+			once.Do(func() { close(read) })
+			<-unblock
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() { close(unblock) })
+
+	relayA := ca.issueRelay(t)
+	clientA := newMTLSClient(ca, &relayA)
+	other, err := url.Parse("did:dimo:other-relay")
+	require.NoError(t, err)
+	relayB := ca.issueWithURIs(t, "other relay", false, other)
+	clientB := newMTLSClient(ca, &relayB)
+	body := strings.Repeat("x", maxBody)
+
+	go func() {
+		resp, err := clientA.Post(baseURL+"/", "application/json", strings.NewReader(body))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never read its body")
+	}
+
+	resp, err := clientA.Post(baseURL+"/", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "same relay's second full request")
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
+
+	resp, err = clientB.Post(baseURL+"/", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "another relay")
+}

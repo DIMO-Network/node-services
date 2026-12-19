@@ -32,6 +32,10 @@ type Settings struct {
 	// MaxInflightBodyBytes bounds request-body bytes in flight on the mTLS
 	// connection listener (MAX_INFLIGHT_BODY_BYTES); <= 0 disables.
 	MaxInflightBodyBytes int64
+	// MaxInflightBodyBytesPerSource caps one relay's (certificate DID's) share
+	// of that budget (MAX_INFLIGHT_BODY_BYTES_PER_SOURCE, default
+	// MAX_BODY_BYTES: one full request); 0 turns the per-source cap off.
+	MaxInflightBodyBytesPerSource int64
 	// MaxInflightDocumentBodyBytes is the same bound for the public documents
 	// listener (MAX_INFLIGHT_DOCUMENT_BODY_BYTES), separate so unauthenticated
 	// callers cannot starve relay ingest; <= 0 disables.
@@ -295,6 +299,12 @@ func Load() (Settings, error) {
 		return s, err
 	}
 	s.MaxInflightBodyBytes = inflight
+
+	perSource, err := envInt64("MAX_INFLIGHT_BODY_BYTES_PER_SOURCE", maxBody)
+	if err != nil {
+		return s, err
+	}
+	s.MaxInflightBodyBytesPerSource = perSource
 
 	inflightDocs, err := envInt64("MAX_INFLIGHT_DOCUMENT_BODY_BYTES", 16<<20)
 	if err != nil {

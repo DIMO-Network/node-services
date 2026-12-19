@@ -20,6 +20,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/fpvalidate"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
 )
 
@@ -224,13 +225,18 @@ func (h *Handlers) publishOne(ctx context.Context, event cloudevent.RawEvent) er
 
 // writeError maps error classes to HTTP statuses: validation faults are the
 // caller's (400), a body or batch over its cap is 413, a refused source 403,
-// an unacknowledged publish or unfinished admission is retryable (503),
-// everything else is ours (500).
+// a body read shed by the in-flight body budget 429, an unacknowledged
+// publish or unfinished admission is retryable (503), everything else is ours
+// (500).
 func (h *Handlers) writeError(w http.ResponseWriter, err error) {
 	var maxBytes *http.MaxBytesError
 	switch {
 	case errors.As(err, &maxBytes):
 		http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+	case errors.Is(err, httpmw.ErrBodyBudget):
+		// Shed part-way through the body; the budget already counted it.
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
 	case errors.Is(err, admit.ErrTooManyEvents):
 		// Deterministic like the size cap: the relay must split the batch.
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
