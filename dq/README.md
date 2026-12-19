@@ -31,7 +31,7 @@ latestCloudEvent(subject: "did:dimo:…", filter: {type: "dimo.document.thing.de
 }
 ```
 
-`latestCloudEvent` is null when nothing matches. The fetch gRPC port takes the same token as a bearer without the DPoP check and scopes each read to the subjects it names.
+`latestCloudEvent` is null when nothing matches. The fetch gRPC port takes the same token as a bearer without the DPoP check and scopes each read to the subjects it names. Set `GRPC_PORT: 0` to disable the fetch gRPC server entirely (it is not created or listened on; a negative value is rejected at boot). Every fetch RPC is capped at 30s server-side, so a longer client deadline is clamped, and shutdown force-stops gRPC if it has not drained after 25s.
 
 Each grant also carries `era`, the vehicle's control era the org host evaluated it in. With `DIRECTORY_URL` set, dq reads the vehicle's control state from did-directory (cached 5 seconds) and refuses a token whose era the vehicle has left, after a sale, a `revoke-since` or a tombstone, with 401 and `WWW-Authenticate: DPoP error="invalid_token", error_description="token_stale"` (gRPC: `Unauthenticated`, `token_stale`). Exchange again for a current token. When the directory cannot be read, dq serves each grant's windows only up to its last read that confirmed the era, drops live abilities, and answers 503 `control_unavailable` with `Retry-After` when nothing is left (gRPC: `Unavailable`). `REQUIRE_GRANT_ERA` (default false) also refuses grants without an era.
 

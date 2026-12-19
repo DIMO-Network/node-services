@@ -17,7 +17,7 @@ func TestSettingsValidate(t *testing.T) {
 	}{
 		{"zero PORT", func(s *Settings) { s.Port = 0 }},
 		{"negative PORT", func(s *Settings) { s.Port = -1 }},
-		{"zero GRPC_PORT", func(s *Settings) { s.GRPCPort = 0 }},
+		{"negative GRPC_PORT", func(s *Settings) { s.GRPCPort = -1 }},
 		{"zero MON_PORT", func(s *Settings) { s.MonPort = 0 }},
 		{"zero CHAIN_ID", func(s *Settings) { s.DIMORegistryChainID = 0 }},
 		{"CORS origin with a path", func(s *Settings) { s.CORSAllowedOrigins = "https://login.dev.dimo.org/" }},

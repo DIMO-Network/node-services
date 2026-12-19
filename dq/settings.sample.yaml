@@ -3,7 +3,7 @@
 LOG_LEVEL: info
 PORT: 3000
 MON_PORT: 8888
-GRPC_PORT: 3001
+GRPC_PORT: 3001 # 0 disables the fetch gRPC server
 ENABLE_PPROF: false
 MAX_REQUEST_DURATION: 30s
 # Per-JWT-subject in-flight request cap; 0 disables it (opt-in — see settings.go).

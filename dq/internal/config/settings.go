@@ -429,10 +429,14 @@ func (s *Settings) LakeS3Endpoint() string {
 // turn the dangerous ones into a loud boot failure. A zero port binds ":0" and black-holes
 // traffic; a zero chain id decodes every vehicle DID wrong.
 func (s *Settings) Validate() error {
-	for name, port := range map[string]int{"PORT": s.Port, "GRPC_PORT": s.GRPCPort, "MON_PORT": s.MonPort} {
+	for name, port := range map[string]int{"PORT": s.Port, "MON_PORT": s.MonPort} {
 		if port <= 0 {
 			return fmt.Errorf("%s must be > 0, got %d (missing or malformed env?)", name, port)
 		}
+	}
+	// GRPC_PORT=0 is valid: it disables the fetch gRPC server. Only negatives are rejected.
+	if s.GRPCPort < 0 {
+		return fmt.Errorf("GRPC_PORT must be >= 0 (0 disables fetch gRPC), got %d", s.GRPCPort)
 	}
 	if s.DIMORegistryChainID == 0 {
 		return fmt.Errorf("DIMO_REGISTRY_CHAIN_ID must be non-zero (missing or malformed env?)")

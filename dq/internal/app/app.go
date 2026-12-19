@@ -318,15 +318,13 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 // deadline. Generous (blob downloads + lake scans) but finite.
 const defaultFetchRPCTimeout = 30 * time.Second
 
-// unaryDeadlineInterceptor applies d as a deadline to any request whose context
-// has none, so DuckDB query cancellation always has something to fire on.
+// unaryDeadlineInterceptor caps every request at d: a missing client deadline gets d,
+// and a longer client deadline is clamped to d (context.WithTimeout keeps the earlier
+// of the two), so DuckDB query cancellation always fires within d.
 func unaryDeadlineInterceptor(d time.Duration) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
-			defer cancel()
-		}
+		ctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
 		return handler(ctx, req)
 	}
 }
