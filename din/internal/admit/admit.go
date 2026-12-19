@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"sync"
@@ -91,6 +92,9 @@ type Admitter struct {
 	// MaxEvents is the most events one request may carry; past it the
 	// request is refused with ErrTooManyEvents. Default DefaultMaxEvents.
 	MaxEvents int
+	// Concurrency is how many directory or org host reads one request runs
+	// at once. Default DefaultConcurrency.
+	Concurrency int
 
 	// waiting, when set, is called by each caller once it waits on a shared
 	// grant check, for tests.
@@ -110,6 +114,13 @@ const (
 	DefaultTimeSkew = 5 * time.Minute
 	// DefaultMaxEvents is the most events one request may carry.
 	DefaultMaxEvents = 1000
+	// DefaultConcurrency is how many directory or org host reads one request
+	// runs at once. Both are reached on their public URLs, through
+	// Cloudflare and Traefik's per-IP limit (100/s average, burst 300) on
+	// the node's one egress IP: at a 50 ms round trip, 4 reads at once is
+	// about 80/s, under the limit, where more would only turn into 429s and
+	// 503s.
+	DefaultConcurrency = 4
 )
 
 // grantReadTimeout bounds one org host check. Like keyReadTimeout, the check
@@ -148,12 +159,115 @@ func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]clo
 			return nil, fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
 		}
 	}
+	grants, failAt, err := a.verify(ctx, source, events, abilities)
+	if err != nil {
+		return nil, fmt.Errorf("event %d (%s): %w", failAt, events[failAt].ID, err)
+	}
 	for i := range events {
-		if err := a.admit(ctx, source, &events[i], abilities[i], arrived); err != nil {
-			return nil, fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
+		if events[i].Extras == nil {
+			events[i].Extras = map[string]any{}
 		}
+		events[i].Extras[ArrivedAtAttr] = arrived.Format(time.RFC3339Nano)
+		events[i].Extras[GrantAttr] = grants[i]
 	}
 	return events, nil
+}
+
+// verify checks every event's signatures, then the grant for every distinct
+// (vehicle, ability), and returns each event's grant. On failure it returns
+// the index of the first failing event, by event order, and its error: the
+// same answer a loop over the events one by one would give.
+//
+// Directory and org host reads run Concurrency at a time. Each distinct
+// producer DID is resolved by the first event that names it, before the
+// events that repeat it, which find it cached; a repeated (vehicle, ability)
+// is asked once.
+func (a *Admitter) verify(ctx context.Context, source string, events []cloudevent.RawEvent, abilities []string) ([]string, int, error) {
+	limit := cmp.Or(a.Concurrency, DefaultConcurrency)
+	var first, rest []int
+	seen := map[string]bool{}
+	for i := range events {
+		if p := events[i].Producer; i == 0 || (p != source && !seen[p]) {
+			seen[p] = true
+			first = append(first, i)
+			continue
+		}
+		rest = append(rest, i)
+	}
+	sig := func(i int) error { return a.signatures(ctx, &events[i]) }
+	failAt, failErr := firstFailure(first, len(events), limit, sig)
+	if at, err := firstFailure(rest, failAt, limit, sig); err != nil {
+		failAt, failErr = at, err
+	}
+
+	// Grants, only for the events before the first bad signature: an event
+	// past it does not change the answer.
+	type grantKey struct{ vehicle, ability string }
+	keyOf := make([]grantKey, failAt)
+	owner := map[grantKey]int{} // the first event asking
+	var asks []int
+	for i := range failAt {
+		k := grantKey{events[i].Subject, abilities[i]}
+		keyOf[i] = k
+		if _, ok := owner[k]; !ok {
+			owner[k] = i
+			asks = append(asks, i)
+		}
+	}
+	answers := make([]string, len(events))
+	if at, err := firstFailure(asks, failAt, limit, func(i int) error {
+		grant, err := a.authorize(ctx, source, events[i].Subject, abilities[i])
+		answers[i] = grant
+		return err
+	}); err != nil {
+		failAt, failErr = at, err
+	}
+	if failErr != nil {
+		return nil, failAt, failErr
+	}
+	grants := make([]string, len(events))
+	for i := range events {
+		grants[i] = answers[owner[keyOf[i]]]
+	}
+	return grants, 0, nil
+}
+
+// firstFailure runs fn for each index in idxs (ascending) on at most limit
+// goroutines and returns the lowest index whose fn failed, with its error,
+// or bound and nil. Indices are handed out in order and none at or past
+// bound or a failure already seen is started, so every index below the
+// returned one was run: the answer is the one a serial loop would give.
+func firstFailure(idxs []int, bound, limit int, fn func(int) error) (int, error) {
+	var (
+		mu      sync.Mutex
+		next    int
+		failAt  = bound
+		failErr error
+		wg      sync.WaitGroup
+	)
+	for range min(limit, len(idxs)) {
+		wg.Go(func() {
+			for {
+				mu.Lock()
+				if next >= len(idxs) || idxs[next] >= failAt {
+					mu.Unlock()
+					return
+				}
+				i := idxs[next]
+				next++
+				mu.Unlock()
+				if err := fn(i); err != nil {
+					mu.Lock()
+					if i < failAt {
+						failAt, failErr = i, err
+					}
+					mu.Unlock()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return failAt, failErr
 }
 
 func parse(body []byte, maxEvents int) ([]cloudevent.RawEvent, error) {
@@ -220,8 +334,8 @@ func (a *Admitter) check(source string, ev *cloudevent.RawEvent, arrived time.Ti
 	return ability, nil
 }
 
-// admit checks ev's signatures and the grant, then stamps it.
-func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawEvent, ability string, arrived time.Time) error {
+// signatures checks ev's source and producer signatures.
+func (a *Admitter) signatures(ctx context.Context, ev *cloudevent.RawEvent) error {
 	sigs := provenance.Signatures{
 		Source:   extraString(ev.Extras, provenance.SourceSignatureAttr),
 		Producer: extraString(ev.Extras, provenance.ProducerSignatureAttr),
@@ -233,21 +347,12 @@ func (a *Admitter) admit(ctx context.Context, source string, ev *cloudevent.RawE
 	if _, err := provenance.Verify(ctx, a.Keys, h, ev.Data, sigs); err != nil {
 		return signatureError(err)
 	}
-
-	grant, err := a.authorize(ctx, source, ev.Subject, ability)
-	if err != nil {
-		return err
-	}
-	if ev.Extras == nil {
-		ev.Extras = map[string]any{}
-	}
-	ev.Extras[ArrivedAtAttr] = arrived.Format(time.RFC3339Nano)
-	ev.Extras[GrantAttr] = grant
 	return nil
 }
 
 // signatureError sorts a provenance failure: the source's fault, or a
-// directory that did not answer (429, 408, 5xx, a timeout).
+// directory that did not answer (any status but 200, 400, 404, 410 and 422,
+// or a timeout).
 func signatureError(err error) error {
 	switch {
 	case errors.Is(err, provenance.ErrInvalidHeader):
@@ -319,7 +424,8 @@ func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
 	if refusal != nil {
 		ttl = cmp.Or(a.RefusalTTL, 10*time.Second)
 	}
-	c := cached{grant: grant, refusal: refusal, until: now.Add(ttl)}
+	// Jittered, so the answers one batch fills do not all expire together.
+	c := cached{grant: grant, refusal: refusal, until: now.Add(jittered(ttl))}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cache == nil {
@@ -330,6 +436,15 @@ func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
 	}
 	a.cache[key] = c
 	return c, nil
+}
+
+// jittered is d moved at random by up to 10% either way.
+func jittered(d time.Duration) time.Duration {
+	spread := d / 10
+	if spread <= 0 {
+		return d
+	}
+	return d - spread + rand.N(2*spread+1)
 }
 
 func (a *Admitter) now() time.Time {

@@ -75,13 +75,13 @@ func TestKeyCache_TTLExpiryRefetches(t *testing.T) {
 
 	_, err := kc.Key(context.Background(), kid)
 	require.NoError(t, err)
-	clk.add(59 * time.Second)
+	clk.add(53 * time.Second) // the TTL less its 10% jitter, and a second
 	_, err = kc.Key(context.Background(), kid)
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), dir.gets.Load(), "fresh within the TTL")
 
-	dir.setKeys(t, nil) // the key is revoked
-	clk.add(time.Second)
+	dir.setKeys(t, nil)       // the key is revoked
+	clk.add(14 * time.Second) // past the TTL plus its 10% jitter
 	_, err = kc.Key(context.Background(), kid)
 	assert.ErrorIs(t, err, provenance.ErrUnknownKey)
 	assert.Equal(t, int32(2), dir.gets.Load())

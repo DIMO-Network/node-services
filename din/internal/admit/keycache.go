@@ -36,10 +36,11 @@ const (
 // rather than one per event (and one more per DID producer). It is safe for
 // concurrent use.
 //
-//   - A document is reused for the TTL.
-//   - The directory refusing a DID (404, 410, any other 4xx but 408 and 429)
-//     is remembered for 10 seconds.
-//   - An outage (429, 408, 5xx, a timeout) is never remembered.
+//   - A document is reused for the TTL, give or take 10%.
+//   - The directory refusing a DID (400, 404, 410, 422) is remembered for 10
+//     seconds.
+//   - Anything else (429, 401/403/407 from a proxy, 5xx, a timeout) is an
+//     outage and never remembered.
 //   - A kid the cached document does not list is checked against the
 //     directory again once the document is 10 seconds old, so a key the
 //     source just added verifies within 10 seconds.
@@ -163,7 +164,8 @@ func (c *docCache[D]) fetch(ctx context.Context, did string) (docEntry[D], error
 	defer cancel()
 	doc, err := c.resolve(ctx, did)
 	now := c.now()
-	e := docEntry[D]{doc: doc, fetchedAt: now, until: now.Add(c.ttl)}
+	// Jittered, so the documents one batch fills do not all expire together.
+	e := docEntry[D]{doc: doc, fetchedAt: now, until: now.Add(jittered(c.ttl))}
 	switch {
 	case err == nil:
 	case directoryRefused(err):
@@ -205,16 +207,17 @@ func (c *docCache[D]) len() int {
 }
 
 // directoryRefused reports whether err is the directory answering that it
-// will not resolve the DID: unknown (404), deactivated (410), or any other
-// 4xx but 408 and 429, which are the directory being busy. Such a DID is the
-// source's fault and will not start working on a retry.
+// will not resolve the DID: malformed (400), unknown (404), deactivated (410)
+// or unusable (422). Such a DID is the source's fault and will not start
+// working on a retry. Any other status, 4xx included, is not taken as final:
+// din reaches the directory through Cloudflare and Traefik, and a 401, 403 or
+// 407 from one of them is din's problem, not the relay's.
 func directoryRefused(err error) bool {
 	if errors.Is(err, client.ErrNotFound) || errors.Is(err, client.ErrGone) {
 		return true
 	}
 	var se *client.StatusError
-	return errors.As(err, &se) && se.Status >= 400 && se.Status < 500 &&
-		se.Status != http.StatusRequestTimeout && se.Status != http.StatusTooManyRequests
+	return errors.As(err, &se) && (se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity)
 }
 
 // makeRoom drops m's entries that expired by now and, when that leaves it at

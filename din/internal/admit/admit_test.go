@@ -47,11 +47,20 @@ func (k keys) Key(_ context.Context, kid string) (*didkey.PublicKey, error) {
 type grants struct {
 	held  map[string]string // vehicle -> grant
 	down  bool
+	mu    sync.Mutex
 	calls int
 }
 
+func (g *grants) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
 func (g *grants) Authorize(_ context.Context, source, vehicle string, abilities []string) (string, error) {
+	g.mu.Lock()
 	g.calls++
+	g.mu.Unlock()
 	if g.down {
 		return "", fmt.Errorf("%w: connection refused", ErrUnavailable)
 	}
@@ -193,7 +202,7 @@ func TestAdmit_Signatures(t *testing.T) {
 	e.hdr.Time = e.hdr.Time.Add(time.Second) // signed for another time
 	_, err = f.admit.Admit(context.Background(), relay, []byte(e.json()))
 	assert.ErrorIs(t, err, ErrForbidden)
-	assert.Zero(t, f.grants.calls, "signatures are checked before the host is asked")
+	assert.Zero(t, f.grants.count(), "signatures are checked before the host is asked")
 }
 
 func TestAdmit_Grants(t *testing.T) {
@@ -209,7 +218,7 @@ func TestAdmit_Grants(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.admit.Admit(context.Background(), relay, []byte(f.signed(f.event(car)).json()))
 	require.NoError(t, err)
-	assert.Equal(t, 2, f.grants.calls)
+	assert.Equal(t, 2, f.grants.count())
 
 	f.now = f.now.Add(2 * time.Minute)
 	delete(f.grants.held, car) // revoked
@@ -335,7 +344,7 @@ func TestAdmit_EventTimeWindow(t *testing.T) {
 				return
 			}
 			assert.ErrorIs(t, err, convert.ErrValidation)
-			assert.Zero(t, f.grants.calls, "a bad time is refused before the host is asked")
+			assert.Zero(t, f.grants.count(), "a bad time is refused before the host is asked")
 		})
 	}
 
@@ -359,7 +368,7 @@ func TestAdmit_BadEventRefusesTheBatchAndNamesItsIndex(t *testing.T) {
 	_, err := f.admit.Admit(context.Background(), relay, []byte("["+good+","+good+","+bad+"]"))
 	require.ErrorIs(t, err, convert.ErrValidation)
 	assert.Contains(t, err.Error(), "event 2 ")
-	assert.Zero(t, f.grants.calls)
+	assert.Zero(t, f.grants.count())
 }
 
 // A batch at every cap at once is admitted: MaxEvents events, timed at
@@ -391,7 +400,7 @@ func TestAdmit_EventCap(t *testing.T) {
 	_, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
 	require.ErrorIs(t, err, ErrTooManyEvents)
 	assert.Contains(t, err.Error(), "1000")
-	assert.Zero(t, f.grants.calls)
+	assert.Zero(t, f.grants.count())
 
 	f.admit.MaxEvents = 2
 	_, err = f.admit.Admit(context.Background(), relay, []byte("["+good+","+good+","+good+"]"))
@@ -484,6 +493,10 @@ func TestAdmit_DirectoryRefusals(t *testing.T) {
 		{status: http.StatusInternalServerError, want: ErrUnavailable},
 		{status: http.StatusServiceUnavailable, want: ErrUnavailable},
 		{status: http.StatusRequestTimeout, want: ErrUnavailable},
+		// A proxy in front of the directory refusing din is not the relay's fault.
+		{status: http.StatusUnauthorized, want: ErrUnavailable},
+		{status: http.StatusForbidden, want: ErrUnavailable},
+		{status: http.StatusProxyAuthRequired, want: ErrUnavailable},
 		{hang: true, want: ErrUnavailable},
 	} {
 		t.Run(fmt.Sprintf("%d hang=%v", tc.status, tc.hang), func(t *testing.T) {
@@ -501,7 +514,7 @@ func TestAdmit_DirectoryRefusals(t *testing.T) {
 				other = ErrUnavailable
 			}
 			assert.NotErrorIs(t, err, other)
-			assert.Zero(t, f.grants.calls)
+			assert.Zero(t, f.grants.count())
 		})
 	}
 }
@@ -559,4 +572,219 @@ func TestAdmit_ConcurrentGrantMissesCollapse(t *testing.T) {
 		require.NoError(t, <-errs)
 	}
 	assert.Equal(t, int32(1), g.calls.Load())
+}
+
+// latencyOrgHost is an org host that answers a grant for every vehicle after
+// a delay, and records how many calls ran at once.
+type latencyOrgHost struct {
+	srv             *httptest.Server
+	calls, inflight atomic.Int32
+	mu              sync.Mutex
+	maxInflight     int32
+	vehicles        map[string]int
+}
+
+func newLatencyOrgHost(t *testing.T, latency time.Duration) *latencyOrgHost {
+	t.Helper()
+	h := &latencyOrgHost{vehicles: map[string]int{}}
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := h.inflight.Add(1)
+		defer h.inflight.Add(-1)
+		h.calls.Add(1)
+		var req authorizeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		h.mu.Lock()
+		h.maxInflight = max(h.maxInflight, n)
+		h.vehicles[req.Vehicle]++
+		h.mu.Unlock()
+		time.Sleep(latency)
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+// A batch about 1000 distinct vehicles, against an org host 20 ms away, is
+// admitted well inside AdmitTimeout (10s): its grant checks run
+// DefaultConcurrency at a time, never more, each vehicle asked once.
+func TestAdmit_DistinctVehiclesRunConcurrently(t *testing.T) {
+	f := newFixture(t)
+	host := newLatencyOrgHost(t, 20*time.Millisecond)
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	f.admit.Authorizer = &OrgHost{BaseURL: host.srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
+	parts := make([]string, DefaultMaxEvents)
+	for i := range parts {
+		parts[i] = f.signed(f.event(fmt.Sprintf("did:dimo:car%d", i))).json()
+	}
+	// Repeats of vehicles already in the batch cost nothing more.
+	body := "[" + strings.Join(parts, ",") + "]"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	events, err := f.admit.Admit(ctx, relay, []byte(body))
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	assert.Len(t, events, DefaultMaxEvents)
+	assert.Less(t, elapsed, 8*time.Second, "1000 x 20 ms serially would be 20 s")
+	assert.Equal(t, int32(DefaultMaxEvents), host.calls.Load(), "each vehicle is asked once")
+	assert.LessOrEqual(t, host.maxInflight, int32(DefaultConcurrency))
+	assert.Equal(t, int32(DefaultConcurrency), host.maxInflight, "the checks do run concurrently")
+	t.Logf("1000 distinct vehicles admitted in %s, at most %d calls at once", elapsed, host.maxInflight)
+}
+
+// Events naming the same vehicle share one grant check.
+func TestAdmit_RepeatedVehicleAskedOnce(t *testing.T) {
+	f := newFixture(t)
+	host := newLatencyOrgHost(t, 0)
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	f.admit.Authorizer = &OrgHost{BaseURL: host.srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
+	parts := make([]string, 50)
+	for i := range parts {
+		parts[i] = f.signed(f.event(fmt.Sprintf("did:dimo:car%d", i%5))).json()
+	}
+	events, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
+	require.NoError(t, err)
+	assert.Equal(t, int32(5), host.calls.Load())
+	for _, ev := range events {
+		assert.Equal(t, grant, ev.Extras[GrantAttr])
+	}
+}
+
+// producerDirectory serves a document for any DID, listing <did>#signing
+// with pub, after a delay, and records how many reads ran at once.
+type producerDirectory struct {
+	srv            *httptest.Server
+	gets, inflight atomic.Int32
+	mu             sync.Mutex
+	maxInflight    int32
+}
+
+func newProducerDirectory(t *testing.T, latency time.Duration, pubs map[string]*ecdsa.PublicKey) *producerDirectory {
+	t.Helper()
+	d := &producerDirectory{}
+	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := d.inflight.Add(1)
+		defer d.inflight.Add(-1)
+		d.gets.Add(1)
+		d.mu.Lock()
+		d.maxInflight = max(d.maxInflight, n)
+		d.mu.Unlock()
+		time.Sleep(latency)
+		id := strings.TrimPrefix(r.URL.Path, "/")
+		pub := pubs[id]
+		if pub == nil {
+			pub = pubs["*"]
+		}
+		k, err := didkey.FromECDSA(pub)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "verificationMethod": []map[string]string{
+			{"id": id + "#signing", "type": "Multikey", "controller": id, "publicKeyMultibase": k.Multibase()},
+		}})
+	}))
+	t.Cleanup(d.srv.Close)
+	return d
+}
+
+// A batch whose events carry 1000 distinct DID producers resolves each once,
+// DefaultConcurrency at a time, well inside AdmitTimeout.
+func TestAdmit_DistinctProducersRunConcurrently(t *testing.T) {
+	f := newFixture(t)
+	producerKey := newKey(t)
+	dir := newProducerDirectory(t, 20*time.Millisecond, map[string]*ecdsa.PublicKey{relay: &f.relayKey.PublicKey, "*": &producerKey.PublicKey})
+	f.admit.Keys = NewKeyCache(client.New(dir.srv.URL), time.Minute)
+	parts := make([]string, DefaultMaxEvents)
+	for i := range parts {
+		producer := fmt.Sprintf("did:dimo:producer%d", i)
+		e := f.event(car)
+		e.hdr.Producer = producer
+		for _, s := range []struct {
+			signer provenance.Signer
+			attr   string
+		}{
+			{f.relay, provenance.SourceSignatureAttr},
+			{provenance.Signer{Key: producerKey, KID: producer + "#signing"}, provenance.ProducerSignatureAttr},
+		} {
+			jws, err := s.signer.Sign(e.hdr, []byte(data))
+			require.NoError(t, err)
+			e.extra[s.attr] = jws
+		}
+		parts[i] = e.json()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := f.admit.Admit(ctx, relay, []byte("["+strings.Join(parts, ",")+"]"))
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	assert.Less(t, elapsed, 8*time.Second, "1000 x 20 ms serially would be 20 s")
+	assert.Equal(t, int32(DefaultMaxEvents+1), dir.gets.Load(), "each producer and the relay resolved once")
+	assert.LessOrEqual(t, dir.maxInflight, int32(DefaultConcurrency))
+	t.Logf("1000 distinct producers admitted in %s, at most %d reads at once", elapsed, dir.maxInflight)
+}
+
+// orderedRefusals refuses car3 slowly and car7 at once.
+type orderedRefusals struct{}
+
+func (orderedRefusals) Authorize(_ context.Context, _, vehicle string, _ []string) (string, error) {
+	switch vehicle {
+	case "did:dimo:car3":
+		time.Sleep(50 * time.Millisecond)
+		return "", &Refusal{Code: "not_covered", Message: "slow"}
+	case "did:dimo:car7":
+		return "", &Refusal{Code: "not_covered", Message: "fast"}
+	}
+	return grant, nil
+}
+
+// With checks running concurrently, the error still names the first failing
+// event by event order, not the first to fail in time; a bad signature later
+// in the batch does not hide an earlier refused grant.
+func TestAdmit_FirstFailureByEventOrder(t *testing.T) {
+	f := newFixture(t)
+	f.admit.Authorizer = orderedRefusals{}
+	parts := make([]string, 10)
+	for i := range parts {
+		parts[i] = f.signed(f.event(fmt.Sprintf("did:dimo:car%d", i))).json()
+	}
+	bad := f.event("did:dimo:car9")
+	bad = f.signed(bad)
+	bad.hdr.ID = "evt-unsigned" // no longer matches its signatures
+	parts[9] = bad.json()
+	for range 5 {
+		_, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
+		require.ErrorIs(t, err, ErrForbidden)
+		assert.Contains(t, err.Error(), "event 3 (evt-did:dimo:car3)")
+	}
+}
+
+// Grant answers expire within 10% of the TTL either way, not in lockstep.
+func TestAdmit_GrantExpiryJittered(t *testing.T) {
+	f := newFixture(t)
+	parts := make([]string, 200)
+	for i := range parts {
+		v := fmt.Sprintf("did:dimo:car%d", i)
+		f.grants.held[v] = grant
+		parts[i] = f.signed(f.event(v)).json()
+	}
+	_, err := f.admit.Admit(context.Background(), relay, []byte("["+strings.Join(parts, ",")+"]"))
+	require.NoError(t, err)
+	distinct := map[time.Time]bool{}
+	for _, c := range f.admit.cache {
+		ttl := c.until.Sub(f.now)
+		assert.GreaterOrEqual(t, ttl, 54*time.Second)
+		assert.LessOrEqual(t, ttl, 66*time.Second)
+		distinct[c.until] = true
+	}
+	assert.Greater(t, len(distinct), 100, "expiries are spread, not equal")
+	for range 10_000 {
+		d := jittered(time.Minute)
+		require.True(t, d >= 54*time.Second && d <= 66*time.Second, d)
+	}
 }

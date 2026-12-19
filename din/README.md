@@ -80,11 +80,11 @@ The mTLS connection port takes events only from **relays** (did-directory `docs/
 A batch is admitted whole or not at all; an error names the first failing event's index and id. Every event's header and time are checked before any signature or grant. The answers:
 
 - **400** malformed event, or a time outside the window.
-- **403** wrong source, missing or bad signature, a kid the DID does not list, no grant, or a DID the directory refuses (404 unknown, 410 deactivated, 422 unusable, any other 4xx but 408/429). Deactivating a relay's DID cuts it off; din does not ask it to retry.
+- **403** wrong source, missing or bad signature, a kid the DID does not list, no grant, or a DID the directory refuses (400 malformed, 404 unknown, 410 deactivated, 422 unusable). Deactivating a relay's DID cuts it off; din does not ask it to retry.
 - **413** body over `MAX_BODY_BYTES`, or more than `MAX_EVENTS_PER_REQUEST` events.
-- **503** + `Retry-After: 5` the directory or org host did not answer (429, 408, 5xx, timeout).
+- **503** + `Retry-After: 5` the directory or org host did not answer: any other status (429, 408, a 401/403/407 from a proxy in front of the directory, 5xx) or a timeout. Retry.
 
-din caches each source's DID document for `SOURCES_KEY_TTL` (default 1m) and a directory refusal for 10s, so a batch costs one directory read per DID rather than one per event. A kid the cached document does not list is rechecked once the document is 10s old. Outages are never cached. Grant answers are cached for `SOURCES_GRANT_TTL` (refusals 10s). Concurrent misses on one DID or one grant share one call.
+din caches each source's DID document for `SOURCES_KEY_TTL` (default 1m, ±10% so a batch's entries do not expire together) and a directory refusal for 10s, so a batch costs one directory read per distinct DID (source or producer) rather than one per event. A kid the cached document does not list is rechecked once the document is 10s old. Outages are never cached. Grant answers are cached for `SOURCES_GRANT_TTL` ±10% (refusals 10s ±10%), one check per distinct vehicle in a batch. Directory and org host reads run 4 at a time per request (both are reached on public URLs behind Traefik's per-IP limit of 100/s), and concurrent misses on one DID or one grant share one call. At a 50 ms round trip that admits roughly 800 cold distinct vehicles within the 10s admission budget; a larger cold batch gets 503 and its retry finds the grants checked so far cached.
 
 With `SOURCES_ORG_HOST_URL` unset, the port refuses every request.
 
