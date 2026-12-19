@@ -227,6 +227,14 @@ var (
 		Name: "dq_materializer_erase_errors_total",
 		Help: "Failed erasure attempts, retried after a minute (caught-up passes only): a DELETE, a recount that found rows a DELETE left behind, a rollup recompute or a rollup check that found erased-era/duplicate rows, the KV rebuild, or the meta.dq_erasures write.",
 	})
+	// loopHeartbeat is stamped at the start and end of every Run loop
+	// iteration (watchdog.go). A pass wedged in a DuckDB call stops it, which
+	// DQMaterializerLoopStuck alerts on. The name is a cross-lane contract
+	// with dimo-node's alerts.
+	loopHeartbeat = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "dq_materializer_loop_heartbeat_timestamp_seconds",
+		Help: "Unix time the materializer loop last started or finished an iteration (pass plus flush, prune, raw-types, erase and daily refresh). Stops advancing when an iteration is wedged.",
+	})
 	erasePending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dq_materializer_erase_pending",
 		Help: "meta.din_erasures rows with lake_done_at set and no matching meta.dq_erasures row, as of the last erase step.",
@@ -253,7 +261,7 @@ func registerMetrics() {
 			phaseSeconds, progressReportErrorsTotal, rollupRebuildRunning,
 			dailyRollupRefreshSeconds, dailyRollupRefreshTotal, dailyRollupWatermark,
 			dailyRollupLateSubjects, dailyRollupSideRows,
-			erasuresTotal, eraseErrorsTotal, erasePending,
+			erasuresTotal, eraseErrorsTotal, erasePending, loopHeartbeat,
 		)
 	})
 }

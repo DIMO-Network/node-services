@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSettingsValidate(t *testing.T) {
@@ -95,5 +96,27 @@ func TestSettingsRateLimit(t *testing.T) {
 	s.RateLimitRPS, s.RateLimitBurst = "5", "12"
 	if rps, burst, err = s.RateLimit(); err != nil || rps != 5 || burst != 12 {
 		t.Fatalf("set: got %v/%d/%v", rps, burst, err)
+	}
+}
+
+func TestSettingsStallTimeout(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	for v, want := range map[string]time.Duration{"": 30 * time.Minute, "0": 0, "30m": 30 * time.Minute, "5m": 5 * time.Minute, "2h": 2 * time.Hour} {
+		s := base
+		s.MaterializerStallTimeout = v
+		if err := s.Validate(); err != nil {
+			t.Errorf("MATERIALIZER_STALL_TIMEOUT %q rejected: %v", v, err)
+		}
+		if got, _ := s.StallTimeout(); got != want {
+			t.Errorf("StallTimeout(%q) = %v, want %v", v, got, want)
+		}
+	}
+	for _, v := range []string{"4m", "-10m", "1s", "abc", "30"} {
+		s := base
+		s.MaterializerStallTimeout = v
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), "MATERIALIZER_STALL_TIMEOUT") {
+			t.Errorf("MATERIALIZER_STALL_TIMEOUT %q: want an error naming the setting, got %v", v, err)
+		}
 	}
 }

@@ -94,6 +94,14 @@ The service reads from a DuckLake catalog: decoded signals/events in `lake.signa
 
 Configure the catalog with `DUCKLAKE_CATALOG_DSN` (a Postgres DSN in prod for concurrent writers, or a local catalog-file path for single-node/tests) and `DUCKLAKE_DATA_PATH` (where parquet data files live — an `s3://` or `gs://` prefix in prod, a local directory in tests). `BLOB_BUCKET` is the bucket the fetch path presigns/downloads externalized cloudevent payloads from (`gs://name` for GCS). Neither needs stored keys: on AWS the IRSA role is picked up through the default credential chain; on GCP a `gs://` path uses Workload Identity (DuckDB gets a refreshed OAuth bearer token, blobs use the native GCS client, presigned URLs are signed through IAM signBlob). `DUCKLAKE_OVERRIDE_DATA_PATH=true` moves a GCS lake created as `s3://` to `gs://`; see the din README.
 
+### Materializer stall watchdog
+
+A DuckDB call into the Postgres catalog ignores context deadlines, so a blackholed catalog or a row-lock wait can wedge a materializer pass forever while the pod stays Ready. The materializer therefore watches each loop iteration (the decode pass plus rollup flush, prune, raw-types refresh, erasure and daily refresh). If one runs longer than `MATERIALIZER_STALL_TIMEOUT`, the process logs a fatal error and exits so Kubernetes restarts it. That is safe: the cursor and the inserts commit in one transaction, and the intermediate rollup steps are idempotent.
+
+`MATERIALIZER_STALL_TIMEOUT` is a Go duration. Empty means the default, `30m`. `0` disables the watchdog. Any other value must be at least `5m`. Startup rejects anything else. The boot-time rollup rebuild (`LAKE_REBUILD_ROLLUP_ON_BOOT`) runs before the loop and is not covered.
+
+`dq_materializer_loop_heartbeat_timestamp_seconds` is set to the current Unix time at the start and end of every iteration, and only materializer processes register it. A value that stops advancing means a wedged iteration (`DQMaterializerLoopStuck`).
+
 ### Erasure of hard-deleted cars
 
 din records each car the DIMO directory hard-deletes in `meta.din_erasures` and deletes its raw rows. The materializer follows that table when it exists; a missing table means nothing to erase. A car's final era is its rows with payload `timestamp >= hard_deleted_from`, or its whole history when `hard_deleted_from` is NULL.

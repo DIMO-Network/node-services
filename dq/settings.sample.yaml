@@ -73,6 +73,10 @@ MATERIALIZER_ROLLUP_INTERVAL: ''
 # How often lake.raw_types_latest (the availableCloudEventTypes rollup, dq#40)
 # is fully rebuilt — one whole-table raw_events pass per rebuild. Empty = 15m.
 MATERIALIZER_RAW_TYPES_INTERVAL: ''
+# Exit (so the pod restarts) when one materializer loop iteration runs longer
+# than this: DuckDB catalog calls ignore ctx, so a blackholed catalog wedges a
+# pass forever. Empty = 30m, 0 = disabled, otherwise >= 5m.
+MATERIALIZER_STALL_TIMEOUT: ''
 # Backfill tuning for a large one-time catch-up (initial load / long downtime):
 # skips the cross-batch dedup anti-join and flushes signals_latest once on
 # catch-up. Set for the initial backfill, then unset for steady state.

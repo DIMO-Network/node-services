@@ -603,7 +603,13 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 			return nil, nil, nil, fmt.Errorf("invalid MATERIALIZER_RAW_TYPES_INTERVAL %q: %w", settings.MaterializerRawTypesInterval, err)
 		}
 	}
+	stallTimeout, err := settings.StallTimeout()
+	if err != nil {
+		_ = duckSvc.Close()
+		return nil, nil, nil, err
+	}
 	runner := materializer.New(materializer.Config{
+		StallTimeout:      stallTimeout,
 		PollInterval:      pollInterval,
 		RollupInterval:    rollupInterval,
 		RawTypesInterval:  rawTypesInterval,

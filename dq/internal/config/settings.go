@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
@@ -199,6 +200,12 @@ type Settings struct {
 	// lake.raw_events (~4.5 s), so the interval trades S3 scan traffic against
 	// type-summary staleness. Empty uses the default (15m). Materializer-only.
 	MaterializerRawTypesInterval string `yaml:"MATERIALIZER_RAW_TYPES_INTERVAL"`
+	// MaterializerStallTimeout is a Go duration: a materializer loop iteration
+	// (pass plus flush, prune, raw-types, erase, daily refresh) running longer
+	// than this exits the process so the pod restarts out of a wedged DuckDB
+	// call (a ctx deadline cannot interrupt one). Empty uses the default (30m);
+	// "0" disables; otherwise it must be >= 5m. Materializer-only.
+	MaterializerStallTimeout string `yaml:"MATERIALIZER_STALL_TIMEOUT"`
 	// MaterializerBackfillMode tunes the writer for a large one-time catch-up
 	// (initial historical load, long downtime): it skips the cross-batch dedup
 	// anti-join and flushes signals_latest once on catch-up instead of mid-drain.
@@ -428,6 +435,30 @@ func (s *Settings) LakeS3Endpoint() string {
 // MATERIALIZER_ENABLED=ture), so a malformed value never fails LoadConfig — these checks
 // turn the dangerous ones into a loud boot failure. A zero port binds ":0" and black-holes
 // traffic; a zero chain id decodes every vehicle DID wrong.
+// Materializer stall watchdog bounds: the default and the shortest accepted
+// non-zero value (the daily refresh and a cold rollup flush legitimately run
+// for minutes).
+const (
+	DefaultMaterializerStallTimeout = 30 * time.Minute
+	MinMaterializerStallTimeout     = 5 * time.Minute
+)
+
+// StallTimeout parses MATERIALIZER_STALL_TIMEOUT: empty is the default, 0
+// disables the watchdog, anything else must be >= 5m.
+func (s *Settings) StallTimeout() (time.Duration, error) {
+	if s.MaterializerStallTimeout == "" {
+		return DefaultMaterializerStallTimeout, nil
+	}
+	d, err := time.ParseDuration(s.MaterializerStallTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("MATERIALIZER_STALL_TIMEOUT %q: %w", s.MaterializerStallTimeout, err)
+	}
+	if d != 0 && d < MinMaterializerStallTimeout {
+		return 0, fmt.Errorf("MATERIALIZER_STALL_TIMEOUT must be 0 (disabled) or >= %s, got %s", MinMaterializerStallTimeout, d)
+	}
+	return d, nil
+}
+
 func (s *Settings) Validate() error {
 	for name, port := range map[string]int{"PORT": s.Port, "MON_PORT": s.MonPort} {
 		if port <= 0 {
@@ -461,6 +492,9 @@ func (s *Settings) Validate() error {
 	}
 	if _, err := s.TrustedProxyPrefixes(); err != nil {
 		return fmt.Errorf("TRUSTED_PROXIES: %w", err)
+	}
+	if _, err := s.StallTimeout(); err != nil {
+		return err
 	}
 	switch s.DuckLakeVersion {
 	case "", "1.0", "1.1":

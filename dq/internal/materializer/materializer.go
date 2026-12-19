@@ -56,6 +56,11 @@ type Config struct {
 	// scan traffic against availableCloudEventTypes staleness. Defaults to
 	// defaultRawTypesInterval (15m).
 	RawTypesInterval time.Duration
+	// StallTimeout exits the process when one loop iteration (pass plus flush,
+	// prune, raw-types, erase, daily refresh) runs longer than this, so the pod
+	// restarts out of a DuckDB call that ignores ctx. Zero disables it; settings
+	// supply MATERIALIZER_STALL_TIMEOUT (default 30m, min 5m).
+	StallTimeout time.Duration
 }
 
 const defaultPollInterval = 15 * time.Second
@@ -84,6 +89,11 @@ type Runner struct {
 	// lake reads din's raw_events from the shared DuckLake catalog via snapshot
 	// diffs and writes the decoded tables there. RunOnce delegates to it.
 	lake *DuckLakeMaterializer
+
+	// runPass and stallFatal are test seams: the decode pass and the watchdog's
+	// process exit. Nil means RunOnce and a zerolog Fatal.
+	runPass    func(ctx context.Context) (int, error)
+	stallFatal func(reason string)
 }
 
 // New creates a Runner. Zero-valued config fields get defaults. Wire the
@@ -120,6 +130,21 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.log.Error().Err(err).Msg("could not load daily rollup state; will retry at the next caught-up pass")
 	}
 
+	fatal := r.stallFatal
+	if fatal == nil {
+		fatal = func(reason string) {
+			r.log.Fatal().Dur("stall_timeout", r.cfg.StallTimeout).Msg(reason)
+		}
+	}
+	wd := &stallWatchdog{timeout: r.cfg.StallTimeout, now: time.Now, fatal: fatal}
+	wdCtx, stopWatchdog := context.WithCancel(ctx)
+	defer stopWatchdog()
+	go wd.run(wdCtx)
+	runPass := r.runPass
+	if runPass == nil {
+		runPass = r.RunOnce
+	}
+
 	ticker := time.NewTicker(r.cfg.PollInterval)
 	defer ticker.Stop()
 	lastPrune := time.Now()
@@ -128,7 +153,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	failures := failureTracker{window: materializerMaxFailureWindow}
 	triedSessionRecycle := false
 	for {
-		processed, err := r.RunOnce(ctx)
+		wd.begin()
+		processed, err := runPass(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -189,6 +215,7 @@ func (r *Runner) Run(ctx context.Context) error {
 				// is independent of decode progress — keep its interval honored
 				// through a long drain like the prune (one bounded scan per interval).
 				r.maybeRefreshRawTypes(ctx)
+				wd.end()
 				continue // drain the backlog without waiting
 			}
 			// Caught up: flush the decoupled rollup for every subject touched since
@@ -222,6 +249,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		// runs none — it only enforces the optional decoded-row retention.
 		r.maybePrune(ctx, &lastPrune)
 		r.maybeRefreshRawTypes(ctx)
+		wd.end()
 		select {
 		case <-ctx.Done():
 			return nil
