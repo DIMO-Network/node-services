@@ -3,10 +3,13 @@ package graph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 )
 
 // Extensions on events a source writes under a grant (did-directory's
@@ -78,4 +81,15 @@ func dataFieldsRequested(ctx context.Context) bool {
 		}
 	}
 	return false
+}
+
+// payloadError returns a payload fetch error to the caller. Over a payload
+// cap (the operation's, or the per-call one behind it) is the caller's to
+// fix, so it is a coded bad request; the error mask would turn it into
+// "internal server error". Any other error passes unchanged.
+func payloadError(ctx context.Context, err error) error {
+	if errors.Is(err, duck.ErrOperationPayloadBudgetExceeded) || errors.Is(err, duck.ErrPayloadBudgetExceeded) {
+		return errorhandler.NewBadRequestError(ctx, err)
+	}
+	return err
 }

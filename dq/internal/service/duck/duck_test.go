@@ -2,6 +2,7 @@ package duck
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -88,4 +89,18 @@ func TestServiceClose(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.Close())
 	require.Error(t, svc.DB().Ping(), "queries after Close must fail")
+}
+
+func TestBootstrapQueries_MaxTempDirectorySize(t *testing.T) {
+	assert.NotContains(t, strings.Join(bootstrapQueries(Config{}), ";"), "max_temp_directory_size",
+		"unset keeps the DuckDB default")
+	assert.Contains(t, bootstrapQueries(Config{DuckDBMaxTempDirectorySize: "18GiB"}),
+		"SET max_temp_directory_size = '18GiB'")
+}
+
+func TestNewServiceAppliesMaxTempDirectorySize(t *testing.T) {
+	svc := newLocalService(t, Config{TempDirectory: t.TempDir(), DuckDBMaxTempDirectorySize: "4500MiB"})
+	var got string
+	require.NoError(t, svc.DB().QueryRow(`SELECT current_setting('max_temp_directory_size')`).Scan(&got))
+	assert.Equal(t, "4.3 GiB", got)
 }

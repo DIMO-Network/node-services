@@ -309,3 +309,90 @@ func TestLoad_InflightBodyBudgets(t *testing.T) {
 		t.Fatal("malformed MAX_INFLIGHT_DOCUMENT_BODY_BYTES loaded, want an error")
 	}
 }
+
+// A source's share of the connection budget defaults to one full request
+// (MAX_BODY_BYTES), follows MAX_BODY_BYTES when only that is set, and 0 turns
+// the per-source cap off.
+func TestLoad_InflightBodyBytesPerSource(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.MaxInflightBodyBytesPerSource != 32<<20 {
+		t.Fatalf("default = %d, want MAX_BODY_BYTES (32 MiB)", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_BODY_BYTES": "1048576"})
+	if s.MaxInflightBodyBytesPerSource != 1<<20 {
+		t.Fatalf("with MAX_BODY_BYTES=1MiB = %d, want 1 MiB", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "0"})
+	if s.MaxInflightBodyBytesPerSource != 0 {
+		t.Fatalf("0 did not disable: %d", s.MaxInflightBodyBytesPerSource)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "67108864"})
+	if s.MaxInflightBodyBytesPerSource != 64<<20 {
+		t.Fatalf("override = %d, want 64 MiB", s.MaxInflightBodyBytesPerSource)
+	}
+	if _, err := loadWithRequiredEnvErr(t, map[string]string{"MAX_INFLIGHT_BODY_BYTES_PER_SOURCE": "-1"}); err == nil {
+		t.Fatal("negative MAX_INFLIGHT_BODY_BYTES_PER_SOURCE loaded, want an error")
+	}
+}
+
+func TestLoad_SourcesAdmissionBounds(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.SourcesMaxEventAge != 8760*time.Hour || s.SourcesMaxEvents != 1000 || s.SourcesKeyTTL != time.Minute {
+		t.Fatalf("defaults = %s / %d / %s, want 8760h / 1000 / 1m", s.SourcesMaxEventAge, s.SourcesMaxEvents, s.SourcesKeyTTL)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_EVENT_AGE": "720h", "MAX_EVENTS_PER_REQUEST": "50", "SOURCES_KEY_TTL": "30s"})
+	if s.SourcesMaxEventAge != 720*time.Hour || s.SourcesMaxEvents != 50 || s.SourcesKeyTTL != 30*time.Second {
+		t.Fatalf("overrides = %s / %d / %s", s.SourcesMaxEventAge, s.SourcesMaxEvents, s.SourcesKeyTTL)
+	}
+	for _, tc := range []struct{ key, val string }{
+		{"MAX_EVENT_AGE", "0s"}, {"MAX_EVENT_AGE", "-1h"}, {"MAX_EVENT_AGE", "year"},
+		{"MAX_EVENTS_PER_REQUEST", "0"}, {"MAX_EVENTS_PER_REQUEST", "-1"}, {"MAX_EVENTS_PER_REQUEST", "many"},
+		{"SOURCES_KEY_TTL", "0s"}, {"SOURCES_KEY_TTL", "-1m"},
+		{"ALLOWABLE_TIME_SKEW", "-1m"},
+	} {
+		if _, err := loadWithRequiredEnvErr(t, map[string]string{tc.key: tc.val}); err == nil {
+			t.Errorf("%s=%s loaded, want an error", tc.key, tc.val)
+		}
+	}
+}
+
+func TestLoad_RelayEventLimit(t *testing.T) {
+	s := loadWithRequiredEnv(t, nil)
+	if s.RelayEventsPerSecond != 500 || s.RelayEventsBurst != 2000 {
+		t.Fatalf("defaults = %v / %d, want 500 / 2000", s.RelayEventsPerSecond, s.RelayEventsBurst)
+	}
+	s = loadWithRequiredEnv(t, map[string]string{"RELAY_EVENTS_PER_SECOND": "50.5", "RELAY_EVENTS_BURST": "1000"})
+	if s.RelayEventsPerSecond != 50.5 || s.RelayEventsBurst != 1000 {
+		t.Fatalf("overrides = %v / %d", s.RelayEventsPerSecond, s.RelayEventsBurst)
+	}
+	// The burst must admit one full legal batch.
+	s = loadWithRequiredEnv(t, map[string]string{"MAX_EVENTS_PER_REQUEST": "50", "RELAY_EVENTS_BURST": "50"})
+	if s.RelayEventsBurst != 50 {
+		t.Fatalf("burst = %d, want 50", s.RelayEventsBurst)
+	}
+	for _, env := range []map[string]string{
+		{"RELAY_EVENTS_PER_SECOND": "0"}, {"RELAY_EVENTS_PER_SECOND": "-1"}, {"RELAY_EVENTS_PER_SECOND": "fast"},
+		{"RELAY_EVENTS_PER_SECOND": "NaN"}, {"RELAY_EVENTS_PER_SECOND": "Inf"},
+		{"RELAY_EVENTS_BURST": "0"}, {"RELAY_EVENTS_BURST": "-5"}, {"RELAY_EVENTS_BURST": "many"},
+		{"RELAY_EVENTS_BURST": "999"},      // below MAX_EVENTS_PER_REQUEST (1000)
+		{"MAX_EVENTS_PER_REQUEST": "3000"}, // above the default burst (2000)
+		{"MAX_EVENTS_PER_REQUEST": "51", "RELAY_EVENTS_BURST": "50"},
+	} {
+		if _, err := loadWithRequiredEnvErr(t, env); err == nil {
+			t.Errorf("%v loaded, want an error", env)
+		}
+	}
+}
+
+func TestLoad_MaxTempDirectorySize(t *testing.T) {
+	if s := loadWithRequiredEnv(t, nil); s.LakeMaxTempDirectorySize != "" {
+		t.Fatalf("default = %q, want empty", s.LakeMaxTempDirectorySize)
+	}
+	if s := loadWithRequiredEnv(t, map[string]string{"DUCKDB_MAX_TEMP_DIRECTORY_SIZE": "18GiB"}); s.LakeMaxTempDirectorySize != "18GiB" {
+		t.Fatalf("got %q", s.LakeMaxTempDirectorySize)
+	}
+	_, err := loadWithRequiredEnvErr(t, map[string]string{"DUCKDB_MAX_TEMP_DIRECTORY_SIZE": "1'; --"})
+	if err == nil || !strings.Contains(err.Error(), "DUCKDB_MAX_TEMP_DIRECTORY_SIZE") {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -23,3 +23,12 @@ func TestSignalResponseByteLimit(t *testing.T) {
 		t.Fatalf("override: got %d, want 42", got)
 	}
 }
+
+func TestOperationPayloadByteLimit(t *testing.T) {
+	if got := (Settings{}).OperationPayloadByteLimit(); got != 67108864 {
+		t.Fatalf("unset MAX_OPERATION_PAYLOAD_BYTES: got %d, want 67108864", got)
+	}
+	if got := (Settings{MaxOperationPayloadBytes: 42}).OperationPayloadByteLimit(); got != 42 {
+		t.Fatalf("override: got %d, want 42", got)
+	}
+}

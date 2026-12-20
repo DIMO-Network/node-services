@@ -7,7 +7,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/documents"
@@ -65,11 +64,17 @@ type ConnectionConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// OnRateLimited counts a request the rate limit refused. May be nil.
+	OnRateLimited func()
 	// BodyBudget bounds the request-body bytes in flight on this listener; it
-	// is not shared with the documents listener. Nil disables it.
+	// is not shared with the documents listener. Key its per-source cap on
+	// CertSourceKey (the relay DID). Nil disables it.
 	BodyBudget *httpmw.BodyBudget
 	// Logger is used for middleware diagnostics; the zero value is silent.
 	Logger zerolog.Logger
+
+	// now is the reloader's clock; nil means time.Now. Tests inject one.
+	now func() time.Time
 }
 
 // DocumentsServerConfig configures the attestation listener (":9442"). It
@@ -87,6 +92,8 @@ type DocumentsServerConfig struct {
 	RateLimitRPS float64
 	// RateLimitBurst is the per-remote burst size; defaults to ceil(RPS).
 	RateLimitBurst int
+	// OnRateLimited counts a request the rate limit refused. May be nil.
+	OnRateLimited func()
 	// BodyBudget bounds the request-body bytes in flight on this listener, so
 	// unauthenticated slow bodies here cannot starve the mTLS relay port. It
 	// charges only DocumentsPath requests. Nil disables it.
@@ -116,8 +123,10 @@ type OpsConfig struct {
 // DID as a URI SAN; that DID is injected into the request context and is
 // available to handler via SourceFromContext. A certificate without one gets
 // 403 (connection-license ingest is retired). Start it with
-// srv.ListenAndServeTLS("", "") — the certificates are already loaded into
-// srv.TLSConfig.
+// srv.ListenAndServeTLS("", ""): srv.TLSConfig serves the certificate and
+// client CAs, and rereads their files at most every 30s on a handshake (see
+// certReloader). The files must load at startup; after that a bad file keeps
+// the last good material serving.
 func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Server, error) {
 	if cfg.Addr == "" {
 		cfg.Addr = DefaultConnectionAddr
@@ -132,35 +141,44 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 		cfg.MaxBodyBytes = DefaultMaxBodyBytes
 	}
 
-	cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("loading server key pair: %w", err)
-	}
-
 	if len(cfg.ClientCAFiles) == 0 {
 		return nil, fmt.Errorf("at least one client CA file is required for mutual TLS")
 	}
-	caPool, err := loadClientCAs(cfg.ClientCAFiles)
+	reloader, err := newCertReloader(cfg.TLSCertFile, cfg.TLSKeyFile, cfg.ClientCAFiles, cfg.now, cfg.Logger, tlsCertNotAfter.WithLabelValues("server"))
 	if err != nil {
 		return nil, err
 	}
 
+	// A request the rate limit refuses never reaches the handler, so it is
+	// counted here, as limited (not unavailable, which reads as an outage).
+	onLimited := func() {
+		CountAdmit(OutcomeLimited)
+		if cfg.OnRateLimited != nil {
+			cfg.OnRateLimited()
+		}
+	}
 	h := certSourceHandler(handler)
 	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
 	h = cfg.BodyBudget.Middleware(cfg.MaxBodyBytes)(h)
-	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, certSourceKey)(h)
+	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, CertSourceKey, onLimited)(h)
+	h = observeMiddleware("connection", func() { CountAdmit(OutcomeUnavailable) })(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
+	tlsConfig := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		// ServeTLS adds ALPN to its own copy of this config, which the clone
+		// GetConfigForClient returns would not carry, so name it here: the
+		// set ServeTLS would add for a server with HTTP/2 on.
+		NextProtos: []string{"h2", "http/1.1"},
+	}
+	reloader.install(tlsConfig)
+
 	return &http.Server{
-		Addr:    cfg.Addr,
-		Handler: h,
-		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-			ClientAuth:   tls.RequireAndVerifyClientCert,
-			ClientCAs:    caPool,
-		},
+		Addr:              cfg.Addr,
+		Handler:           h,
+		TLSConfig:         tlsConfig,
 		ReadTimeout:       cfg.Timeout,
 		ReadHeaderTimeout: cfg.Timeout,
 		WriteTimeout:      cfg.WriteTimeout,
@@ -189,7 +207,8 @@ func NewDocumentsServer(cfg DocumentsServerConfig) *http.Server {
 		})
 	}
 	h := routeDocuments(cfg.BodyBudget.Middleware(documents.MaxBodyBytes)(docs))
-	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey)(h)
+	h = rateLimitMiddleware(cfg.RateLimitRPS, cfg.RateLimitBurst, remoteIPKey, cfg.OnRateLimited)(h)
+	h = observeMiddleware("documents", nil)(h)
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	return &http.Server{
@@ -253,18 +272,16 @@ func NewOpsServer(cfg OpsConfig) *http.Server {
 	}
 }
 
-// loadClientCAs builds the client CA pool. Every PEM block in every file must
-// be a CERTIFICATE that parses: AppendCertsFromPEM, and pem.Decode itself,
-// silently skip a corrupt block (a damaged BEGIN or END marker included), so a typo in a second root (the ML-DSA root
-// appended next to the P-256 one) would otherwise start cleanly and refuse
-// every device chained to it.
-func loadClientCAs(files []string) (*x509.CertPool, error) {
+// parseClientCAs builds the client CA pool from each file's contents
+// (contents[i] is files[i]). Every PEM block in every file must be a
+// CERTIFICATE that parses: AppendCertsFromPEM, and pem.Decode itself, silently
+// skip a corrupt block (a damaged BEGIN or END marker included), so a typo in a
+// second root (the ML-DSA root appended next to the P-256 one) would otherwise
+// start cleanly and refuse every device chained to it.
+func parseClientCAs(files []string, contents [][]byte) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
-	for _, caFile := range files {
-		pemBytes, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("reading client CA file %s: %w", caFile, err)
-		}
+	for i, caFile := range files {
+		pemBytes := contents[i]
 		begins := bytes.Count(pemBytes, []byte("-----BEGIN "))
 		ends := bytes.Count(pemBytes, []byte("-----END "))
 		n := 0

@@ -7,7 +7,9 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckdbsize"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
@@ -34,15 +36,22 @@ type Settings struct {
 	// aliased signals roots, both the rows its signals queries may read from
 	// DuckDB (one row per time bucket per requested aggregation that has
 	// data) and the cells of the response (time buckets × selected signal
-	// fields, nulls included). The row count bounds memory while rows stream
-	// in; the cell count bounds the heap gqlgen takes to build the response.
-	// Unset or <= 0 means DefaultMaxSignalDataPoints.
+	// fields, nulls included, plus events rows × selected event fields). The
+	// row count bounds memory while rows stream in; the cell count bounds the
+	// heap gqlgen takes to build the response. Unset or <= 0 means
+	// DefaultMaxSignalDataPoints.
 	MaxSignalDataPoints int `yaml:"MAX_SIGNAL_DATA_POINTS"`
 	// MaxSignalResponseBytes caps the estimated signals JSON of one GraphQL
 	// operation, summed over aliased signals roots. It does not bound memory
 	// (MaxSignalDataPoints does). Unset or <= 0 means
 	// DefaultMaxSignalResponseBytes.
 	MaxSignalResponseBytes int `yaml:"MAX_SIGNAL_RESPONSE_BYTES"`
+	// MaxOperationPayloadBytes caps the cloud event payload bytes (data and
+	// dataBase64) one GraphQL operation may resolve, summed over its aliased
+	// cloudEvents and latestCloudEvent roots. Over it the request is a bad
+	// request. The fetch gRPC API keeps its per-call cap. Unset or 0 means
+	// DefaultMaxOperationPayloadBytes; negative is refused.
+	MaxOperationPayloadBytes int64 `yaml:"MAX_OPERATION_PAYLOAD_BYTES"`
 	// RateLimitRPS and RateLimitBurst limit /query and /mcp, each on its own,
 	// per caller: the access token's subject when a valid one is present, the
 	// client address otherwise. Empty takes the default (20 a second, bursts
@@ -153,10 +162,18 @@ type Settings struct {
 	// two limits sum under the pod limit while the decode instance keeps its full
 	// budget. Ignored on a query pod (MATERIALIZER_ENABLED=false).
 	DuckDBQueryMemoryLimit string `yaml:"DUCKDB_QUERY_MEMORY_LIMIT"`
-	DuckDBThreads          int    `yaml:"DUCKDB_THREADS"`
-	DuckDBExtensionDir     string `yaml:"DUCKDB_EXTENSION_DIR"`
-	DuckDBTempDirectory    string `yaml:"DUCKDB_TEMP_DIRECTORY"`
-	DuckDBMaxConns         int    `yaml:"DUCKDB_MAX_CONNS"`
+	// DuckDBMaxTempDirectorySize caps DuckDB spill (max_temp_directory_size, e.g. "18GiB") so a
+	// runaway query fails instead of filling the spill emptyDir and getting the pod evicted.
+	// Empty keeps the DuckDB default (90% of free disk). Size it under the emptyDir limit.
+	DuckDBMaxTempDirectorySize string `yaml:"DUCKDB_MAX_TEMP_DIRECTORY_SIZE"`
+	// DuckDBQueryMaxTempDirectorySize overrides it for the idle QUERY instance on a materializer pod
+	// (MATERIALIZER_ENABLED), which shares the spill mount with the decode instance. Ignored on a
+	// query pod.
+	DuckDBQueryMaxTempDirectorySize string `yaml:"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE"`
+	DuckDBThreads                   int    `yaml:"DUCKDB_THREADS"`
+	DuckDBExtensionDir              string `yaml:"DUCKDB_EXTENSION_DIR"`
+	DuckDBTempDirectory             string `yaml:"DUCKDB_TEMP_DIRECTORY"`
+	DuckDBMaxConns                  int    `yaml:"DUCKDB_MAX_CONNS"`
 	// DuckDBProfileReads turns on DuckDB per-query profiling for lake reads,
 	// which backs dq_lake_rows_scanned / dq_lake_files_read. It pins a pooled
 	// connection for each read's lifetime, so it is an investigation switch to
@@ -192,6 +209,12 @@ type Settings struct {
 	// lake.raw_events (~4.5 s), so the interval trades S3 scan traffic against
 	// type-summary staleness. Empty uses the default (15m). Materializer-only.
 	MaterializerRawTypesInterval string `yaml:"MATERIALIZER_RAW_TYPES_INTERVAL"`
+	// MaterializerStallTimeout is a Go duration: a materializer loop iteration
+	// (pass plus flush, prune, raw-types, erase, daily refresh) running longer
+	// than this exits the process so the pod restarts out of a wedged DuckDB
+	// call (a ctx deadline cannot interrupt one). Empty uses the default (30m);
+	// "0" disables; otherwise it must be >= 5m. Materializer-only.
+	MaterializerStallTimeout string `yaml:"MATERIALIZER_STALL_TIMEOUT"`
 	// MaterializerBackfillMode tunes the writer for a large one-time catch-up
 	// (initial historical load, long downtime): it skips the cross-batch dedup
 	// anti-join and flushes signals_latest once on catch-up instead of mid-drain.
@@ -327,6 +350,11 @@ const (
 	// when MAX_SIGNAL_RESPONSE_BYTES is unset: 10 MB of JSON. Bulk exports
 	// belong on the fetch API.
 	DefaultMaxSignalResponseBytes = 10_000_000
+	// DefaultMaxOperationPayloadBytes is the per-operation cloud event payload
+	// cap used when MAX_OPERATION_PAYLOAD_BYTES is unset: 64 MiB, so one
+	// 32 MiB document (din's body cap) fits. Same value as
+	// duck.DefaultMaxOperationPayloadBytes.
+	DefaultMaxOperationPayloadBytes = 64 << 20
 )
 
 // SignalDataPointLimit returns the effective cap on rows per signals query.
@@ -344,6 +372,15 @@ func (s Settings) SignalResponseByteLimit() int {
 		return DefaultMaxSignalResponseBytes
 	}
 	return s.MaxSignalResponseBytes
+}
+
+// OperationPayloadByteLimit returns the effective per-operation cloud event
+// payload cap.
+func (s Settings) OperationPayloadByteLimit() int64 {
+	if s.MaxOperationPayloadBytes <= 0 {
+		return DefaultMaxOperationPayloadBytes
+	}
+	return s.MaxOperationPayloadBytes
 }
 
 // RateLimit is RATE_LIMIT_RPS and RATE_LIMIT_BURST with their defaults.
@@ -407,11 +444,47 @@ func (s *Settings) LakeS3Endpoint() string {
 // MATERIALIZER_ENABLED=ture), so a malformed value never fails LoadConfig — these checks
 // turn the dangerous ones into a loud boot failure. A zero port binds ":0" and black-holes
 // traffic; a zero chain id decodes every vehicle DID wrong.
+// Materializer stall watchdog bounds: the default and the shortest accepted
+// non-zero value (the daily refresh and a cold rollup flush legitimately run
+// for minutes).
+const (
+	DefaultMaterializerStallTimeout = 30 * time.Minute
+	MinMaterializerStallTimeout     = 5 * time.Minute
+)
+
+// StallTimeout parses MATERIALIZER_STALL_TIMEOUT: empty is the default, 0
+// disables the watchdog, anything else must be >= 5m.
+func (s *Settings) StallTimeout() (time.Duration, error) {
+	if s.MaterializerStallTimeout == "" {
+		return DefaultMaterializerStallTimeout, nil
+	}
+	d, err := time.ParseDuration(s.MaterializerStallTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("MATERIALIZER_STALL_TIMEOUT %q: %w", s.MaterializerStallTimeout, err)
+	}
+	if d != 0 && d < MinMaterializerStallTimeout {
+		return 0, fmt.Errorf("MATERIALIZER_STALL_TIMEOUT must be 0 (disabled) or >= %s, got %s", MinMaterializerStallTimeout, d)
+	}
+	return d, nil
+}
+
 func (s *Settings) Validate() error {
-	for name, port := range map[string]int{"PORT": s.Port, "GRPC_PORT": s.GRPCPort, "MON_PORT": s.MonPort} {
+	for name, port := range map[string]int{"PORT": s.Port, "MON_PORT": s.MonPort} {
 		if port <= 0 {
 			return fmt.Errorf("%s must be > 0, got %d (missing or malformed env?)", name, port)
 		}
+	}
+	for name, v := range map[string]string{
+		"DUCKDB_MAX_TEMP_DIRECTORY_SIZE":       s.DuckDBMaxTempDirectorySize,
+		"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE": s.DuckDBQueryMaxTempDirectorySize,
+	} {
+		if err := duckdbsize.Validate(name, v); err != nil {
+			return err
+		}
+	}
+	// GRPC_PORT=0 is valid: it disables the fetch gRPC server. Only negatives are rejected.
+	if s.GRPCPort < 0 {
+		return fmt.Errorf("GRPC_PORT must be >= 0 (0 disables fetch gRPC), got %d", s.GRPCPort)
 	}
 	if s.DIMORegistryChainID == 0 {
 		return fmt.Errorf("DIMO_REGISTRY_CHAIN_ID must be non-zero (missing or malformed env?)")
@@ -428,11 +501,17 @@ func (s *Settings) Validate() error {
 			return fmt.Errorf("CORS_ALLOWED_ORIGINS entries must be lowercase scheme://host[:port] with no path, trailing slash or wildcard, as a browser sends Origin; got %q", o)
 		}
 	}
+	if s.MaxOperationPayloadBytes < 0 {
+		return fmt.Errorf("MAX_OPERATION_PAYLOAD_BYTES must be >= 0 (0 means the %d-byte default), got %d", DefaultMaxOperationPayloadBytes, s.MaxOperationPayloadBytes)
+	}
 	if _, _, err := s.RateLimit(); err != nil {
 		return fmt.Errorf("RATE_LIMIT_RPS / RATE_LIMIT_BURST: %w", err)
 	}
 	if _, err := s.TrustedProxyPrefixes(); err != nil {
 		return fmt.Errorf("TRUSTED_PROXIES: %w", err)
+	}
+	if _, err := s.StallTimeout(); err != nil {
+		return err
 	}
 	switch s.DuckLakeVersion {
 	case "", "1.0", "1.1":

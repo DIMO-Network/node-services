@@ -59,17 +59,18 @@ func parseSlowReadThreshold(v string) time.Duration {
 func duckConfigFromSettings(settings *config.Settings) duck.Config {
 	bucket := settings.BlobBucket
 	return duck.Config{
-		DuckDBMemoryLimit:    settings.DuckDBMemoryLimit,
-		DuckDBThreads:        settings.DuckDBThreads,
-		DuckDBExtensionDir:   settings.DuckDBExtensionDir,
-		TempDirectory:        settings.DuckDBTempDirectory,
-		MaxConns:             settings.DuckDBMaxConns,
-		SlowReadThreshold:    parseSlowReadThreshold(settings.DuckDBSlowReadThreshold),
-		S3Enabled:            !isLocalBucket(bucket),
-		S3AWSRegion:          settings.S3AWSRegion,
-		S3AWSAccessKeyID:     settings.S3AWSAccessKeyID,
-		S3AWSSecretAccessKey: settings.S3AWSSecretAccessKey,
-		S3Endpoint:           settings.LakeS3Endpoint(),
+		DuckDBMemoryLimit:          settings.DuckDBMemoryLimit,
+		DuckDBMaxTempDirectorySize: settings.DuckDBMaxTempDirectorySize,
+		DuckDBThreads:              settings.DuckDBThreads,
+		DuckDBExtensionDir:         settings.DuckDBExtensionDir,
+		TempDirectory:              settings.DuckDBTempDirectory,
+		MaxConns:                   settings.DuckDBMaxConns,
+		SlowReadThreshold:          parseSlowReadThreshold(settings.DuckDBSlowReadThreshold),
+		S3Enabled:                  !isLocalBucket(bucket),
+		S3AWSRegion:                settings.S3AWSRegion,
+		S3AWSAccessKeyID:           settings.S3AWSAccessKeyID,
+		S3AWSSecretAccessKey:       settings.S3AWSSecretAccessKey,
+		S3Endpoint:                 settings.LakeS3Endpoint(),
 		// DuckLake is the only backend — always attach the catalog.
 		DuckLakeEnabled:  true,
 		CatalogDSN:       settings.DuckLakeCatalogDSN,
@@ -110,6 +111,9 @@ func queryDuckConfig(settings *config.Settings) duck.Config {
 	cfg := duckConfigFromSettings(settings)
 	if settings.MaterializerEnabled && settings.DuckDBQueryMemoryLimit != "" {
 		cfg.DuckDBMemoryLimit = settings.DuckDBQueryMemoryLimit
+	}
+	if settings.MaterializerEnabled && settings.DuckDBQueryMaxTempDirectorySize != "" {
+		cfg.DuckDBMaxTempDirectorySize = settings.DuckDBQueryMaxTempDirectorySize
 	}
 	// Read-profiling is a query-path diagnostic: only Service.queryLake reads the
 	// tree back, and only the query backend calls it. Enabling it on the base
@@ -253,7 +257,9 @@ func newEventService(settings *config.Settings, duckSvc *duck.Service, blobs blo
 	if err != nil {
 		return nil, err
 	}
-	return duck.NewLakeEventService(duckSvc, blobs.getter, blobs.presigner, blobs.bucket).WithBlobCipher(cipher), nil
+	return duck.NewLakeEventService(duckSvc, blobs.getter, blobs.presigner, blobs.bucket).
+		WithBlobCipher(cipher).
+		WithMaxOperationPayloadBytes(settings.OperationPayloadByteLimit()), nil
 }
 
 func closeDuck(duckSvc *duck.Service, logger zerolog.Logger) func() {
@@ -601,7 +607,13 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 			return nil, nil, nil, fmt.Errorf("invalid MATERIALIZER_RAW_TYPES_INTERVAL %q: %w", settings.MaterializerRawTypesInterval, err)
 		}
 	}
+	stallTimeout, err := settings.StallTimeout()
+	if err != nil {
+		_ = duckSvc.Close()
+		return nil, nil, nil, err
+	}
 	runner := materializer.New(materializer.Config{
+		StallTimeout:      stallTimeout,
 		PollInterval:      pollInterval,
 		RollupInterval:    rollupInterval,
 		RawTypesInterval:  rawTypesInterval,
