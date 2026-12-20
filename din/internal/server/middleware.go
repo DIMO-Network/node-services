@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -56,11 +57,13 @@ const NotARelayMessage = "this certificate names no relay DID: din takes events 
 func certSourceHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+			CountAdmit(OutcomeNotRelay)
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
 			return
 		}
 		source, ok := certSource(r.TLS.VerifiedChains[0][0])
 		if !ok {
+			CountAdmit(OutcomeNotRelay)
 			http.Error(w, NotARelayMessage, http.StatusForbidden)
 			return
 		}
@@ -172,8 +175,10 @@ func (s *limiterShard) evictLocked(burst int) {
 }
 
 // rateLimitMiddleware enforces a per-remote token bucket keyed by keyFn,
-// answering 429 when the bucket is empty. rps <= 0 disables limiting.
-func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) string) func(http.Handler) http.Handler {
+// answering 429 with Retry-After (the time one token takes to refill, at
+// least a second) when the bucket is empty. onLimited, when non-nil, is
+// called for each refused request. rps <= 0 disables limiting.
+func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) string, onLimited func()) func(http.Handler) http.Handler {
 	if rps <= 0 {
 		return func(next http.Handler) http.Handler { return next }
 	}
@@ -184,9 +189,14 @@ func rateLimitMiddleware(rps float64, burst int, keyFn func(*http.Request) strin
 		}
 	}
 	limiter := newRemoteLimiter(rps, burst)
+	retryAfter := strconv.Itoa(max(1, int(math.Ceil(1/rps))))
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !limiter.allow(keyFn(r)) {
+				if onLimited != nil {
+					onLimited()
+				}
+				w.Header().Set("Retry-After", retryAfter)
 				http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 				return
 			}
@@ -204,10 +214,11 @@ func remoteIPKey(r *http.Request) string {
 	return host
 }
 
-// certSourceKey keys rate limiting on the client certificate's relay DID so
-// each relay gets its own bucket; falls back to the remote IP when there is no
-// verified chain or the certificate names no DID (it is refused anyway).
-func certSourceKey(r *http.Request) string {
+// CertSourceKey keys per-relay limits (the rate limiter, the body budget's
+// per-source share) on the client certificate's relay DID so each relay gets
+// its own bucket; falls back to the remote IP when there is no verified chain
+// or the certificate names no DID (it is refused anyway).
+func CertSourceKey(r *http.Request) string {
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
 		if source, ok := certSource(r.TLS.VerifiedChains[0][0]); ok {
 			return source

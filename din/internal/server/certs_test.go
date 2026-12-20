@@ -26,7 +26,7 @@ type testCA struct {
 	pem  []byte
 }
 
-func newTestCA(t *testing.T, commonName string) *testCA {
+func newTestCA(t testing.TB, commonName string) *testCA {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -62,13 +62,13 @@ func (ca *testCA) issue(t *testing.T, commonName string, server bool) tls.Certif
 
 // issueRelay creates a client leaf naming testRelayDID as a URI SAN, the
 // certificate a relay presents.
-func (ca *testCA) issueRelay(t *testing.T) tls.Certificate {
+func (ca *testCA) issueRelay(t testing.TB) tls.Certificate {
 	t.Helper()
 	return ca.issueWithURIs(t, "test relay", false, relayDIDURL(t))
 }
 
 // relayDIDURL is testRelayDID as a URI SAN.
-func relayDIDURL(t *testing.T) *url.URL {
+func relayDIDURL(t testing.TB) *url.URL {
 	t.Helper()
 	u, err := url.Parse(testRelayDID)
 	require.NoError(t, err)
@@ -76,7 +76,7 @@ func relayDIDURL(t *testing.T) *url.URL {
 }
 
 // issueWithURIs is issue with URI SANs, such as a relay's DID.
-func (ca *testCA) issueWithURIs(t *testing.T, commonName string, server bool, uris ...*url.URL) tls.Certificate {
+func (ca *testCA) issueWithURIs(t testing.TB, commonName string, server bool, uris ...*url.URL) tls.Certificate {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

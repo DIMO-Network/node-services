@@ -11,9 +11,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/httpmw"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -343,7 +347,7 @@ func TestCertSourceHandler_Direct(t *testing.T) {
 func TestRateLimitMiddleware_PerRemote(t *testing.T) {
 	t.Parallel()
 
-	mw := rateLimitMiddleware(1, 1, remoteIPKey)
+	mw := rateLimitMiddleware(1, 1, remoteIPKey, nil)
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -364,7 +368,7 @@ func TestRateLimitMiddleware_PerRemote(t *testing.T) {
 func TestRateLimitMiddleware_Disabled(t *testing.T) {
 	t.Parallel()
 
-	mw := rateLimitMiddleware(0, 0, remoteIPKey)
+	mw := rateLimitMiddleware(0, 0, remoteIPKey, nil)
 	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -396,4 +400,153 @@ func TestServers_WriteTimeoutExceedsAckBudget(t *testing.T) {
 	assert.Equal(t, DefaultWriteTimeout, srv.WriteTimeout)
 	assert.Greater(t, srv.WriteTimeout, srv.ReadTimeout, "write budget must exceed the read budget so a slow-publish 503 is writable")
 	assert.Greater(t, srv.WriteTimeout, publishAckBudgetForTest, "write budget must exceed the publish-ack budget")
+}
+
+func TestConnectionServer_BodyBudgetWired(t *testing.T) {
+	t.Parallel()
+	ca, cfg := connectionTestSetup(t)
+	cfg.BodyBudget = httpmw.NewBodyBudget(1, nil)
+
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(entered) })
+		<-unblock
+	}))
+	t.Cleanup(func() { close(unblock) })
+
+	clientCert := ca.issueRelay(t)
+	client := newMTLSClient(ca, &clientCert)
+
+	go func() {
+		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never reached the handler")
+	}
+
+	resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
+}
+
+// On the connection port a relay's share of the body budget is keyed on its
+// certificate DID: while one relay's full-size request is in flight its next
+// is shed, and a relay with another DID still gets through.
+func TestConnectionServer_BodyBudgetPerRelay(t *testing.T) {
+	t.Parallel()
+	const maxBody = 256 << 10
+	ca, cfg := connectionTestSetup(t)
+	cfg.MaxBodyBytes = maxBody
+	cfg.BodyBudget = httpmw.NewBodyBudget(4<<20, nil, httpmw.WithPerKeyCap(CertSourceKey, maxBody))
+
+	read := make(chan struct{})
+	unblock := make(chan struct{})
+	var once sync.Once
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
+		if src, _ := SourceFromContext(r.Context()); src == testRelayDID {
+			once.Do(func() { close(read) })
+			<-unblock
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(func() { close(unblock) })
+
+	relayA := ca.issueRelay(t)
+	clientA := newMTLSClient(ca, &relayA)
+	other, err := url.Parse("did:dimo:other-relay")
+	require.NoError(t, err)
+	relayB := ca.issueWithURIs(t, "other relay", false, other)
+	clientB := newMTLSClient(ca, &relayB)
+	body := strings.Repeat("x", maxBody)
+
+	go func() {
+		resp, err := clientA.Post(baseURL+"/", "application/json", strings.NewReader(body))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	select {
+	case <-read:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never read its body")
+	}
+
+	resp, err := clientA.Post(baseURL+"/", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "same relay's second full request")
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"))
+
+	resp, err = clientB.Post(baseURL+"/", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "another relay")
+}
+
+// A limited request is told when to come back and is counted.
+func TestRateLimitMiddleware_RetryAfterAndCount(t *testing.T) {
+	t.Parallel()
+
+	var limited int
+	mw := rateLimitMiddleware(0.5, 1, remoteIPKey, func() { limited++ })
+	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	do := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "10.0.0.1:1111"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	require.Equal(t, http.StatusOK, do().Code)
+	rec := do()
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, "2", rec.Header().Get("Retry-After"), "one token at 0.5/s")
+	assert.Equal(t, 1, limited)
+}
+
+// Through the real server, a request the rate limit refuses is a 429 in
+// din_http_requests_total, counts limited once in din_admit_total (never
+// unavailable, which reads as an outage) and still
+// reaches the caller's OnRateLimited hook. Not parallel: it reads global counters.
+func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
+	ca, cfg := connectionTestSetup(t)
+	cfg.RateLimitRPS = 0.001
+	cfg.RateLimitBurst = 1
+	var hooked atomic.Int64
+	cfg.OnRateLimited = func() { hooked.Add(1) }
+
+	baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	clientCert := ca.issueRelay(t)
+	client := newMTLSClient(ca, &clientCert)
+
+	unavailable := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))
+	admitLimited := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))
+	limited := testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))
+	for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, want, resp.StatusCode)
+	}
+	assert.Equal(t, int64(1), hooked.Load())
+	assert.Equal(t, 0.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-unavailable)
+	assert.Equal(t, 1.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))-admitLimited)
+	assert.Equal(t, 1.0, testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))-limited)
 }

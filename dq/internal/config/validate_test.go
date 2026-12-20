@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSettingsValidate(t *testing.T) {
@@ -17,7 +18,7 @@ func TestSettingsValidate(t *testing.T) {
 	}{
 		{"zero PORT", func(s *Settings) { s.Port = 0 }},
 		{"negative PORT", func(s *Settings) { s.Port = -1 }},
-		{"zero GRPC_PORT", func(s *Settings) { s.GRPCPort = 0 }},
+		{"negative GRPC_PORT", func(s *Settings) { s.GRPCPort = -1 }},
 		{"zero MON_PORT", func(s *Settings) { s.MonPort = 0 }},
 		{"zero CHAIN_ID", func(s *Settings) { s.DIMORegistryChainID = 0 }},
 		{"CORS origin with a path", func(s *Settings) { s.CORSAllowedOrigins = "https://login.dev.dimo.org/" }},
@@ -34,6 +35,7 @@ func TestSettingsValidate(t *testing.T) {
 		{"RATE_LIMIT_RPS negative", func(s *Settings) { s.RateLimitRPS = "-1" }},
 		{"RATE_LIMIT_BURST malformed", func(s *Settings) { s.RateLimitBurst = "4o" }},
 		{"TRUSTED_PROXIES malformed", func(s *Settings) { s.TrustedProxies = "10.0.0.0/8,traefik" }},
+		{"MAX_OPERATION_PAYLOAD_BYTES negative", func(s *Settings) { s.MaxOperationPayloadBytes = -1 }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -94,5 +96,47 @@ func TestSettingsRateLimit(t *testing.T) {
 	s.RateLimitRPS, s.RateLimitBurst = "5", "12"
 	if rps, burst, err = s.RateLimit(); err != nil || rps != 5 || burst != 12 {
 		t.Fatalf("set: got %v/%d/%v", rps, burst, err)
+	}
+}
+
+func TestSettingsStallTimeout(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	for v, want := range map[string]time.Duration{"": 30 * time.Minute, "0": 0, "30m": 30 * time.Minute, "5m": 5 * time.Minute, "2h": 2 * time.Hour} {
+		s := base
+		s.MaterializerStallTimeout = v
+		if err := s.Validate(); err != nil {
+			t.Errorf("MATERIALIZER_STALL_TIMEOUT %q rejected: %v", v, err)
+		}
+		if got, _ := s.StallTimeout(); got != want {
+			t.Errorf("StallTimeout(%q) = %v, want %v", v, got, want)
+		}
+	}
+	for _, v := range []string{"4m", "-10m", "1s", "abc", "30"} {
+		s := base
+		s.MaterializerStallTimeout = v
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), "MATERIALIZER_STALL_TIMEOUT") {
+			t.Errorf("MATERIALIZER_STALL_TIMEOUT %q: want an error naming the setting, got %v", v, err)
+		}
+	}
+}
+
+func TestSettingsValidate_TempDirectorySizes(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	ok := base
+	ok.DuckDBMaxTempDirectorySize, ok.DuckDBQueryMaxTempDirectorySize = "18GiB", "4500MiB"
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid sizes rejected: %v", err)
+	}
+	for name, mut := range map[string]func(*Settings){
+		"DUCKDB_MAX_TEMP_DIRECTORY_SIZE":       func(s *Settings) { s.DuckDBMaxTempDirectorySize = "lots" },
+		"DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE": func(s *Settings) { s.DuckDBQueryMaxTempDirectorySize = "1'; --" },
+	} {
+		s := base
+		mut(&s)
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

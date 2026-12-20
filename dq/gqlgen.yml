@@ -50,7 +50,7 @@ models:
         value: github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims.AbilityRawRead
   Time:
     model:
-      - github.com/99designs/gqlgen/graphql.Time
+      - github.com/DIMO-Network/node-services/dq/internal/graph/scalars.Time
   JSON:
     model:
       - github.com/DIMO-Network/node-services/dq/internal/graph.RawJSON

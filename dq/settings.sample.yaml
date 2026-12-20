@@ -3,13 +3,26 @@
 LOG_LEVEL: info
 PORT: 3000
 MON_PORT: 8888
-GRPC_PORT: 3001
+GRPC_PORT: 3001 # 0 disables the fetch gRPC server
 ENABLE_PPROF: false
 MAX_REQUEST_DURATION: 30s
 # Per-JWT-subject in-flight request cap; 0 disables it (opt-in — see settings.go).
 MAX_CONCURRENT_REQUESTS_PER_SUBJECT: 0
 # Process-wide in-flight cap (HTTP+gRPC), the pool admission control (H11). 0 disables.
 MAX_CONCURRENT_REQUESTS: 0
+# Per operation: rows its signals queries may read (buckets with data x
+# requested signals) and cells of the response (buckets x selected signal
+# fields, nulls included, plus events rows x selected event fields); bounds
+# memory. 0 = default (300000).
+MAX_SIGNAL_DATA_POINTS: 0
+# Estimated JSON size cap for one signals response; over it the query is a
+# BAD_REQUEST pointing at the fetch API. 0 = default (10000000, 10 MB).
+MAX_SIGNAL_RESPONSE_BYTES: 0
+# Per operation: cloud event payload bytes (data, dataBase64) summed over
+# aliased cloudEvents/latestCloudEvent roots; over it the request is a
+# BAD_REQUEST. The fetch gRPC API keeps its per-call cap. 0 = default
+# (67108864, 64 MiB).
+MAX_OPERATION_PAYLOAD_BYTES: 0
 # Per-caller rate limit on /query and /mcp (each on its own): token subject, or
 # client address when anonymous. Empty = defaults (20/s, burst 40); RPS 0 = off.
 RATE_LIMIT_RPS: ""
@@ -43,6 +56,12 @@ DUCKDB_THREADS: 0
 DUCKDB_MAX_CONNS: 0
 DUCKDB_EXTENSION_DIR: ""
 DUCKDB_TEMP_DIRECTORY: ""
+# Cap on DuckDB's spill to DUCKDB_TEMP_DIRECTORY (e.g. 18GiB, 4500MiB); keep it
+# under the volume's sizeLimit. Empty keeps DuckDB's default (90% of free disk).
+DUCKDB_MAX_TEMP_DIRECTORY_SIZE: ""
+# Materializer only: the idle query instance's spill cap on the same mount.
+# Empty uses DuckDB's default.
+DUCKDB_QUERY_MAX_TEMP_DIRECTORY_SIZE: ""
 DUCKDB_S3_ENDPOINT: ""
 # Query fleet: how far back a source-filtered latest/availableSignals/dataSummary/
 # snapshot read scans (those bypass the signals_latest rollup). A Go duration —
@@ -60,6 +79,10 @@ MATERIALIZER_ROLLUP_INTERVAL: ''
 # How often lake.raw_types_latest (the availableCloudEventTypes rollup, dq#40)
 # is fully rebuilt — one whole-table raw_events pass per rebuild. Empty = 15m.
 MATERIALIZER_RAW_TYPES_INTERVAL: ''
+# Exit (so the pod restarts) when one materializer loop iteration runs longer
+# than this: DuckDB catalog calls ignore ctx, so a blackholed catalog wedges a
+# pass forever. Empty = 30m, 0 = disabled, otherwise >= 5m.
+MATERIALIZER_STALL_TIMEOUT: ''
 # Backfill tuning for a large one-time catch-up (initial load / long downtime):
 # skips the cross-batch dedup anti-join and flushes signals_latest once on
 # catch-up. Set for the initial backfill, then unset for steady state.

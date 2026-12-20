@@ -100,7 +100,7 @@ func (r *queryResolver) LatestCloudEvent(ctx context.Context, subject string, fi
 	}
 	ce, err := fetch.GetCloudEventFromIndex(ctx, r.EventService, &idx)
 	if err != nil {
-		return nil, err
+		return nil, payloadError(ctx, err)
 	}
 	return &CloudEventWrapper{Raw: &ce}, nil
 }
@@ -147,7 +147,7 @@ func (r *queryResolver) CloudEvents(ctx context.Context, subject string, limit *
 	if len(nonBlobIdxs) > 0 {
 		events, err := fetch.ListCloudEventsFromIndexes(ctx, r.EventService, nonBlobIdxs)
 		if err != nil {
-			return nil, err
+			return nil, payloadError(ctx, err)
 		}
 		for j := range events {
 			ev := events[j]

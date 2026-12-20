@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/era"
 	"github.com/DIMO-Network/node-services/dq/internal/fetch/rpc"
 	"github.com/DIMO-Network/node-services/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/dq/internal/graph/scalars"
 	"github.com/DIMO-Network/node-services/dq/internal/limits"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
@@ -38,6 +39,11 @@ var AppName = "dq"
 // maxGRPCMessageBytes bounds gRPC message size. Cloudevent blob payloads reach
 // ~50 MiB; the 4 MiB default would truncate them on the fetch path (CHD-22).
 const maxGRPCMessageBytes = 50 << 20 // 50 MiB
+
+// MaxHTTPBodyBytes caps a request body on the public query surface. GraphQL
+// queries/variables are small; this blunts a single oversized POST. The MCP
+// wrapper reads bodies under the same cap.
+const MaxHTTPBodyBytes = 256 << 10 // 256 KiB
 
 // App is the main application.
 type App struct {
@@ -88,7 +94,9 @@ func New(settings config.Settings) (*App, error) {
 		}
 	}()
 
-	signalRepo, err := repositories.NewRepository(backend)
+	signalRepo, err := repositories.NewRepository(backend,
+		repositories.WithMaxSignalResponseBytes(settings.SignalResponseByteLimit()),
+		repositories.WithMaxSignalDataPoints(settings.SignalDataPointLimit()))
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create signal repository: %w", err)
 	}
@@ -204,10 +212,14 @@ func New(settings config.Settings) (*App, error) {
 		)
 	}
 
+	mcpTools, err := graph.OverrideMCPTools(graph.MCPTools)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't build MCP tools: %w", err)
+	}
 	mcpHandler, err := mcpserver.New(
 		newMCPExecutor(es),
 		"DIMO Query", "0.1.0", "dq",
-		mcpserver.WithTools(graph.MCPTools),
+		mcpserver.WithTools(mcpTools),
 		mcpserver.WithCondensedSchema(graph.CondensedSchema),
 	)
 	if err != nil {
@@ -218,11 +230,27 @@ func New(settings config.Settings) (*App, error) {
 	if duckSvc != nil {
 		// Sustained NotReady exits the process (#21): liveness always passes, so a
 		// query pod poisoned by the din-maintenance/inlined-data collision would
-		// otherwise park Running-but-NotReady until manual deletion.
-		probe := exitOnSustainedFailure(duckReadiness(duckSvc), readySustainedFailureExit, func(err error) {
+		// otherwise park Running-but-NotReady until manual deletion. The exit is
+		// held while the catalog Postgres itself is unreachable (R15): a restart
+		// can't fix that and would only crash-loop the fleet. The ping uses the
+		// DSN the duck service attaches (the read replica for a read-only reader).
+		catalogDSN := queryDuckConfig(&settings).EffectiveCatalogDSN()
+		catalogDown := func(ctx context.Context) bool {
+			if !pingCatalog(ctx, catalogDSN) {
+				return false
+			}
+			logger.Warn().Dur("window", readySustainedFailureExit).
+				Msg("readiness failing for the whole window but the catalog is unreachable; staying NotReady, not exiting")
+			return true
+		}
+		// Single-flight innermost: a check hung on a blackholed catalog holds one
+		// pooled DuckDB connection, never one per probe, and later probes report
+		// it as a failure on time, so the exit window still runs.
+		check := singleFlight(duckReadiness(duckSvc), readyProbeTimeout)
+		probe := exitOnSustainedFailure(check, readySustainedFailureExit, func(err error) {
 			logger.Fatal().Err(err).Dur("window", readySustainedFailureExit).
 				Msg("readiness failing for the whole window; exiting so the pod supervisor restarts with a fresh DuckDB instance")
-		})
+		}, catalogDown)
 		// Wrap so query load can't flip a healthy pod to NotReady and cascade (CHD review).
 		readyCheck = loadTolerantReadiness(probe, readyCacheTTL, readyGraceWindow)
 	}
@@ -231,7 +259,7 @@ func New(settings config.Settings) (*App, error) {
 	return &App{
 		// CORS outside the chain: a browser's preflight carries no token.
 		Handler:       CORS(settings.CORSOrigins())(authChain("query", gqlSrv)),
-		MCPHandler:    authChain("mcp", mcpHandler),
+		MCPHandler:    authChain("mcp", graph.NormalizeSignalToolCalls(mcpHandler, MaxHTTPBodyBytes)),
 		readyCheck:    readyCheck,
 		eventService:  eventService,
 		globalLimiter: globalLimiter,
@@ -260,6 +288,9 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 
 	grpcPanic := metrics.GRPCPanicker{Logger: logger}
 	interceptors := []grpc.UnaryServerInterceptor{
+		// Outermost, so the logging middleware below keeps the full error and
+		// callers get only the code: DuckDB, S3 and panic text stays server-side.
+		rpc.MaskInternalErrors,
 		metrics.GRPCMetricsAndLogMiddleware(logger),
 		recovery.UnaryServerInterceptor(recovery.WithRecoveryHandler(grpcPanic.GRPCPanicRecoveryHandler)),
 		// Process-wide admission (shared with the HTTP chain): the fetch port
@@ -303,15 +334,13 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 // deadline. Generous (blob downloads + lake scans) but finite.
 const defaultFetchRPCTimeout = 30 * time.Second
 
-// unaryDeadlineInterceptor applies d as a deadline to any request whose context
-// has none, so DuckDB query cancellation always has something to fire on.
+// unaryDeadlineInterceptor caps every request at d: a missing client deadline gets d,
+// and a longer client deadline is clamped to d (context.WithTimeout keeps the earlier
+// of the two), so DuckDB query cancellation always fires within d.
 func unaryDeadlineInterceptor(d time.Duration) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if _, ok := ctx.Deadline(); !ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, d)
-			defer cancel()
-		}
+		ctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
 		return handler(ctx, req)
 	}
 }
@@ -344,6 +373,7 @@ func newMCPExecutor(es graphql.ExecutableSchema) mcpserver.GraphQLExecutor {
 type queryPolicyTarget interface {
 	Use(graphql.HandlerExtension)
 	SetErrorPresenter(graphql.ErrorPresenterFunc)
+	SetParserTokenLimit(int)
 }
 
 // maskRawErrors is the error masking every GraphQL entry point shares.
@@ -357,14 +387,29 @@ const maxQueryComplexity = 100
 // applyQueryPolicy installs the limits, metrics and error masking every
 // GraphQL entry point (HTTP and MCP) must share.
 func applyQueryPolicy(t queryPolicyTarget) {
+	// Bound parsing and validation before any resolver work: a token limit,
+	// and a cap on the validation errors one query can report.
+	t.SetParserTokenLimit(maxQueryTokens)
+	switch v := t.(type) {
+	case *handler.Server:
+		v.SetValidationRulesFn(cappedValidationRules)
+	case *executor.Executor:
+		v.SetDefaultRulesFn(cappedValidationRules)
+	}
 	t.Use(extension.FixedComplexityLimit(maxQueryComplexity))
 	t.Use(gqlmetrics.Tracer{})
 	// Per-root-field counts and latency; the shared Tracer above is not labelled
 	// by field, so it cannot say which query is slow or how often it runs.
 	t.Use(rootFieldMetrics{})
+	// One signals budget per operation, so aliased signals roots share the
+	// data point and response size caps.
+	t.Use(signalsBudget{})
 	// Raw resolver and directive errors (DuckDB, S3, upstream text) reach the
 	// caller as a coded "internal server error"; coded gqlerrors pass, and so
 	// does the directives' auth.UnauthorizedError, coded UNAUTHORIZED.
 	t.Use(maskRawErrors)
-	t.SetErrorPresenter(errorhandler.ErrorPresenter)
+	// A zero time resolves to null before marshalling, so a Time! field
+	// nulls its parent; dq's context-form Time scalar cannot do that alone.
+	t.Use(scalars.ZeroTimeIsNull{})
+	t.SetErrorPresenter(errorPresenter)
 }

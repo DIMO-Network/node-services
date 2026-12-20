@@ -62,7 +62,7 @@ func (s *Server) GetLatestIndex(ctx context.Context, req *grpc.GetLatestIndexReq
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, status.Errorf(codes.NotFound, "no index key Found: %v", err)
+			return nil, status.Error(codes.NotFound, "no index key Found")
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get latest index: %v", err)
 	}
@@ -95,7 +95,7 @@ func (s *Server) ListIndexes(ctx context.Context, req *grpc.ListIndexesRequest) 
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, status.Errorf(codes.NotFound, "no index key Found: %v", err)
+			return nil, status.Error(codes.NotFound, "no index key Found")
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get index keys: %v", err)
 	}
@@ -135,7 +135,7 @@ func (s *Server) ListCloudEvents(ctx context.Context, req *grpc.ListCloudEventsR
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, status.Errorf(codes.NotFound, "no index keys Found: %v", err)
+			return nil, status.Error(codes.NotFound, "no index keys Found")
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get index keys: %v", err)
 	}
@@ -176,7 +176,7 @@ func (s *Server) GetLatestCloudEvent(ctx context.Context, req *grpc.GetLatestClo
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, status.Errorf(codes.NotFound, "no index key Found: %v", err)
+			return nil, status.Error(codes.NotFound, "no index key Found")
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get latest index: %v", err)
 	}
@@ -218,7 +218,7 @@ func (s *Server) ListCloudEventsFromIndex(ctx context.Context, req *grpc.ListClo
 	if err != nil {
 		notFoundErr := &types.NoSuchKey{}
 		if errors.As(err, &notFoundErr) {
-			return nil, status.Errorf(codes.NotFound, "no objects found: %v", err)
+			return nil, status.Error(codes.NotFound, "no objects found")
 		}
 		return nil, status.Errorf(codes.Internal, "failed to get objects: %v", err)
 	}

@@ -3,7 +3,9 @@ package split
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,9 +106,9 @@ func TestMaybeSplit_BigJSONEventSplits(t *testing.T) {
 	assert.True(t, strings.HasPrefix(got.DataIndexKey, "cloudevent/blobs/"+subject+"/"),
 		"key %q must start with prefix and subject", got.DataIndexKey)
 
-	// Key pattern: <prefix><subject>/<year>/<month>/<day>/<uuid>
+	// Key pattern: <prefix><subject>/<year>/<month>/<day>/<msgid>-<digest>
 	keyPattern := regexp.MustCompile(
-		`^cloudevent/blobs/` + regexp.QuoteMeta(subject) + `/2024/06/15/[0-9a-f-]{36}$`)
+		`^cloudevent/blobs/` + regexp.QuoteMeta(subject) + `/2024/06/15/[0-9a-f]{64}-[0-9a-f]{32}$`)
 	assert.Regexp(t, keyPattern, got.DataIndexKey)
 
 	assert.Empty(t, got.Data, "stripped event should have empty data")
@@ -188,6 +193,7 @@ func TestMaybeSplit_StoreErrorPropagates(t *testing.T) {
 	_, err := splitter.MaybeSplit(context.Background(), ev)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, store.err)
+	assert.ErrorIs(t, err, objstore.ErrUnavailable, "a put failure is a retryable storage failure")
 	assert.Contains(t, err.Error(), "big-err", "error should reference the event id")
 }
 
@@ -202,7 +208,80 @@ func TestMaybeSplit_InvalidBase64Errors(t *testing.T) {
 	_, err := splitter.MaybeSplit(context.Background(), ev)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "decode data_base64")
+	assert.ErrorIs(t, err, convert.ErrValidation, "undecodable data_base64 is the sender's fault")
+	assert.NotErrorIs(t, err, objstore.ErrUnavailable)
 	assert.Empty(t, store.puts)
+}
+
+// A retry of the same event (a lost response, a 503 after the upload) lands on
+// the same key, overwriting its own blob instead of orphaning a second one,
+// whenever it arrives.
+func TestMaybeSplit_SameEventSameKey(t *testing.T) {
+	t.Parallel()
+	store := newFakeStore()
+	ev := makeJSONEvent("retry-1", "did:erc721:1:0xV:3", 4096)
+
+	first := newTestSplitter(store, 1024)
+	a, err := first.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+
+	second := newTestSplitter(store, 1024)
+	second.now = func() time.Time { return time.Date(2024, 6, 16, 3, 0, 0, 0, time.UTC) } // retried the next day
+	b, err := second.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+
+	assert.Equal(t, a.DataIndexKey, b.DataIndexKey)
+	assert.Len(t, store.puts, 1, "the retry overwrites, it does not add a blob")
+}
+
+// A sender that reuses an event's header with different data gets a different
+// key, so it never overwrites the bytes a stored row points at.
+func TestMaybeSplit_DifferentDataDifferentKey(t *testing.T) {
+	t.Parallel()
+	store := newFakeStore()
+	splitter := newTestSplitter(store, 1024)
+
+	ev := makeJSONEvent("reused", "did:erc721:1:0xV:3", 4096)
+	a, err := splitter.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+	ev.Data = json.RawMessage(`{"padding":"` + strings.Repeat("y", 4096) + `"}`)
+	b, err := splitter.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, a.DataIndexKey, b.DataIndexKey)
+	assert.Len(t, store.puts, 2)
+}
+
+// The key is <prefix><subject>/<event date>/<MsgID>-<sha256(data)[:16] hex>,
+// dated by the event's time (in UTC), not its arrival.
+func TestMaybeSplit_KeyDatedByEventTime(t *testing.T) {
+	t.Parallel()
+	store := newFakeStore()
+	splitter := newTestSplitter(store, 1024) // now = 2024-06-15
+
+	ev := makeJSONEvent("old-1", "did:erc721:1:0xV:4", 4096)
+	ev.Time = time.Date(2024, 2, 3, 23, 30, 0, 0, time.FixedZone("UTC-2", -2*3600)) // 2024-02-04 01:30 UTC
+	got, err := splitter.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+
+	sum := sha256.Sum256(ev.Data)
+	want := "cloudevent/blobs/did:erc721:1:0xV:4/2024/02/04/" +
+		stream.MsgID(&ev.CloudEventHeader) + "-" + hex.EncodeToString(sum[:16])
+	assert.Equal(t, want, got.DataIndexKey)
+}
+
+// An event without a time (never admitted that way, but not this package's
+// promise) is dated by arrival rather than year 1.
+func TestMaybeSplit_ZeroTimeDatedByNow(t *testing.T) {
+	t.Parallel()
+	store := newFakeStore()
+	splitter := newTestSplitter(store, 1024)
+
+	ev := makeJSONEvent("no-time", "did:erc721:1:0xV:5", 4096)
+	ev.Time = time.Time{}
+	got, err := splitter.MaybeSplit(context.Background(), ev)
+	require.NoError(t, err)
+	assert.Contains(t, got.DataIndexKey, "/2024/06/15/")
 }
 
 func TestMaybeSplit_UniqueKeysPerCall(t *testing.T) {
@@ -218,7 +297,7 @@ func TestMaybeSplit_UniqueKeysPerCall(t *testing.T) {
 		require.NoError(t, err)
 		keys[got.DataIndexKey] = struct{}{}
 	}
-	assert.Len(t, keys, 5, "every split must get a unique blob key")
+	assert.Len(t, keys, 5, "every distinct event gets its own blob key")
 }
 
 func TestNew_Defaults(t *testing.T) {

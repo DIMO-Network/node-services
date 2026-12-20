@@ -9,8 +9,10 @@ import (
 
 	"github.com/DIMO-Network/model-garage/pkg/schema"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/DIMO-Network/node-services/dq/internal/service/qtypes"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"github.com/uber/h3-go/v4"
@@ -54,10 +56,47 @@ type Repository struct {
 	queryableSignals map[string]struct{}
 	signalPrivileges map[string][]string
 	query            QueryService
+	// maxSignalResponseBytes caps the estimated JSON size of one signals
+	// response. It does not bound memory: a null field under a short alias
+	// is about 10 bytes of JSON but about 1.5 KB of gqlgen heap.
+	maxSignalResponseBytes int
+	// maxSignalDataPoints caps the cells of one signals response: buckets ×
+	// selected signal fields, nulls included. gqlgen holds about 1.5 KB of
+	// heap for each while it builds the response, so this is what bounds the
+	// memory one signals request takes.
+	maxSignalDataPoints int
+}
+
+// Option configures a Repository.
+type Option func(*Repository)
+
+// WithMaxSignalResponseBytes caps the estimated JSON size of one signals
+// response; over it, GetSignal refuses the query with a bad request. 0 or
+// less keeps config.DefaultMaxSignalResponseBytes.
+func WithMaxSignalResponseBytes(n int) Option {
+	return func(r *Repository) {
+		if n > 0 {
+			r.maxSignalResponseBytes = n
+		}
+	}
+}
+
+// WithMaxSignalDataPoints caps the cells (time buckets × selected signal
+// fields, nulls included, plus events rows × selected event fields) of the
+// signals and events responses, per GraphQL operation when ctx carries an
+// opbudget and per call otherwise; over it, GetSignal refuses the query with
+// the TooManyDataPoints bad request and GetEvents with a cells bad request.
+// 0 or less keeps config.DefaultMaxSignalDataPoints.
+func WithMaxSignalDataPoints(n int) Option {
+	return func(r *Repository) {
+		if n > 0 {
+			r.maxSignalDataPoints = n
+		}
+	}
 }
 
 // NewRepository creates a new base repository.
-func NewRepository(query QueryService) (*Repository, error) {
+func NewRepository(query QueryService, opts ...Option) (*Repository, error) {
 	definitions, err := schema.LoadDefinitionFile(strings.NewReader(schema.DefaultDefinitionsYAML()))
 	if err != nil {
 		return nil, fmt.Errorf("error reading definition file: %w", err)
@@ -69,11 +108,17 @@ func NewRepository(query QueryService) (*Repository, error) {
 		queryableSignals[jsonName] = struct{}{}
 		signalPrivileges[jsonName] = info.RequiredPrivileges
 	}
-	return &Repository{
-		query:            query,
-		queryableSignals: queryableSignals,
-		signalPrivileges: signalPrivileges,
-	}, nil
+	r := &Repository{
+		query:                  query,
+		queryableSignals:       queryableSignals,
+		signalPrivileges:       signalPrivileges,
+		maxSignalResponseBytes: config.DefaultMaxSignalResponseBytes,
+		maxSignalDataPoints:    config.DefaultMaxSignalDataPoints,
+	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r, nil
 }
 
 // RequiredPrivileges returns the privilege enum values required to read the named
@@ -93,6 +138,9 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 
 	signals, err := r.query.GetAggregatedSignals(ctx, aggArgs.Subject, aggArgs)
 	if err != nil {
+		if duck.IsTooManyDataPoints(err) {
+			return nil, errorhandler.NewBadRequestError(ctx, err)
+		}
 		return nil, handleDBError(ctx, err)
 	}
 
@@ -100,8 +148,23 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 	var currAggs *model.SignalAggregations
 	lastTS := time.Time{}
 
+	// Every bucket carries every selected field, null when the bucket has
+	// no value for it, so the size and the heap grow with buckets × selected
+	// fields.
+	shape := signalBucketShape(ctx, aggArgs)
+	meter := newResponseMeter(ctx, r.maxSignalResponseBytes)
+	cells := newCellMeter(ctx, r.maxSignalDataPoints)
+	var numBuf []byte
+
 	for _, signal := range signals {
 		if !lastTS.Equal(signal.Timestamp) {
+			if cells.addOver(shape.cells) {
+				return nil, errorhandler.NewBadRequestError(ctx, &duck.TooManyDataPointsError{Limit: r.maxSignalDataPoints})
+			}
+			if meter.over() {
+				return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
+			}
+			meter.add(shape.bucketBytes(&numBuf, signal.Timestamp))
 			lastTS = signal.Timestamp
 			currAggs = &model.SignalAggregations{
 				Timestamp:      signal.Timestamp,
@@ -118,19 +181,25 @@ func (r *Repository) GetSignal(ctx context.Context, aggArgs *model.AggregatedSig
 				return nil, fmt.Errorf("only %d float signal requests, but the query returned index %d", len(aggArgs.FloatArgs), signal.SignalIndex)
 			}
 			currAggs.ValueNumbers[aggArgs.FloatArgs[signal.SignalIndex].Alias] = signal.ValueNumber
+			meter.add(floatJSONLen(&numBuf, signal.ValueNumber) - nullJSONBytes)
 		case qtypes.StringType:
 			if len(aggArgs.StringArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d string signal requests, but the query returned index %d", len(aggArgs.StringArgs), signal.SignalIndex)
 			}
 			currAggs.ValueStrings[aggArgs.StringArgs[signal.SignalIndex].Alias] = signal.ValueString
+			meter.add(stringJSONLen(signal.ValueString) - nullJSONBytes)
 		case qtypes.LocType:
 			if len(aggArgs.LocationArgs) <= int(signal.SignalIndex) {
 				return nil, fmt.Errorf("only %d location signal requests, but the query returned index %d", len(aggArgs.LocationArgs), signal.SignalIndex)
 			}
 			currAggs.ValueLocations[aggArgs.LocationArgs[signal.SignalIndex].Alias] = signal.ValueLocation
+			meter.add(shape.locationBytes(&numBuf, aggArgs.LocationArgs[signal.SignalIndex].Alias, signal.ValueLocation))
 		default:
 			return nil, fmt.Errorf("scanned a row with unrecognized type number %d", signal.SignalType)
 		}
+	}
+	if meter.over() {
+		return nil, errorhandler.NewBadRequestError(ctx, signalResponseTooLarge(r.maxSignalResponseBytes))
 	}
 
 	return allAggs, nil
@@ -311,9 +380,19 @@ func (r *Repository) GetEvents(ctx context.Context, did string, from, to time.Ti
 	if err != nil {
 		return nil, errorhandler.NewBadRequestError(ctx, err)
 	}
+	// Events draw on the operation's cell budget, shared with signals: rows ×
+	// selected fields is what gqlgen holds heap for, so aliased events roots
+	// must not multiply it. An operation already over the cap reads nothing.
+	cells := newCellMeter(ctx, r.maxSignalDataPoints)
+	if cells.addOver(0) {
+		return nil, errorhandler.NewBadRequestError(ctx, tooManyEventCells(r.maxSignalDataPoints))
+	}
 	allEvents, err := r.query.GetEvents(ctx, did, from, to, filter, n)
 	if err != nil {
 		return nil, handleDBError(ctx, err)
+	}
+	if cells.addOver(len(allEvents) * selectedEventFields(ctx)) {
+		return nil, errorhandler.NewBadRequestError(ctx, tooManyEventCells(r.maxSignalDataPoints))
 	}
 	retEvents := make([]*model.Event, len(allEvents))
 	for i, event := range allEvents {

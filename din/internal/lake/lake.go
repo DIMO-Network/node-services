@@ -130,6 +130,10 @@ type Config struct {
 	// volume so a spill can't fill the container root fs and crash-loop the
 	// pod. Mirrors dq's DUCKDB_TEMP_DIRECTORY.
 	TempDirectory string
+	// MaxTempDirectorySize caps DuckDB spill (max_temp_directory_size, e.g. "18GiB") so a
+	// runaway merge fails instead of filling the spill volume. Empty keeps the DuckDB
+	// default (90% of free disk). Mirrors dq's DUCKDB_MAX_TEMP_DIRECTORY_SIZE.
+	MaxTempDirectorySize string
 	// MaxConns bounds the embedded DuckDB connection pool. Zero means
 	// a small default; size to writer count + maintenance.
 	MaxConns int
@@ -245,6 +249,9 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 		// Spill to the sized volume, not the container root fs (a full root fs
 		// crash-loops the pod). Pairs with memory_limit on the maintenance merge.
 		setup = append(setup, "SET temp_directory = "+sqlString(cfg.TempDirectory))
+	}
+	if cfg.MaxTempDirectorySize != "" {
+		setup = append(setup, "SET max_temp_directory_size = "+sqlString(cfg.MaxTempDirectorySize))
 	}
 	if cfg.Threads > 0 {
 		setup = append(setup, fmt.Sprintf("SET threads = %d", cfg.Threads))

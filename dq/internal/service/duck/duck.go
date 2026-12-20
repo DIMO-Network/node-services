@@ -207,6 +207,9 @@ func bootstrapQueries(cfg Config) []string {
 	if cfg.TempDirectory != "" {
 		queries = append(queries, fmt.Sprintf("SET temp_directory = %s", sqlString(cfg.TempDirectory)))
 	}
+	if cfg.DuckDBMaxTempDirectorySize != "" {
+		queries = append(queries, fmt.Sprintf("SET max_temp_directory_size = %s", sqlString(cfg.DuckDBMaxTempDirectorySize)))
+	}
 	queries = append(queries, "SET enable_object_cache = true")
 	// parquet_metadata_cache=true caches parquet footers across reads. DuckLake
 	// data files are immutable (a new snapshot writes new paths), so cached

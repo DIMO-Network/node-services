@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/dq/internal/opbudget"
 	"github.com/DIMO-Network/node-services/dq/pkg/blobcrypt"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
@@ -149,6 +150,12 @@ type LakeEventService struct {
 	bucket     string // parquet/blob bucket for presigning and blob download
 	blobCipher *blobcrypt.Cipher
 
+	// maxOperationPayloadBytes caps the payload bytes one GraphQL operation
+	// may resolve, summed over its aliased cloudEvents and latestCloudEvent
+	// roots (the operation's opbudget). Calls whose ctx carries no budget
+	// (the fetch gRPC API) are bounded per call by maxListPayloadBytes only.
+	maxOperationPayloadBytes int64
+
 	// rawTypesRollupReady caches that lake.raw_types_latest exists, so
 	// GetCloudEventTypeSummariesAdvanced serves eligible filters from the rollup
 	// (dq#40) instead of the ~62-file full scan. Until it does — a fresh catalog,
@@ -164,7 +171,58 @@ type LakeEventService struct {
 // blob payloads stored in S3 for the GraphQL path. getter/presigner may be
 // nil and bucket empty when large-payload blobs are not expected.
 func NewLakeEventService(svc *Service, getter eventrepo.ObjectGetter, presigner eventrepo.Presigner, bucket string) *LakeEventService {
-	return &LakeEventService{svc: svc, getter: getter, presigner: presigner, bucket: bucket}
+	return &LakeEventService{svc: svc, getter: getter, presigner: presigner, bucket: bucket,
+		maxOperationPayloadBytes: DefaultMaxOperationPayloadBytes}
+}
+
+// DefaultMaxOperationPayloadBytes is the per-operation payload cap a
+// LakeEventService starts with: 64 MiB, so that one 32 MiB document (din's
+// body cap) fits with room to spare. config.DefaultMaxOperationPayloadBytes
+// is the same value.
+const DefaultMaxOperationPayloadBytes = 64 << 20
+
+// WithMaxOperationPayloadBytes sets the payload bytes one GraphQL operation
+// may resolve, summed over its roots; n <= 0 keeps the default. Returns the
+// service for chaining.
+func (l *LakeEventService) WithMaxOperationPayloadBytes(n int64) *LakeEventService {
+	if n > 0 {
+		l.maxOperationPayloadBytes = n
+	}
+	return l
+}
+
+// ErrOperationPayloadBudgetExceeded means one GraphQL operation tried to
+// resolve more cloud event payload bytes than its cap, summed over its
+// cloudEvents and latestCloudEvent roots. The resolvers return it to the
+// caller as a bad request.
+var ErrOperationPayloadBudgetExceeded = errors.New("cloud event payloads in this request exceed the per-request budget: request fewer events or aliases, or select header fields without data")
+
+// operationPayloadSpent fails when the operation in ctx has already
+// resolved more payload than its cap, so nothing more should be read. Nil
+// when ctx carries no budget.
+func (l *LakeEventService) operationPayloadSpent(ctx context.Context) error {
+	if b := opbudget.From(ctx); b != nil && b.PayloadBytes() > l.maxOperationPayloadBytes {
+		return l.operationPayloadErr()
+	}
+	return nil
+}
+
+// chargeOperationPayload charges n payload bytes to the operation budget b
+// and fails once the operation is over its cap. A no-op when b is nil (no
+// budget in ctx: the fetch gRPC API).
+func (l *LakeEventService) chargeOperationPayload(b *opbudget.Budget, n int64) error {
+	if b != nil && b.AddPayloadBytes(n) > l.maxOperationPayloadBytes {
+		return l.operationPayloadErr()
+	}
+	return nil
+}
+
+func (l *LakeEventService) operationPayloadErr() error {
+	n := l.maxOperationPayloadBytes
+	if n%(1<<20) == 0 {
+		return fmt.Errorf("%w (the budget is %d MiB)", ErrOperationPayloadBudgetExceeded, n>>20)
+	}
+	return fmt.Errorf("%w (the budget is %d bytes)", ErrOperationPayloadBudgetExceeded, n)
 }
 
 // WithBlobCipher sets the cipher used to decrypt downloaded blob payloads (din
@@ -472,6 +530,9 @@ func (l *LakeEventService) scanTypeSummaries(ctx context.Context, op, q string, 
 // the index header names (#50). The header key picks the right one out of the
 // returned set.
 func (l *LakeEventService) GetCloudEventFromIndex(ctx context.Context, index *cloudevent.CloudEvent[eventrepo.ObjectInfo]) (cloudevent.RawEvent, error) {
+	if err := l.operationPayloadSpent(ctx); err != nil {
+		return cloudevent.RawEvent{}, err
+	}
 	evs, err := l.queryLakeRaw(ctx, RawFilter{
 		Subject:       index.Subject,
 		IDs:           []string{index.ID},
@@ -502,10 +563,19 @@ func (l *LakeEventService) GetCloudEventFromIndex(ctx context.Context, index *cl
 // no inline data). din stores the raw decoded payload at the blob key, so the
 // downloaded bytes go straight into Data — the gRPC proto (CloudEventToProto)
 // carries only Data, so this is the field that reaches blob consumers.
+//
+// The payload is charged to the operation budget in ctx, when there is one:
+// an inline payload once resolved, a blob from its Content-Length before its
+// body is read, so concurrent downloads cannot hold more than the cap.
 func (l *LakeEventService) resolvePayload(ctx context.Context, ev cloudevent.StoredEvent) (cloudevent.RawEvent, error) {
+	budget := opbudget.From(ctx)
 	raw := toRawEvent(ev)
 	if len(raw.Data) > 0 || raw.DataBase64 != "" {
-		return raw, nil // inline payload present
+		// An inline payload: charge what DuckDB already returned.
+		if err := l.chargeOperationPayload(budget, int64(len(raw.Data)+len(raw.DataBase64))); err != nil {
+			return cloudevent.RawEvent{}, err
+		}
+		return raw, nil
 	}
 	if !strings.HasPrefix(ev.DataIndexKey, eventrepo.BlobKeyPrefix) {
 		if ev.DataIndexKey != "" {
@@ -526,8 +596,15 @@ func (l *LakeEventService) resolvePayload(ctx context.Context, ev cloudevent.Sto
 	if l.getter == nil {
 		return cloudevent.RawEvent{}, fmt.Errorf("blob payload %s requires an object store but none is configured", ev.DataIndexKey)
 	}
-	data, err := eventrepo.DownloadObject(ctx, l.getter, l.bucket, ev.DataIndexKey)
+	var reserve func(int64) error
+	if budget != nil {
+		reserve = func(size int64) error { return l.chargeOperationPayload(budget, size) }
+	}
+	data, err := eventrepo.DownloadObjectReserving(ctx, l.getter, l.bucket, ev.DataIndexKey, reserve)
 	if err != nil {
+		if errors.Is(err, ErrOperationPayloadBudgetExceeded) {
+			return cloudevent.RawEvent{}, err // the caller's error: no blob key in it
+		}
 		if eventrepo.IsObjectNotFound(err) {
 			// A permanently-missing blob (aged out of retention) must not fail the whole
 			// multi-event fetch — return the event with an empty payload, mirroring the
@@ -597,6 +674,11 @@ const idsPerFetchBatch = maxLakeQueryLimit / idRowExpansion
 func (l *LakeEventService) ListCloudEventsFromIndexes(ctx context.Context, indexes []cloudevent.CloudEvent[eventrepo.ObjectInfo]) ([]cloudevent.RawEvent, error) {
 	if len(indexes) == 0 {
 		return nil, nil
+	}
+	// An operation already over its payload cap reads nothing more, not even
+	// the inline payload rows below.
+	if err := l.operationPayloadSpent(ctx); err != nil {
+		return nil, err
 	}
 	// (subject, id) pairs repeat within one page whenever an upload's type
 	// variants are both listed, so dedup before building the IN-lists: 50
@@ -682,9 +764,14 @@ func (l *LakeEventService) ListCloudEventsFromIndexes(ctx context.Context, index
 			// the cap, stop launching S3 GETs — the errgroup ctx cancels the
 			// rest. (In-flight fetches can overshoot by at most
 			// indexBlobConcurrency × maxObjectSize, which the constants keep
-			// inside the pod headroom.)
+			// inside the pod headroom.) The operation's cap (GraphQL only: the
+			// gRPC ctx carries no budget) is checked here too, and charged in
+			// resolvePayload, which reserves blob bytes before reading them.
 			if payloadBytes.Load() > maxListPayloadBytes {
 				return ErrPayloadBudgetExceeded
+			}
+			if err := l.operationPayloadSpent(gctx); err != nil {
+				return err
 			}
 			raw, err := l.resolvePayload(gctx, evs[i])
 			if err != nil {

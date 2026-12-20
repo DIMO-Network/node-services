@@ -9,8 +9,14 @@ package objstore
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
+
+// ErrUnavailable marks a failed object store write (a blob PUT that errored or
+// ran out of time). The ingest path answers it 503 + Retry-After: the sender
+// retries, and the stable blob key makes the retry overwrite the same object.
+var ErrUnavailable = errors.New("object store unavailable")
 
 // ObjectInfo describes one stored object.
 type ObjectInfo struct {

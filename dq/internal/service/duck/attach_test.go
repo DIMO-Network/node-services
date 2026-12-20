@@ -16,7 +16,7 @@ func TestAttachDuckLakeSQL_Writer(t *testing.T) {
 		DataPath:   "s3://dimo-storage-prod/lake/",
 	}
 	got := attachDuckLakeSQL(cfg)
-	want := "ATTACH IF NOT EXISTS 'ducklake:postgres:postgresql://host=primary dbname=dq?connect_timeout=10' AS lake (DATA_PATH 's3://dimo-storage-prod/lake/', DUCKLAKE_VERSION '1.0')"
+	want := "ATTACH IF NOT EXISTS 'ducklake:postgres:postgresql://host=primary dbname=dq?connect_timeout=10&keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3' AS lake (DATA_PATH 's3://dimo-storage-prod/lake/', DUCKLAKE_VERSION '1.0')"
 	if got != want {
 		t.Fatalf("writer attach:\n got: %s\nwant: %s", got, want)
 	}
@@ -32,7 +32,7 @@ func TestAttachDuckLakeSQL_ReaderReadOnly(t *testing.T) {
 		ReadOnly:   true,
 	}
 	got := attachDuckLakeSQL(cfg)
-	want := "ATTACH IF NOT EXISTS 'ducklake:postgres:postgresql://host=primary dbname=dq?connect_timeout=10' AS lake (DATA_PATH 's3://dimo-storage-prod/lake/', DUCKLAKE_VERSION '1.0', READ_ONLY)"
+	want := "ATTACH IF NOT EXISTS 'ducklake:postgres:postgresql://host=primary dbname=dq?connect_timeout=10&keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3' AS lake (DATA_PATH 's3://dimo-storage-prod/lake/', DUCKLAKE_VERSION '1.0', READ_ONLY)"
 	if got != want {
 		t.Fatalf("reader attach:\n got: %s\nwant: %s", got, want)
 	}
@@ -85,8 +85,8 @@ func TestEffectiveCatalogDSN(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.cfg.effectiveCatalogDSN(); !strings.Contains(got, tc.wantHost) {
-				t.Fatalf("effectiveCatalogDSN()=%q, want it to contain %q", got, tc.wantHost)
+			if got := tc.cfg.EffectiveCatalogDSN(); !strings.Contains(got, tc.wantHost) {
+				t.Fatalf("EffectiveCatalogDSN()=%q, want it to contain %q", got, tc.wantHost)
 			}
 		})
 	}

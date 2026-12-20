@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,10 +18,10 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/app"
 	"github.com/DIMO-Network/node-services/dq/internal/config"
 	"github.com/DIMO-Network/server-garage/pkg/monserver"
-	"github.com/DIMO-Network/server-garage/pkg/runner"
 	"github.com/DIMO-Network/shared/pkg/settings"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc"
 )
 
 func main() {
@@ -85,9 +86,12 @@ func main() {
 	}
 	defer application.Cleanup()
 
-	rpcServer, err := app.CreateGRPCServer(&logger, application, cfg)
-	if err != nil {
-		logger.Fatal().Err(err).Msg("Failed to create gRPC server.")
+	var rpcServer *grpc.Server
+	if cfg.GRPCPort > 0 {
+		rpcServer, err = app.CreateGRPCServer(&logger, application, cfg)
+		if err != nil {
+			logger.Fatal().Err(err).Msg("Failed to create gRPC server.")
+		}
 	}
 
 	monSrv := monserver.NewMonitoringServer(&logger, cfg.EnablePprof)
@@ -104,8 +108,16 @@ func main() {
 	logger.Info().Msgf("Server started on port: %d", cfg.Port)
 	serveHTTP(runnerCtx, runnerGroup, logger, mux, ":"+strconv.Itoa(cfg.Port))
 
-	logger.Info().Msgf("gRPC server started on port: %d", cfg.GRPCPort)
-	runner.RunGRPC(runnerCtx, runnerGroup, rpcServer, ":"+strconv.Itoa(cfg.GRPCPort))
+	if rpcServer != nil {
+		lis, err := net.Listen("tcp", ":"+strconv.Itoa(cfg.GRPCPort))
+		if err != nil {
+			logger.Fatal().Err(err).Int("port", cfg.GRPCPort).Msg("Couldn't listen for gRPC.")
+		}
+		logger.Info().Msgf("gRPC server started on port: %d", cfg.GRPCPort)
+		runnerGroup.Go(func() error { return runGRPC(runnerCtx, rpcServer, lis, grpcStopTimeout, logger) })
+	} else {
+		logger.Info().Msg("gRPC server disabled (GRPC_PORT=0).")
+	}
 
 	err = runnerGroup.Wait()
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -133,10 +145,6 @@ func runBackfillAndExit(cfg config.Settings, fromStr, toStr string, logger zerol
 	}
 }
 
-// maxHTTPBodyBytes caps a request body on the public query surface. GraphQL
-// queries/variables are small; this blunts a single oversized POST.
-const maxHTTPBodyBytes = 4 << 20 // 4 MiB
-
 // serveHTTP runs handler on addr with production timeouts and a body-size cap,
 // draining gracefully on ctx cancel via a FRESH bounded context. The vendored
 // runner.RunHandler set no timeouts (slowloris / idle exhaustion) and shut down
@@ -146,7 +154,7 @@ const maxHTTPBodyBytes = 4 << 20 // 4 MiB
 func serveHTTP(ctx context.Context, group *errgroup.Group, log zerolog.Logger, handler http.Handler, addr string) {
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           http.MaxBytesHandler(handler, maxHTTPBodyBytes),
+		Handler:           http.MaxBytesHandler(handler, app.MaxHTTPBodyBytes),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -169,4 +177,40 @@ func serveHTTP(ctx context.Context, group *errgroup.Group, log zerolog.Logger, h
 		}
 		return nil
 	})
+}
+
+// grpcStopTimeout bounds the gRPC drain on shutdown, matching serveHTTP's.
+const grpcStopTimeout = 25 * time.Second
+
+// runGRPC serves srv on lis until ctx is cancelled, then drains with GracefulStop.
+// The vendored runner.RunGRPC's GracefulStop is unbounded: a client holding a
+// long RPC open (a deadline longer than the pod's grace period) would hang
+// shutdown until SIGKILL. After stopTimeout this falls back to a hard Stop,
+// logged on logger.
+func runGRPC(ctx context.Context, srv *grpc.Server, lis net.Listener, stopTimeout time.Duration, logger zerolog.Logger) error {
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(lis) }()
+
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			return fmt.Errorf("failed to run gRPC server: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(stopTimeout):
+		logger.Warn().Dur("timeout", stopTimeout).Msg("gRPC server did not drain in time; forcing stop")
+		srv.Stop()
+		<-stopped
+	}
+	return nil
 }

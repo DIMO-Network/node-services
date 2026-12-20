@@ -40,7 +40,10 @@ func partitionSafeTime(t, arrived time.Time) time.Time {
 // clampable reports whether ev's time is device-clock telemetry that may be
 // clamped. Attestations, tombstones and documents carry a time their author
 // chose and may legitimately be old; events relayed by a DID source carry a
-// signed header that the stored row must keep matching.
+// signed header that the stored row must keep matching, so admission bounds
+// their time instead (admit: MAX_EVENT_AGE back, ALLOWABLE_TIME_SKEW ahead)
+// and refuses one outside it. The clamp stays for any non-DID source that
+// comes back.
 func clampable(ev *cloudevent.StoredEvent) bool {
 	switch {
 	case ev.Type == cloudevent.TypeAttestation,
