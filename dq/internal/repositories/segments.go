@@ -26,6 +26,20 @@ func validateSegmentDateRange(from, to time.Time) error {
 	return nil
 }
 
+// checkSegmentSignalRequests rejects a signal request whose name is not a known signal. Only names of real signals
+// may reach the query builder, which inlines them as SQL literals; telemetry-api rejects them the same way.
+func (r *Repository) checkSegmentSignalRequests(reqs []*model.SegmentSignalRequest) error {
+	for _, req := range reqs {
+		if req == nil {
+			continue
+		}
+		if _, known := r.RequiredPrivileges(req.Name); !known {
+			return fmt.Errorf("unknown signal %q in signalRequests", req.Name)
+		}
+	}
+	return nil
+}
+
 func validateSegmentArgs(did string, from, to time.Time) error {
 	if did == "" {
 		return fmt.Errorf("subject is required")
@@ -225,6 +239,9 @@ func (r *Repository) GetSegments(ctx context.Context, did string, from, to time.
 		return nil, errorhandler.NewBadRequestError(ctx, err)
 	}
 	if err := validateSegmentLimit(limit); err != nil {
+		return nil, errorhandler.NewBadRequestError(ctx, err)
+	}
+	if err := r.checkSegmentSignalRequests(signalRequests); err != nil {
 		return nil, errorhandler.NewBadRequestError(ctx, err)
 	}
 	segments, err := r.query.GetSegments(ctx, did, from, to, mechanism, config)
@@ -634,6 +651,9 @@ func (r *Repository) segmentSummary(ctx context.Context, did string, seg *model.
 
 // GetDailyActivity returns one record per calendar day in the requested date range.
 func (r *Repository) GetDailyActivity(ctx context.Context, did string, from, to time.Time, mechanism model.DetectionMechanism, config *model.SegmentConfig, signalRequests []*model.SegmentSignalRequest, eventRequests []*model.SegmentEventRequest, timezone *string) ([]*model.DailyActivity, error) {
+	if err := r.checkSegmentSignalRequests(signalRequests); err != nil {
+		return nil, errorhandler.NewBadRequestError(ctx, err)
+	}
 	if mechanism == model.DetectionMechanismIdling || mechanism == model.DetectionMechanismRefuel || mechanism == model.DetectionMechanismRecharge {
 		return nil, errorhandler.NewBadRequestError(ctx, fmt.Errorf("dailyActivity does not accept mechanism %s; use IGNITION_DETECTION, FREQUENCY_ANALYSIS, or CHANGE_POINT_DETECTION", mechanism))
 	}
