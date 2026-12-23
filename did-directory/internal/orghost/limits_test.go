@@ -91,14 +91,15 @@ func TestAuthorizeRequest_VehicleIsPlainDIDSyntax(t *testing.T) {
 	}
 }
 
-// Every form of DID in use, in this repository's code and tests and in
-// dimo-node, passes in each place a request may name it.
-func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
+// didsInUse is every form of DID in use, in this repository's code and tests and
+// in dimo-node: machines' did:keys, the longest last, and the others.
+func didsInUse(t *testing.T) (machines, others []string) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	p256, err := didkey.Encode(&key.PublicKey)
 	require.NoError(t, err)
-	machines := []string{p256}
+	machines = []string{p256}
 	for _, params := range []mldsa.Parameters{mldsa.MLDSA65(), mldsa.MLDSA87()} {
 		priv, err := mldsa.GenerateKey(params)
 		require.NoError(t, err)
@@ -106,8 +107,7 @@ func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
 		require.NoError(t, err)
 		machines = append(machines, k.DIDKey())
 	}
-	assert.Greater(t, len(machines[2]), maxDIDLength, "a post-quantum did:key is the longest DID there is")
-	vehicles := []string{
+	return machines, []string{
 		"did:dimo:7gsi6lv2eui5myq246bdqw6i", "did:dimo:dauth", "did:dimo:order1-02",
 		"did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:42",
 		"did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:115792089237316195423570985008687907853269984665640564039457584007913129639935",
@@ -116,6 +116,12 @@ func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
 		"did:web:relay.example", "did:web:fleet.example:cars:7", "did:web:example.com%3A3000:u", "did:web:example.com%3a3000",
 		"did:plc:ewvi7nxzyoun6zhxrhs64oiz",
 	}
+}
+
+// Each passes in each place a request may name it.
+func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
+	machines, vehicles := didsInUse(t)
+	assert.Greater(t, len(machines[2]), maxDIDLength, "a post-quantum did:key is the longest DID there is")
 	for _, d := range append(machines, vehicles...) {
 		r := AuthorizeRequest{Caller: d, ClientID: d, Vehicle: "did:dimo:car", Abilities: []string{"telemetry:read"}}
 		assert.NoError(t, r.validate(), "as caller and clientId: %.80s", d)
@@ -128,6 +134,34 @@ func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
 		reg := nodeReg("n1", d)
 		reg.IssuerDIDs = []string{d}
 		assert.NoError(t, ValidateRegistration(reg, "https://auth.test", nil), "as a node's DID: %s", d)
+	}
+}
+
+// And the host finds the grant to each by itself, and answers with it, whichever
+// store looks it up.
+func TestAuthorizeAnyGrant_FindsEveryDIDInUse(t *testing.T) {
+	machines, others := didsInUse(t)
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			car := carOf(org)
+			h.fleet(org)
+			dids := append(others, machines[0])
+			if name == "memory" {
+				// Postgres can't store a grant to a post-quantum did:key, and never
+				// could: its assignee is longer than a row of commits_assignee_idx.
+				dids = append(dids, machines[1:]...)
+			}
+			for i, d := range dids {
+				h.clock = day(5)
+				uri := h.writeGrantAs(fmt.Sprint("to-", i), org, d, car)
+				status, body := h.authorizeAny(d, car, "telemetry:write")
+				if assert.Equal(t, http.StatusOK, status, "%.80s: %v", d, body) {
+					assert.Equal(t, []any{uri}, body["chain"])
+				}
+			}
+		})
 	}
 }
 

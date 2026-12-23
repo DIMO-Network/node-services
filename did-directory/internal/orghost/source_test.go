@@ -20,13 +20,18 @@ const relay = "did:dimo:flespi"
 // and returns the grant's URI.
 func (h *host) writeGrant(org, to, car string) string {
 	h.t.Helper()
+	return h.writeGrantAs("source", org, to, car)
+}
+
+func (h *host) writeGrantAs(rkey, org, to, car string) string {
+	h.t.Helper()
 	rec := delegation.Record{
 		Type: delegation.TypeDelegation, From: org, To: to,
 		Covers: delegation.Covers{Vehicle: car}, Abilities: []string{"telemetry:write"},
 		Validity:   delegation.Window{From: tp(day(1))},
 		Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1),
 	}
-	status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionDelegation+"/source", org, rec)
+	status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionDelegation+"/"+rkey, org, rec)
 	require.Equal(h.t, http.StatusCreated, status, body)
 	return body["uri"].(string)
 }
