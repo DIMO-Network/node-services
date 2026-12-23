@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -223,7 +224,29 @@ func (r *Resolver) Opening(ctx context.Context, vehicle string, era uint64, cont
 	if err != nil {
 		return nil, resolveErr(err)
 	}
-	return o, nil
+	return o, r.found(ctx, vehicle, o)
+}
+
+// found is an error when the lookup that parties starts from misses the
+// controller whose opening o was just read. Then nobody can say which records
+// count: parties would leave that controller's out, and "no holds" would be an
+// answer about somebody's car that is not known to be true.
+func (r *Resolver) found(ctx context.Context, vehicle string, o *control.Opening) error {
+	if o == nil {
+		return nil
+	}
+	commitment, err := control.Commit(*o)
+	if err != nil {
+		return nil //nolint:nilerr // the evaluator finds that it proves nothing
+	}
+	orgs, err := r.Store.Controllers(ctx, vehicle, []string{commitment})
+	if err == nil && !slices.Contains(orgs, o.Controller) {
+		err = fmt.Errorf("the opening of %s by %s is not found by its commitment", vehicle, o.Controller)
+	}
+	if err != nil {
+		return resolveErr(err)
+	}
+	return nil
 }
 
 // Party implements delegation.Resolver from the party table (plan §1 decision
@@ -282,9 +305,13 @@ func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time)
 
 // parties returns whose delegations over vehicle can hold: those who controlled
 // it in some era, proven by an opening here, and whoever may pass a grant of
-// theirs on.
-// Everybody else's records are claims that the evaluator would refuse one by
-// one, and there is no limit to how many a stranger writes.
+// theirs on. Everybody else's records are claims that the evaluator would refuse
+// one by one, and there is no limit to how many a stranger writes.
+//
+// None is an answer, not a failure: a controller may keep its records on another
+// host, or never have opened its era, and the evaluator then refuses every chain
+// that would start from it, holds too. Anything that could not be read, or
+// doesn't fit together (found), is an error, and never fewer parties.
 func (r *Resolver) parties(ctx context.Context, vehicle string) ([]string, error) {
 	state, err := r.ControlState(ctx, vehicle)
 	if err != nil {

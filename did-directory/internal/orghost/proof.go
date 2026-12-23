@@ -139,7 +139,7 @@ func (r *recorder) Opening(ctx context.Context, vehicle string, era uint64, cont
 		return nil, resolveErr(err)
 	}
 	r.keepCommits(used...)
-	return o, nil
+	return o, r.found(ctx, vehicle, o)
 }
 
 func (r *recorder) Party(ctx context.Context, did string) (delegation.Party, error) {

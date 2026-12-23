@@ -2,9 +2,9 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
@@ -154,16 +154,16 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		CREATE INDEX IF NOT EXISTS commits_org_exclusive_target_idx ON commits (org, md5(record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array';
 		DROP INDEX IF EXISTS commits_membership_vehicle_hash_idx, commits_exclusive_target_idx;
-		-- Every version of every vehicleControl record, by the commitment it opens.
-		CREATE TABLE IF NOT EXISTS openings (
-			org        TEXT NOT NULL,
-			seq        BIGINT NOT NULL,
-			vehicle    TEXT NOT NULL,
-			commitment TEXT NOT NULL,
-			PRIMARY KEY (org, seq),
-			FOREIGN KEY (org, seq) REFERENCES commits(org, seq)
-		);
-		CREATE INDEX IF NOT EXISTS openings_commitment_idx ON openings (vehicle, commitment);
+		-- The control commitment that a version of a vehicleControl record opens, ''
+		-- when it opens none, and NULL when nobody worked it out yet: code from
+		-- before the column wrote it, perhaps just now, during a rolling update.
+		-- Controllers reads those itself, so the second index is of what is left to
+		-- work out, which strangers can't make large.
+		ALTER TABLE commits ADD COLUMN IF NOT EXISTS opens TEXT;
+		CREATE INDEX IF NOT EXISTS commits_opens_idx ON commits (opens, rkey)
+			WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS commits_unopened_idx ON commits (rkey)
+			WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL;
 		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation';
 		CREATE INDEX IF NOT EXISTS commits_author_idx ON commits (org, committed_by, committed_at);
@@ -183,7 +183,7 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, query); err != nil {
 		return err
 	}
-	if err := addOpenings(ctx, tx); err != nil {
+	if _, err := workOutOpenings(ctx, tx, ""); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -393,15 +393,17 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 		if approved == nil {
 			approved = []string{}
 		}
+		var opens *string
+		if record != nil && c.Collection == collectionVehicleControl {
+			o := openedCommitment(c.DID, c.Record)
+			opens = &o
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-			c.DID, c.Seq, c.CID, c.Prev, c.Rev, c.Op, c.Collection, c.RKey, record, c.CommittedBy, approved, c.CommittedAt, c.Sig,
+			INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig, opens)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			c.DID, c.Seq, c.CID, c.Prev, c.Rev, c.Op, c.Collection, c.RKey, record, c.CommittedBy, approved, c.CommittedAt, c.Sig, opens,
 		); err != nil {
 			return fmt.Errorf("insert commit: %w", err)
-		}
-		if err := addOpening(ctx, tx, &c); err != nil {
-			return err
 		}
 
 		var upsert string
@@ -427,42 +429,47 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 	return nil
 }
 
-// addOpening makes the org of a vehicleControl record findable by the commitment
-// that this version of the record opens.
-func addOpening(ctx context.Context, tx pgx.Tx, c *repo.Committed) error {
-	commitment := openedCommitment(c)
-	if commitment == "" {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO openings (org, seq, vehicle, commitment) VALUES ($1, $2, $3, $4)`, c.DID, c.Seq, c.RKey, commitment); err != nil {
-		return fmt.Errorf("insert opening: %w", err)
-	}
-	return nil
+// execer is a pool or a transaction.
+type execer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// addOpenings does so for the records written before there was a table for it.
-func addOpenings(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `SELECT c.org, c.seq, c.collection, c.rkey, c.record FROM commits c
-		WHERE c.collection = 'network.dimo.org.vehicleControl' AND c.record IS NOT NULL
-			AND NOT EXISTS (SELECT FROM openings o WHERE o.org = c.org AND o.seq = c.seq)`)
-	if err != nil {
-		return fmt.Errorf("query openings: %w", err)
+// opening is one version of a vehicleControl record: whose, and what it opens.
+type opening struct {
+	org   string
+	seq   int64
+	opens string
+}
+
+// workOutOpenings returns the openings of vehicle, or of every vehicle when that
+// is empty, that were stored without their commitment, and stores it. What it
+// returns is right also when storing fails.
+func workOutOpenings(ctx context.Context, q execer, vehicle string) ([]opening, error) {
+	query, args := `SELECT org, seq, record FROM commits
+		WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL`, []any{}
+	if vehicle != "" {
+		query, args = query+` AND rkey = $1`, []any{vehicle}
 	}
-	missing, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (c repo.Committed, err error) {
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query openings: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (o opening, err error) {
 		var record string
-		err = row.Scan(&c.DID, &c.Seq, &c.Collection, &c.RKey, &record)
-		c.Record = json.RawMessage(record)
-		return c, err
+		err = row.Scan(&o.org, &o.seq, &record)
+		o.opens = openedCommitment(o.org, []byte(record))
+		return o, err
 	})
 	if err != nil {
-		return fmt.Errorf("scan openings: %w", err)
+		return nil, fmt.Errorf("scan openings: %w", err)
 	}
-	for i := range missing {
-		if err := addOpening(ctx, tx, &missing[i]); err != nil {
-			return err
+	for _, o := range out {
+		if _, err := q.Exec(ctx, `UPDATE commits SET opens = $3 WHERE org = $1 AND seq = $2`, o.org, o.seq, o.opens); err != nil {
+			return out, fmt.Errorf("store openings: %w", err)
 		}
 	}
-	return nil
+	return out, nil
 }
 
 const storedColumns = `
@@ -647,18 +654,45 @@ func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle stri
 }
 
 func (s *PostgresStore) Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error) {
-	return s.strings(ctx, `SELECT DISTINCT org FROM openings WHERE vehicle = $1 AND commitment = ANY ($2::text[]) ORDER BY org`, vehicle, commitments)
+	// First what nobody worked out yet. The other way around, a commit that is
+	// worked out between the two would be in neither.
+	left, err := workOutOpenings(ctx, s.pool, vehicle)
+	if err != nil && left == nil {
+		return nil, err
+	}
+	if err != nil {
+		s.log.Warn().Err(err).Str("vehicle", vehicle).Msg("openings read, but not stored")
+	}
+	out, err := s.strings(ctx, `SELECT DISTINCT org FROM commits WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NOT NULL
+		AND rkey = $1 AND opens = ANY ($2::text[])`, vehicle, commitments)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range left {
+		if slices.Contains(commitments, o.opens) {
+			out = append(out, o.org)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
+// Parties follows the grants one hop at a time, and not in one recursive query:
+// for that Postgres may choose to read every grant over the vehicle, whoever
+// wrote it, and pick out the parties' own after.
 func (s *PostgresStore) Parties(ctx context.Context, controllers []string, vehicle string) ([]string, error) {
-	return s.strings(ctx, `
-		WITH RECURSIVE party (did, depth) AS (
-			SELECT unnest($1::text[]), 0
-			UNION
-			SELECT r.record_json->>'assignee', p.depth + 1 FROM party p JOIN commits r ON r.org = p.did
-			WHERE p.depth < $3 AND r.collection = 'network.dimo.delegation' AND r.record_json->'dimo:redelegate'->>'mode' <> 'none'
-				AND `+namesNoOtherVehicle+`
-		) SELECT DISTINCT did FROM party WHERE did IS NOT NULL ORDER BY did`, controllers, vehicle, maxPartyDepth)
+	out := slices.Compact(slices.Sorted(slices.Values(controllers)))
+	for next, depth := out, 0; len(next) > 0 && depth < maxPartyDepth; depth++ {
+		found, err := s.strings(ctx, `SELECT DISTINCT r.record_json->>'assignee' FROM commits r WHERE r.org = ANY ($1::text[])
+			AND r.collection = 'network.dimo.delegation' AND r.record_json->'dimo:redelegate'->>'mode' <> 'none'
+			AND r.record_json->>'assignee' IS NOT NULL AND `+namesNoOtherVehicle, next, vehicle)
+		if err != nil {
+			return nil, err
+		}
+		next = slices.DeleteFunc(found, func(did string) bool { return slices.Contains(out, did) })
+		out = append(out, next...)
+	}
+	return out, nil
 }
 
 func (s *PostgresStore) ActingFor(ctx context.Context, member string, orgs []string) ([]string, error) {
