@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -114,7 +115,7 @@ func httpsURL(field, raw string) (*url.URL, error) {
 // the snapshot goes stale and matches nothing, so every registered issuer is
 // refused until one succeeds; the static issuer never depends on it.
 //
-// A nil registry is an empty one to Lookup, IsIssuerDID and Stale.
+// A nil registry is an empty one to Lookup, NodeHolds and Stale.
 type IssuerRegistry struct {
 	store          store.IssuerStore
 	log            zerolog.Logger
@@ -128,7 +129,7 @@ type IssuerRegistry struct {
 
 	mu       sync.RWMutex
 	byIssuer map[string]store.IssuerRegistration
-	dids     map[string]bool
+	didsOf   map[string][]string // by node id
 	loadedAt time.Time
 	// onReload is called after each successful reload.
 	onReload func()
@@ -160,15 +161,13 @@ func (r *IssuerRegistry) Reload(ctx context.Context) error {
 		r.reloadFailures.Inc()
 		return fmt.Errorf("reload the issuer registry: %w", err)
 	}
-	byIssuer, dids := make(map[string]store.IssuerRegistration, len(regs)), map[string]bool{}
+	byIssuer, didsOf := make(map[string]store.IssuerRegistration, len(regs)), make(map[string][]string, len(regs))
 	for _, reg := range regs {
 		byIssuer[reg.DauthIssuer] = reg
-		for _, d := range reg.IssuerDIDs {
-			dids[d] = true
-		}
+		didsOf[reg.NodeID] = reg.IssuerDIDs
 	}
 	r.mu.Lock()
-	r.byIssuer, r.dids, r.loadedAt = byIssuer, dids, at
+	r.byIssuer, r.didsOf, r.loadedAt = byIssuer, didsOf, at
 	onReload := r.onReload
 	r.mu.Unlock()
 	if onReload != nil {
@@ -199,15 +198,15 @@ func (r *IssuerRegistry) Lookup(iss string) (store.IssuerRegistration, bool) {
 	return reg, ok
 }
 
-// IsIssuerDID reports whether any registration names did. A stale registry
+// NodeHolds reports whether node's registration names did. A stale registry
 // names none.
-func (r *IssuerRegistry) IsIssuerDID(did string) bool {
+func (r *IssuerRegistry) NodeHolds(node, did string) bool {
 	if r == nil {
 		return false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return !r.staleLocked() && r.dids[did]
+	return !r.staleLocked() && slices.Contains(r.didsOf[node], did)
 }
 
 // Stale reports whether the snapshot is too old to trust, or was never loaded.

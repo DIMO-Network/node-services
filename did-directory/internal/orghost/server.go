@@ -106,7 +106,8 @@ type Options struct {
 	// (spec 2026-12-02 §5, decision 47). They may read nothing else.
 	FeedReaders []string
 	// Registry holds the customer nodes registered at runtime, whose issuer
-	// DIDs may call POST /authorize beside Issuers. Auth must use the same one
+	// DIDs may call POST /authorize too, with a token from that node's own
+	// dauth. Auth must use the same one
 	// (JWKSAuthenticator.UseRegistry). Nil means none.
 	Registry *IssuerRegistry
 	// IssuerAdmins are the DIDs that may read and change Registry: node-control.

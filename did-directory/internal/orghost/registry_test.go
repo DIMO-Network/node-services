@@ -148,8 +148,10 @@ func TestIssuerRegistry_LookupAndDIDs(t *testing.T) {
 	assert.Equal(t, "n1", reg.NodeID)
 	_, ok = r.Lookup(n1Issuer + "/")
 	assert.False(t, ok, "iss is compared exactly")
-	assert.True(t, r.IsIssuerDID(din1DID))
-	assert.False(t, r.IsIssuerDID("did:dimo:alice"))
+	assert.True(t, r.NodeHolds("n1", din1DID))
+	assert.False(t, r.NodeHolds("n1", "did:dimo:alice"))
+	assert.False(t, r.NodeHolds("n2", din1DID), "another node's DID")
+	assert.False(t, r.NodeHolds("", din1DID))
 }
 
 // Two replicas: a node removed through one stops being trusted by the other at
@@ -175,7 +177,7 @@ func TestIssuerRegistry_ReloadDropsDeleted(t *testing.T) {
 	require.NoError(t, b.Reload(ctx))
 	_, ok = b.Lookup(n1Issuer)
 	assert.False(t, ok)
-	assert.False(t, b.IsIssuerDID(din1DID))
+	assert.False(t, b.NodeHolds("n1", din1DID))
 }
 
 func TestIssuerRegistry_ReloadFailureKeepsSnapshot(t *testing.T) {
@@ -204,14 +206,14 @@ func TestIssuerRegistry_StaleSnapshotFailsClosed(t *testing.T) {
 	assert.True(t, r.Stale())
 	_, ok = r.Lookup(n1Issuer)
 	assert.False(t, ok)
-	assert.False(t, r.IsIssuerDID(din1DID))
+	assert.False(t, r.NodeHolds("n1", din1DID))
 
 	st.fail(nil)
 	require.NoError(t, r.Reload(t.Context()))
 	assert.False(t, r.Stale())
 	_, ok = r.Lookup(n1Issuer)
 	assert.True(t, ok)
-	assert.True(t, r.IsIssuerDID(din1DID))
+	assert.True(t, r.NodeHolds("n1", din1DID))
 }
 
 // heldIssuers holds its first list, after reading the rows, until released.
@@ -368,7 +370,7 @@ func TestIssuerRegistry_NilIsEmpty(t *testing.T) {
 	var r *IssuerRegistry
 	_, ok := r.Lookup(n1Issuer)
 	assert.False(t, ok)
-	assert.False(t, r.IsIssuerDID(din1DID))
+	assert.False(t, r.NodeHolds("n1", din1DID))
 	assert.False(t, r.Stale())
 }
 

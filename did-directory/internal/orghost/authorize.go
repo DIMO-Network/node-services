@@ -164,16 +164,28 @@ var refusalCodes = []struct {
 	{delegation.ErrDeleted, CodeDeleted},
 }
 
+// mayAuthorize reports whether the caller may call /authorize: one of the
+// configured issuer DIDs, signed in at this host's own issuer, or a DID of a
+// registered customer node, signed in at that node's own dauth. A node's DID
+// signed in at this host's issuer is refused: its key is the node's, so the
+// node could get such a token whenever it liked, and nothing in the token would
+// say which node to limit or to name in the log.
+func (s *Server) mayAuthorize(c *fiber.Ctx) bool {
+	if node := callerNode(c); node != "" {
+		return s.registry.NodeHolds(node, caller(c))
+	}
+	return s.issuers[caller(c)]
+}
+
 // authorize runs the evaluator for the issuer (plan §1 decision A). The caller
-// is dauth, authenticated as one of the configured issuer DIDs or as one a
-// registered customer node may assert; the principal being authorized is in the
-// body, because dauth is the one that authenticated them.
+// is dauth, din or vt (mayAuthorize); the principal being authorized is in the
+// body, because the caller is the one that authenticated them.
 //
 // So a customer node can ask about any principal, not only its own users. That
 // is accepted, and traceable: every answer to a registered node is logged with
 // its node id, the principal and the vehicle.
 func (s *Server) authorize(c *fiber.Ctx) error {
-	if !s.issuers[caller(c)] && !s.registry.IsIssuerDID(caller(c)) {
+	if !s.mayAuthorize(c) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
 	}
 	var req AuthorizeRequest

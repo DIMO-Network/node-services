@@ -96,7 +96,13 @@ func TestAuthorize_RegisteredIssuerDIDMayCall(t *testing.T) {
 	n1 := h.serveNode("n1")
 	h.mayAuthorize(n1.identity(t, din1DID), "the node's din")
 	h.mayAuthorize(n1.identity(t, dauthDID), "the node's dauth")
-	h.mayAuthorize(h.issuer.identity(t, din1DID), "the node's din, signed in at DIMO")
+
+	// DIMO's dauth signs in anyone who holds a DID's key, and a node holds its
+	// din's: that token says nothing about which node is calling.
+	status, body := h.probe(h.issuer.identity(t, din1DID))
+	assert.Equal(t, http.StatusForbidden, status, "the node's din, signed in at DIMO")
+	assert.Equal(t, "only a configured issuer may call /authorize", body["error"])
+	h.mayAuthorize(h.issuer.identity(t, dauthDID), "DIMO's own dauth, whose DID the node's registration names too")
 }
 
 func TestServer_RegisteredTokenOnlyReachesAuthorize(t *testing.T) {

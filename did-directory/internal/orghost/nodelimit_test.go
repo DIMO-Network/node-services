@@ -86,7 +86,13 @@ func TestNodeLimit_OneNodeIsLimitedAlone(t *testing.T) {
 	for range 60 {
 		h.admitted(h.static(), "DIMO's own issuers are not limited")
 	}
-	h.admitted(h.issuer.identity(t, din1DID), "nor n1's DID signed in at DIMO")
+	// Nor does n1 get round its limit by signing its din in at DIMO's dauth.
+	calls := h.directory.calls
+	for range 20 {
+		status, _ := h.ask(h.issuer.identity(t, din1DID))
+		assert.Equal(t, http.StatusForbidden, status)
+	}
+	assert.Equal(t, calls, h.directory.calls, "refused before the directory is read")
 
 	h.clock = h.clock.Add(500 * time.Millisecond)
 	h.admitted(h.node("n1", din1DID), "two a second")
