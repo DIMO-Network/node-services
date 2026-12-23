@@ -348,7 +348,8 @@ func TestDimocli(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	produce(t, r.kafka, 1)
 	r.arrives(car[1], 1)
-	assert.Contains(t, c.run("relay", "status"), "last sent")
+	// The relay writes down what it sent every 5 s.
+	require.Eventually(t, func() bool { return strings.Contains(c.run("relay", "status"), "last sent") }, 30*time.Second, 200*time.Millisecond)
 
 	fleet = strconv.Itoa(token)
 	connect[5] = fleet

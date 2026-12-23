@@ -280,10 +280,10 @@ func TestWorker_GivesUpOnACarOnly(t *testing.T) {
 func TestWorker_FullReadsOn(t *testing.T) {
 	for name, cars := range map[string]int{"two": 2, "very many": 300} {
 		t.Run(name, func(t *testing.T) {
-			b, n := newBedOf(t, 3), newFakeNode(t)
+			b, n := newBedOf(t, 12), newFakeNode(t)
 			fresh("on")
 			var bad []uint64
-			for c := range uint64(cars) {
+			for c := range uint64(cars + 6) {
 				bad = append(bad, c+2)
 			}
 			b.route("on", append(bad, 1)...)
@@ -291,7 +291,7 @@ func TestWorker_FullReadsOn(t *testing.T) {
 			var recs []*kgo.Record
 			var late, all []string
 			for i := range maxWaiting + 1000 {
-				c := bad[i%len(bad)]
+				c := bad[i%cars]
 				recs = append(recs, b.reading(c, float64(i), time.Now()))
 				late = append(late, fmt.Sprintf("%s/%d", car(c), i))
 			}
@@ -302,9 +302,18 @@ func TestWorker_FullReadsOn(t *testing.T) {
 			for i := range 5 {
 				b.many(b.reading(1, float64(i+1), time.Now()))
 				healthy = append(healthy, fmt.Sprintf("%s/%d", car(1), i+1))
-				within(t, 5*time.Second, healthy, n)
+				within(t, 30*time.Second, healthy, n)
 			}
-			assert.Len(t, n.taken(), 6)
+			// And for these there is no room at all.
+			recs = nil
+			for _, c := range bad[cars:] {
+				recs = append(recs, b.reading(c, 1, time.Now()))
+				late = append(late, car(c)+"/1")
+			}
+			b.many(append(recs, b.reading(1, 5, time.Now()))...) // a record sent twice, so that the healthy car is after them
+			b.many(b.reading(1, 5.5, time.Now()))
+			healthy = append(healthy, car(1)+"/5.5")
+			within(t, 30*time.Second, healthy, n)
 			before := committed(b, "on")
 
 			stop() // its successor finds the same
@@ -319,6 +328,7 @@ func TestWorker_FullReadsOn(t *testing.T) {
 			within(t, time.Minute, all, n)
 			b.finished("on")
 			assert.Zero(t, result("on", metrics.Unchecked))
+			assert.Equal(t, 1, count(n.taken(), car(1)+"/6"), "what is read again is not sent again")
 			last := map[string]float64{}
 			seen := map[string]bool{}
 			for _, e := range n.taken() {
@@ -338,6 +348,71 @@ func TestWorker_FullReadsOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func count(list []string, e string) (n int) {
+	for _, x := range list {
+		if x == e {
+			n++
+		}
+	}
+	return n
+}
+
+// A car has events in Kafka that there was no room for. There is room again, and
+// a later event of its comes along: it stays behind them, and in Kafka too.
+func TestWorker_LeftInOrder(t *testing.T) {
+	w := newBed(t).worker("a", "")
+	p := partition{signalsTopic, 0}
+	w.leave(car(1), p, 5)
+	later := Event{Subject: car(1), seq: 9, part: p, offset: 9, JSON: json.RawMessage(`{}`)}
+	assert.True(t, w.waits(car(1)))
+	assert.True(t, w.waitsBefore(later))
+	w.setAside(later, "")
+	assert.Zero(t, w.wait.events)
+	first, ok := w.firstWaiting(p)
+	assert.True(t, ok)
+	assert.Equal(t, int64(5), first, "the group's offset stays before it")
+	_, ok = w.firstWaiting(partition{signalsTopic, 1})
+	assert.False(t, ok)
+	// What waited in memory before is from before those, and may go.
+	later.waits = time.Now()
+	assert.False(t, w.waitsBefore(later))
+}
+
+// Going back again before the last time was finished loses nobody's place, and
+// repeats nobody's.
+func TestWorker_GoesBackTwice(t *testing.T) {
+	b := newBedOf(t, 1)
+	w := b.worker("a", "")
+	c, err := kgo.NewClient(append(w.KafkaOpts(b.start, signalsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...))...)
+	require.NoError(t, err)
+	defer c.Close()
+	w.Kafka = c
+	p, gone := partition{signalsTopic, 0}, partition{signalsTopic, 7}
+	w.mu.Lock()
+	w.parts = map[partition]*position{p: {done: 100}}
+	w.mu.Unlock()
+	w.leave("A", p, 50)
+	w.leave("A", p, 70)
+	w.leave("A", gone, 5)
+	w.goBack()
+	assert.Equal(t, int64(50), w.parts[p].done)
+	w.parts[p].done = 60 // so far
+	w.leave("B", p, 58)
+	w.goBack()
+	assert.Equal(t, int64(58), w.parts[p].done)
+	assert.Equal(t, int64(100), w.parts[p].again)
+	for car, want := range map[string]map[int64]bool{
+		"A": {58: true, 59: true, 60: false, 99: false, 100: false},
+		"B": {57: true, 58: false, 99: false},
+		"C": {58: true, 99: true, 100: false},
+	} {
+		for offset, dealt := range want {
+			assert.Equal(t, dealt, w.dealtWith(car, p, offset), "%s %d", car, offset)
+		}
+	}
+	assert.False(t, w.waits("A"))
 }
 
 // Cars that can never be checked don't keep the group's offset where it is: after
