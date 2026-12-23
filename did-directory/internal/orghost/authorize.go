@@ -50,27 +50,44 @@ type AuthorizeResponse struct {
 	Era *uint64   `json:"era,omitempty"`
 }
 
-// controlWitness pins the first control state an evaluation reads for its
-// vehicle: every later read of that vehicle in the same request gets the same
-// state, and the answer's era is that state's. One request then evaluates
-// against one state, so a cache that expires mid-request cannot pair the
-// seller's coverage with the buyer's era (which the data service would accept),
-// nor one attempt of an anyGrant search with another's.
+// controlWitness pins the first control state a request reads for a vehicle:
+// every later read of that vehicle in the same request gets the same state, the
+// lookup of exclusive holds among them, and the answer's era is that state's. One
+// request then evaluates against one state. A cache that expires or is replaced
+// mid-request cannot pair the seller's coverage with the buyer's era (which the
+// data service would accept), nor one attempt of an anyGrant search with
+// another's, nor a grant under one controller with the holds under another.
 type controlWitness struct {
-	delegation.Resolver
-	vehicle string
-	state   *control.State
+	*Resolver
+	states map[string]*control.State
+}
+
+func (r *Resolver) witness() *controlWitness {
+	return &controlWitness{Resolver: r, states: map[string]*control.State{}}
 }
 
 func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
-	if vehicle == w.vehicle && w.state != nil {
-		return w.state, nil
+	if st := w.states[vehicle]; st != nil {
+		return st, nil
 	}
 	st, err := w.Resolver.ControlState(ctx, vehicle)
-	if err == nil && vehicle == w.vehicle {
-		w.state = st
+	if err == nil {
+		w.states[vehicle] = st
 	}
 	return st, err
+}
+
+// Exclusives is the Resolver's, under the pinned state.
+func (w *controlWitness) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
+	state, err := w.ControlState(ctx, vehicle)
+	if err != nil {
+		return nil, err
+	}
+	sts, err := w.exclusives(ctx, state, vehicle)
+	if err != nil {
+		return nil, err
+	}
+	return holdsOf(sts, at)
 }
 
 // eraAt is the number of the era in force at at, or nil when none is. It is
@@ -157,7 +174,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	req.own()
 
 	at := s.repo.now()
-	witness := &controlWitness{Resolver: s.resolver, vehicle: req.Vehicle}
+	witness := s.resolver.witness()
 	ev := &delegation.Evaluator{Resolver: witness}
 	var cov *delegation.Coverage
 	var err error
@@ -179,7 +196,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		log = log.Bool("recoveryUsed", true)
 	}
 	log.Msg("authorized")
-	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.state, at)})
+	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
 }
 
 // authorizeController answers a request that names no delegation: the caller
@@ -187,7 +204,11 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 // controls it (spec §7, the implicit root). The orgs it may act for are those
 // that gave it a role on this host; the evaluator checks each role.
 func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	writers, err := s.resolver.parties(ctx, req.Vehicle)
+	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
+	if err != nil {
+		return nil, err
+	}
+	writers, err := s.resolver.parties(ctx, state, req.Vehicle)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +248,11 @@ func assignee(st store.Stored) string {
 // deleted era), and otherwise not_covered. A caller with many grants would
 // learn nothing from hearing that one of them, picked by order, was revoked.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	writers, err := s.resolver.parties(ctx, req.Vehicle)
+	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
+	if err != nil {
+		return nil, err
+	}
+	writers, err := s.resolver.parties(ctx, state, req.Vehicle)
 	if err != nil {
 		return nil, err
 	}

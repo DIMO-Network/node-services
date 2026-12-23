@@ -44,12 +44,9 @@ func (h *host) sell(car string, effective time.Time) {
 
 // movingControl answers successive control reads with successive states, as a
 // directory would whose cache expired between two reads of one evaluation.
-type movingControl struct {
-	delegation.Resolver
-	states []*control.State
-}
+type movingControl struct{ states []*control.State }
 
-func (m *movingControl) ControlState(_ context.Context, _ string) (*control.State, error) {
+func (m *movingControl) Control(context.Context, string) (*control.State, error) {
 	if len(m.states) == 0 {
 		return nil, errors.New("directory unavailable")
 	}
@@ -58,35 +55,34 @@ func (m *movingControl) ControlState(_ context.Context, _ string) (*control.Stat
 	return st, nil
 }
 
-// One /authorize request evaluates against one control state of its vehicle:
-// the first the witness read. Later reads of the vehicle get the same state, so
-// a cache that expires mid-request cannot pair the seller's coverage with the
-// buyer's era, nor one attempt of an anyGrant search with another's. Another
-// vehicle's reads pass through, and a failed read pins nothing.
+// One request evaluates against one control state of each vehicle: the first it
+// read. Later reads get the same state, so a cache that expires mid-request
+// cannot pair the seller's coverage with the buyer's era, nor one attempt of an
+// anyGrant search with another's. A failed read pins nothing.
 func TestControlWitnessPinsFirstRead(t *testing.T) {
 	ctx := t.Context()
 	seller := &control.State{DID: "car", Eras: []control.Era{{Number: 0}}}
 	buyer := &control.State{DID: "car", Eras: []control.Era{{Number: 0, End: tp(day(2))}, {Number: 1, Start: tp(day(2))}}}
 
-	w := &controlWitness{Resolver: &movingControl{states: []*control.State{buyer, seller, buyer}}, vehicle: "car"}
+	r := &Resolver{Control: &movingControl{states: []*control.State{buyer, seller, buyer}}, ControlCacheTTL: time.Nanosecond}
+	w := r.witness()
 	got, err := w.ControlState(ctx, "other-car")
 	require.NoError(t, err)
-	assert.Same(t, buyer, got, "another vehicle's read passes through")
-	assert.Nil(t, w.state, "and is not this answer's")
-	got, err = w.ControlState(ctx, "car")
-	require.NoError(t, err)
-	assert.Same(t, seller, got)
-	got, err = w.ControlState(ctx, "car")
-	require.NoError(t, err)
-	assert.Same(t, seller, got, "the sale that landed mid-request is not seen until the next one")
-	era := eraAt(w.state, day(3))
+	assert.Same(t, buyer, got)
+	assert.Nil(t, w.states["car"], "another vehicle's")
+	for range 2 {
+		got, err = w.ControlState(ctx, "car")
+		require.NoError(t, err)
+		assert.Same(t, seller, got, "the sale that landed mid-request is not seen until the next one")
+	}
+	era := eraAt(w.states["car"], day(3))
 	require.NotNil(t, era)
 	assert.Equal(t, uint64(0), *era)
 
-	failed := &controlWitness{Resolver: &movingControl{}, vehicle: "car"}
+	failed := (&Resolver{Control: &movingControl{}}).witness()
 	_, err = failed.ControlState(ctx, "car")
 	require.Error(t, err)
-	assert.Nil(t, eraAt(failed.state, day(3)), "no state read, no era")
+	assert.Nil(t, eraAt(failed.states["car"], day(3)), "no state read, no era")
 }
 
 // The /authorize answer names the era in force when it evaluated, so that the

@@ -209,8 +209,13 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 	if r.cache == nil {
 		r.cache = map[string]cachedControl{}
 	}
+	defer r.mu.Unlock()
+	// Answers don't arrive in the order they were asked for, and one that was asked
+	// for before the one that is here may be from before a sale.
+	if c, ok := r.cache[vehicle]; ok && now.Before(c.fetched) {
+		return c.state, nil
+	}
 	r.cache[vehicle] = cachedControl{state: state, fetched: now}
-	r.mu.Unlock()
 	return state, nil
 }
 
@@ -284,15 +289,13 @@ func partyOf(p *store.Party) delegation.Party {
 // time when the validity is open at the front, as the evaluator's tie rule
 // expects.
 func (r *Resolver) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.exclusives(ctx, vehicle, at)
-	if err != nil {
-		return nil, err
-	}
-	return holdsOf(sts, at)
+	return r.witness().Exclusives(ctx, vehicle, at)
 }
 
-func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time) ([]store.Stored, error) {
-	orgs, err := r.parties(ctx, vehicle)
+// exclusives looks for claims under state, which has to be the one that
+// everything else in the request goes by.
+func (r *Resolver) exclusives(ctx context.Context, state *control.State, vehicle string) ([]store.Stored, error) {
+	orgs, err := r.parties(ctx, state, vehicle)
 	if err != nil || len(orgs) == 0 {
 		return nil, err
 	}
@@ -312,11 +315,7 @@ func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time)
 // host, or never have opened its era, and the evaluator then refuses every chain
 // that would start from it, holds too. Anything that could not be read, or
 // doesn't fit together (found), is an error, and never fewer parties.
-func (r *Resolver) parties(ctx context.Context, vehicle string) ([]string, error) {
-	state, err := r.ControlState(ctx, vehicle)
-	if err != nil {
-		return nil, err
-	}
+func (r *Resolver) parties(ctx context.Context, state *control.State, vehicle string) ([]string, error) {
 	var commitments []string
 	for i := range state.Eras {
 		commitments = append(commitments, state.Eras[i].Commitment)
