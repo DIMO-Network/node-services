@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -51,10 +52,25 @@ const NotARelayMessage = "this certificate names no relay DID: din takes events 
 	"whose certificate carries the relay's DID as a URI SAN and who send signed CloudEvents " +
 	"(connection-license ingest is retired; see docs/2026-10-24-sources.md in did-directory)"
 
+// RefusalHeader says what a 400 or 403 on the connection port is about, so a
+// relay can tell one vehicle's missing grant, whose events it drops, from a
+// refusal of the relay itself, which must never cost it a backlog.
+const RefusalHeader = "X-Dimo-Refusal"
+
+// Values of RefusalHeader. RefusalGrant is followed by ":" and the org host's
+// code, as in "grant:not_covered".
+const (
+	RefusalRelay     = "relay"
+	RefusalSignature = "signature"
+	RefusalEvent     = "event"
+	RefusalGrant     = "grant"
+)
+
 // certSourceHandler extracts the relay DID from the verified client
 // certificate (see certSource) and injects it into the request context. A
-// certificate without one is refused with 403.
-func certSourceHandler(next http.Handler) http.Handler {
+// certificate without one is refused with 403, and so is a DID that is not in
+// allowed when allowed is not empty, before the body is read.
+func certSourceHandler(allowed []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 			CountAdmit(OutcomeNotRelay)
@@ -64,7 +80,14 @@ func certSourceHandler(next http.Handler) http.Handler {
 		source, ok := certSource(r.TLS.VerifiedChains[0][0])
 		if !ok {
 			CountAdmit(OutcomeNotRelay)
+			w.Header().Set(RefusalHeader, RefusalRelay)
 			http.Error(w, NotARelayMessage, http.StatusForbidden)
+			return
+		}
+		if len(allowed) > 0 && !slices.Contains(allowed, source) {
+			CountAdmit(OutcomeForbidden)
+			w.Header().Set(RefusalHeader, RefusalRelay)
+			http.Error(w, "this node does not accept this relay", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithSource(r.Context(), source)))

@@ -576,6 +576,7 @@ func run(log zerolog.Logger) error {
 		TLSKeyFile:     settings.TLSKeyFile,
 		ClientCAFiles:  []string{settings.TLSClientCAFile},
 		MaxBodyBytes:   settings.MaxBodyBytes,
+		AllowedRelays:  settings.SourcesRelayDIDs,
 		BodyBudget:     connectionBudget,
 		RateLimitRPS:   settings.RateLimitRPS,
 		RateLimitBurst: settings.RateLimitBurst,

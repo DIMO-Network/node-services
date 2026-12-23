@@ -194,6 +194,7 @@ func (h *Handlers) Connection() http.Handler {
 		if !strings.HasPrefix(source, "did:") {
 			server.CountAdmit(server.OutcomeNotRelay)
 			h.logRefusal(source, "source names no relay DID", nil)
+			w.Header().Set(server.RefusalHeader, server.RefusalRelay)
 			http.Error(w, server.NotARelayMessage, http.StatusForbidden)
 			return
 		}
@@ -201,6 +202,7 @@ func (h *Handlers) Connection() http.Handler {
 		if h.Admitter == nil {
 			server.CountAdmit(server.OutcomeForbidden)
 			h.logRefusal(source, "relay ingest is off on this node", nil)
+			w.Header().Set(server.RefusalHeader, server.RefusalRelay)
 			http.Error(w, "this node takes no events from sources", http.StatusForbidden)
 			return
 		}
@@ -445,7 +447,9 @@ func (h *Handlers) refuse(w http.ResponseWriter, source string, body []byte, err
 // publish, unfinished admission, failed blob upload or spent request deadline
 // is retryable (503), everything else is ours (500). A batch whose events
 // failed both ways answers the retryable 503, so the event the store dropped
-// is resent; the invalid one is refused on its own next time. It returns the
+// is resent; the invalid one is refused on its own next time. A 400 or 403 a
+// relay can get also names what was refused in server.RefusalHeader; set here,
+// it cannot disagree with the status. It returns the
 // din_admit_total outcome of the answer: forbidden for a 403; invalid for a
 // 400 or 413; limited for the relay events-per-second 429; unavailable for a
 // 503 or a 500 (the sender retries; the 500 is ours); "" for the documents
@@ -497,6 +501,12 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
 		http.Error(w, "documents temporarily unavailable", http.StatusServiceUnavailable)
 		return ""
 	case errors.Is(err, admit.ErrForbidden):
+		refusal := server.RefusalSignature
+		var grant *admit.Refusal
+		if errors.As(err, &grant) {
+			refusal = server.RefusalGrant + ":" + grant.Code
+		}
+		w.Header().Set(server.RefusalHeader, refusal)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return server.OutcomeForbidden
 	case errors.Is(err, admit.ErrUnavailable):
@@ -511,6 +521,7 @@ func (h *Handlers) writeError(w http.ResponseWriter, err error) string {
 		http.Error(w, "ingest temporarily unavailable", http.StatusServiceUnavailable)
 		return server.OutcomeUnavailable
 	case errors.Is(err, convert.ErrValidation):
+		w.Header().Set(server.RefusalHeader, server.RefusalEvent)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return server.OutcomeInvalid
 	case errors.Is(err, stream.ErrUnavailable):

@@ -69,6 +69,10 @@ type Settings struct {
 	// SourcesKeyTTL is how long a source's DID document (its signing keys)
 	// is reused; it bounds how late a key revocation takes effect.
 	SourcesKeyTTL time.Duration // SOURCES_KEY_TTL, default 1m
+	// SourcesRelayDIDs, when not empty, are the only relays din takes events
+	// from (SOURCES_RELAY_DIDS, comma-separated). Empty takes any relay with a
+	// certificate from the client CA.
+	SourcesRelayDIDs []string
 
 	// Documents: POST /v2/documents on the attestation listener, where a
 	// person writes documents about a did:dimo car they control, under an
@@ -439,6 +443,21 @@ func Load() (Settings, error) {
 	}
 	if s.SinkDrainTimeout, err = envDuration("SINK_DRAIN_TIMEOUT", 0); err != nil {
 		return s, err
+	}
+
+	if v := os.Getenv("SOURCES_RELAY_DIDS"); v != "" {
+		for _, did := range strings.Split(v, ",") {
+			if did = strings.TrimSpace(did); did == "" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(did, "did:"); !ok || rest == "" {
+				return s, fmt.Errorf("SOURCES_RELAY_DIDS entries must be DIDs (did:...), got %q", did)
+			}
+			s.SourcesRelayDIDs = append(s.SourcesRelayDIDs, did)
+		}
+		if len(s.SourcesRelayDIDs) == 0 {
+			return s, fmt.Errorf("SOURCES_RELAY_DIDS is set but names no relay: %q (unset it to take any relay)", v)
+		}
 	}
 
 	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", "1m")); err != nil || s.SourcesGrantTTL <= 0 {

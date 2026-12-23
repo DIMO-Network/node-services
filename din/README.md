@@ -71,6 +71,7 @@ With no consumer reporting, expiry falls back to pure time-based retention (curr
 The mTLS connection port takes events only from **relays** (did-directory `docs/2026-10-24-sources.md`). A relay is a party with a DID in the directory and a `#signing` key. It sends:
 
 - **Certificate:** a client certificate issued by a CA in `TLS_CA_CERT_FILE` that names the relay's DID as a URI SAN (`URI:did:dimo:…`). That DID is the source. A certificate with no `did:` URI SAN, such as a connection-license certificate with the license address in its CN, is refused with **403** and a message pointing here.
+- **Relay list:** with `SOURCES_RELAY_DIDS` set, only those DIDs; any other certificate gets **403** before its body is read. Unset, any relay the client CA certified.
 - **Body:** one CloudEvent or a JSON array of them, each with `source` = the certificate's DID, a DID `subject` (the vehicle), a telemetry `type` (`dimo.status`, `dimo.fingerprint`, `dimo.events`, `dimo.signals`, `dimo.raw.status`), and every header field set (`id`, `time`, `specversion`, `datacontenttype`): din fills in nothing, since the header is signed.
 - **Signatures:** the source's provenance signature over the header and the exact `data` bytes (and the producer's, when the producer is a DID).
 - **Grant:** the org host (`SOURCES_ORG_HOST_URL`) must answer that the relay holds `telemetry:write` on the subject. din stores the event as sent, plus `arrivedat` and `grant` extensions (`internal/admit`).
@@ -84,6 +85,13 @@ A batch is admitted whole or not at all; an error names the first failing event'
 - **413** body over `MAX_BODY_BYTES`, or more than `MAX_EVENTS_PER_REQUEST` events.
 - **503** + `Retry-After: 5` the directory or org host did not answer: any other status (429, 408, a 401/403/407 from a proxy in front of the directory, 5xx) or a timeout. Retry.
 - **503** + `Retry-After: 5` the blob store failed an upload, the publish was not acknowledged, or the request ran out of time. Retry.
+
+Every 400 and 403 carries `X-Dimo-Refusal`, saying what was refused, and an answer worth retrying never does:
+
+- `relay`: this relay, whatever it sends (not on the list, no DID in the certificate, or ingest is off on the node). Keep the backlog.
+- `signature`: a `source` that is not the certificate's DID, or a signature or DID that did not pass.
+- `event`: malformed, or a time outside the window.
+- `grant:<code>`: the org host's answer for that vehicle, such as `grant:not_covered`. Only this one is about one vehicle's permission.
 
 Each request runs under one deadline, 20s from the handler's start on :9443 (25s on :9442): body read, admission (at most 10s of it), blob uploads and the publish-ack wait share it, 5s inside the listener's write timeout so the 503 is always written. A `data` payload over `DOCUMENT_SIZE_THRESHOLD` goes to the blob store (4 uploads at a time per request) under `BLOB_PREFIX<subject>/<yyyy>/<mm>/<dd>/<msgid>-<digest>`, dated by the event's `time` in UTC, where `msgid` is the event's JetStream dedup ID and `digest` the first 16 bytes of SHA-256 of the payload, in hex. A retry of the same event overwrites its own blob instead of leaving an unreferenced one; blobs orphaned before this layout (random UUID names, dated by arrival) are not swept. On SIGTERM din stops accepting and lets in-flight requests finish for up to 30s, the longer listener write timeout.
 
@@ -155,6 +163,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443; reread on change, see [certificate and client CA reload](#certificate-and-client-ca-reload) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
+| `SOURCES_RELAY_DIDS` | no | comma-separated relay DIDs, the only ones :9443 takes events from; an entry that is not a DID, or a value naming none, stops startup. Unset = any relay with a certificate from the client CA |
 | `SOURCES_GRANT_TTL` | no | how long an org host answer is reused per (source, vehicle, ability), default `1m`; bounds how late a grant revocation takes effect. Refusals are reused for 10s |
 | `SOURCES_KEY_TTL` | no | how long a source's DID document (its signing keys) is reused, default `1m`, > 0; bounds how late a key revocation takes effect. Directory refusals are reused for 10s, outages never |
 | `MAX_EVENT_AGE` | no | oldest relay event `time` admitted, default `8760h` (365 days), > 0. The future bound is `ALLOWABLE_TIME_SKEW` (default `5m`, not negative). Outside the window: 400 |
