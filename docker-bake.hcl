@@ -16,7 +16,7 @@ group "default" { targets = ["image"] }
 
 target "image" {
   name       = svc
-  matrix     = { svc = ["dauth", "dq", "din", "vt", "did-directory", "org-host", "dimocli"] }
+  matrix     = { svc = ["dauth", "dq", "din", "vt", "did-directory", "org-host", "dimocli", "node-relay"] }
   context    = "."
   dockerfile = "Dockerfile"
   target     = svc

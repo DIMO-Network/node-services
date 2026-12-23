@@ -1,0 +1,139 @@
+# Unit tests of templates/prometheusrule.yaml. check.sh renders the rules for prod beside a copy of this file, so run that, not promtool.
+rule_files:
+  - prod-rules.yaml
+evaluation_interval: 1m
+tests:
+  # One node is down from the start; the other is fine. Both pods report both. Dev's series never raise prod's alerts.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0+60x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="b"}'
+        values: '0x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="m1",pod="a"}'
+        values: '5x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="dev",node="x",pod="a"}'
+        values: '900000x3100'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: NodeRelayNodeBehind
+      - eval_time: 3h
+        alertname: NodeRelayNodeBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme has not taken data for 3h 0m 0s.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind
+      - eval_time: 48h
+        alertname: NodeRelayNearLoss
+      - eval_time: 50h
+        alertname: NodeRelayNearLoss
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme has not taken data for 2d 2h 0m 0s. After 72 hours it is lost.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearloss
+  # The first loss makes the series, and a later one raises it. Neither rings for ever.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_lost_records_total{namespace="prod",node="acme",pod="a"}'
+        values: '_x20 7x60 9x60'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: NodeRelayDataLost
+      - eval_time: 25m
+        alertname: NodeRelayDataLost
+        exp_alerts: &lost
+          - exp_labels: {severity: critical, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Records left Kafka before node acme took them.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydatalost
+      - eval_time: 60m
+        alertname: NodeRelayDataLost
+      - eval_time: 85m
+        alertname: NodeRelayDataLost
+        exp_alerts: *lost
+      - eval_time: 120m
+        alertname: NodeRelayDataLost
+  # One node of three refuses the relay: its owner's matter. Then two do.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="a",pod="x"}'
+        values: '1x60'
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="b",pod="x"}'
+        values: '0x20 1x40'
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="c",pod="x"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NodeRelayRefusedByNode
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: a}
+            exp_annotations:
+              summary: Node a does not accept DIMO's relay. Its data waits.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+      - eval_time: 15m
+        alertname: NodeRelayRefusedByMost
+      - eval_time: 40m
+        alertname: NodeRelayRefusedByMost
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "Over half the nodes refuse DIMO's relay: its own DID or key is wrong."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+  # The only node there is refuses it: still one owner's matter.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="a",pod="x"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: NodeRelayRefusedByMost
+  # A certificate that expires 4 days after the start, and is not renewed.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_certificate_not_after_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '345600x1600'
+      - series: 'node_relay_certificate_not_after_seconds{namespace="prod",node="fine",pod="a"}'
+        values: '604800x1600'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: NodeRelayCertificateExpiring
+      - eval_time: 26h
+        alertname: NodeRelayCertificateExpiring
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: The relay's certificate for node acme runs out in 2d 22h 0m 0s and is not being renewed.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring
+  # The owners are not checked any more; the addresses are.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="owner",pod="a"}'
+        values: '0+60x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="address",pod="a"}'
+        values: '5x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayCheckBlind
+      - eval_time: 40m
+        alertname: NodeRelayCheckBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, check: owner}
+            exp_annotations:
+              summary: No complete check of the vehicles' owner for 40m 0s. After an hour the relay stops sending.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="prod",deployment="node-relay-prod"}'
+        values: '2x10 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: NodeRelayDown
+      - eval_time: 20m
+        alertname: NodeRelayDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: No node-relay pod is available. No customer node gets data from DIMO; Kafka keeps 72 hours of it.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydown

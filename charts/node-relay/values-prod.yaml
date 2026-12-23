@@ -1,0 +1,22 @@
+# Prod, on top of values.yaml.
+replicaCount: 2
+image:
+  tag: "PLACEHOLDER"
+env:
+  BASE_URL: https://node-relay.dimo.xyz
+  CORS_ORIGINS: https://login.dimo.org
+  RELAY_DID: did:dimo:placeholder # [HUMAN, Yev] the DID that every customer node lists by default (P3d Task 11)
+  KAFKA_BROKERS: kafka-prod-dimo-kafka-kafka-bootstrap:9092
+  NODE_CONTROL_INTERNAL_URL: http://node-control-prod.prod.svc.cluster.local:8082
+  IDENTITY_API_URL: http://identity-api-prod:8080/query
+  SESSION_ISSUER: https://auth.dimo.zone
+  SESSION_JWKS_URL: https://auth.dimo.zone/keys
+  CHAIN_ID: "137"
+  VEHICLE_NFT_ADDRESS: "0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF"
+pdb:
+  minAvailable: 1
+dashboards:
+  enabled: true
+route:
+  hostnames:
+    - node-relay.dimo.xyz

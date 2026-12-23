@@ -1,0 +1,16 @@
+{{- if .Values.dashboards.enabled }}
+{{- $files := .Files.Glob "dashboards/*.json" }}
+{{- if $files }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "node-relay.fullname" . }}-dashboards
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-relay.labels" . | nindent 4 }}
+    # Grafana's sidecar in namespace mon looks for this label.
+    grafana_dashboard: "1"
+data:
+  {{- $files.AsConfig | nindent 2 }}
+{{- end }}
+{{- end }}

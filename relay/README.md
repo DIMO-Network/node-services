@@ -60,6 +60,27 @@ Environment variables; `internal/app/settings.go` lists them all. The relay refu
 
 Port 8080 is the API. Port 8888 has `/live`, `/ready` (Postgres answers and the links were read; never a node) and `/metrics`.
 
+## Deployment
+
+`charts/node-relay`, as `node-relay-dev` in namespace `dev` and `node-relay-prod` in `prod` of DIMO's cluster. `charts/node-relay/tests/check.sh` renders and checks both. The chart refuses to render while a value is a placeholder.
+
+Once for each environment, by hand:
+
+1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key and publish it: `dimocli update --did <relay DID> --signing-key <its did:key>`. Put the DID into `RELAY_DID`.
+2. **The secret** `<namespace>/node-relay` in Secrets Manager, one JSON object:
+
+   | Property | Value |
+   |---|---|
+   | `db/url` | `postgres://<user>:<password>@<host>:5432/node_relay?sslmode=require` |
+   | `did/signing-key` | the signing key, P-256, in PEM |
+
+3. **The database** `node_relay` and its user. The relay makes its own tables.
+4. **DIMO's dauth** has to issue tokens for `BASE_URL` (its allowed audiences), and dex has to know the client `node-relay`.
+
+After a new signing key, set `podAnnotations.node-relay/restore` to the time: the pods restart with a fresh copy of the secret.
+
+The topics keep 72 hours (dis, `charts/dis`). A node that is down for longer loses the oldest data.
+
 ## Tests
 
 `go test -race ./relay/...` needs no containers. `relay/e2e`, a module of its own, connects a vehicle against this repository's real services, step-ca and din's lake, and starts the program itself. Tests of the database run only with `TEST_DATABASE_URL` set to a Postgres server on which they may create databases.

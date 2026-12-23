@@ -1,0 +1,110 @@
+# Dev, and the base of values-prod.yaml. The chart refuses to render while a value says "placeholder" (templates/guard.yaml).
+replicaCount: 1
+image:
+  repository: dimozone/node-relay
+  pullPolicy: IfNotPresent
+  tag: "PLACEHOLDER" # a 7-character commit of main (.github/workflows/images.yml), by pull request
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+allowPlaceholders: false # only on CI's command line
+# node-relay-<env>: the identity that node-control's Linkerd rule lets read the node list. No AWS role: it calls no AWS API.
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+podAnnotations:
+  # Customers' nodes are at hostnames of theirs, which can't be on Linkerd's egress allowlist. The program itself refuses every address that
+  # is not public (internal/publicdial).
+  config.linkerd.io/skip-outbound-ports: "443"
+  # node-relay/restore: "<time>" restarts the pods with a fresh copy of the secret, as after a new signing key.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+# relay/internal/app/settings.go documents each setting. Every value is a string.
+env:
+  LOG_LEVEL: info
+  PORT: "8080"
+  OPS_PORT: "8888"
+  BASE_URL: https://node-relay.dev.dimo.zone # the audience of identity tokens: never change it
+  CORS_ORIGINS: https://login.dev.dimo.org
+  RELAY_DID: did:dimo:placeholder # [HUMAN] made with dimocli; its #signing key goes to dev/node-relay
+  KAFKA_BROKERS: kafka-dev-dimo-kafka-kafka-bootstrap:9092
+  SIGNALS_TOPIC: topic.device.signals
+  EVENTS_TOPIC: topic.device.events
+  NODE_CONTROL_INTERNAL_URL: http://node-control-dev.dev.svc.cluster.local:8082 # answers []: dev has no nodes that take data
+  IDENTITY_API_URL: http://identity-api-dev:8080/query
+  # There is one set of these three, on const1. DAUTH_ISSUER and DAUTH_JWKS_URL follow from DAUTH_URL.
+  DIRECTORY_URL: https://directory.const1.dimo.xyz
+  ORG_HOST_URL: https://org-host.const1.dimo.xyz
+  DAUTH_URL: https://dauth.const1.dimo.xyz
+  # DIMO sessions, from the one dex client that may connect vehicles (cluster-helm-charts, dimo-dex)
+  SESSION_ISSUER: https://auth.dev.dimo.zone
+  SESSION_JWKS_URL: https://auth.dev.dimo.zone/keys
+  SESSION_CLIENT_ID: node-relay
+  CHAIN_ID: "80002"
+  VEHICLE_NFT_ADDRESS: "0x45fbCD3ef7361d156e8b16F5538AE36DEdf61Da8"
+  # din checks each vehicle at the org host once a minute, at no more than 20 a second for one relay.
+  MAX_VEHICLES_PER_NODE: "1000"
+  MAX_VEHICLES: "5000"
+secret:
+  store: aws-secretsmanager-secret-store
+service:
+  type: ClusterIP
+  ports:
+    mon-http:
+      port: 8888
+      targetPort: mon-http
+      protocol: TCP
+      appProtocol: http
+    http:
+      port: 8080
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+ports:
+  - name: mon-http
+    containerPort: 8888
+    protocol: TCP
+  - name: http
+    containerPort: 8080
+    protocol: TCP
+resources:
+  limits:
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 256Mi
+nodeSelector: {}
+tolerations: []
+affinity: {}
+pdb:
+  minAvailable: 0
+serviceMonitor:
+  enabled: true
+  path: /metrics
+  port: mon-http
+  interval: 30s
+dashboards:
+  enabled: false # prod's covers dev: it has a namespace picker
+# The program answers CORS itself, for CORS_ORIGINS only.
+route:
+  enabled: true
+  hostnames:
+    - node-relay.dev.dimo.zone
+  paths:
+    - path: /v1/
+      type: PathPrefix
+  timeout: 60s
+  rateLimit:
+    average: 5
+    burst: 20

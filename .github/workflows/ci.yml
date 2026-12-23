@@ -97,6 +97,21 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
+  chart:
+    # node-relay runs in DIMO's own cluster, so its chart is here. The other
+    # services' are dimo-node's.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install promtool
+        env:
+          VERSION: 3.5.0
+        run: |
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v$VERSION/prometheus-$VERSION.linux-amd64.tar.gz" -o /tmp/prometheus.tar.gz
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v$VERSION/sha256sums.txt" | grep " prometheus-$VERSION.linux-amd64.tar.gz$" | sed 's# .*#  /tmp/prometheus.tar.gz#' | sha256sum -c -
+          sudo tar -xzf /tmp/prometheus.tar.gz -C /usr/local/bin --strip-components=1 "prometheus-$VERSION.linux-amd64/promtool"
+      - run: charts/node-relay/tests/check.sh
+
   lint:
     runs-on: ubuntu-latest
     steps:
