@@ -415,6 +415,17 @@ func TestManager_NewHostname(t *testing.T) {
 	assert.Len(t, a.taken(), 1)
 }
 
+// The node left the list between the manager's look and the start of its delivery.
+// A new group doesn't begin at a guess then: it would be past what waits.
+func TestManager_NoRouteJustNow(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	r := newRig(t, a)
+	info := Info{"a", "a.example", "c"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	assert.ErrorIs(t, r.work(ctx, info, r.Conn(info)), errNoRoute)
+}
+
 // One node that hangs on every connection must not hold up another, the
 // manager's own pass, or the shutdown.
 func TestManager_HungNode(t *testing.T) {

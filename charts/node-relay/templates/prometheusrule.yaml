@@ -117,9 +117,20 @@ spec:
           expr: max by (namespace) (node_relay_links{namespace="{{ $ns }}",state="node-unlisted"}) > 0
           for: 30m
           labels:
-            severity: critical
+            severity: warning
           annotations:
             summary: '{{ "{{" }} $value {{ "}}" }} vehicles are connected to nodes that node-control does not list. Nothing of theirs is sent, and a day after a node left the list each has to be connected again.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+        # An empty list is all of them.
+        - alert: NodeRelayMostUnlisted
+          expr: |
+            max by (namespace) (node_relay_links{namespace="{{ $ns }}",state="node-unlisted"})
+              > 0.5 * sum by (namespace) (max by (namespace, state) (node_relay_links{namespace="{{ $ns }}",state!="stopped"}))
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'node-control lists no node for over half of the connected vehicles ({{ "{{" }} $value {{ "}}" }}): it lost them. Nothing of theirs is sent.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
         - alert: NodeRelayMemory
           expr: |

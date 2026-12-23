@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,9 @@ type Resolver struct {
 	// ControlCacheTTL is how long a fetched control state is served before the
 	// directory is asked again; zero means DefaultControlCacheTTL.
 	ControlCacheTTL time.Duration
+
+	// most is maxGrants, but for tests.
+	most int
 
 	mu    sync.Mutex
 	cache map[string]cachedControl
@@ -321,19 +325,16 @@ func (r *Resolver) Exclusives(ctx context.Context, vehicle string, at time.Time)
 //
 // A hold is of live abilities, so its chain starts from the controller of the era
 // in force, and passes only through grants that let their holder hold exclusively
-// or let others: a claim needs that of its basis. Whoever can make the chains many
-// could hold the car anyway.
-func (r *Resolver) exclusives(ctx context.Context, state *control.State, vehicle string, at time.Time) ([]store.Stored, error) {
+// or let others: a claim needs that of its basis. With asked, only claims that can
+// matter for one of those abilities are sure to be there.
+func (r *Resolver) exclusives(ctx context.Context, state *control.State, vehicle string, at time.Time, asked []string) ([]store.Stored, error) {
 	live, _, err := r.controllers(ctx, state, vehicle, at)
 	if err != nil {
 		return nil, err
 	}
-	sts, all, err := r.under(ctx, vehicle, live, "", at)
+	sts, err := r.under(ctx, search{vehicle: vehicle, at: at, asked: asked}, from(live...), 1)
 	if err != nil {
 		return nil, err
-	}
-	if !all {
-		return nil, resolveErr(fmt.Errorf("%s has more than %d exclusive grants, or grants that allow them", vehicle, maxGrants))
 	}
 	return slices.DeleteFunc(sts, func(st store.Stored) bool {
 		rec, err := odrl.Decode(st.Record)
@@ -373,48 +374,103 @@ func (r *Resolver) controllers(ctx context.Context, state *control.State, vehicl
 	return live, former, nil
 }
 
-// maxGrants is the most delegations that are looked at for one question.
+// maxGrants is the most delegations that are looked at together. When there are
+// more, whoever can write that many must not keep others from an answer that has
+// nothing to do with them (grantsTo, exclusives), and where they may matter the
+// answer is an error.
 const maxGrants = 1000
 
-// under returns the delegations in the chains over vehicle that start from roots:
-// those to member, or to an org it may act for, or, without a member, those that
-// hold something exclusively or let others. It follows what each was made under,
-// not everything its holder ever wrote, and stops at what is revoked, over, or not
-// to be passed on, since the evaluator refuses all that is under it. So nobody
-// adds to a question but those whom the controller lets, now, and as far. When
-// there are more than maxGrants, all is false.
-func (r *Resolver) under(ctx context.Context, vehicle string, roots []string, member string, at time.Time) (found []store.Stored, all bool, err error) {
+func (r *Resolver) limit() int { return cmp.Or(r.most, maxGrants) }
+
+// A search is for the delegations in the chains over vehicle: those to member, or
+// to an org it may act for, or, without a member, those that hold something
+// exclusively or let others. With asked, only grants that carry one of those
+// abilities are followed: nothing under another can have them.
+type search struct {
+	vehicle, member string
+	at              time.Time
+	asked           []string
+}
+
+// from is where the chains of roots start.
+func from(roots ...string) []store.Link {
 	var links []store.Link
 	for _, org := range roots {
 		links = append(links, store.Link{Org: org})
 	}
+	return links
+}
+
+// under returns what q looks for in the chains that go on from links, which are at
+// depth. It follows what each was made under, not everything its holder ever wrote,
+// and stops at what is revoked, over, or not to be passed on, since the evaluator
+// refuses all that is under it. So nobody adds to a question but those whom the
+// controller lets, now, and as far. When there are more than limit, the error is
+// store.ErrTooMany.
+func (r *Resolver) under(ctx context.Context, q search, links []store.Link, depth int) (found []store.Stored, err error) {
 	seen := map[string]bool{}
-	for depth := 1; len(links) > 0 && depth <= delegation.DefaultPolicy().MaxChainDepth; depth++ {
-		sts, err := r.Store.GrantsUnder(ctx, store.GrantQuery{Vehicle: vehicle, At: at, Links: links, Member: member, Limit: maxGrants - len(found) + 1})
+	for room := r.limit(); len(links) > 0 && depth <= delegation.DefaultPolicy().MaxChainDepth; depth++ {
+		sts, next, err := r.level(ctx, q, links, room)
 		if err != nil {
-			return nil, false, resolveErr(err)
+			return nil, err
 		}
-		links = nil
-		for i := range sts {
-			// A record that does not decode is one its writer could never act under.
-			rec, err := odrl.Decode(sts[i].Record)
-			if err != nil || seen[sts[i].URI] {
-				continue
-			}
-			seen[sts[i].URI] = true
-			if found = append(found, sts[i]); len(found) > maxGrants {
-				return found[:maxGrants], false, nil
-			}
-			passable := rec.Redelegate.Mode != "" && rec.Redelegate.Mode != delegation.RedelegateNone
-			if member == "" {
-				passable = passable && (rec.Redelegate.Exclusive || len(rec.Exclusive) > 0)
-			}
-			if passable && rec.Validity.Set().Contains(at) {
-				links = append(links, store.Link{Org: rec.To, Basis: sts[i].URI})
+		room, links = room-len(sts), next
+		for _, st := range sts {
+			if !seen[st.URI] {
+				seen[st.URI] = true
+				found = append(found, st)
 			}
 		}
 	}
-	return found, true, nil
+	return found, nil
+}
+
+// shared is under from roots, and when that is too much, the same for each root and
+// for each grant that it lets be passed on by itself. all is false then.
+func (r *Resolver) shared(ctx context.Context, q search, roots []string) (found []store.Stored, all bool, err error) {
+	found, err = r.under(ctx, q, from(roots...), 1)
+	if !errors.Is(err, store.ErrTooMany) {
+		return found, true, err
+	}
+	for _, root := range roots {
+		sts, next, err := r.level(ctx, q, from(root), r.limit())
+		if err != nil && !errors.Is(err, store.ErrTooMany) {
+			return nil, false, err
+		}
+		found = append(found, sts...)
+		for _, link := range next {
+			more, err := r.under(ctx, q, []store.Link{link}, 2)
+			if err != nil && !errors.Is(err, store.ErrTooMany) {
+				return nil, false, err
+			}
+			found = append(found, more...)
+		}
+	}
+	return found, false, nil
+}
+
+// level is one step of under: the grants at links, at most room, and where the
+// chains go on.
+func (r *Resolver) level(ctx context.Context, q search, links []store.Link, room int) (sts []store.Stored, next []store.Link, err error) {
+	sts, err = r.Store.GrantsUnder(ctx, store.GrantQuery{Vehicle: q.vehicle, At: q.at, Links: links, Member: q.member, Limit: room})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrResolve, err)
+	}
+	for _, st := range sts {
+		// A record that does not decode is one its writer could never act under.
+		rec, err := odrl.Decode(st.Record)
+		if err != nil || rec.Redelegate.Mode == "" || rec.Redelegate.Mode == delegation.RedelegateNone || !rec.Validity.Set().Contains(q.at) {
+			continue
+		}
+		if q.member == "" && !rec.Redelegate.Exclusive && len(rec.Exclusive) == 0 {
+			continue
+		}
+		if q.asked != nil && !slices.ContainsFunc(rec.Abilities, func(a string) bool { return slices.Contains(q.asked, a) }) {
+			continue
+		}
+		next = append(next, store.Link{Org: rec.To, Basis: st.URI})
+	}
+	return sts, next, nil
 }
 
 // holdsOf converts the delegations the store found to the holds in force at

@@ -781,3 +781,13 @@ func TestNoDialToPublishedAddress(t *testing.T) {
 	}
 	assert.False(t, dialed)
 }
+
+// A pod that started just now has no node list yet. It doesn't tell anybody that
+// their node is gone.
+func TestList_BeforeTheFirstNodeList(t *testing.T) {
+	r := newRig(t)
+	r.Nodes = &nodes.List{URL: "http://127.0.0.1:1", HTTP: http.DefaultClient, Now: time.Now}
+	rec := httptest.NewRecorder()
+	r.Handler().ServeHTTP(rec, r.request(r.me, http.MethodGet, "/v1/vehicles", ""))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body)
+}

@@ -687,101 +687,6 @@ func (s *MemoryStore) of(dids []string) []*memOrg {
 	return out
 }
 
-// Controllers implements Store.
-func (s *MemoryStore) Controllers(_ context.Context, vehicle string, commitments []string) (map[string]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := map[string]string{}
-	for did, o := range s.orgs {
-		for i := range o.commits {
-			c := &o.commits[i]
-			if c.Collection != collectionVehicleControl || c.RKey != vehicle {
-				continue
-			}
-			if opened := openedCommitment(did, c.Record); opened != "" && slices.Contains(commitments, opened) {
-				out[opened] = did
-			}
-		}
-	}
-	return out, nil
-}
-
-// ActingFor implements Store.
-func (s *MemoryStore) ActingFor(_ context.Context, member string, orgs []string) ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.actingFor(member, orgs), nil
-}
-
-// actingFor is ActingFor with s.mu held.
-func (s *MemoryStore) actingFor(member string, orgs []string) []string {
-	out := []string{}
-	for _, o := range s.of(orgs) {
-		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
-			var rec map[string]any
-			return c.Collection == collectionRole && json.Unmarshal(c.Record, &rec) == nil && field(rec, "assignee") == member
-		}) {
-			out = append(out, o.org.DID)
-		}
-	}
-	return out
-}
-
-// tagsOf is the tags that any version of a live membership in o puts vehicle in.
-// s.mu is held.
-func (o *memOrg) tagsOf(vehicle string) map[string]bool {
-	tags := map[string]bool{}
-	for _, c := range o.commits {
-		var rec map[string]any
-		if h := o.heads[c.Collection+"/"+c.RKey]; c.Collection == "network.dimo.org.tagMembership" && h.tombstone < 0 &&
-			json.Unmarshal(c.Record, &rec) == nil && field(rec, "vehicle") == vehicle {
-			tags[field(rec, "tag")] = true
-		}
-	}
-	return tags
-}
-
-// GrantsUnder implements Store.
-func (s *MemoryStore) GrantsUnder(_ context.Context, q GrantQuery) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	bases, orgs := map[Link]bool{}, []string{}
-	for _, l := range q.Links {
-		bases[l] = true
-		orgs = append(orgs, l.Org)
-	}
-	out := []Stored{}
-	for _, o := range s.of(orgs) {
-		tags := o.tagsOf(q.Vehicle)
-		o.every(collectionDelegation, func(st Stored, rec map[string]any) {
-			basis, _ := rec["dimo:basis"].([]any)
-			linked := len(basis) == 0 && bases[Link{o.org.DID, ""}]
-			for _, b := range basis {
-				uri, _ := b.(string)
-				linked = linked || uri != "" && bases[Link{o.org.DID, uri}]
-			}
-			t := target(rec)
-			if !linked || (t != q.Vehicle && !tags[t] && (t != targetInherit || len(basis) == 0)) || over(st, rec, o.org.DID, q.At) {
-				return
-			}
-			re, _ := rec["dimo:redelegate"].(map[string]any)
-			mode := field(re, "mode")
-			passable := mode != "" && mode != "none"
-			if q.Member == "" {
-				ex, _ := rec["dimo:exclusive"].([]any)
-				lets, _ := re["exclusive"].(bool)
-				if len(ex) == 0 && !(passable && lets) {
-					return
-				}
-			} else if to := field(rec, "assignee"); !passable && to != q.Member && len(s.actingFor(q.Member, []string{to})) == 0 {
-				return
-			}
-			out = append(out, st)
-		})
-	}
-	return out[:min(len(out), q.Limit)], nil
-}
-
 // over is whether nothing can come of a delegation any more (GrantQuery).
 func over(st Stored, rec map[string]any, org string, at time.Time) bool {
 	if t := st.Tombstone; t != nil && !at.Before(t.At) {
@@ -810,22 +715,6 @@ func over(st Stored, rec map[string]any, org string, at time.Time) bool {
 		end, ok := parseTime(field(m, "rightOperand"))
 		return ok && field(m, "leftOperand") == odrl.LeftDateTime && field(m, "operator") == odrl.OpLTEQ && end.Before(at.Add(-24*time.Hour))
 	})
-}
-
-// AssignedBy implements Store.
-func (s *MemoryStore) AssignedBy(_ context.Context, assignee, vehicle, org string) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := []Stored{}
-	for _, o := range s.of([]string{org}) {
-		tags := o.tagsOf(vehicle)
-		o.every(collectionDelegation, func(st Stored, rec map[string]any) {
-			if t := target(rec); field(rec, "assignee") == assignee && (t == vehicle || t == targetInherit || tags[t]) {
-				out = append(out, st)
-			}
-		})
-	}
-	return out, nil
 }
 
 // AssignedOver implements Store.

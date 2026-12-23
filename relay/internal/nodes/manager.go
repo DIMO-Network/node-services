@@ -2,6 +2,7 @@ package nodes
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -172,10 +173,13 @@ func (m *Manager) deliver(ctx context.Context, n Info) {
 	}
 }
 
+var errNoRoute = errors.New("no vehicle is routed to the node just now")
+
 func (m *Manager) work(ctx context.Context, n Info, conn *Conn) error {
 	since, ok := m.Routes.Earliest(n.ID)
 	if !ok {
-		since = time.Now()
+		// A new group would begin at a time that is only a guess, past what waits.
+		return errNoRoute
 	}
 	w := m.Worker(n.ID)
 	w.Din = conn.Din

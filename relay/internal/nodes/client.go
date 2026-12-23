@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strings"
@@ -43,8 +44,12 @@ type List struct {
 	HTTP *http.Client
 	Now  func() time.Time
 
-	mu    sync.RWMutex
-	byID  map[string]Info
+	mu   sync.RWMutex
+	byID map[string]Info
+	// last is every node as it was listed last, and named whom the last answer
+	// names at all, also in an entry that makes no sense.
+	last  map[string]Info
+	named map[string]bool
 	at    time.Time
 	valid bool
 }
@@ -81,8 +86,9 @@ func (l *List) Refresh(ctx context.Context) error {
 		return fmt.Errorf("node list: not a list: %w", err)
 	}
 	var bad error
-	byID := make(map[string]Info, len(in))
+	byID, named := make(map[string]Info, len(in)), make(map[string]bool, len(in))
 	for _, n := range in {
+		named[n.ID] = true
 		_, twice := byID[n.ID]
 		if twice || !idPattern.MatchString(n.ID) || !ValidHostname(n.Hostname) || n.ConnectCode == "" {
 			bad = errors.Join(bad, fmt.Errorf("node list: left out %s", clean.Text(n.ID)))
@@ -92,8 +98,28 @@ func (l *List) Refresh(ctx context.Context) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.byID, l.at, l.valid = byID, l.Now(), true
+	l.byID, l.named, l.at, l.valid = byID, named, l.Now(), true
+	if l.last == nil {
+		l.last = map[string]Info{}
+	}
+	maps.Copy(l.last, byID)
 	return bad
+}
+
+// Last is the node with id as it was listed last, also when it isn't any more.
+func (l *List) Last(id string) (Info, bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	n, ok := l.last[id]
+	return n, ok
+}
+
+// Named is whether the last answer names a node id, also in an entry that was left
+// out.
+func (l *List) Named(id string) bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.named[id]
 }
 
 // Get is the node with id.

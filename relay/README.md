@@ -43,8 +43,8 @@ One pod at a time, holding a lock in Postgres, does these for all:
 |---|---|---|
 | The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
 | Every linked vehicle's document | 1 h | whatever the feed missed |
-| The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned |
-| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted. Not when the list is empty |
+| The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned. When it knows nothing of over half of them (10 or more), it lost them: none is stopped, and the check counts as failed |
+| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted. Not when the list is empty, or has an entry for it that makes no sense |
 
 If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
 
@@ -54,7 +54,9 @@ If no owner pass, or no address check, has completed for 60 minutes, or a pod co
 - **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. What waits is in memory, up to 2,000 events or 8 MiB a node. What is over that stays in Kafka and is read again when there is room, so no number of cars that wait keeps another car's data back. (A car that can't be checked just when ten others hold all of that memory waits along with them, for 6 hours at most, and loses nothing.) It waits for at most 72 hours, as long as Kafka keeps it. While the node takes others' (it did in the last 10 minutes), one car has at most a tenth of that memory, and cars that wait for over 6 hours share half of it: over that their oldest events are dropped. What is dropped is counted in `node_relay_events_total` and logged with the reason. A car that waits for 2 minutes while others' data is taken is in the log, with the node's code, and in `node_relay_waiting_vehicles`.
 - **A node that is down**, or that refuses the relay itself, only stops its own group.
 
-**Add no reason to wait or to drop.** What waits in memory, what is left in Kafka and what is read again (`internal/deliver/waiting.go`) are as much as can be kept right together. If something else has to wait, let Kafka hold more and the memory less. Any change there needs the long run of `TestWorker_Random`: `RELAY_TEST_ROUNDS=13 go test ./relay/internal/deliver -run Random`.
+**Add no reason to wait or to drop.** What waits in memory, what is left in Kafka and what is read again (`internal/deliver/waiting.go`) are as much as can be kept right together. If something else has to wait, let Kafka hold more and the memory less. Any change there needs the long run of `TestWorker_Random`: `RELAY_TEST_ROUNDS=13 go test ./relay/internal/deliver -run Random`, and of `TestWorker_ChangesOfOwnership`, with 48.
+
+**"Not known" is never "no".** `ByToken` answering false has records passed over for good, so it says that only when the controller chose otherwise.
 
 ## Settings
 

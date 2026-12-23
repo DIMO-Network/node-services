@@ -212,7 +212,8 @@ tests:
             exp_annotations:
               summary: node-control has not given the relay its node list for 40m 0s. A pod that starts now sends nothing.
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
-  # A node leaves node-control's list for ten minutes, and later for good.
+  # A node leaves node-control's list for ten minutes, and later for good. Most
+  # vehicles are on others.
   - interval: 1m
     input_series:
       - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
@@ -221,15 +222,40 @@ tests:
         values: '0x9 3x9 0x20 3x60'
       - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
         values: '7x100'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '10x9 7x9 10x20 7x60'
+      - series: 'node_relay_links{namespace="prod",pod="b",state="sending"}'
+        values: '10x9 7x9 10x20 7x60'
     alert_rule_test:
+      - eval_time: 80m
+        alertname: NodeRelayMostUnlisted
       - eval_time: 65m
         alertname: NodeRelayNodeUnlisted
       - eval_time: 80m
         alertname: NodeRelayNodeUnlisted
         exp_alerts:
-          - exp_labels: {severity: critical, namespace: prod}
+          - exp_labels: {severity: warning, namespace: prod}
             exp_annotations:
               summary: 3 vehicles are connected to nodes that node-control does not list. Nothing of theirs is sent, and a day after a node left the list each has to be connected again.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+  # node-control lists nobody.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
+        values: '0x9 10x60'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '10x9 0x60'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
+        values: '70x70'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayMostUnlisted
+      - eval_time: 45m
+        alertname: NodeRelayMostUnlisted
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "node-control lists no node for over half of the connected vehicles (10): it lost them. Nothing of theirs is sent."
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
   - interval: 1m
     input_series:

@@ -171,7 +171,8 @@ type GrantQuery struct {
 	// for those that may be passed on. Without it, the query is for those that hold
 	// something exclusively, and those that let others.
 	Member string
-	// Limit is the most that are returned.
+	// Limit is how many there may be, and how many tags with a grant over them that
+	// have the vehicle in them. When there are more the answer is ErrTooMany.
 	Limit int
 }
 

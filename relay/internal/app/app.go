@@ -311,7 +311,7 @@ func (g *goneNodes) stop(ctx context.Context, s *links.Store) error {
 	}
 	missing := map[string]time.Time{}
 	for _, id := range known {
-		if _, ok := g.list.Get(id); ok {
+		if g.list.Named(id) {
 			continue
 		}
 		at, ok := g.since[id]

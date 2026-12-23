@@ -711,7 +711,9 @@ func TestStore_GrantsUnder(t *testing.T) {
 			root := Link{org, ""}
 			assert.Equal(t, []string{"root", "tag-in", "tag-edited"}, under(member, 100, root))
 			assert.ElementsMatch(t, []string{"root", "tag-in", "tag-edited", "others"}, under(member, 100, root, Link{other, ""}))
-			assert.Equal(t, []string{"root", "tag-in"}, under(member, 2, root))
+			assert.Len(t, under(member, 3, root), 3)
+			_, err := s.GrantsUnder(ctx, GrantQuery{Vehicle: car, At: at, Links: []Link{root}, Member: member, Limit: 2})
+			require.ErrorIs(t, err, ErrTooMany, "never the first two")
 			assert.Empty(t, under(member, 100))
 			assert.Empty(t, under(member, 100, Link{"did:dimo:not-here", ""}))
 

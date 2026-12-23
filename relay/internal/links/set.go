@@ -84,6 +84,9 @@ func (s *Set) Reload(ctx context.Context) error {
 		return nil
 	}
 	s.byToken, s.byNode, s.checks, s.checked, s.loadedAt, s.stored = byToken, byNode, checks, ok, at, n
+	if !s.Nodes.Loaded() { // which nodes there are is not known yet
+		return nil
+	}
 	for state, n := range states {
 		metrics.Links.WithLabelValues(state).Set(float64(n))
 	}
@@ -118,9 +121,12 @@ func (s *Set) Loaded() bool {
 	return !s.loadedAt.IsZero()
 }
 
-// ByToken implements deliver.Routes.
+// ByToken implements deliver.Routes. It goes by the node as it was listed last:
+// false means that the controller chose otherwise, and the records are passed over
+// for good. That a node is off the list for now doesn't mean that. Its delivery is
+// stopped by the manager, and goes on where it was when the node is back.
 func (s *Set) ByToken(node string, token uint64) (deliver.Route, bool) {
-	info, ok := s.Nodes.Get(node)
+	info, ok := s.Nodes.Last(node)
 	if !ok {
 		return deliver.Route{}, false
 	}
