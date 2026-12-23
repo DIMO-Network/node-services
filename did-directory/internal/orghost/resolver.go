@@ -20,7 +20,7 @@ import (
 // ErrResolve marks a failure to read something an evaluation needed: the store
 // or the directory did not answer. It is distinct from an evaluation that read
 // everything and refused, which is the caller's problem and not the host's.
-var ErrResolve = errors.New("resolver")
+var ErrResolve = delegation.ErrResolver
 
 // ControlSource answers control-state lookups. The DID directory is the one
 // that counts (pkg/client.Client); tests supply their own.

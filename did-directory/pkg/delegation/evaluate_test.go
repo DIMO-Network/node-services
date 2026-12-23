@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -508,6 +509,57 @@ func TestChain_ValidityCannotOutliveBasis(t *testing.T) {
 
 	_, err := (&Evaluator{Resolver: r}).Coverage(ctx, cu, car, day(3))
 	assert.ErrorIs(t, err, ErrNotNarrowing)
+}
+
+// failing can't read one record, or who is in one tag.
+type failing struct {
+	*memResolver
+	unread string
+}
+
+func (f failing) Record(ctx context.Context, uri string) (*Stored, error) {
+	if uri == f.unread {
+		return nil, fmt.Errorf("%w: the database is down", ErrResolver)
+	}
+	return f.memResolver.Record(ctx, uri)
+}
+
+func (f failing) Memberships(ctx context.Context, tag, vehicle string) ([]Membership, error) {
+	if tag == f.unread {
+		return nil, fmt.Errorf("%w: the database is down", ErrResolver)
+	}
+	return f.memResolver.Memberships(ctx, tag, vehicle)
+}
+
+// One of two bases can't be read. What the other gives may not be all there is, so
+// that is neither a refusal nor an answer. A basis that is not there gives nothing.
+func TestChain_BasisNotRead(t *testing.T) {
+	r := newResolver()
+	r.control(t, car, avis)
+	first, second := uri(avis, "first"), uri(avis, "second")
+	r.join(flTag, car, avis, day(0), nil)
+	for u, covers := range map[string]Covers{first: {Tag: flTag}, second: {Vehicle: car}} {
+		parent := delegation(avis, fordPro, covers, "command:lock")
+		parent.Redelegate = Redelegate{Mode: RedelegateAttenuated, MaxDepth: 1}
+		r.put(u, parent, day(1))
+	}
+	child := delegation(fordPro, integrator, Covers{Inherit: true}, "command:lock")
+	child.Basis = []string{first, second}
+	u := uri(fordPro, "c")
+	r.put(u, child, day(2))
+	ask := func(r Resolver) error {
+		_, err := (&Evaluator{Resolver: r}).Coverage(ctx, u, car, day(3))
+		return err
+	}
+	require.NoError(t, ask(r))
+	assert.ErrorIs(t, ask(failing{r, flTag}), ErrResolver)
+	for _, unread := range []string{first, second} {
+		assert.ErrorIs(t, ask(failing{r, unread}), ErrResolver)
+		gone := *r
+		gone.records = maps.Clone(r.records)
+		delete(gone.records, unread)
+		assert.NoError(t, ask(&gone))
+	}
 }
 
 func TestDealerConsent(t *testing.T) {
