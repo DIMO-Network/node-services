@@ -160,6 +160,9 @@ func TestWorker_ManyCarsWithoutAGrant(t *testing.T) {
 			refused := map[string]bool{}
 			w.Refused = func(c string) { mu.Lock(); defer mu.Unlock(); refused[c] = true }
 			b.run(w)
+			// The bound counts from the first request: signing 500 events before it
+			// takes this machine's time, not the node's.
+			require.Eventually(t, func() bool { return n.requests() > 0 }, time.Minute, time.Millisecond)
 			took := within(t, 5*time.Second, want, n)
 			t.Logf("400 healthy events in %s, %d requests", took, n.requests())
 			require.Eventually(t, func() bool { return committed(b, "a") == 500 }, 5*time.Second, 5*time.Millisecond)
@@ -193,6 +196,7 @@ func TestWorker_OldDin(t *testing.T) {
 	w := b.worker("a", n.URL)
 	w.Backoff = Backoff
 	b.run(w)
+	require.Eventually(t, func() bool { return n.requests() > 0 }, time.Minute, time.Millisecond)
 	took := within(t, 10*time.Second, want, n)
 	t.Logf("320 healthy events in %s, %d requests with %d events, %d answers of 429", took, n.requests(), n.sent, n.limits)
 	assert.Len(t, n.taken(), len(want))
