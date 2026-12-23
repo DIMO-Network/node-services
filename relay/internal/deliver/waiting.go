@@ -200,16 +200,16 @@ func (w *Worker) goBack() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for p, pos := range moved {
-		if now := w.parts[p]; now != nil && now != pos {
+		if w.parts[p] != pos {
 			return errMoved
 		}
 	}
 	return nil
 }
 
-// errMoved has the delivery start again, from the commits: a partition went and
-// came back just when goBack moved it, so it may be past what was let go.
-var errMoved = errors.New("a partition was given back while it was read again")
+// errMoved has the delivery start again, from the commits: a partition went, and
+// may have come back, just when goBack moved it, so it may be past what was let go.
+var errMoved = errors.New("a partition changed hands while it was read again")
 
 // dealtWith is whether car's record at offset of p was dealt with before goBack.
 func (w *Worker) dealtWith(car string, p partition, offset int64) bool {

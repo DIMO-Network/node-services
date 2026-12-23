@@ -59,6 +59,7 @@ type relayed struct {
 	stop  func() // ends the delivery
 	mu    sync.Mutex
 	got   []float64
+	down  atomic.Bool // the node answers 502
 }
 
 func newRelayed(t *testing.T) *relayed {
@@ -82,7 +83,11 @@ func newRelayed(t *testing.T) *relayed {
 	require.NoError(t, r.a.set.Reload(t.Context()))
 	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds
 
-	din := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, q *http.Request) {
+	din := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, q *http.Request) {
+		if r.down.Load() {
+			http.Error(rw, "down", http.StatusBadGateway)
+			return
+		}
 		var events []struct {
 			Data struct{ Signals []struct{ Value float64 } }
 		}
@@ -184,6 +189,36 @@ func TestOwnerCheck_StopsOnSale(t *testing.T) {
 	assert.Equal(t, []float64{1}, r.taken())
 }
 
+// The node is off node-control's list for some seconds, until the manager looks: a
+// restore, or a short answer. Its delivery runs on meanwhile, and neither what it
+// has in hand nor what comes then is passed over.
+func TestNodeOffTheListForAMoment(t *testing.T) {
+	r := newRelayed(t)
+	r.produce(0)
+	r.arrives(0)
+	r.down.Store(true)
+	want := []float64{0}
+	for i := range 20 {
+		r.produce(float64(i + 1))
+		want = append(want, float64(i+1))
+	}
+	time.Sleep(100 * time.Millisecond)
+	for _, listed := range [][]worldtest.Node{{{ID: "spare", Hostname: "nodes.spare.com", ConnectCode: "c"}}, {}, {{ID: "acme", Hostname: "nodes.acme.com"}}} {
+		r.w.SetNodes(listed...)
+		_ = r.a.set.Nodes.Refresh(t.Context()) // the last one is an entry without its code
+		_, ok := r.a.set.Nodes.Get("acme")
+		require.False(t, ok)
+		time.Sleep(100 * time.Millisecond)
+		r.produce(float64(len(want)))
+		want = append(want, float64(len(want)))
+		time.Sleep(100 * time.Millisecond)
+	}
+	r.w.SetNodes(worldtest.Node{ID: "acme", Hostname: "nodes.acme.com", ConnectCode: "c"})
+	require.NoError(t, r.a.set.Nodes.Refresh(t.Context()))
+	r.down.Store(false)
+	r.arrives(want...)
+}
+
 func TestGoneNodes(t *testing.T) {
 	r := newRelayed(t)
 	c := &clock{}
@@ -220,6 +255,13 @@ func TestGoneNodes(t *testing.T) {
 	c.ahead.Store(0)
 	require.NoError(t, r.a.set.Reload(t.Context()))
 	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.Links.WithLabelValues("node-unlisted")), "for the alert")
+	// Its entry makes no sense: it is on the list all the same.
+	r.w.SetNodes(worldtest.Node{ID: "acme", Hostname: "nodes.acme.com"}, spare)
+	require.Error(t, list.Refresh(t.Context()))
+	assert.Equal(t, "linked ", state())
+	c.ahead.Store(int64(48 * time.Hour))
+	assert.Equal(t, "linked ", state())
+	c.ahead.Store(0)
 	listed()
 	assert.Equal(t, "linked ", state(), "just now")
 	c.ahead.Store(int64(23 * time.Hour))

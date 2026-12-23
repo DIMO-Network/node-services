@@ -151,6 +151,10 @@ func (s *Server) listVehicles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.Nodes.Loaded() { // every node would look gone
+		s.unavailable(w, r, "the node list was never read", nil)
+		return
+	}
 	list, err := s.Store.Of(r.Context(), c.DID, c.Wallet)
 	if err != nil {
 		s.unavailable(w, r, "read the links", err)

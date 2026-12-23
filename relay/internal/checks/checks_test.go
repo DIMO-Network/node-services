@@ -112,6 +112,34 @@ func TestOwnerPass(t *testing.T) {
 	assert.Equal(t, "linked", got[9])
 }
 
+// identity-api lost its vehicles, all or most: that says nothing about any of them.
+func TestOwnerPass_IdentityLostThem(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	for n := uint64(1); n <= 21; n++ {
+		connect(t, s, n, wallet(1))
+	}
+	w.SetOwner(1, wallet(2))
+	for n := uint64(2); n <= 10; n++ {
+		w.SetOwner(n, wallet(1))
+	}
+	before, _, err := s.Checks(t.Context())
+	require.NoError(t, err)
+	require.ErrorContains(t, OwnerPass(t.Context(), s, i), "nothing of 11 of 21")
+	got := states(t, s)
+	assert.Equal(t, "stopped owner-changed", got[1], "this one it does know")
+	assert.Equal(t, "linked", got[21])
+	c, _, err := s.Checks(t.Context())
+	require.NoError(t, err)
+	assert.Greater(t, c.OwnerAge, before.OwnerAge, "no complete pass: after an hour nothing is sent")
+	// Fewer than half: those were burned.
+	for n := uint64(11); n <= 15; n++ {
+		w.SetOwner(n, wallet(1))
+	}
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	assert.Equal(t, "stopped owner-changed", states(t, s)[21])
+}
+
 // The new owner connected while the pass was asking about the old one.
 func TestOwnerPass_NewOwnerTakesOver(t *testing.T) {
 	s := newStore(t)

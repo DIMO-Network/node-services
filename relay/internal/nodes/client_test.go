@@ -51,6 +51,13 @@ func TestList(t *testing.T) {
 	body = string(b)
 	assert.Error(t, l.Refresh(t.Context()))
 	assert.Equal(t, []Info{{"a", "nodes.acme.com", "c1"}}, l.All())
+	assert.True(t, l.Named("w"), "it is on the list, if not as it should be")
+	assert.False(t, l.Named("b"))
+	_, listed := l.Get("b")
+	last, ok := l.Last("b")
+	assert.False(t, listed)
+	assert.True(t, ok)
+	assert.Equal(t, "b.z.example", last.Hostname)
 
 	body = `[]`
 	require.NoError(t, l.Refresh(t.Context()))
