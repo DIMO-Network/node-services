@@ -117,9 +117,14 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   `X-Failure-Reason`, `X-Delivered-Count`, then terminated so it stops
   redelivering. Inspect/replay with `cmd/triggers-dlq`.
 - **Backpressure** (the dispatch queue is full, or the org host or dauth gives
-  no answer) is redelivered every 30s instead, with the same limit and the same
-  dead letter after it. At most 100 messages of one vehicle wait for the org
-  host at a time; more are dead-lettered at once.
+  no answer) is redelivered after 30s, then 75s, 165s and 345s with the default
+  `NATS_ACK_WAIT`, with the same limit and the same dead letter after it.
+  Messages waiting for the org host are bounded to 100 of one vehicle and half
+  of `NATS_MAX_ACK_PENDING` in all; more are dead-lettered at once.
+- **The dead letter is not skipped.** If it cannot be written, or vt stops
+  during the last delivery, the message comes back up to 10 more times, only to
+  be dead-lettered. The consumer's own `MaxDeliver` is therefore
+  `NATS_MAX_DELIVER` + 10.
 - **Duplicates are possible** (at-least-once + redelivery). Webhook evaluation
   is idempotent w.r.t. cooldown: the `trigger_state` KV records the last fire
   per (trigger, vehicle), so a redelivered message inside the cooldown window

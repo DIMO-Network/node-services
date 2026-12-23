@@ -148,17 +148,17 @@ func TestPullLoopOneVehicleCannotStallTheRest(t *testing.T) {
 	client, err := vtnats.Connect(t.Context(), config.NATSSettings{
 		Mode: "exclusive", URL: server.URL(), Name: "vt-stall",
 		SignalsStream: "STALL_SIG", SignalsSubject: "stall.signals.>", DLQStream: "STALL_DLQ", DLQSubject: "stall.dlq.>",
-		MaxDeliver: 5, MaxAckPending: 150, AckWait: 45 * time.Second, FetchBatch: 10,
+		MaxDeliver: 5, MaxAckPending: 300, AckWait: 45 * time.Second, FetchBatch: 10,
 	}, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	cons, err := client.EnsureConsumer(t.Context(), vtnats.ConsumerSpec{
 		Stream: "STALL_SIG", Durable: "stall-cons", FilterSubjects: []string{"stall.signals.>"},
-		DeliverPolicy: jetstream.DeliverAllPolicy, MaxDeliver: 5, AckWait: 45 * time.Second, MaxAckPending: 150,
+		DeliverPolicy: jetstream.DeliverAllPolicy, MaxDeliver: 5, AckWait: 45 * time.Second, MaxAckPending: 300,
 	})
 	require.NoError(t, err)
 
-	const bad = 200
+	const bad = 400
 	for range bad {
 		_, err = client.Publish(t.Context(), "stall.signals.speed", []byte(`{"subject":"did:dimo:bad"}`))
 		require.NoError(t, err)

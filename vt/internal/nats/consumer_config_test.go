@@ -24,6 +24,7 @@ func TestConsumerConfig_DefaultBackOffStartsAtAckWait(t *testing.T) {
 	require.False(t, raised, "no explicit BackOff was passed, nothing to raise")
 	// Defaults: AckWait 45s, MaxDeliver 5 -> ladder of MaxDeliver-1 rungs.
 	require.Len(t, cfg.BackOff, 4, "JetStream requires MaxDeliver > len(BackOff)")
+	assert.Equal(t, 5+dlqAttempts, cfg.MaxDeliver, "deliveries are left for writing the dead letter")
 	assert.Equal(t, 45*time.Second, cfg.AckWait)
 	assert.Equal(t, cfg.AckWait, cfg.BackOff[0],
 		"BackOff[0] must equal AckWait — the server overrides AckWait with BackOff[0]")

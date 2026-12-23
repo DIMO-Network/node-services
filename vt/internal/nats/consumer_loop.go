@@ -79,15 +79,27 @@ var ErrBackpressure = errors.New("nats: handler backpressure")
 
 // ErrUpstream is backpressure from a service the message's own vehicle was
 // asked about, such as the org host not answering. It is redelivered as
-// ErrBackpressure is, but one vehicle may have only maxParkedPerVehicle such
-// messages waiting; past that its messages go to the DLQ at once. Waiting
-// messages count against the consumer's MaxAckPending, and a vehicle that
-// always fails must not fill it and stop delivery for the rest.
+// ErrBackpressure is, but waiting messages count against the consumer's
+// MaxAckPending, and vehicles that keep failing must not fill it and stop
+// delivery for the rest. So one vehicle may have only maxParkedPerVehicle such
+// messages waiting, and all together half of MaxAckPending (pendingRoom); past
+// either, a message goes to the DLQ at once.
 var ErrUpstream = fmt.Errorf("upstream unavailable: %w", ErrBackpressure)
 
-// maxParkedPerVehicle is far more than a vehicle sends in BackpressureNakDelay
-// in normal use, and far less than the default MaxAckPending of 5000.
+// maxParkedPerVehicle is far less than the default MaxAckPending of 5000.
 const maxParkedPerVehicle = 100
+
+// redeliveredAfter is how long after a nak with delay the server delivers a
+// message again, on its numDelivered'th delivery. That is not delay: the server
+// takes AckWait off it and adds the BackOff rung the delivery is on, so with the
+// default ladder a 30s delay is 30s, then 75s, 165s and 345s.
+func redeliveredAfter(cfg jetstream.ConsumerConfig, numDelivered uint64, delay time.Duration) time.Duration {
+	if len(cfg.BackOff) == 0 || numDelivered == 0 {
+		return delay
+	}
+	rung := cfg.BackOff[min(int(numDelivered), len(cfg.BackOff))-1]
+	return max(0, delay+rung-cfg.AckWait)
+}
 
 // parkedMessages counts, per vehicle, the messages this process nak'd with a
 // delay that has not passed.
@@ -113,7 +125,7 @@ func (p *parkedMessages) park(vehicle string, now time.Time, delay time.Duration
 				p.until[v] = ts
 			}
 		}
-		p.sweepNext = now.Add(delay)
+		p.sweepNext = now.Add(BackpressureNakDelay)
 	}
 	ts := live(p.until[vehicle])
 	if len(ts) >= maxParkedPerVehicle {
@@ -127,10 +139,88 @@ func (p *parkedMessages) park(vehicle string, now time.Time, delay time.Duration
 	return true
 }
 
+// waiting is how many messages are waiting, whichever vehicle's.
+func (p *parkedMessages) waiting(now time.Time) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, ts := range p.until {
+		for _, t := range ts {
+			if now.Before(t) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// pendingRoom says whether one more message may wait without the waiting ones
+// taking over half of the consumer's MaxAckPending. The count is the server's,
+// for every process that shares the consumer, read every pendingPoll; what this
+// process has added since is counted on top.
+type pendingRoom struct {
+	max int
+
+	mu      sync.Mutex
+	pending int // the server's last count
+	added   int // since it was asked for
+}
+
+const pendingPoll = time.Second
+
+func (p *pendingRoom) take() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending+p.added >= p.max {
+		return false
+	}
+	p.added++
+	return true
+}
+
+func (p *pendingRoom) giveBack() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.added = max(0, p.added-1)
+}
+
+// poll keeps the count up to date until ctx ends. When the server's cannot be
+// read, own, this process's waiting messages, stands in for it.
+func (p *pendingRoom) poll(ctx context.Context, count func(context.Context) (int, error), own func() int) {
+	t := time.NewTicker(pendingPoll)
+	defer t.Stop()
+	for {
+		p.mu.Lock()
+		before := p.added
+		p.mu.Unlock()
+		n, err := count(ctx)
+		if err != nil {
+			n = own()
+		}
+		p.mu.Lock()
+		p.pending, p.added = n, max(0, p.added-before)
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// errNoOutcome is why a message is dead-lettered that was delivered MaxDeliver
+// times and still came back: the process handling it stopped, or its dead
+// letter could not be written.
+var errNoOutcome = errors.New("delivered the most times allowed, with no outcome")
+
+// errTooManyWaiting is why a message is dead-lettered before its last attempt.
+var errTooManyWaiting = errors.New("too many messages are waiting to be delivered again")
+
 // BackpressureNakDelay is how long PullLoop holds a backpressure-flagged
-// message before redelivery. Default 30s - long enough that we don't churn
-// the queue, short enough that a brief spike clears within MaxDeliver
-// attempts (e.g. 5 attempts * 30s = 2.5 min total runway).
+// message before its first redelivery; later ones take longer, by the consumer's
+// ladder (redeliveredAfter). Default 30s - long enough that we don't churn the
+// queue, short enough that a brief spike clears soon. With the default ladder
+// the five attempts span about ten minutes.
 var BackpressureNakDelay = 30 * time.Second
 
 // PullLoop pulls in batches from the consumer and dispatches each message to
@@ -167,6 +257,31 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 	}()
 
 	parked := &parkedMessages{}
+	info := cons.CachedInfo()
+	room := &pendingRoom{max: max(1, info.Config.MaxAckPending/2)}
+	// Asked for by name each time: Info on cons would write to what the iterator
+	// reads.
+	go room.poll(ctx, func(ctx context.Context) (int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		now, err := c.JS.Consumer(ctx, info.Stream, info.Name)
+		if err != nil {
+			return 0, err
+		}
+		return now.CachedInfo().NumAckPending, nil
+	}, func() int { return parked.waiting(time.Now()) })
+	// mayWait reports whether a message of vehicle's that the upstream did not
+	// answer for may wait to be delivered again.
+	mayWait := func(vehicle string, numDelivered uint64) bool {
+		if !room.take() {
+			return false
+		}
+		if !parked.park(vehicle, time.Now(), redeliveredAfter(info.Config, numDelivered, BackpressureNakDelay)) {
+			room.giveBack()
+			return false
+		}
+		return true
+	}
 	for {
 		msg, err := iter.Next()
 		if err != nil {
@@ -204,17 +319,23 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 			// can dedup re-enqueues across redeliveries of this message.
 			handlerCtx = WithMsgMeta(handlerCtx, MsgMeta{Stream: stream, StreamSeq: seq, NumDelivered: numDelivered})
 			payload := m.Data()
-			if err := handler(handlerCtx, payload); err != nil {
+			// Past MaxDeliver only the dead letter is still owed.
+			var err error
+			if maxDeliver := uint64(max(0, c.cfg.MaxDeliver)); maxDeliver > 0 && numDelivered > maxDeliver {
+				err = errNoOutcome
+			} else {
+				err = handler(handlerCtx, payload)
+			}
+			if err != nil {
 				// Backpressure: handler refused work because a downstream
 				// queue was full. Nak with a long delay so we don't burn
 				// through MaxDeliver while the queue drains. We still count
 				// these against MaxDeliver (JetStream doesn't let us not),
-				// but the long delay gives a default 5x30s = 2.5min window
-				// before DLQ, which is plenty for a transient spike. The last
-				// attempt falls through to the DLQ below: JetStream would not
-				// deliver it again, and it would be lost.
+				// but the delays give about ten minutes before the DLQ, which
+				// is plenty for a transient spike. The last attempt falls
+				// through to the DLQ below.
 				last := c.cfg.MaxDeliver > 0 && numDelivered >= uint64(c.cfg.MaxDeliver)
-				full := errors.Is(err, ErrUpstream) && !last && !parked.park(extractAssetDID(payload), time.Now(), BackpressureNakDelay)
+				full := !last && errors.Is(err, ErrUpstream) && !mayWait(extractAssetDID(payload), numDelivered)
 				if errors.Is(err, ErrBackpressure) && !last && !full {
 					log.Warn().Err(err).Str("subject", m.Subject()).Uint64("attempt", numDelivered).Msg("backpressure; nak with delay")
 					_ = m.NakWithDelay(BackpressureNakDelay)
@@ -223,13 +344,17 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 					return
 				}
 				// Last attempt? Park it in the DLQ and terminally fail so the
-				// stream doesn't keep redelivering forever or silently drop
-				// after MaxDeliver expires. A vehicle with too many messages
-				// waiting is parked there early.
+				// stream doesn't keep redelivering forever. With too many
+				// messages waiting it is parked there early.
 				if last || full {
+					if full {
+						err = fmt.Errorf("%w: %w", errTooManyWaiting, err)
+					}
 					if dlqErr := c.publishDLQ(m, err); dlqErr != nil {
-						log.Error().Err(dlqErr).Str("subject", m.Subject()).Msg("dlq publish failed; falling back to nak")
-						_ = m.NakWithDelay(0)
+						// The consumer allows dlqAttempts deliveries past
+						// MaxDeliver for this, so the message comes back.
+						log.Error().Err(dlqErr).Str("subject", m.Subject()).Str("message", traceID).Uint64("attempt", numDelivered).Msg("dlq publish failed; trying again later")
+						_ = m.NakWithDelay(BackpressureNakDelay)
 						MetricsConsume(stream, "nak")
 						MetricsEvalLatency(stream, "nak", arrived)
 						return
