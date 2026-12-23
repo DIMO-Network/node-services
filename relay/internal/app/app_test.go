@@ -1,0 +1,212 @@
+package app
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/model-garage/pkg/defaultmodule"
+	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+
+	"github.com/DIMO-Network/node-services/relay/internal/checks"
+	"github.com/DIMO-Network/node-services/relay/internal/deliver"
+	"github.com/DIMO-Network/node-services/relay/internal/links"
+	"github.com/DIMO-Network/node-services/relay/internal/nodes"
+	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
+	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
+)
+
+const (
+	topic = "topic.device.signals"
+	acme  = "https://nodes.acme.com"
+)
+
+var did, wallet = worldtest.DID, worldtest.Wallet
+
+type clock struct{ ahead atomic.Int64 }
+
+func (c *clock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+// relayed is one worker over real links, with a din that takes everything.
+type relayed struct {
+	t     *testing.T
+	w     *worldtest.World
+	a     *App
+	clock *clock
+	prod  *kgo.Client
+	mu    sync.Mutex
+	got   []float64
+}
+
+func newRelayed(t *testing.T) *relayed {
+	t.Helper()
+	r := &relayed{t: t, w: worldtest.New(t), clock: &clock{}}
+	store, err := links.Open(t.Context(), pgtest.URL(t), links.Limits{PerNode: 10, Total: 10})
+	require.NoError(t, err)
+	t.Cleanup(store.Close)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	r.w.SetNodes(worldtest.Node{ID: "acme", Hostname: "nodes.acme.com", ConnectCode: "c"})
+	list := &nodes.List{URL: r.w.NodeControl.URL, HTTP: http.DefaultClient, Now: time.Now}
+	require.NoError(t, list.Refresh(t.Context()))
+	r.a = &App{store: store, log: log, set: &links.Set{Store: store, Nodes: list, Now: r.clock.now},
+		directory: &links.Directory{URL: r.w.Directory.URL, HTTP: http.DefaultClient, Store: store, Log: log},
+		identity:  &checks.Identity{URL: r.w.Identity.URL, HTTP: http.DefaultClient}}
+	r.w.PublishAddress(did("car"), acme)
+	r.w.SetOwner(1, wallet(1))
+	require.NoError(t, r.a.directory.Follow(t.Context()))
+	_, err = store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+	require.NoError(t, err)
+	require.NoError(t, r.a.set.Reload(t.Context()))
+	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds
+
+	din := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, q *http.Request) {
+		var events []struct {
+			Data struct{ Signals []struct{ Value float64 } }
+		}
+		assert.NoError(t, json.NewDecoder(q.Body).Decode(&events))
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, e := range events {
+			r.got = append(r.got, e.Data.Signals[0].Value)
+		}
+	}))
+	t.Cleanup(din.Close)
+	kafka, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, topic))
+	require.NoError(t, err)
+	t.Cleanup(kafka.Close)
+	r.prod, err = kgo.NewClient(kgo.SeedBrokers(kafka.ListenAddrs()...))
+	require.NoError(t, err)
+	t.Cleanup(r.prod.Close)
+	defs, _, err := defaultmodule.LoadSignalAndEventNameMap()
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	d := &deliver.Din{URL: din.URL, Client: http.DefaultClient}
+	worker := &deliver.Worker{NodeID: "acme", RelayDID: did("relay"), ChainID: 137, Contract: contract, Defs: defs, Routes: r.a.set,
+		Signer: provenance.Signer{Key: key, KID: did("relay") + "#signing"}, Din: func() (*deliver.Din, error) { return d, nil },
+		Delivered: func(string) {}, Refused: func(string) {}, Backoff: func(int) time.Duration { return time.Millisecond },
+		Limits: deliver.DefaultLimits, GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now, Log: log}
+	since, ok := r.a.set.Earliest("acme")
+	if !ok { // no owner pass or address check has to have run for that
+		t.Fatal("the vehicle isn't routed")
+	}
+	worker.Kafka, err = kgo.NewClient(append(worker.KafkaOpts(since, topic), kgo.SeedBrokers(kafka.ListenAddrs()...), kgo.FetchMaxWait(20*time.Millisecond))...)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = worker.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done; worker.Kafka.Close() })
+	return r
+}
+
+func (r *relayed) produce(speed float64) {
+	r.t.Helper()
+	key := "did:erc721:137:" + contract + ":1"
+	h := cloudevent.CloudEventHeader{SpecVersion: "1.0", ID: rand.Text(), Source: "s", Producer: "p", Subject: key, Time: time.Now(), Type: cloudevent.TypeSignals}
+	v, err := json.Marshal(vss.PackSignals(h, []vss.Signal{{Data: vss.SignalData{Timestamp: h.Time, Name: "speed", ValueNumber: speed}}}))
+	require.NoError(r.t, err)
+	require.NoError(r.t, r.prod.ProduceSync(r.t.Context(), &kgo.Record{Topic: topic, Key: []byte(key), Value: v}).FirstErr())
+}
+
+func (r *relayed) taken() []float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]float64{}, r.got...)
+}
+
+func (r *relayed) arrives(want ...float64) {
+	r.t.Helper()
+	require.Eventually(r.t, func() bool { return assert.ObjectsAreEqual(want, r.taken()) }, 10*time.Second, 10*time.Millisecond, "%v", want)
+}
+
+// identity-api, or the directory, is down for 61 minutes: nothing is sent, and
+// nothing is skipped. When it is back everything arrives.
+func TestChecks_PauseWhenBlind(t *testing.T) {
+	for what, check := range map[string]func(r *relayed) error{
+		"identity":  func(r *relayed) error { return checks.OwnerPass(r.t.Context(), r.a.store, r.a.identity) },
+		"directory": func(r *relayed) error { return r.a.directory.Follow(r.t.Context()) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newRelayed(t)
+			r.produce(1)
+			r.arrives(1)
+			r.w.Down(what, true)
+			require.Error(t, check(r))
+			r.clock.ahead.Store(int64(61 * time.Minute)) // so the last reload is old, and the checks with it
+			r.produce(2)
+			r.produce(3)
+			time.Sleep(300 * time.Millisecond)
+			assert.Equal(t, []float64{1}, r.taken())
+			r.w.Down(what, false)
+			require.NoError(t, check(r))
+			require.NoError(t, r.a.set.Reload(t.Context()))
+			r.arrives(1, 2, 3)
+		})
+	}
+}
+
+// Sold: the owner pass stops it, and what is driven after that is nobody's to
+// send.
+func TestOwnerCheck_StopsOnSale(t *testing.T) {
+	r := newRelayed(t)
+	r.produce(1)
+	r.arrives(1)
+	r.w.SetOwner(1, wallet(2))
+	require.NoError(t, checks.OwnerPass(t.Context(), r.a.store, r.a.identity))
+	require.NoError(t, r.a.set.Reload(t.Context()))
+	r.produce(2)
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, []float64{1}, r.taken())
+}
+
+func TestGoneNodes(t *testing.T) {
+	r := newRelayed(t)
+	c := &clock{}
+	list := r.a.set.Nodes
+	g := &goneNodes{list: list, now: c.now}
+	state := func() string {
+		require.NoError(t, g.stop(t.Context(), r.a.store))
+		all, err := r.a.store.All(t.Context())
+		require.NoError(t, err)
+		return fmt.Sprint(all[0].State, " ", all[0].Reason)
+	}
+	listed := func(n ...worldtest.Node) { r.w.SetNodes(n...); require.NoError(t, list.Refresh(t.Context())) }
+	assert.Equal(t, "linked ", state())
+	listed()
+	assert.Equal(t, "linked ", state(), "just now")
+	c.ahead.Store(int64(23 * time.Hour))
+	assert.Equal(t, "linked ", state())
+	// Back for a moment: the day starts again.
+	listed(worldtest.Node{ID: "acme", Hostname: "nodes.acme.com", ConnectCode: "c"})
+	assert.Equal(t, "linked ", state())
+	listed()
+	assert.Equal(t, "linked ", state())
+	c.ahead.Store(int64(46 * time.Hour))
+	assert.Equal(t, "linked ", state())
+	// node-control silent: its old list says nothing, however long that lasts.
+	list.Now = func() time.Time { return time.Now().Add(6 * time.Minute) }
+	c.ahead.Store(int64(100 * time.Hour))
+	assert.Equal(t, "linked ", state())
+	list.Now = time.Now
+	assert.Equal(t, "linked ", state(), "and the day starts again")
+	c.ahead.Store(int64(125 * time.Hour))
+	assert.Equal(t, "stopped node-gone", state())
+}

@@ -1,0 +1,207 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+
+	"github.com/DIMO-Network/node-services/relay/internal/links"
+	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
+	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
+)
+
+var (
+	did    = worldtest.DID
+	wallet = worldtest.Wallet
+)
+
+func TestOwners(t *testing.T) {
+	w := worldtest.New(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	w.SetOwner(1, "0x"+strings.ToUpper(wallet(0xab)[2:]))
+	got, err := i.Owners(t.Context(), []uint64{1, 2})
+	require.NoError(t, err)
+	assert.Equal(t, map[uint64]string{1: wallet(0xab), 2: ""}, got)
+	w.Down("identity", true)
+	_, err = i.Owners(t.Context(), []uint64{1})
+	assert.Error(t, err)
+
+	// Anything but a clear answer about every token is no answer.
+	for name, body := range map[string]string{
+		"nothing":            `{}`,
+		"null, no reason":    `{"data":{"v1":null}}`,
+		"another code":       `{"data":{"v1":null},"errors":[{"path":["v1"],"extensions":{"code":"INTERNAL"}}]}`,
+		"not found, deeper":  `{"data":{"v1":null},"errors":[{"path":["v1","owner"],"extensions":{"code":"NOT_FOUND"}}]}`,
+		"an unrelated error": `{"data":{"v1":{"tokenId":1,"owner":"` + wallet(1) + `"}},"errors":[{"message":"x"}]}`,
+		"another vehicle":    `{"data":{"v1":{"tokenId":2,"owner":"` + wallet(1) + `"}}}`,
+		"no owner":           `{"data":{"v1":{"tokenId":1,"owner":""}}}`,
+		"the zero address":   `{"data":{"v1":{"tokenId":1,"owner":"` + wallet(0) + `"}}}`,
+		"endless":            `{"data":{` + strings.Repeat(" ", maxAnswer),
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		_, err := (&Identity{URL: srv.URL, HTTP: http.DefaultClient}).Owners(t.Context(), []uint64{1})
+		assert.Error(t, err, name)
+		srv.Close()
+	}
+}
+
+func newStore(t *testing.T) *links.Store {
+	t.Helper()
+	s, err := links.Open(t.Context(), pgtest.URL(t), links.Limits{PerNode: 1000, Total: 1000})
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	return s
+}
+
+func connect(t *testing.T, s *links.Store, token uint64, owner string) links.Link {
+	t.Helper()
+	l, err := s.Connect(t.Context(), links.Link{TokenID: token, VehicleDID: did("car" + letters(token)), NodeID: "a", Controller: did("fleet"), Owner: owner})
+	require.NoError(t, err)
+	return l
+}
+
+func letters(n uint64) string {
+	return strings.Map(func(r rune) rune { return r - '0' + 'a' }, fmt.Sprintf("%04d", n))
+}
+
+func states(t *testing.T, s *links.Store) map[uint64]string {
+	t.Helper()
+	all, err := s.All(t.Context())
+	require.NoError(t, err)
+	out := map[uint64]string{}
+	for _, l := range all {
+		out[l.TokenID] = strings.TrimSuffix(string(l.State)+" "+l.Reason, " ")
+	}
+	return out
+}
+
+func TestOwnerPass(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	for n := uint64(1); n <= 250; n++ {
+		connect(t, s, n, wallet(1))
+		w.SetOwner(n, wallet(1))
+	}
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	assert.Equal(t, 3, w.Queries(), "100 vehicles a request")
+	for n, st := range states(t, s) {
+		require.Equal(t, "linked", st, n)
+	}
+	w.SetOwner(7, wallet(2))
+	w.SetOwner(8, "")
+	w.Down("identity", true)
+	require.Error(t, OwnerPass(t.Context(), s, i))
+	assert.Equal(t, "linked", states(t, s)[7], "a failed request marks nothing")
+	w.Down("identity", false)
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	got := states(t, s)
+	assert.Equal(t, "stopped owner-changed", got[7])
+	assert.Equal(t, "stopped owner-changed", got[8])
+	assert.Equal(t, "linked", got[9])
+}
+
+// The new owner connected while the pass was asking about the old one.
+func TestOwnerPass_NewOwnerTakesOver(t *testing.T) {
+	s := newStore(t)
+	connect(t, s, 1, wallet(1))
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		connect(t, s, 1, wallet(2))
+		_, _ = io.WriteString(rw, `{"data":{"v1":{"tokenId":1,"owner":"`+wallet(2)+`"}}}`)
+	}))
+	defer srv.Close()
+	require.NoError(t, OwnerPass(t.Context(), s, &Identity{URL: srv.URL, HTTP: http.DefaultClient}))
+	assert.Equal(t, "linked", states(t, s)[1])
+}
+
+func TestGiven(t *testing.T) {
+	w := worldtest.New(t)
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	g := &Grants{OrgHost: w.OrgHost.URL, HTTP: http.DefaultClient, Token: func(context.Context) (string, error) { return "tok", nil }, Key: key}
+	car, me, other := did("car"), did("me"), did("other")
+	given := func() bool {
+		t.Helper()
+		ok, err := g.Given(t.Context(), me, car)
+		require.NoError(t, err)
+		return ok
+	}
+	assert.False(t, given(), "no grant")
+	w.SetGrants(car, worldtest.Grant(me, car))
+	assert.True(t, given())
+
+	// The request proves the relay, for this host and this path.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header = w.OrgHostHeaders()
+	assert.Equal(t, "DPoP tok", r.Header.Get("Authorization"))
+	_, err = dpop.NewVerifier().Verify(r.Header.Get("DPoP"), http.MethodGet, w.OrgHost.URL+"/me/delegations", "tok")
+	assert.NoError(t, err)
+
+	change := func(f func(e map[string]any)) map[string]any { e := worldtest.Grant(me, car); f(e); return e }
+	coverage := func(k string, v any) map[string]any {
+		return change(func(e map[string]any) { e["coverage"].(map[string]any)[k] = v })
+	}
+	for name, e := range map[string]map[string]any{
+		"somebody else's":          worldtest.Grant(other, car),
+		"another assigner":         change(func(e map[string]any) { e["record"] = map[string]any{"assigner": other} }),
+		"refused, by a stranger":   change(func(e map[string]any) { e["refused"] = "not_controller"; delete(e, "coverage") }),
+		"refused, and yet a cover": change(func(e map[string]any) { e["refused"] = "x" }),
+		"revoked":                  change(func(e map[string]any) { e["tombstone"] = map[string]any{"at": "2026-01-01T00:00:00Z"} }),
+		"another vehicle":          coverage("vehicle", did("van")),
+		"passed on by somebody":    coverage("chain", []string{"at://" + me + "/network.dimo.delegation/g1", "at://" + other + "/network.dimo.delegation/x"}),
+		"a chain that isn't it":    coverage("chain", []string{"at://" + other + "/network.dimo.delegation/x"}),
+		"read only":                coverage("live", []string{"telemetry:read"}),
+		"suspended by a custody": change(func(e map[string]any) {
+			c := e["coverage"].(map[string]any)
+			c["suspended"] = c["live"]
+			delete(c, "live")
+		}),
+		"history only": change(func(e map[string]any) {
+			c := e["coverage"].(map[string]any)
+			delete(c, "live")
+			c["historical"] = map[string]any{"telemetry:write": []any{}}
+		}),
+		"a role, not a delegation": change(func(e map[string]any) { e["uri"] = "at://" + me + "/network.dimo.role/g1" }),
+		"no uri":                   change(func(e map[string]any) { delete(e, "uri") }),
+	} {
+		w.SetGrants(car, e)
+		assert.False(t, given(), name)
+		// It doesn't hide a good one either.
+		w.SetGrants(car, e, worldtest.Grant(me, car))
+		assert.True(t, given(), name)
+	}
+	ok, err := g.Given(t.Context(), "", car)
+	assert.NoError(t, err)
+	assert.False(t, ok)
+
+	w.Down("orghost", true)
+	_, err = g.Given(t.Context(), me, car)
+	assert.Error(t, err)
+	for _, body := range []string{``, `[]`, `{}`, `{"delegations":null}`, `{"delegations":[{"uri":"x"}`, `{"delegations":{}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }))
+		g.OrgHost = srv.URL
+		_, err := g.Given(t.Context(), me, car)
+		assert.Error(t, err, body)
+		srv.Close()
+	}
+	// An org host that never answers holds the request for its time, no longer.
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-block }))
+	defer srv.Close()
+	defer close(block)
+	g.OrgHost = srv.URL
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err = g.Given(ctx, me, car)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}

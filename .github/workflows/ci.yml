@@ -42,6 +42,10 @@ jobs:
       - run: go test ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      # The race job has no database, and the relay keeps its links in one.
+      - run: go test -race ./relay/...
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   race:
     runs-on: ubuntu-latest
@@ -65,6 +69,33 @@ jobs:
           go-version-file: go.mod
       - run: go test -race -mod=mod ./... -count=1
         working-directory: did-directory/pkg/relaycert/stepcatest
+
+  relay-e2e:
+    # node-relay against this repository's own services, a real step-ca and a
+    # node's lake. Its own module, like relay-enrolment's.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -mod=mod ./... -count=1
+        working-directory: relay/e2e
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   lint:
     runs-on: ubuntu-latest

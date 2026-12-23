@@ -1,0 +1,65 @@
+# node-relay
+
+DIMO's relay. It sends the data of vehicles whose controllers chose a customer's node to that node.
+
+DIS writes every vehicle's decoded signals and events to two Kafka topics. For each node with a connected vehicle, node-relay runs one consumer group (`node-relay.<node id>`), keeps the records of the vehicles routed there, signs each event as the relay's DID and posts it to the node's din over mTLS. It gets and renews its client certificate for each node by itself (`did-directory/pkg/relaycert`).
+
+## Which vehicles go to a node
+
+Two things have to agree:
+
+- **A link**, in this service's database: the vehicle's controller showed that node's connect code (`PUT /v1/vehicles/{tokenId}`). It also ties the vehicle's NFT token id to its `did:dimo`.
+- **The address** in the vehicle's DID document: the service `dimo_storage`, of type `DimoStorageNode`, with endpoint `https://<the node's hostname>` and nothing else.
+
+`links.Sendable` is the one place that decides. When either changes, sending stops within 10 seconds. The relay reads documents and never writes them, and it never dials an address it finds in one: it compares it with the hostnames node-control lists.
+
+Nothing recorded before both were true is ever sent, also when the device uploads it later. A node that already gets other vehicles' data can miss up to 5 seconds of a new one's at the start: that is how often each pod reads the links again.
+
+## API
+
+Two credentials:
+
+- `Authorization: DPoP <identity token>` with a `DPoP` proof: from DIMO's dauth, for this API's base URL. Its `sub` is the vehicle's controller.
+- `X-Dimo-Session`: a DIMO session issued to the dex client `node-relay` and to no other app. Its wallet owns the vehicle's NFT.
+
+| Route | Credentials | Answers |
+|---|---|---|
+| `GET /v1/nodes/{id}?code=` | none | 200 `{nodeId, hostname, relayDid, address}`; 404 for a wrong code or no such node |
+| `GET /v1/vehicles` | either, scope `read` | 200, the caller's connections |
+| `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 503 when a check can't be made |
+| `DELETE /v1/vehicles/{tokenId}` | either, scope `write` | 204; 404 for a vehicle the caller hasn't connected |
+
+`PUT` needs a live `telemetry:write` grant to the relay's DID, written by the controller itself. A grant passed on by somebody else doesn't count, since it doesn't show who controls the vehicle.
+
+Connecting takes three steps, in this order: the grant, `PUT`, the address in the document. Until the last one the state is `waiting-address` and nothing is public. States: `sending`, `waiting-address`, `elsewhere` (the address names another node), and `stopped` with `owner-changed`, `no-grant`, `node-gone` or `vehicle-deleted`.
+
+Request bodies are at most 4 KiB, and one with a `Content-Encoding` is refused. A caller gets 60 writes a minute from each pod.
+
+## Checks
+
+One pod at a time, holding a lock in Postgres, does these for all:
+
+| Check | How often | What it stops |
+|---|---|---|
+| The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
+| Every linked vehicle's document | 1 h | whatever the feed missed |
+| The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned |
+| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone` |
+
+If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
+
+## What happens to an event
+
+- **At least once.** An offset is committed only once every event before it is dealt with. A resend has the same id.
+- **Refusals.** din says which events of a request it refused (`internal/ingest`). What can never be taken is dropped and counted in `node_relay_events_total`. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. A car that can't be checked waits by itself. The others go on.
+- **A node that is down**, or that refuses the relay itself, only stops its own group.
+
+## Settings
+
+Environment variables; `internal/app/settings.go` lists them all. The relay refuses to start without a well-formed `RELAY_DID`, so a placeholder doesn't get anywhere. `SIGNING_KEY` is the P-256 key of the DID's `#signing`. The DID's rotation key doesn't belong here.
+
+Port 8080 is the API. Port 8888 has `/live`, `/ready` (Postgres answers and the links were read; never a node) and `/metrics`.
+
+## Tests
+
+`go test -race ./relay/...` needs no containers. `relay/e2e`, a module of its own, connects a vehicle against this repository's real services, step-ca and din's lake, and starts the program itself. Tests of the database run only with `TEST_DATABASE_URL` set to a Postgres server on which they may create databases.

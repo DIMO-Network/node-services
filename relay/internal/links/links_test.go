@@ -1,0 +1,484 @@
+package links
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/DIMO-Network/node-services/relay/internal/nodes"
+	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
+	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
+)
+
+var (
+	did    = worldtest.DID
+	wallet = worldtest.Wallet
+)
+
+const acme = "https://nodes.acme.com"
+
+func TestSendable(t *testing.T) {
+	node := nodes.Info{ID: "acme", Hostname: "nodes.acme.com", ConnectCode: "c"}
+	ok := Link{NodeID: "acme", Address: acme, State: Linked}
+	assert.True(t, Sendable(ok, node))
+	for name, l := range map[string]Link{
+		"no address":                       {NodeID: "acme", State: Linked},
+		"another node's address":           {NodeID: "acme", Address: "https://b.example", State: Linked},
+		"another node's code":              {NodeID: "b", Address: acme, State: Linked},
+		"stopped":                          {NodeID: "acme", Address: acme, State: Stopped},
+		"a node that took over a hostname": {NodeID: "acme-old", Address: acme, State: Linked},
+	} {
+		assert.False(t, Sendable(l, node), name)
+	}
+	assert.False(t, Sendable(Link{State: Linked, Address: "https://"}, nodes.Info{}), "no node")
+	for _, a := range []string{acme + "/", acme + ":443", "HTTPS://nodes.acme.com", "https://Nodes.acme.com", acme + "/x", acme + "?a", acme + "#a", "http://nodes.acme.com",
+		"https://u@nodes.acme.com", " " + acme, "https://10.0.0.1", "https://localhost", "https://nodes.acme.com."} {
+		assert.Empty(t, PublishedAddress(StorageServiceType, a), a)
+	}
+	assert.Empty(t, PublishedAddress("Other", acme))
+	assert.Equal(t, acme, PublishedAddress(StorageServiceType, acme))
+}
+
+func TestShown(t *testing.T) {
+	node := nodes.Info{ID: "a", Hostname: "nodes.acme.com"}
+	for _, tt := range []struct {
+		l             Link
+		known         bool
+		state, reason string
+	}{
+		{Link{NodeID: "a", Address: acme, State: Linked}, true, "sending", ""},
+		{Link{NodeID: "a", State: Linked}, true, "waiting-address", ""},
+		{Link{NodeID: "a", Address: "https://b.example", State: Linked}, true, "elsewhere", ""},
+		{Link{NodeID: "a", State: Stopped, Reason: NoGrant}, true, "stopped", NoGrant},
+		{Link{NodeID: "a", Address: acme, State: Linked}, false, "stopped", NodeGone},
+	} {
+		n := node
+		if !tt.known {
+			n = nodes.Info{}
+		}
+		state, reason := Shown(tt.l, n, tt.known)
+		assert.Equal(t, [2]string{tt.state, tt.reason}, [2]string{state, reason})
+	}
+}
+
+func open(t *testing.T, url string, l Limits) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), url, l)
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	return open(t, pgtest.URL(t), Limits{PerNode: 100, Total: 200})
+}
+
+func link(token uint64, node string) Link {
+	return Link{TokenID: token, VehicleDID: did("car" + string(rune('a'+token))), NodeID: node, Address: acme, Controller: did("fleet"), Owner: wallet(1)}
+}
+
+func connect(t *testing.T, s *Store, l Link) Link {
+	t.Helper()
+	out, err := s.Connect(t.Context(), l)
+	require.NoError(t, err)
+	return out
+}
+
+func get(t *testing.T, s *Store, token uint64) (Link, bool) {
+	t.Helper()
+	all, err := s.All(t.Context())
+	require.NoError(t, err)
+	for _, l := range all {
+		if l.TokenID == token {
+			return l, true
+		}
+	}
+	return Link{}, false
+}
+
+func TestStore_Connect(t *testing.T) {
+	s := newStore(t)
+	first := connect(t, s, link(1, "a"))
+	assert.Equal(t, Linked, first.State)
+	assert.False(t, first.LinkedAt.IsZero())
+
+	// The same choice again loses nothing.
+	again := connect(t, s, link(1, "a"))
+	assert.Equal(t, first.Since(), again.Since())
+	assert.Equal(t, first.CreatedAt, again.CreatedAt)
+
+	// Any other choice starts from now.
+	moved := connect(t, s, link(1, "b"))
+	assert.True(t, moved.Since().After(first.Since()))
+	l := link(1, "b")
+	l.Owner = wallet(2)
+	sold := connect(t, s, l)
+	assert.True(t, sold.Since().After(moved.Since()))
+	require.NoError(t, s.StopOwner(t.Context(), sold))
+	back := connect(t, s, l)
+	assert.True(t, back.Since().After(sold.Since()), "a link that was stopped")
+	assert.Equal(t, Linked, back.State)
+	assert.Empty(t, back.Reason)
+}
+
+func TestStore_ConnectConflicts(t *testing.T) {
+	s := newStore(t)
+	connect(t, s, link(1, "a"))
+	same := link(2, "a")
+	same.VehicleDID = link(1, "a").VehicleDID
+	_, err := s.Connect(t.Context(), same)
+	assert.ErrorIs(t, err, ErrDIDTaken)
+
+	// The DID has a new controller, who is not locked out by the row the earlier
+	// one made.
+	same.Controller = did("buyer")
+	connect(t, s, same)
+	_, ok := get(t, s, 1)
+	assert.False(t, ok)
+
+	// A stopped row doesn't keep it either.
+	l, _ := get(t, s, 2)
+	require.NoError(t, s.StopOwner(t.Context(), l))
+	third := same
+	third.TokenID = 3
+	connect(t, s, third)
+}
+
+func TestStore_Limits(t *testing.T) {
+	s := open(t, pgtest.URL(t), Limits{PerNode: 2, Total: 3})
+	connect(t, s, link(1, "a"))
+	connect(t, s, link(2, "a"))
+	_, err := s.Connect(t.Context(), link(3, "a"))
+	assert.ErrorIs(t, err, ErrNodeFull)
+	connect(t, s, link(2, "a")) // its own place
+	connect(t, s, link(3, "b"))
+	_, err = s.Connect(t.Context(), link(4, "b"))
+	assert.ErrorIs(t, err, ErrRelayFull)
+}
+
+func TestStore_DeleteNeedsItsPerson(t *testing.T) {
+	s := newStore(t)
+	connect(t, s, link(1, "a"))
+	for _, who := range [][2]string{{"", ""}, {did("stranger"), ""}, {"", wallet(9)}, {did("stranger"), wallet(9)}} {
+		ok, err := s.Delete(t.Context(), 1, who[0], who[1])
+		require.NoError(t, err)
+		assert.False(t, ok, who)
+	}
+	ok, err := s.Delete(t.Context(), 1, did("fleet"), "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	connect(t, s, link(1, "a"))
+	ok, err = s.Delete(t.Context(), 1, "", wallet(1))
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+func TestStore_SetAddressLosesToANewerWrite(t *testing.T) {
+	s := newStore(t)
+	old := connect(t, s, link(1, "a"))
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	require.NoError(t, s.Apply(t.Context(), []Change{{DID: old.VehicleDID, Address: ""}}, 1))
+	require.NoError(t, s.SetAddress(t.Context(), old, "https://stale.example"))
+	l, _ := get(t, s, 1)
+	assert.Empty(t, l.Address)
+	require.NoError(t, s.SetAddress(t.Context(), l, acme))
+	l, _ = get(t, s, 1)
+	assert.Equal(t, acme, l.Address)
+	assert.True(t, l.AddressAt.After(old.AddressAt))
+}
+
+func TestStore_GrantRefusedForADayStops(t *testing.T) {
+	s := newStore(t)
+	l := connect(t, s, link(1, "a"))
+	refused := func(limit time.Duration) Link {
+		require.NoError(t, s.GrantRefused(t.Context(), "a", l.VehicleDID, limit))
+		out, _ := get(t, s, 1)
+		return out
+	}
+	assert.Equal(t, Linked, refused(0).State, "the first refusal never stops")
+	assert.Equal(t, Linked, refused(time.Hour).State)
+	require.NoError(t, s.Delivered(t.Context(), "a", []string{l.VehicleDID}))
+	assert.Equal(t, Linked, refused(0).State, "taken in between")
+	time.Sleep(2 * time.Millisecond)
+	require.NoError(t, s.GrantRefused(t.Context(), "b", l.VehicleDID, 0))
+	got, _ := get(t, s, 1)
+	assert.Equal(t, Linked, got.State, "another node's word doesn't count")
+	got = refused(0)
+	assert.Equal(t, Stopped, got.State)
+	assert.Equal(t, NoGrant, got.Reason)
+	assert.NotNil(t, got.LastSentAt)
+}
+
+func TestStore_Proofs(t *testing.T) {
+	url := pgtest.URL(t)
+	a, b := open(t, url, Limits{1, 1}), open(t, url, Limits{1, 1}) // two pods
+	require.NoError(t, a.UseProof(t.Context(), "k", "1", time.Hour))
+	assert.ErrorIs(t, b.UseProof(t.Context(), "k", "1", time.Hour), ErrReplayed)
+	require.NoError(t, b.UseProof(t.Context(), "other", "1", -time.Second))
+	require.NoError(t, a.ForgetProofs(t.Context()))
+	assert.ErrorIs(t, b.UseProof(t.Context(), "k", "1", time.Hour), ErrReplayed)
+	require.NoError(t, b.UseProof(t.Context(), "other", "1", time.Hour))
+}
+
+func TestStore_OneLeader(t *testing.T) {
+	url := pgtest.URL(t)
+	a, b := open(t, url, Limits{1, 1}), open(t, url, Limits{1, 1})
+	in, out, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		led, err := a.Lead(t.Context(), func(context.Context) { close(in); <-out })
+		assert.NoError(t, err)
+		assert.True(t, led)
+	}()
+	<-in
+	led, err := b.Lead(t.Context(), func(context.Context) { t.Error("two leaders") })
+	require.NoError(t, err)
+	assert.False(t, led)
+	close(out)
+	<-done
+	require.Eventually(t, func() bool {
+		led, err := b.Lead(t.Context(), func(context.Context) {})
+		return err == nil && led
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestStore_Purge(t *testing.T) {
+	s := newStore(t)
+	connect(t, s, link(1, "a"))
+	connect(t, s, link(2, "a"))
+	l, _ := get(t, s, 1)
+	require.NoError(t, s.StopOwner(t.Context(), l))
+	require.NoError(t, s.Purge(t.Context(), time.Hour))
+	_, ok := get(t, s, 1)
+	assert.True(t, ok)
+	time.Sleep(2 * time.Millisecond)
+	require.NoError(t, s.Purge(t.Context(), 0))
+	_, ok = get(t, s, 1)
+	assert.False(t, ok)
+	_, ok = get(t, s, 2)
+	assert.True(t, ok)
+}
+
+type clock struct{ ahead atomic.Int64 }
+
+func (c *clock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+func newSet(t *testing.T, w *worldtest.World, s *Store) (*Set, *clock) {
+	t.Helper()
+	c := &clock{}
+	list := &nodes.List{URL: w.NodeControl.URL, HTTP: http.DefaultClient, Now: time.Now}
+	require.NoError(t, list.Refresh(t.Context()))
+	set := &Set{Store: s, Nodes: list, Now: c.now}
+	require.NoError(t, set.Reload(t.Context()))
+	return set, c
+}
+
+func TestSet_Routes(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	w.SetNodes(worldtest.Node{ID: "a", Hostname: "nodes.acme.com", ConnectCode: "c"}, worldtest.Node{ID: "b", Hostname: "b.example", ConnectCode: "c"})
+	one := connect(t, s, link(1, "a"))
+	connect(t, s, link(2, "a"))
+	connect(t, s, link(3, "b")) // its address names a
+	connect(t, s, link(4, "gone"))
+	set, _ := newSet(t, w, s)
+
+	r, ok := set.ByToken("a", 1)
+	assert.True(t, ok)
+	assert.Equal(t, one.VehicleDID, r.VehicleDID)
+	assert.Equal(t, one.Since(), r.Since)
+	for _, no := range []struct {
+		node  string
+		token uint64
+	}{{"b", 1}, {"a", 3}, {"b", 3}, {"gone", 4}, {"a", 5}} {
+		_, ok := set.ByToken(no.node, no.token)
+		assert.False(t, ok, no)
+	}
+	first, ok := set.Earliest("a")
+	assert.True(t, ok)
+	assert.Equal(t, one.Since(), first)
+	_, ok = set.Earliest("b")
+	assert.False(t, ok)
+	_, ok = set.Earliest("gone")
+	assert.False(t, ok)
+}
+
+// The relay stops by itself when it can't tell any more: the links not reread
+// for 5 minutes, or a check not completed for an hour.
+func TestLinks_ReloadFailureStopsSending(t *testing.T) {
+	old := waitStep
+	waitStep = time.Millisecond
+	t.Cleanup(func() { waitStep = old })
+	w, s := worldtest.New(t), newStore(t)
+	set, c := newSet(t, w, s)
+	assert.Error(t, set.Fresh(), "no check was ever made")
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	require.NoError(t, set.Reload(t.Context()))
+	require.NoError(t, set.Wait(t.Context()))
+
+	c.ahead.Store(int64(MaxReloadAge + time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	assert.ErrorIs(t, set.Wait(ctx), context.DeadlineExceeded)
+	resumed := make(chan error, 1)
+	go func() { resumed <- set.Wait(t.Context()) }()
+	require.NoError(t, set.Reload(t.Context()))
+	require.NoError(t, <-resumed)
+
+	for _, column := range []string{"owners_ok_at", "address_ok_at"} {
+		_, err := s.pool.Exec(t.Context(), `UPDATE checks SET `+column+` = now() - interval '61 minutes'`)
+		require.NoError(t, err)
+		require.NoError(t, set.Reload(t.Context()))
+		assert.Error(t, set.Fresh(), column)
+		require.NoError(t, s.OwnersOK(t.Context()))
+		require.NoError(t, s.AddressesOK(t.Context()))
+		require.NoError(t, set.Reload(t.Context()))
+		assert.NoError(t, set.Fresh())
+	}
+}
+
+func newDirectory(w *worldtest.World, s *Store) *Directory {
+	return &Directory{URL: w.Directory.URL, HTTP: &http.Client{Timeout: 5 * time.Second}, Store: s, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), PageSize: 2}
+}
+
+func TestFeed(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	d := newDirectory(w, s)
+	w.PublishAddress(did("before"), acme)
+	require.NoError(t, d.Follow(t.Context()))
+	c, ok, err := s.Checks(t.Context())
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.EqualValues(t, 1, c.FeedSeq, "starts at the head")
+
+	l := link(1, "a")
+	l.Address = ""
+	l = connect(t, s, l)
+	now := func() Link { got, _ := get(t, s, 1); return got }
+	follow := func() Link { t.Helper(); require.NoError(t, d.Follow(t.Context())); return now() }
+
+	w.PublishAddress(l.VehicleDID, acme)
+	added := follow()
+	assert.Equal(t, acme, added.Address)
+	assert.True(t, added.Since().After(l.Since()))
+	w.PublishAddress(l.VehicleDID, "https://b.example")
+	assert.Equal(t, "https://b.example", follow().Address)
+	w.Publish(l.VehicleDID, map[string]worldtest.Service{"dimo_storage": {Type: "Other", Endpoint: acme}, "x": {Type: StorageServiceType, Endpoint: acme}})
+	assert.Empty(t, follow().Address)
+
+	// Many lines in many pages; the last says it. Others' lines do nothing.
+	for _, a := range []string{acme, "", acme, "https://b.example", acme} {
+		w.PublishAddress(l.VehicleDID, a)
+		w.PublishAddress(did("nobody"), a)
+	}
+	assert.Equal(t, acme, follow().Address)
+
+	w.Transfer(l.VehicleDID)
+	assert.Empty(t, follow().Address)
+	w.PublishAddress(l.VehicleDID, acme)
+	assert.Equal(t, acme, follow().Address)
+
+	// Down: nothing changes, and the cursor waits.
+	w.Down("directory", true)
+	w.PublishAddress(l.VehicleDID, "")
+	require.Error(t, d.Follow(t.Context()))
+	assert.Equal(t, acme, now().Address)
+	w.Down("directory", false)
+	d = newDirectory(w, s) // a restart
+	assert.Empty(t, follow().Address)
+
+	w.Tombstone(l.VehicleDID)
+	got := follow()
+	assert.Equal(t, Stopped, got.State)
+	assert.Equal(t, VehicleDeleted, got.Reason)
+}
+
+// A directory restored from a backup gives its old numbers out again.
+func TestFeed_DirectoryWentBack(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	d := newDirectory(w, s)
+	l := link(1, "a")
+	w.PublishAddress(l.VehicleDID, acme)
+	for range 5 {
+		w.PublishAddress(did("other"), "")
+	}
+	require.NoError(t, d.Follow(t.Context()))
+	connect(t, s, l)
+	w.Restore(1)
+	w.PublishAddress(l.VehicleDID, "") // number 2 again, which the cursor is past
+	require.NoError(t, d.Follow(t.Context()))
+	got, _ := get(t, s, 1)
+	assert.Empty(t, got.Address)
+	w.PublishAddress(l.VehicleDID, acme)
+	require.NoError(t, d.Follow(t.Context()))
+	got, _ = get(t, s, 1)
+	assert.Equal(t, acme, got.Address)
+}
+
+func TestSweep(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	d := newDirectory(w, s)
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	for i := uint64(1); i <= 4; i++ {
+		connect(t, s, link(i, "a"))
+	}
+	w.PublishAddress(link(1, "").VehicleDID, acme)
+	w.PublishAddress(link(2, "").VehicleDID, "https://b.example")
+	w.Tombstone(link(3, "").VehicleDID)
+	_, err := s.pool.Exec(t.Context(), `UPDATE checks SET address_ok_at = now() - interval '2 hours'`)
+	require.NoError(t, err)
+
+	require.ErrorContains(t, d.Sweep(t.Context()), "1 of 4", "4 has no document")
+	c, _, _ := s.Checks(t.Context())
+	assert.Greater(t, c.AddressAge, time.Hour, "not a complete check")
+	for token, want := range map[uint64]string{1: acme, 2: "https://b.example", 3: "", 4: acme} {
+		l, _ := get(t, s, token)
+		assert.Equal(t, want, l.Address, token)
+	}
+	w.PublishAddress(link(4, "").VehicleDID, "")
+	require.NoError(t, d.Sweep(t.Context()))
+	c, _, _ = s.Checks(t.Context())
+	assert.Less(t, c.AddressAge, time.Hour)
+}
+
+func TestDirectory_BadAnswers(t *testing.T) {
+	old := maxPage
+	maxPage = 2 << 20
+	t.Cleanup(func() { maxPage = old })
+	s := newStore(t)
+	for name, h := range map[string]http.HandlerFunc{
+		"endless": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Registry-Seq", "9")
+			b := make([]byte, 1<<20)
+			for i := range b {
+				b[i] = ' '
+			}
+			for r.Context().Err() == nil {
+				if _, err := w.Write(b); err != nil {
+					return
+				}
+			}
+		},
+		"another DID": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Registry-Seq", "x")
+			_, _ = w.Write([]byte(`{"id":"did:dimo:other","service":[]}`))
+		},
+		"a redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/x", http.StatusFound) },
+	} {
+		w := worldtest.New(t)
+		w.Directory.Config.Handler = h
+		d := newDirectory(w, s)
+		_, err := d.Address(t.Context(), did("x"))
+		assert.Error(t, err, name)
+		assert.False(t, errors.Is(err, ErrDeleted))
+		assert.Error(t, d.Follow(t.Context()), name)
+	}
+}
