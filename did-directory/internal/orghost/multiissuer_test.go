@@ -369,7 +369,7 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
 		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/keys", 1<<20)(t.Context())
-		assert.ErrorContains(t, err, "may not redirect")
+		assert.EqualError(t, err, "fetch JWKS: 302 Found", "and the error does not repeat the Location")
 		assert.Zero(t, hits.Load())
 	})
 	t.Run("status and size", func(t *testing.T) {

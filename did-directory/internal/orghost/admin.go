@@ -29,7 +29,7 @@ const errNotIssuerAdmin = "only a configured issuer admin may change the issuer 
 
 // audit adds an issuer registry audit line's fields to e.
 func audit(e *zerolog.Event, c *fiber.Ctx, action, nodeID string) *zerolog.Event {
-	return e.Str("audit", "issuer_registry").Str("action", action).Str("node", nodeID).Str("by", caller(c))
+	return e.Str("audit", "issuer_registry").Str("action", action).Str("node", logName(nodeID)).Str("by", logName(caller(c)))
 }
 
 // listIssuers returns every stored registration, from the database: what the
@@ -50,7 +50,11 @@ func (s *Server) listIssuers(c *fiber.Ctx) error {
 func (s *Server) putIssuer(c *fiber.Ctx) error {
 	nodeID := strings.Clone(c.Params("nodeId"))
 	refused := func(code string, err error) {
-		audit(s.log.Warn(), c, "put_refused", nodeID).Str("code", code).Err(err).Msg("issuer registration refused")
+		line := audit(s.log.Warn(), c, "put_refused", nodeID).Str("code", code)
+		if err != nil {
+			line = line.Str("error", logErr(err))
+		}
+		line.Msg("issuer registration refused")
 	}
 	if !s.issuerAdmins[caller(c)] {
 		refused("forbidden", nil)
@@ -84,9 +88,9 @@ func (s *Server) putIssuer(c *fiber.Ctx) error {
 		return s.fail(c, err)
 	}
 	line := audit(s.log.Info(), c, "put", nodeID).
-		Str("dauth_issuer", reg.DauthIssuer).Str("jwks_url", reg.JWKSURL).Strs("issuer_dids", reg.IssuerDIDs)
+		Str("dauth_issuer", logName(reg.DauthIssuer)).Str("jwks_url", logName(reg.JWKSURL)).Strs("issuer_dids", logNames(reg.IssuerDIDs))
 	if prev != nil {
-		line = line.Str("prev_dauth_issuer", prev.DauthIssuer).Str("prev_jwks_url", prev.JWKSURL).Strs("prev_issuer_dids", prev.IssuerDIDs)
+		line = line.Str("prev_dauth_issuer", logName(prev.DauthIssuer)).Str("prev_jwks_url", logName(prev.JWKSURL)).Strs("prev_issuer_dids", logNames(prev.IssuerDIDs))
 	}
 	line.Msg("issuer registered")
 	return c.JSON(reg)
@@ -132,7 +136,7 @@ func (s *Server) deleteIssuer(c *fiber.Ctx) error {
 	}
 	if old != nil {
 		audit(s.log.Info(), c, "delete", nodeID).
-			Str("dauth_issuer", old.DauthIssuer).Str("jwks_url", old.JWKSURL).Strs("issuer_dids", old.IssuerDIDs).
+			Str("dauth_issuer", logName(old.DauthIssuer)).Str("jwks_url", logName(old.JWKSURL)).Strs("issuer_dids", logNames(old.IssuerDIDs)).
 			Msg("issuer removed")
 	}
 	return c.SendStatus(fiber.StatusNoContent)

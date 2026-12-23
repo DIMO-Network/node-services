@@ -3,6 +3,10 @@ package orghost
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -44,7 +48,7 @@ func TestAuthorizeRequest_Limits(t *testing.T) {
 		"abilities":      {func(r *AuthorizeRequest, x int) { r.Abilities = manyAbilities(maxAuthorizeAbilities + x) }, "abilities"},
 		"ability length": {func(r *AuthorizeRequest, x int) { r.Abilities = []string{strings.Repeat("a", maxAbilityLength+x)} }, "abilities[0]"},
 		"caller":         {func(r *AuthorizeRequest, x int) { r.Caller = longDID(maxCallerLength + x) }, "caller"},
-		"clientId":       {func(r *AuthorizeRequest, x int) { r.ClientID = longDID(maxDIDLength + x) }, "clientId"},
+		"clientId":       {func(r *AuthorizeRequest, x int) { r.ClientID = longDID(maxCallerLength + x) }, "clientId"},
 		"vehicle":        {func(r *AuthorizeRequest, x int) { r.Vehicle = longDID(maxDIDLength + x) }, "vehicle"},
 		"uri":            {func(r *AuthorizeRequest, x int) { r.URI = uri(maxURILength + x) }, "uri"},
 	} {
@@ -61,7 +65,7 @@ func TestAuthorizeRequest_Limits(t *testing.T) {
 
 	// A request at every limit fits the body limit.
 	r := valid()
-	r.URI, r.Caller, r.ClientID, r.Vehicle = uri(maxURILength), longDID(maxCallerLength), longDID(maxDIDLength), longDID(maxDIDLength)
+	r.URI, r.Caller, r.ClientID, r.Vehicle = uri(maxURILength), longDID(maxCallerLength), longDID(maxCallerLength), longDID(maxDIDLength)
 	r.Abilities = nil
 	for i := range maxAuthorizeAbilities {
 		r.Abilities = append(r.Abilities, fmt.Sprintf("%0*d", maxAbilityLength, i))
@@ -80,10 +84,50 @@ func TestAuthorizeRequest_VehicleIsPlainDIDSyntax(t *testing.T) {
 	for v, ok := range map[string]bool{
 		"did:dimo:abc": true, "did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:42": true, "did:web:example.com%3A8443:car": true,
 		"did:dimo:a/../x": false, "did:dimo:a/control": false, "did:dimo:a?x=1": false, "did:dimo:a#f": false,
-		"did:dimo:a b": false, "did:dimo:a%2": false, "did:dimo:a\n": false, "did:dimo:": false, "car": false,
+		"did:dimo:a%2Fcontrol": false, "did:dimo:a%5cb": false, "did:dimo:a b": false, "did:dimo:a%2": false, "did:dimo:a\n": false, "did:dimo:": false, "car": false,
 	} {
 		r := AuthorizeRequest{Caller: renter, Vehicle: v, Abilities: []string{"telemetry:read"}}
 		assert.Equal(t, ok, r.validate() == nil, "%q", v)
+	}
+}
+
+// Every form of DID in use, in this repository's code and tests and in
+// dimo-node, passes in each place a request may name it.
+func TestAuthorizeRequest_TakesEveryDIDInUse(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p256, err := didkey.Encode(&key.PublicKey)
+	require.NoError(t, err)
+	machines := []string{p256}
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		priv, err := mldsa.GenerateKey(params)
+		require.NoError(t, err)
+		k, err := didkey.FromMLDSA(priv.PublicKey())
+		require.NoError(t, err)
+		machines = append(machines, k.DIDKey())
+	}
+	assert.Greater(t, len(machines[2]), maxDIDLength, "a post-quantum did:key is the longest DID there is")
+	vehicles := []string{
+		"did:dimo:7gsi6lv2eui5myq246bdqw6i", "did:dimo:dauth", "did:dimo:order1-02",
+		"did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:42",
+		"did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:115792089237316195423570985008687907853269984665640564039457584007913129639935",
+		"did:nft:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF_7",
+		"did:ethr:0xcd445F4c6bDAD32b68a2939b912150Fe3C88803E", "did:ethr:137:0xcd445F4c6bDAD32b68a2939b912150Fe3C88803E",
+		"did:web:relay.example", "did:web:fleet.example:cars:7", "did:web:example.com%3A3000:u", "did:web:example.com%3a3000",
+		"did:plc:ewvi7nxzyoun6zhxrhs64oiz",
+	}
+	for _, d := range append(machines, vehicles...) {
+		r := AuthorizeRequest{Caller: d, ClientID: d, Vehicle: "did:dimo:car", Abilities: []string{"telemetry:read"}}
+		assert.NoError(t, r.validate(), "as caller and clientId: %.80s", d)
+	}
+	for _, d := range vehicles {
+		r := AuthorizeRequest{Caller: renter, Vehicle: d, Abilities: []string{"telemetry:read"}}
+		assert.NoError(t, r.validate(), "as vehicle: %s", d)
+		r.URI = "at://" + d + "/" + delegation.CollectionDelegation + "/3n4m4pztf6un2"
+		assert.NoError(t, r.validate(), "as the grant's repository: %s", d)
+		reg := nodeReg("n1", d)
+		reg.IssuerDIDs = []string{d}
+		assert.NoError(t, ValidateRegistration(reg, "https://auth.test", nil), "as a node's DID: %s", d)
 	}
 }
 

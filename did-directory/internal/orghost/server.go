@@ -340,7 +340,7 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 				"code":  "too_many_requests",
 			})
 		}
-		s.log.Warn().Err(err).Str("path", c.Path()).Msg("could not authenticate the request")
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("could not authenticate the request")
 		c.Set(fiber.HeaderRetryAfter, "1")
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"error": "could not check the request's credentials, retry shortly",
@@ -769,7 +769,7 @@ func (s *Server) fail(c *fiber.Ctx, err error) error {
 	case errors.Is(err, ErrContended):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error()})
 	default:
-		s.log.Error().Err(err).Str("path", c.Path()).Msg("request failed")
+		s.log.Error().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("request failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 }

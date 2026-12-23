@@ -26,8 +26,9 @@ const (
 	// din asks for one at a time and vt for a signal's few.
 	maxAuthorizeAbilities = 64
 	maxAbilityLength      = 128
-	// maxDIDLength is generous for a DID that names a vehicle or an app. A
-	// caller may also be a did:key, the longest DID there is.
+	// maxDIDLength is generous for a DID that names a vehicle, which the
+	// directory holds. A caller or an app may also be a did:key, the longest
+	// DID there is.
 	maxDIDLength    = 2048
 	maxCallerLength = didkey.MaxLength
 	// maxURILength is a repository DID, a collection and a record key.
@@ -37,8 +38,11 @@ const (
 )
 
 // vehicleDID is DID syntax. The vehicle goes into a directory URL, so it may
-// hold nothing that would change which URL that is.
+// hold nothing that would change which URL that is, nor an encoded slash, which
+// a proxy on the way may decode (encodedSlash).
 var vehicleDID = regexp.MustCompile(`^did:[a-z0-9]+:(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+$`)
+
+var encodedSlash = regexp.MustCompile(`%(?:2[Ff]|5[Cc])`)
 
 // AuthorizeRequest is the body of POST /authorize (plan §3.3): the delegation
 // the caller is exercising, who they are, over which vehicle, for what. With
@@ -217,11 +221,11 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	}
 	if err != nil {
 		if callerNode(c) != "" {
-			log = log.With().Str("caller", req.Caller).Str("vehicle", req.Vehicle).Logger()
+			log = log.With().Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Logger()
 		}
 		return s.refuse(c, log, req.URI, err)
 	}
-	line := log.Info().Str("uri", req.URI).Str("caller", req.Caller).Str("vehicle", req.Vehicle).Strs("abilities", req.Abilities)
+	line := log.Info().Str("uri", logName(req.URI)).Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Strs("abilities", logAbilities(req.Abilities))
 	if cov.RecoveryUsed {
 		// The one operation that overrides somebody's custody (§12.2); the issuer
 		// logs it too, but the host is where the record of it is kept.
@@ -336,7 +340,7 @@ func (r *AuthorizeRequest) validate() error {
 		max         int
 	}{
 		{"uri", r.URI, maxURILength}, {"caller", r.Caller, maxCallerLength},
-		{"clientId", r.ClientID, maxDIDLength}, {"vehicle", r.Vehicle, maxDIDLength},
+		{"clientId", r.ClientID, maxCallerLength}, {"vehicle", r.Vehicle, maxDIDLength},
 	} {
 		if len(f.value) > f.max {
 			return fmt.Errorf("%s has %d bytes, at most %d are allowed", f.name, len(f.value), f.max)
@@ -363,7 +367,7 @@ func (r *AuthorizeRequest) validate() error {
 	if !isDID(r.Caller) {
 		return errors.New("caller must be a DID")
 	}
-	if !vehicleDID.MatchString(r.Vehicle) {
+	if !vehicleDID.MatchString(r.Vehicle) || encodedSlash.MatchString(r.Vehicle) {
 		return errors.New("vehicle must be a DID")
 	}
 	if len(r.Abilities) == 0 {
@@ -411,18 +415,18 @@ func (s *Server) refuse(c *fiber.Ctx, log zerolog.Logger, uri string, err error)
 	switch {
 	case store.IsNotFound(err):
 		if callerNode(c) != "" {
-			log.Info().Str("uri", uri).Str("path", c.Path()).Str("code", "not_found").Msg("evaluation refused")
+			log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path())).Str("code", "not_found").Msg("evaluation refused")
 		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error(), "code": "not_found"})
 	case errors.Is(err, ErrResolve):
-		log.Error().Err(err).Str("uri", uri).Msg("evaluation: resolver failed")
+		log.Error().Str("error", logErr(err)).Str("uri", logName(uri)).Msg("evaluation: resolver failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 	body := fiber.Map{"error": err.Error(), "code": codeOf(err)}
-	line := log.Info().Str("uri", uri).Str("path", c.Path())
+	line := log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path()))
 	if errors.Is(err, delegation.ErrDeleted) {
 		body["error"] = delegation.ErrDeleted.Error()
-		line = line.Str("detail", err.Error())
+		line = line.Str("detail", logErr(err))
 	}
 	var hold *delegation.ExclusiveHoldError
 	if errors.As(err, &hold) {

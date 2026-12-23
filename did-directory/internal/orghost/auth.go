@@ -251,7 +251,8 @@ func jwksFetch(client *http.Client, url string, maxBytes int64) func(ctx context
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("fetch JWKS: %s", resp.Status)
+			// Not resp.Status, whose text is the server's to choose.
+			return nil, fmt.Errorf("fetch JWKS: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		if err == nil && int64(len(body)) > maxBytes {
@@ -280,10 +281,11 @@ func remoteJWKSClient(control func(network, address string, c syscall.RawConn) e
 			DialContext:       (&net.Dialer{Timeout: jwksFetchTimeout, Control: control}).DialContext,
 			ForceAttemptHTTP2: true,
 			DisableKeepAlives: true,
+			// Go's default is 10 MB.
+			MaxResponseHeaderBytes: maxRemoteHeaderBytes,
 		},
-		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("a JWKS URL may not redirect (to %s)", req.URL)
-		},
+		// The redirect itself is then the answer, refused for its status.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -355,6 +357,8 @@ const (
 	// whole before its keys are counted, and small entries take far more memory
 	// than bytes.
 	maxRemoteJWKSBytes = 64 << 10
+	// maxRemoteHeaderBytes bounds the headers it comes with.
+	maxRemoteHeaderBytes = 16 << 10
 )
 
 // maxJWKSBytes bounds the static issuer's set.
@@ -411,7 +415,7 @@ func parseRemoteJWKS(data []byte, issuer string, log zerolog.Logger) (map[string
 		keys[k.Kid] = pub
 	}
 	if skipped > 0 {
-		log.Warn().Str("dauth_issuer", issuer).Int("skipped", skipped).Int("kept", len(keys)).AnErr("first_reason", first).
+		log.Warn().Str("dauth_issuer", logName(issuer)).Int("skipped", skipped).Int("kept", len(keys)).Str("first_reason", logErr(first)).
 			Msg("skipped keys in a registered issuer's JWKS")
 	}
 	if len(keys) == 0 {
@@ -547,7 +551,7 @@ func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwksCache {
 		// At most once a minute, as fetches are. Nothing else says why a node's
 		// tokens are refused: to the node it is an unknown signing key.
 		failed: func(err error) {
-			log.Warn().Err(err).Str("dauth_issuer", issuer).Msg("could not fetch a registered issuer's JWKS")
+			log.Warn().Str("error", logErr(err)).Str("dauth_issuer", logName(issuer)).Msg("could not fetch a registered issuer's JWKS")
 		},
 	}}
 	a.remote[reg.DauthIssuer] = rc
