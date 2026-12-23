@@ -305,6 +305,82 @@ func TestCheckHangHoldsOnlyItsVehicleBriefly(t *testing.T) {
 	assert.Equal(t, int32(1), auth.calls.Load())
 }
 
+// Beyond MaxWaiting, a check gives up soon instead of holding its slot for the
+// whole wait, whichever vehicle it is about; the answer still lands.
+func TestCheckFewWaitLongAtOnce(t *testing.T) {
+	t.Parallel()
+	auth := &slowAuthorizer{release: make(chan struct{})}
+	c := NewChecker(auth, Config{MaxWaiting: 2})
+	check := func(i int) error {
+		_, err := c.Check(context.Background(), owner, fmt.Sprintf("did:dimo:v%d", i), []string{"telemetry:read"}, time.Now())
+		return err
+	}
+	var gaveUp, answered atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			if err := check(i); err != nil {
+				assert.ErrorIs(t, err, vtnats.ErrUpstream)
+				gaveUp.Add(1)
+				return
+			}
+			answered.Add(1)
+		})
+	}
+	require.Eventually(t, func() bool { return gaveUp.Load() == 18 }, 2*time.Second, time.Millisecond, "well before the full wait")
+	close(auth.release)
+	wg.Wait()
+	assert.Equal(t, int32(2), answered.Load())
+	require.Eventually(t, func() bool {
+		for i := range 20 {
+			if check(i) != nil {
+				return false
+			}
+		}
+		return true
+	}, time.Second, 5*time.Millisecond)
+	assert.Equal(t, int32(20), auth.calls.Load(), "each asked once")
+}
+
+// slowAuthorizer answers when released, or fails when its context ends.
+type slowAuthorizer struct {
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (s *slowAuthorizer) Authorize(ctx context.Context, _, _ string, _ []string) (*delegation.Coverage, error) {
+	s.calls.Add(1)
+	select {
+	case <-s.release:
+		return &delegation.Coverage{Historical: map[string]delegation.Set{"telemetry:read": delegation.All()}}, nil
+	case <-ctx.Done():
+		return nil, transient(ctx.Err())
+	}
+}
+
+// A host that hangs on everything is asked only so many questions at once, and
+// a new one still gets asked.
+func TestCheckOpenQuestionsAreBounded(t *testing.T) {
+	t.Parallel()
+	auth := &slowAuthorizer{release: make(chan struct{})}
+	c := NewChecker(auth, Config{MaxWaiting: 1})
+	c.maxWait = time.Nanosecond
+	const extra = 50
+	for i := range maxAsks + extra {
+		_, err := c.Check(context.Background(), owner, fmt.Sprintf("did:dimo:v%d", i), []string{"telemetry:read"}, time.Now())
+		require.Error(t, err)
+	}
+	c.mu.Lock()
+	open := len(c.asks)
+	_, first := c.asks[cacheKey(owner, "did:dimo:v0", []string{"telemetry:read"})]
+	_, last := c.asks[cacheKey(owner, fmt.Sprintf("did:dimo:v%d", maxAsks+extra-1), []string{"telemetry:read"})]
+	c.mu.Unlock()
+	assert.Equal(t, maxAsks, open)
+	assert.False(t, first, "the oldest are given up")
+	assert.True(t, last)
+	close(auth.release)
+}
+
 // A host that times out is remembered like any other failure.
 func TestCheckTimeoutIsRemembered(t *testing.T) {
 	t.Parallel()

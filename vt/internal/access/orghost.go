@@ -122,10 +122,13 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 		Code  string `json:"code"`
 	}
 	_ = json.Unmarshal(data, &refusal)
-	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" {
+	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" && !aboutVT[refusal.Code] {
 		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
 	}
-	err = fmt.Errorf("org host: %s: %s", resp.Status, strings.TrimSpace(string(data)))
+	// The start is enough to tell what answered: it may be a proxy's page, and
+	// the error is logged for each message and kept with its dead letter.
+	text := strings.TrimSpace(string(data[:min(len(data), maxErrorBody)]))
+	err = fmt.Errorf("org host: %s: %q", resp.Status, text)
 	if finalStatus(resp.StatusCode) {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
@@ -133,6 +136,13 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 }
 
 var _ Authorizer = (*OrgHost)(nil)
+
+// maxErrorBody is how much of an answer that is no answer an error repeats.
+const maxErrorBody = 512
+
+// aboutVT are the codes of a 403 that refuses vt's own token, not the webhook's
+// owner. Taken for a refusal of the owner, one would unsubscribe the vehicle.
+var aboutVT = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
 
 // transient marks err as a failure to get an answer that may pass: the message
 // that needed it is delivered again later.

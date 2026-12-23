@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -98,6 +99,14 @@ func TestOrgHostAuthorizeNoAnswer(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"only a configured issuer may call /authorize"}`))
 		},
+		"vt's token refused": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"this needs a token with scope \"read\"","code":"insufficient_scope"}`))
+		},
+		"a proxy's page": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write(bytes.Repeat([]byte("<p>\n"), 1<<17))
+		},
 		"server error": func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 		},
@@ -112,6 +121,8 @@ func TestOrgHostAuthorizeNoAnswer(t *testing.T) {
 			h := newOrgHost(t, handler)
 			_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
 			require.ErrorIs(t, err, ErrUnavailable)
+			require.ErrorIs(t, err, vtnats.ErrUpstream)
+			assert.Less(t, len(err.Error()), 1500)
 			var refusal *Refusal
 			assert.False(t, errors.As(err, &refusal))
 		})

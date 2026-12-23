@@ -86,6 +86,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		GrantTTL:   settings.GrantCacheTTL,
 		RefusalTTL: settings.RefusalCacheTTL,
 		ErrorTTL:   settings.AuthorizeErrorCacheTTL,
+		MaxWaiting: max(1, settings.MaxInFlight/2),
 	})
 
 	// One SSRF policy for everything that calls developer-supplied URLs:
