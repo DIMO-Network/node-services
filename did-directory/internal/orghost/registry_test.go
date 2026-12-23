@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,16 +217,18 @@ func TestIssuerRegistry_StaleSnapshotFailsClosed(t *testing.T) {
 // heldIssuers holds its first list, after reading the rows, until released.
 type heldIssuers struct {
 	store.IssuerStore
-	once          sync.Once
+	held          atomic.Bool
 	read, release chan struct{}
 }
 
 func (h *heldIssuers) ListIssuers(ctx context.Context) ([]store.IssuerRegistration, error) {
 	regs, err := h.IssuerStore.ListIssuers(ctx)
-	h.once.Do(func() {
+	// Not a sync.Once, whose Do would hold every later list too and so do the
+	// registry's serialising for it.
+	if h.held.CompareAndSwap(false, true) {
 		close(h.read)
 		<-h.release
-	})
+	}
 	return regs, err
 }
 
@@ -255,6 +258,47 @@ func TestIssuerRegistry_ReloadsDontInterleave(t *testing.T) {
 	_, ok := r.Lookup(n1Issuer)
 	assert.False(t, ok)
 	assert.False(t, r.Stale())
+}
+
+// listHook is an IssuerStore that calls hook in each list.
+type listHook struct {
+	store.IssuerStore
+	hook func(ctx context.Context)
+}
+
+func (l *listHook) ListIssuers(ctx context.Context) ([]store.IssuerRegistration, error) {
+	l.hook(ctx)
+	return l.IssuerStore.ListIssuers(ctx)
+}
+
+// A snapshot is as old as the start of its query: a delete that lands while a
+// slow query runs may be missing from it.
+func TestIssuerRegistry_AgeCountsFromTheQuerysStart(t *testing.T) {
+	clock := newTestClock()
+	st := &listHook{IssuerStore: store.NewMemoryStore(), hook: func(context.Context) { clock.advance(9 * time.Second) }}
+	r := NewIssuerRegistry(st, zerolog.Nop(), RegistryReloadInterval)
+	r.now = clock.now
+	g := prometheus.NewRegistry()
+	require.NoError(t, r.RegisterMetrics(g))
+	require.NoError(t, r.Reload(t.Context()))
+	assert.Equal(t, float64(9), gaugeValue(t, g, "orghost_issuer_registry_snapshot_age_seconds"))
+	clock.advance(RegistryStaleAfter*RegistryReloadInterval - 9*time.Second)
+	assert.False(t, r.Stale())
+	clock.advance(time.Second)
+	assert.True(t, r.Stale())
+}
+
+// A database that hangs fails the reload in time for the next one, and for the
+// staleness it must not outlast.
+func TestIssuerRegistry_ReloadHasADeadline(t *testing.T) {
+	assert.Less(t, registryReloadTimeout, RegistryReloadInterval)
+	var deadline time.Time
+	st := &listHook{IssuerStore: store.NewMemoryStore(), hook: func(ctx context.Context) { deadline, _ = ctx.Deadline() }}
+	r := NewIssuerRegistry(st, zerolog.Nop(), RegistryReloadInterval)
+	before := time.Now()
+	require.NoError(t, r.Reload(context.Background()))
+	require.False(t, deadline.IsZero(), "a reload has a deadline of its own")
+	assert.WithinRange(t, deadline, before, time.Now().Add(registryReloadTimeout))
 }
 
 func TestIssuerRegistry_NewIsStaleUntilLoaded(t *testing.T) {
