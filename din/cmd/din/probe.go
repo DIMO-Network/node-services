@@ -20,15 +20,15 @@ const (
 
 // admitReady is din's readiness to admit events, one series per reason:
 // 1 when that dependency is fine, 0 when it is the reason din cannot admit.
-// All three are 1 when ready and exactly one is 0 when not, so nothing stays
+// All are 1 when ready and exactly one is 0 when not, so nothing stays
 // stale after a recovery and the alert is just din_admit_ready == 0. It is a
 // gauge only: it never gates /ready and never ends the process.
 var admitReady = promauto.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "din_admit_ready",
-	Help: "0 for the reason din cannot admit events (dauth, orghost_not_issuer, orghost_down), 1 otherwise; all 1 when ready.",
+	Help: "0 for the reason din cannot admit events (dauth, orghost_not_issuer, orghost_busy, orghost_down), 1 otherwise; all 1 when ready.",
 }, []string{"reason"})
 
-var admitReasons = []string{admit.ReasonDauth, admit.ReasonOrgHostNotIssuer, admit.ReasonOrgHostDown}
+var admitReasons = []string{admit.ReasonDauth, admit.ReasonOrgHostNotIssuer, admit.ReasonOrgHostBusy, admit.ReasonOrgHostDown}
 
 func recordAdmitReady(ok bool, reason string) {
 	for _, r := range admitReasons {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ var (
 	// ErrNotIssuer is the org host refusing din itself (a 403 with no code):
 	// din's DID is not one of its issuers. It also wraps ErrUnavailable.
 	ErrNotIssuer = errors.New("org host does not list din as an issuer")
+	// ErrBusy is the org host limiting din (429). It also wraps ErrUnavailable.
+	ErrBusy = errors.New("org host is limiting din")
 )
 
 // Refusal is the org host declining: no grant lets the source write about
@@ -47,6 +50,9 @@ type OrgHost struct {
 	Key *dpop.Key
 	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
+	// Turn, when set, is taken before each retry: the caller took one for the
+	// first try only, and retries count toward the same upstream limit.
+	Turn func(ctx context.Context) error
 }
 
 // orgHostClient is the one client every org host call shares, so concurrent
@@ -75,7 +81,7 @@ type busyError struct {
 
 func (e *busyError) Error() string { return fmt.Sprintf("%v: org host: %s", ErrUnavailable, e.msg) }
 
-func (e *busyError) Is(target error) bool { return target == ErrUnavailable }
+func (e *busyError) Is(target error) bool { return target == ErrUnavailable || target == ErrBusy }
 
 type authorizeRequest struct {
 	AnyGrant  bool     `json:"anyGrant"`
@@ -95,13 +101,25 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 		if !errors.As(err, &busy) || try == maxBusyRetries {
 			return grant, err
 		}
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= busy.wait {
-			return "", err
+		// Up to half as long again, so the checks refused together do not all
+		// come back together.
+		wait := busy.wait + rand.N(busy.wait/2+1)
+		if deadline, ok := ctx.Deadline(); ok {
+			left := time.Until(deadline)
+			if left <= busy.wait {
+				return "", err
+			}
+			wait = min(wait, left)
 		}
 		select {
 		case <-ctx.Done():
 			return "", err
-		case <-time.After(busy.wait):
+		case <-time.After(wait):
+		}
+		if h.Turn != nil {
+			if turnErr := h.Turn(ctx); turnErr != nil {
+				return "", turnErr
+			}
 		}
 	}
 }

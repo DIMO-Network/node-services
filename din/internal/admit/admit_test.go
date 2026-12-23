@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -355,6 +356,54 @@ func TestAdmit_OrgHostRateLimit(t *testing.T) {
 	busy.Store(0)
 	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event("did:dimo:car2")).json()))
 	assert.NoError(t, err, "nothing was remembered against the car")
+}
+
+// Every request to the org host takes a turn from the pace of all of din's
+// calls, retries included, and checks refused together do not come back
+// together.
+func TestOrgHost_RetriesArePacedAndSpread(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	var mu sync.Mutex
+	var retried []time.Duration
+	started := time.Now()
+	seen := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req authorizeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		defer mu.Unlock()
+		if !seen[req.Vehicle] {
+			seen[req.Vehicle] = true
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		retried = append(retried, time.Since(started))
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	var turns atomic.Int32
+	host := &OrgHost{BaseURL: srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil },
+		Turn: func(context.Context) error { turns.Add(1); return nil }}
+	const checks = 40
+	var wg sync.WaitGroup
+	for i := range checks {
+		wg.Go(func() {
+			_, err := host.Authorize(t.Context(), relay, fmt.Sprintf("did:dimo:car%d", i), []string{"telemetry:write"})
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, int32(checks), turns.Load())
+	assert.GreaterOrEqual(t, slices.Min(retried), time.Second, "Retry-After is kept")
+	assert.Greater(t, slices.Max(retried)-slices.Min(retried), 200*time.Millisecond)
+
+	host.Turn = func(context.Context) error { return ErrUnavailable }
+	mu.Lock()
+	clear(seen)
+	mu.Unlock()
+	_, err = host.Authorize(t.Context(), relay, car, []string{"telemetry:write"})
+	assert.ErrorIs(t, err, ErrUnavailable, "no turn, no retry")
 }
 
 // timed is f.event(car) sent at t, signed.
