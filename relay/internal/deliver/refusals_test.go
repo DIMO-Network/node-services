@@ -392,6 +392,41 @@ func TestWorker_TooManyWaiting_Withdrawn(t *testing.T) {
 	assert.Len(t, n.taken(), 1)
 }
 
+// One event may be larger than a car's share. It is not given up for that, but the
+// one before it is.
+func TestWorker_OneLargeEventWaits(t *testing.T) {
+	w := newBed(t).worker("large", "")
+	fresh("large")
+	w.said = rate.NewLimiter(rate.Inf, 1)
+	large := func(seq uint64) Event {
+		return Event{Subject: car(1), seq: seq, JSON: make([]byte, maxWaitingBytes/shares+1)}
+	}
+	w.setAside(large(1))
+	w.wait.cars[car(1)].others = time.Now().Add(time.Hour)
+	w.giveUp(car(1))
+	assert.Equal(t, 1, w.wait.events)
+	w.setAside(large(2))
+	require.Len(t, w.wait.cars[car(1)].events, 1)
+	assert.Equal(t, uint64(2), w.wait.cars[car(1)].events[0].seq)
+	assert.Equal(t, 1, result("large", metrics.Unchecked))
+	w.forget(car(1))
+	assert.Zero(t, w.wait.events+w.wait.bytes)
+}
+
+// How far a node is behind is counted from when Kafka got the record: a late
+// upload that waits is no older than that.
+func TestWorker_OldestIsKafkas(t *testing.T) {
+	b, n := newBed(t), newFakeNode(t)
+	b.start = time.Now().AddDate(0, 0, -30)
+	b.route("a", 1)
+	n.judges(judgeCars(ingest.CodeUnavailable, 1))
+	w := b.worker("a", n.URL)
+	b.many(b.reading(1, 1, time.Now().AddDate(0, 0, -10)))
+	b.run(w)
+	require.Eventually(t, func() bool { return n.requests() > 3 }, 5*time.Second, time.Millisecond)
+	assert.WithinDuration(t, time.Now(), w.OldestUnsent(), time.Minute)
+}
+
 // The node says no to everything, and not why: nothing is dropped, whatever is
 // in the batch twice.
 func TestWorker_BrokenNodeKeepsBacklog(t *testing.T) {
