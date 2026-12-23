@@ -30,7 +30,7 @@ import (
 
 // Server serves org repositories over HTTP (plan §3).
 //
-// Every route but /health needs an identity token. Under /orgs the org itself
+// Every route but /ping and /health needs an identity token. Under /orgs the org itself
 // may do anything to its own repository; anyone else is a member only through
 // a live role, and each write takes the role and ability plan §3.2 names,
 // passes delegation.CheckCommit under that role's policy, and lands as
@@ -177,6 +177,12 @@ func New(o Options) *fiber.App {
 	app.Use(requestid.New())
 	app.Use(cors.New())
 
+	// Liveness: this process only, never the store, so a database outage does
+	// not restart every replica.
+	app.Get("/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
+	// Readiness: includes the store.
 	app.Get("/health", s.health())
 
 	// Every route names the scope its token must carry (pkg/identity): reads

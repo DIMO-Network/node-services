@@ -61,6 +61,17 @@ func (p *probedStore) Ping(ctx context.Context) error {
 	return p.ping(ctx)
 }
 
+// A database outage takes the host out of service and must not restart it: a
+// new process could not start without the database either.
+func TestPing_IgnoresTheStore(t *testing.T) {
+	h := newHost(t, &probedStore{Store: store.NewMemoryStore(), ping: func(context.Context) error { return errors.New("db down") }})
+	status, body := h.raw(http.MethodGet, "/health", "", "")
+	require.Equal(t, http.StatusServiceUnavailable, status, body)
+	status, body = h.raw(http.MethodGet, "/ping", "", "")
+	assert.Equal(t, http.StatusOK, status)
+	assert.JSONEq(t, `{"status":"ok"}`, body)
+}
+
 // An outside check on /health sees a database that is down, the likeliest way
 // for this host to be out.
 func TestHealth_Store(t *testing.T) {
