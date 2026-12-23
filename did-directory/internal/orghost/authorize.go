@@ -58,9 +58,16 @@ type AuthorizeResponse struct {
 // mid-request cannot pair the seller's coverage with the buyer's era (which the
 // data service would accept), nor one attempt of an anyGrant search with
 // another's, nor a grant under one controller with the holds under another.
+//
+// asked is the abilities that the request is about, if it is about some only. When
+// there are too many claims to look at, those that can matter for these are enough
+// to grant it. They are not enough to say why it is refused: then cut is the error
+// to answer with.
 type controlWitness struct {
 	*Resolver
 	states map[string]*control.State
+	asked  []string
+	cut    error
 }
 
 func (r *Resolver) witness() *controlWitness {
@@ -84,7 +91,11 @@ func (w *controlWitness) Exclusives(ctx context.Context, vehicle string, at time
 	if err != nil {
 		return nil, err
 	}
-	sts, err := w.exclusives(ctx, state, vehicle, at)
+	sts, err := w.exclusives(ctx, state, vehicle, at, nil)
+	if errors.Is(err, store.ErrTooMany) && len(w.asked) > 0 {
+		w.cut = err
+		sts, err = w.exclusives(ctx, state, vehicle, at, w.asked)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -175,18 +186,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	req.own()
 
 	at := s.repo.now()
-	witness := s.resolver.witness()
-	ev := &delegation.Evaluator{Resolver: witness}
-	var cov *delegation.Coverage
-	var err error
-	switch {
-	case req.AnyGrant:
-		cov, err = s.authorizeAny(c.Context(), ev, req, at)
-	case req.URI == "":
-		cov, err = s.authorizeController(c.Context(), ev, req, at)
-	default:
-		cov, err = ev.Authorize(c.Context(), req.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-	}
+	cov, witness, err := s.answer(c.Context(), req, at)
 	if err != nil {
 		return s.refuse(c, req.URI, err)
 	}
@@ -198,6 +198,25 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	}
 	log.Msg("authorized")
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
+}
+
+// answer evaluates req, under the control state that the witness then has.
+func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time) (cov *delegation.Coverage, witness *controlWitness, err error) {
+	witness = s.resolver.witness()
+	witness.asked = req.Abilities
+	ev := &delegation.Evaluator{Resolver: witness}
+	switch {
+	case req.AnyGrant:
+		cov, err = s.authorizeAny(ctx, ev, req, at)
+	case req.URI == "":
+		cov, err = s.authorizeController(ctx, ev, req, at)
+	default:
+		cov, err = ev.Authorize(ctx, req.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
+	}
+	if err != nil && witness.cut != nil {
+		err = witness.cut
+	}
+	return cov, witness, err
 }
 
 // authorizeController answers a request that names no delegation: the caller
@@ -233,19 +252,21 @@ func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req
 
 // grantsTo returns the delegations to caller, or to an org it acts for, that a
 // chain over the vehicle from its controllers leads to: the caller's own first,
-// then by org. all is false when there were too many to look at every one.
+// then by org. all is false when there were too many to look at every one: then
+// it is what was found at each party that a controller let pass grants on, looked
+// at alone, so that one of them who wrote too many takes no room from the others.
 //
 // A former controller's lead to nothing but the history of its time, so they are
 // looked at only when some of that is asked for, or a hard delete may be the
-// answer, and separately: however many it writes, they take no room from those of
-// the controller now.
+// answer, and separately.
 func (s *Server) grantsTo(ctx context.Context, state *control.State, req AuthorizeRequest, live, former []string, at time.Time) (grants []store.Stored, all bool, err error) {
-	grants, all, err = s.resolver.under(ctx, req.Vehicle, live, req.Caller, at)
+	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
+	grants, all, err = s.resolver.shared(ctx, q, live)
 	if err != nil {
 		return nil, false, err
 	}
 	if state.HardDeleted || slices.ContainsFunc(req.Abilities, func(a string) bool { return delegation.ClassOf(a) == delegation.Historical }) {
-		more, complete, err := s.resolver.under(ctx, req.Vehicle, former, req.Caller, at)
+		more, complete, err := s.resolver.shared(ctx, q, former)
 		if err != nil {
 			return nil, false, err
 		}
@@ -297,7 +318,9 @@ func assignee(st store.Stored) string {
 // rather than about any one grant: somebody holding it exclusively, then its
 // hard delete (deleted, which reaches the caller only through a root in the
 // deleted era), and otherwise not_covered. A caller with many grants would
-// learn nothing from hearing that one of them, picked by order, was revoked.
+// learn nothing from hearing that one of them, picked by order, was revoked. When
+// not every grant could be looked at, one of the others may cover, so that is an
+// error and no refusal.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
 	if err != nil {
@@ -337,11 +360,11 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 			deleted = err
 		}
 	}
+	if !all {
+		return nil, fmt.Errorf("%w: %w over %s, and none of those looked at covers it", ErrResolve, store.ErrTooMany, req.Vehicle)
+	}
 	if hold != nil {
 		return nil, hold
-	}
-	if !all {
-		return nil, resolveErr(fmt.Errorf("more than %d grants over %s, and none of those that were looked at covers it", maxGrants, req.Vehicle))
 	}
 	if deleted != nil {
 		return nil, deleted
