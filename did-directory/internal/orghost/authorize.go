@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/gofiber/fiber/v2"
+	"github.com/rs/zerolog"
 )
 
 // AuthorizeRequest is the body of POST /authorize (plan §3.3): the delegation
@@ -142,6 +143,10 @@ var refusalCodes = []struct {
 // is dauth, authenticated as one of the configured issuer DIDs or as one a
 // registered customer node may assert; the principal being authorized is in the
 // body, because dauth is the one that authenticated them.
+//
+// So a customer node can ask about any principal, not only its own users. That
+// is accepted, and traceable: every answer to a registered node is logged with
+// its node id, the principal and the vehicle.
 func (s *Server) authorize(c *fiber.Ctx) error {
 	if !s.issuers[caller(c)] && !s.registry.IsIssuerDID(caller(c)) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
@@ -154,6 +159,10 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.own()
+	log := s.log
+	if node := callerNode(c); node != "" {
+		log = log.With().Str("node", node).Logger()
+	}
 
 	at := s.repo.now()
 	witness := &controlWitness{Resolver: s.resolver, vehicle: req.Vehicle}
@@ -169,15 +178,18 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		cov, err = ev.Authorize(c.Context(), req.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
 	}
 	if err != nil {
-		return s.refuse(c, req.URI, err)
+		if callerNode(c) != "" {
+			log = log.With().Str("caller", req.Caller).Str("vehicle", req.Vehicle).Logger()
+		}
+		return s.refuse(c, log, req.URI, err)
 	}
-	log := s.log.Info().Str("uri", req.URI).Str("caller", req.Caller).Str("vehicle", req.Vehicle).Strs("abilities", req.Abilities)
+	line := log.Info().Str("uri", req.URI).Str("caller", req.Caller).Str("vehicle", req.Vehicle).Strs("abilities", req.Abilities)
 	if cov.RecoveryUsed {
 		// The one operation that overrides somebody's custody (§12.2); the issuer
 		// logs it too, but the host is where the record of it is kept.
-		log = log.Bool("recoveryUsed", true)
+		line = line.Bool("recoveryUsed", true)
 	}
-	log.Msg("authorized")
+	line.Msg("authorized")
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.state, at)})
 }
 
@@ -318,31 +330,36 @@ func codeOf(err error) string {
 
 // refuse maps an evaluation error to a response: 404 for a record that is not
 // here, 500 when the host could not read what it needed, and otherwise 403
-// with a code the issuer can act on.
+// with a code the issuer can act on. It writes its lines to log. A 404 has one
+// only when a registered node asked: a node looking for grants that are not its
+// users' would mostly get these.
 //
 // A hard delete is answered with ErrDeleted's own text and nothing more. The
 // evaluator's error names the controller who deleted the vehicle, often a
 // person, and the issuer passes a refusal on to whoever asked; that detail is
 // the host's log line, never the refused party's to read.
-func (s *Server) refuse(c *fiber.Ctx, uri string, err error) error {
+func (s *Server) refuse(c *fiber.Ctx, log zerolog.Logger, uri string, err error) error {
 	switch {
 	case store.IsNotFound(err):
+		if callerNode(c) != "" {
+			log.Info().Str("uri", uri).Str("path", c.Path()).Str("code", "not_found").Msg("evaluation refused")
+		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error(), "code": "not_found"})
 	case errors.Is(err, ErrResolve):
-		s.log.Error().Err(err).Str("uri", uri).Msg("evaluation: resolver failed")
+		log.Error().Err(err).Str("uri", uri).Msg("evaluation: resolver failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 	body := fiber.Map{"error": err.Error(), "code": codeOf(err)}
-	log := s.log.Info().Str("uri", uri).Str("path", c.Path())
+	line := log.Info().Str("uri", uri).Str("path", c.Path())
 	if errors.Is(err, delegation.ErrDeleted) {
 		body["error"] = delegation.ErrDeleted.Error()
-		log = log.Str("detail", err.Error())
+		line = line.Str("detail", err.Error())
 	}
 	var hold *delegation.ExclusiveHoldError
 	if errors.As(err, &hold) {
 		body["suspended"] = hold.Suspended
 	}
-	log.Str("code", body["code"].(string)).Msg("evaluation refused")
+	line.Str("code", body["code"].(string)).Msg("evaluation refused")
 	return c.Status(fiber.StatusForbidden).JSON(body)
 }
 

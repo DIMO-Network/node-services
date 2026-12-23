@@ -215,6 +215,8 @@ const callerKey = "caller"
 
 const scopesKey = "scopes"
 
+const nodeKey = "node"
+
 // authenticate resolves the caller's DID into c.Locals(callerKey) and its
 // token's scopes into c.Locals(scopesKey). Bad credentials are 401
 // invalid_token; credentials that could not be checked (ErrUnavailable, or any
@@ -261,6 +263,7 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	}
 	c.Locals(callerKey, strings.Clone(id.DID))
 	c.Locals(scopesKey, id.Scopes)
+	c.Locals(nodeKey, id.Node)
 	return c.Next()
 }
 
@@ -283,6 +286,13 @@ func (s *Server) needs(scope string) fiber.Handler {
 func caller(c *fiber.Ctx) string {
 	did, _ := c.Locals(callerKey).(string)
 	return did
+}
+
+// callerNode is the customer node whose dauth signed the caller's token, "" for
+// this host's own issuer.
+func callerNode(c *fiber.Ctx) string {
+	node, _ := c.Locals(nodeKey).(string)
+	return node
 }
 
 // committedBy is what the commit records for this caller: "" when the org

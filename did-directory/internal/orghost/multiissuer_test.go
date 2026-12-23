@@ -308,6 +308,30 @@ func TestMultiIssuer_RegisteredSubjectsAreBounded(t *testing.T) {
 	assert.NoError(t, err, "and not the one the static issuer's token for that DID has")
 }
 
+// Every node's dauth is did:dimo:dauth, so its share is counted per node: one
+// node that spends its own leaves the others theirs.
+func TestMultiIssuer_BudgetIsPerNode(t *testing.T) {
+	f := newRegFixture(t)
+	n2 := newIssuer(t)
+	reg2 := nodeReg("n2", "did:dimo:din2")
+	f.remote.serve(reg2.JWKSURL, n2.jwks())
+	_, err := f.reg.Put(t.Context(), reg2)
+	require.NoError(t, err)
+	f.auth.UseProofStore(store.NewMemoryProofs(0), 2, []string{dauthDID})
+	for range 2 {
+		_, err = f.nodeToken(t, dauthDID)
+		require.NoError(t, err)
+	}
+	_, err = f.nodeToken(t, dauthDID)
+	require.ErrorIs(t, err, ErrRateLimited)
+	for range 2 {
+		_, err = f.present(t, n2, reg2.DauthIssuer, dauthDID)
+		assert.NoError(t, err, "n2 has its own share")
+	}
+	_, err = f.present(t, n2, reg2.DauthIssuer, dauthDID)
+	assert.ErrorIs(t, err, ErrRateLimited)
+}
+
 func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 	t.Run("private address", func(t *testing.T) {
 		var hits atomic.Int32

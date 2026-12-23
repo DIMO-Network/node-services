@@ -271,7 +271,7 @@ func (s *Server) proof(c *fiber.Ctx) error {
 	ev := &delegation.Evaluator{Resolver: rec}
 	cov, err := ev.Coverage(c.Context(), st.URI, vehicle, rec.at)
 	if err != nil {
-		return s.refuse(c, st.URI, err)
+		return s.refuse(c, s.log, st.URI, err)
 	}
 	p, err := rec.proof(c.Context(), s.repo.Signer, st.URI, vehicle, cov)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -415,4 +416,58 @@ func TestControlStateCache(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, st.Eras, 1)
 	assert.Equal(t, 2, h.directory.calls)
+}
+
+// A customer node may ask about any principal, so what each node asked is on
+// record: its node id is on every answer's line. DIMO's own issuers' lines
+// carry no node, and a 404 for them still logs nothing.
+func TestAuthorize_LogsNameTheNode(t *testing.T) {
+	var buf lockedBuffer
+	booking := agreement.CommitPolicy()
+	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n1", din1DID)}, func(o *Options) {
+		o.Log = zerolog.New(&buf)
+		o.Policies = Policies{booking.Name: booking}
+	})
+	org := newOrgDID()
+	h.fleet(org)
+	car := carOf(org)
+	n1 := h.serveNode("n1")
+
+	granted := AuthorizeRequest{Caller: org, Vehicle: car, Abilities: []string{"dimo:telemetry.read"}}
+	refused := AuthorizeRequest{Caller: renter, Vehicle: car, Abilities: []string{"dimo:telemetry.read"}}
+	missing := AuthorizeRequest{URI: "at://" + org + "/" + delegation.TypeDelegation + "/nothing", Caller: renter, Vehicle: car, Abilities: []string{"dimo:telemetry.read"}}
+	ask := func(token string, req AuthorizeRequest, want int) []map[string]any {
+		t.Helper()
+		before := len(buf.lines(t))
+		status, body, err := h.send(http.MethodPost, "/authorize", token, req)
+		require.NoError(t, err)
+		require.Equal(t, want, status, body)
+		return buf.lines(t)[before:]
+	}
+	for _, c := range []struct {
+		req         AuthorizeRequest
+		status      int
+		message     string
+		staticLines int
+	}{
+		{granted, http.StatusOK, "authorized", 1},
+		{refused, http.StatusForbidden, "evaluation refused", 1},
+		{missing, http.StatusNotFound, "evaluation refused", 0},
+	} {
+		lines := ask(n1.identity(t, din1DID), c.req, c.status)
+		require.Len(t, lines, 1, "%d", c.status)
+		assert.Equal(t, c.message, lines[0]["message"])
+		assert.Equal(t, "n1", lines[0]["node"], c.status)
+		assert.Equal(t, c.req.Caller, lines[0]["caller"], c.status)
+		assert.Equal(t, car, lines[0]["vehicle"], c.status)
+
+		lines = ask(h.issuer.identity(t, dauthDID), c.req, c.status)
+		require.Len(t, lines, c.staticLines, "%d", c.status)
+		for _, l := range lines {
+			assert.NotContains(t, l, "node")
+		}
+		if c.status == http.StatusForbidden {
+			assert.NotContains(t, lines[0], "caller", "the static issuer's line is as it was")
+		}
+	}
 }
