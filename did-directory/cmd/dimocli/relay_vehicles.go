@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -268,21 +269,23 @@ func (f *fleet) call(ctx context.Context, base, method, path string, query url.V
 		}
 		var r struct{ Error, Code, Message string }
 		if json.Unmarshal(data, &r) != nil || r.Error == "" {
-			return &refusal{Status: resp.StatusCode, Message: strconv.QuoteToASCII(truncated(strings.TrimSpace(string(data))))}
+			return &refusal{Status: resp.StatusCode, Message: printable(strings.TrimSpace(string(data)))}
 		}
 		// The relay answers {error: code, message}, the org host {error: text, code}.
 		if r.Message == "" {
 			r.Message, r.Error = r.Error, r.Code
 		}
-		return &refusal{Status: resp.StatusCode, Code: truncated(r.Error), Message: truncated(r.Message)}
+		return &refusal{Status: resp.StatusCode, Code: printable(r.Error), Message: printable(r.Message)}
 	}
 }
 
-func truncated(s string) string {
+// printable cuts and escapes what a service answered, for a terminal.
+func printable(s string) string {
 	if len(s) > 300 {
-		return s[:300] + "..."
+		s = s[:300] + "..."
 	}
-	return s
+	q := strconv.QuoteToASCII(s)
+	return q[1 : len(q)-1]
 }
 
 func (f *fleet) org(ctx context.Context, method, path string, body, out any) error {
@@ -322,6 +325,10 @@ func (f *fleet) list(ctx context.Context) (map[string]connected, []connected, er
 	return by, all, nil
 }
 
+// plainHostname keeps out whatever would mean something else on a terminal or in
+// a DID document.
+var plainHostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+
 // target is the node a connect link names, as the relay knows it.
 type target struct {
 	NodeID   string `json:"nodeId"`
@@ -357,7 +364,7 @@ func (f *fleet) target(ctx context.Context, link string) (*target, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(t); err != nil {
 		return nil, fmt.Errorf("ask the relay about the node: %w", err)
 	}
-	if t.NodeID != id || t.Address != "https://"+t.Hostname || !did.IsValidDID(t.RelayDID) || strings.ContainsAny(t.Hostname, "/:@ \t\r\n,=") || t.Hostname == "" {
+	if t.NodeID != id || t.Address != "https://"+t.Hostname || !did.IsValidDID(t.RelayDID) || !plainHostname.MatchString(t.Hostname) {
 		return nil, errors.New("the relay's answer about the node makes no sense")
 	}
 	return t, nil
@@ -816,7 +823,7 @@ func walletSession(ctx context.Context, hc *http.Client, auth, domain, path stri
 			return err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("%s: status %d: %s", step, resp.StatusCode, strconv.QuoteToASCII(truncated(strings.TrimSpace(string(data)))))
+			return fmt.Errorf("%s: status %d: %s", step, resp.StatusCode, printable(strings.TrimSpace(string(data))))
 		}
 		return json.Unmarshal(data, out)
 	}

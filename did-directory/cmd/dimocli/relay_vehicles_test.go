@@ -377,6 +377,14 @@ func TestRelayStatus(t *testing.T) {
 	assert.Regexp(t, `12 +sending +nodes\.acme\.com +never sent`, w.out.String())
 }
 
+func TestPrintable(t *testing.T) {
+	assert.Equal(t, `a\nb \x1b[2J\u202e`, printable("a\nb \x1b[2J\u202e"))
+	assert.Len(t, printable(strings.Repeat("a", 1000)), 303)
+	for host, ok := range map[string]bool{"nodes.acme.com": true, "a": true, "": false, "a b": false, "a\x1b[2J": false, "a/b": false, "a:1": false, "a,x=y:z": false, "A.com": false} {
+		assert.Equal(t, ok, plainHostname.MatchString(host), host)
+	}
+}
+
 func TestTokenIDs(t *testing.T) {
 	file := func(s string) string {
 		p := filepath.Join(t.TempDir(), "fleet.csv")
