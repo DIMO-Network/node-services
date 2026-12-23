@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -237,6 +238,18 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	if err != nil {
 		return nil, resolveErr(err)
 	}
+	// The caller's own first, then those of each org it acts for.
+	to := func(st store.Stored) string {
+		var rec struct {
+			Assignee string `json:"assignee"`
+		}
+		_ = json.Unmarshal(st.Record, &rec) // the evaluator refuses what this can't read
+		if rec.Assignee == req.Caller {
+			return ""
+		}
+		return rec.Assignee
+	}
+	slices.SortStableFunc(grants, func(a, b store.Stored) int { return strings.Compare(to(a), to(b)) })
 	for i := range grants {
 		cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
 		switch {

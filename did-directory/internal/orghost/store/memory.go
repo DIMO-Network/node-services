@@ -705,7 +705,7 @@ func (s *MemoryStore) Controllers(_ context.Context, vehicle string, commitments
 	out := []string{}
 	for did, o := range s.orgs {
 		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
-			return c.RKey == vehicle && slices.Contains(commitments, openedCommitment(&c))
+			return c.Collection == collectionVehicleControl && c.RKey == vehicle && slices.Contains(commitments, openedCommitment(did, c.Record))
 		}) {
 			out = append(out, did)
 		}

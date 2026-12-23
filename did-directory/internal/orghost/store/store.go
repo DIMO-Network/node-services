@@ -15,11 +15,13 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
-// openedCommitment is the control commitment that a version of a vehicleControl
-// record opens for the org it belongs to, empty for any other commit.
-func openedCommitment(c *repo.Committed) string {
+const collectionVehicleControl = "network.dimo.org.vehicleControl"
+
+// openedCommitment is the control commitment that record, a version of a
+// vehicleControl record of org, opens for org, and empty when it opens none.
+func openedCommitment(org string, record []byte) string {
 	var o control.Opening
-	if c.Collection != "network.dimo.org.vehicleControl" || json.Unmarshal(c.Record, &o) != nil || o.Controller != c.DID {
+	if json.Unmarshal(record, &o) != nil || o.Controller != org {
 		return ""
 	}
 	commitment, err := control.Commit(o)
@@ -232,7 +234,7 @@ type Store interface {
 	// them, which an authorization makes, read no others.
 
 	// Controllers returns the orgs that opened one of commitments in a version of
-	// their vehicleControl record for vehicle.
+	// their vehicleControl record for vehicle, whichever code stored that version.
 	Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error)
 	// Parties returns controllers and every DID that a delegation which may be
 	// passed on, and does not name another vehicle, leads to from them: whoever
