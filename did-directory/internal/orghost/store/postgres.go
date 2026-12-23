@@ -139,8 +139,14 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		CREATE INDEX IF NOT EXISTS commits_assignee_idx ON commits ((record_json->>'assignee'), collection)
 			WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation');
 		-- And for one asking what it holds over one vehicle (grantedVehicleSQL).
-		CREATE INDEX IF NOT EXISTS commits_assignee_target_idx ON commits ((record_json->>'assignee'), ` + grantedVehicleSQL(`record_json`) + `)
+		-- Of hashes: a btree row holds 2,704 bytes at most, and these two strings
+		-- are the caller's, so a long pair would fail the write, or on a table
+		-- that already has one, this statement and the start.
+		CREATE INDEX IF NOT EXISTS commits_assignee_vehicle_hash_idx ON commits (md5(record_json->>'assignee'), md5(` + grantedVehicleSQL(`record_json`) + `))
 			WHERE collection = 'network.dimo.delegation';
+		-- The tags of any org that a vehicle is in, for Exclusives.
+		CREATE INDEX IF NOT EXISTS commits_membership_vehicle_hash_idx ON commits (md5(record_json->>'vehicle'))
+			WHERE collection = 'network.dimo.org.tagMembership';
 		CREATE INDEX IF NOT EXISTS commits_exclusive_target_idx ON commits ((record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array';
 		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
@@ -501,10 +507,34 @@ func (s *PostgresStore) queryStored(ctx context.Context, where string, args ...a
 	return out, rows.Err()
 }
 
-// memberAtSQL is the SQL for "membership commit m's interval contains $at".
-func memberAtSQL(at string) string {
-	return `(m.record_json->>'joinedAt')::timestamptz <= ` + at + `
-		AND (m.record_json->>'leftAt' IS NULL OR (m.record_json->>'leftAt')::timestamptz > ` + at + `)`
+// memberValues runs a query over the live memberships m that where selects and
+// returns the distinct values of field in those whose interval contains at.
+//
+// The interval is compared here and not in SQL. Its times are whatever text a
+// member of some org wrote, and one that Postgres can't cast would fail the
+// whole statement, which for Exclusives is another party's /authorize.
+func (s *PostgresStore) memberValues(ctx context.Context, field string, at time.Time, where string, args ...any) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT COALESCE(m.record_json->>'`+field+`', ''), COALESCE(m.record_json->>'joinedAt', ''), COALESCE(m.record_json->>'leftAt', '')
+		FROM heads h JOIN commits m ON m.org = h.org AND m.seq = h.record_seq AND m.collection = h.collection AND m.rkey = h.rkey
+		WHERE h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL AND `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query memberships: %w", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	out := []string{}
+	for rows.Next() {
+		var v, joined, left string
+		if err := rows.Scan(&v, &joined, &left); err != nil {
+			return nil, fmt.Errorf("scan membership: %w", err)
+		}
+		if !seen[v] && intervalContains(joined, left, at) {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out, rows.Err()
 }
 
 func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle string) ([]Stored, error) {
@@ -519,16 +549,8 @@ func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Ti
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return 0, err
 	}
-	var n int
-	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(DISTINCT m.record_json->>'vehicle')
-		FROM heads h JOIN commits m ON m.org = h.org AND m.seq = h.record_seq
-		WHERE h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
-			AND m.record_json->>'tag' = $2 AND `+memberAtSQL("$3"), org, tag, at).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("count tag: %w", err)
-	}
-	return n, nil
+	vehicles, err := s.memberValues(ctx, "vehicle", at, `h.org = $1 AND m.record_json->>'tag' = $2`, org, tag)
+	return len(vehicles), err
 }
 
 func (s *PostgresStore) Custody(ctx context.Context, org, vehicle, holder string) ([]Stored, error) {
@@ -549,29 +571,29 @@ func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee strin
 
 // grantedVehicleSQL is the SQL for the vehicle a delegation names, empty when it
 // names none: its target is a tag, or inherited. record is the record_json
-// column. commits_assignee_target_idx is over this exact expression.
+// column. commits_assignee_vehicle_hash_idx is over the hash of this exact
+// expression.
 func grantedVehicleSQL(record string) string {
 	target := record + `->'permission'->0->>'target'`
 	return `(CASE WHEN ` + target + ` LIKE 'did:%' THEN ` + target + ` ELSE '' END)`
 }
 
 func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.record_json->>'assignee' = $1
-		AND `+grantedVehicleSQL(`r.record_json`)+` IN ($2, '')`, assignee, vehicle)
+	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' 
+		AND md5(r.record_json->>'assignee') = md5($1::text) AND r.record_json->>'assignee' = $1
+		AND md5(`+grantedVehicleSQL(`r.record_json`)+`) IN (md5($2::text), md5('')) AND `+grantedVehicleSQL(`r.record_json`)+` IN ($2, '')`, assignee, vehicle)
 }
 
 func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error) {
+	tags, err := s.memberValues(ctx, "tag", at, `md5(m.record_json->>'vehicle') = md5($1::text) AND m.record_json->>'vehicle' = $1`, vehicle)
+	if err != nil {
+		return nil, err
+	}
 	// The targets are one array, not an OR, so commits_exclusive_target_idx
 	// finds the few exclusive grants over them: this runs for every /authorize.
 	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
-		AND jsonb_typeof(r.record_json->'dimo:exclusive') = 'array' AND jsonb_array_length(r.record_json->'dimo:exclusive') > 0
-		AND r.record_json->'permission'->0->>'target' = ANY (ARRAY(
-			SELECT $1::text
-			UNION ALL
-			SELECT m.record_json->>'tag'
-			FROM heads mh JOIN commits m ON m.org = mh.org AND m.seq = mh.record_seq
-			WHERE mh.collection = 'network.dimo.org.tagMembership' AND mh.tombstone_seq IS NULL
-				AND m.record_json->>'vehicle' = $1 AND `+memberAtSQL("$2")+`))`, vehicle, at)
+		AND jsonb_typeof(r.record_json->'dimo:exclusive') = 'array' AND r.record_json->'dimo:exclusive' <> '[]'::jsonb
+		AND r.record_json->'permission'->0->>'target' = ANY ($1::text[])`, append(tags, vehicle))
 }
 
 func (s *PostgresStore) DelegationsOver(ctx context.Context, org, target string) ([]Stored, error) {

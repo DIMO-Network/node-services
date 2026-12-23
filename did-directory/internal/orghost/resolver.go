@@ -273,9 +273,12 @@ func (r *Resolver) Exclusives(ctx context.Context, vehicle string, at time.Time)
 func holdsOf(sts []store.Stored, at time.Time) ([]delegation.ExclusiveHold, error) {
 	var holds []delegation.ExclusiveHold
 	for i := range sts {
+		// A claim that does not decode is one its writer could never act under,
+		// and any org may have written it: it holds nothing, and must not fail
+		// the question for everybody else who asks about the vehicle.
 		rec, err := odrl.Decode(sts[i].Record)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", sts[i].URI, err)
+			continue
 		}
 		if len(rec.Exclusive) == 0 || !rec.Validity.Set().Contains(at) {
 			continue

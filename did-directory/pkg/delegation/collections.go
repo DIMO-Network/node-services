@@ -59,8 +59,29 @@ func (m *MembershipRecord) Validate(org string) error {
 	if m.JoinedAt.IsZero() {
 		return errors.New("joinedAt is required")
 	}
+	if err := checkTime("joinedAt", &m.JoinedAt); err != nil {
+		return err
+	}
+	if err := checkTime("leftAt", m.LeftAt); err != nil {
+		return err
+	}
 	if m.LeftAt != nil && !m.LeftAt.After(m.JoinedAt) {
 		return errors.New("leftAt must be after joinedAt")
+	}
+	return nil
+}
+
+// checkTime refuses a time that Go parses and other readers of the record don't:
+// Postgres has no year 0, and no zone further than 15:59 from UTC.
+func checkTime(field string, t *time.Time) error {
+	if t == nil {
+		return nil
+	}
+	if y := t.UTC().Year(); y < 1 || y > 9999 || t.Year() < 1 || t.Year() > 9999 {
+		return fmt.Errorf("%s: the year must be 1 to 9999", field)
+	}
+	if _, offset := t.Zone(); offset <= -16*3600 || offset >= 16*3600 {
+		return fmt.Errorf("%s: the UTC offset must be under 16 hours", field)
 	}
 	return nil
 }
@@ -75,6 +96,12 @@ func (p *CustodyPeriod) Validate() error {
 	}
 	if p.From.IsZero() {
 		return errors.New("from is required")
+	}
+	if err := checkTime("from", &p.From); err != nil {
+		return err
+	}
+	if err := checkTime("until", p.Until); err != nil {
+		return err
 	}
 	if p.Until != nil && !p.Until.After(p.From) {
 		return errors.New("until must be after from")
