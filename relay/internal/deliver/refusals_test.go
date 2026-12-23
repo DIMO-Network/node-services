@@ -425,6 +425,19 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 		}
 	}
 	assert.False(t, w.waits("A"))
+
+	// Half of the memory is not free, but a share is: that is enough only later.
+	w.leave("A", p, 40)
+	w.wait.events = maxWaiting - maxWaiting/shares
+	w.goBack()
+	assert.True(t, w.waits("A"))
+	w.Now = func() time.Time { return time.Now().Add(lessRoom) }
+	w.wait.events++
+	w.goBack()
+	assert.True(t, w.waits("A"))
+	w.wait.events--
+	w.goBack()
+	assert.False(t, w.waits("A"))
 }
 
 // Cars that can never be checked don't keep the group's offset where it is: after

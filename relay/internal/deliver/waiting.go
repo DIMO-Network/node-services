@@ -29,6 +29,8 @@ type waiting struct {
 	left map[string]map[partition]int64
 	// back is what goBack is reading again, in the same form.
 	back map[string]map[partition]int64
+	// wentBack is when that was.
+	wentBack time.Time
 	// next is when to try again, and attempt how often that was in vain.
 	next    time.Time
 	attempt int
@@ -58,6 +60,9 @@ const (
 	maxWaitingBytes = 8 << 20
 	shares          = 10
 	longWait        = 6 * time.Hour
+	// lessRoom is how long after goBack one share free is enough to do it again:
+	// each time costs reading everybody's records since.
+	lessRoom = 10 * time.Minute
 	// maxWait is the longest between two tries.
 	maxWait = time.Minute
 	// proof is how long after a car began to wait another car's event must be
@@ -126,10 +131,15 @@ func (w *Worker) leave(car string, p partition, offset int64) {
 	}
 }
 
-// goBack reads again what was left in Kafka, once half of the memory is free. The
-// records of other cars were dealt with, and batch passes over them.
+// goBack reads again what was left in Kafka, once half of the memory is free, or
+// after a while one share. The records of other cars were dealt with, and batch
+// passes over them.
 func (w *Worker) goBack() {
-	if len(w.wait.left) == 0 || w.wait.events > maxWaiting/2 || w.wait.bytes > maxWaitingBytes/2 {
+	parts := 2
+	if w.Now().Sub(w.wait.wentBack) >= lessRoom {
+		parts = shares
+	}
+	if len(w.wait.left) == 0 || w.wait.events > maxWaiting-maxWaiting/parts || w.wait.bytes > maxWaitingBytes-maxWaitingBytes/parts {
 		return
 	}
 	back, first := w.wait.left, map[partition]int64{}
@@ -167,7 +177,7 @@ func (w *Worker) goBack() {
 		offsets[p.topic][p.id] = kgo.EpochOffset{Epoch: -1, Offset: at}
 	}
 	w.mu.Unlock()
-	w.wait.back, w.wait.left = back, nil
+	w.wait.back, w.wait.left, w.wait.wentBack = back, nil, w.Now()
 	if len(offsets) > 0 {
 		w.Kafka.SetOffsets(offsets)
 	}
