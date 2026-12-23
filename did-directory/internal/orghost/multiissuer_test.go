@@ -372,6 +372,17 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		assert.EqualError(t, err, "fetch JWKS: 302 Found", "and the error does not repeat the Location")
 		assert.Zero(t, hits.Load())
 	})
+	t.Run("headers", func(t *testing.T) {
+		for size, ok := range map[int]bool{maxRemoteHeaderBytes / 2: true, 2 * maxRemoteHeaderBytes: false} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Filler", strings.Repeat("a", size))
+				_, _ = w.Write([]byte("{}"))
+			}))
+			defer srv.Close()
+			_, err := jwksFetch(remoteJWKSClient(allow), srv.URL, 1<<20)(t.Context())
+			assert.Equal(t, ok, err == nil, "%d bytes: %v", size, err)
+		}
+	})
 	t.Run("status and size", func(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 2<<20)) })
