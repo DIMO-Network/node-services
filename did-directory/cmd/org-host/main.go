@@ -137,8 +137,8 @@ func main() {
 	if err := registry.RegisterMetrics(prometheus.DefaultRegisterer); err != nil {
 		log.Fatal().Err(err).Msg("Failed to register the issuer registry's metrics")
 	}
-	go registry.Run(ctx)
 	auth.UseRegistry(registry)
+	go registry.Run(ctx)
 	log.Info().Int("registered_issuers", registry.Len()).Int("issuer_admins", len(cfg.IssuerAdminDIDs)).
 		Msg("Registered customer nodes may call /authorize; issuer admins may change which")
 

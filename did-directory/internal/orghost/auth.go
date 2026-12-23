@@ -112,10 +112,18 @@ type JWKSAuthenticator struct {
 	newRemoteFetch func(jwksURL string) func(ctx context.Context) ([]byte, error)
 }
 
-// remoteCache is a registered issuer's key set and the URL it comes from.
+// remoteCache is a registered issuer's key set and the registration it was
+// fetched for.
 type remoteCache struct {
-	url string
+	reg store.IssuerRegistration
 	*jwksCache
+}
+
+// isFor reports whether the key set belongs to reg. Every write of a
+// registration sets UpdatedAt, so a node removed and registered again is
+// another one even on a replica that never saw it gone.
+func (rc *remoteCache) isFor(reg store.IssuerRegistration) bool {
+	return rc.reg.NodeID == reg.NodeID && rc.reg.JWKSURL == reg.JWKSURL && rc.reg.UpdatedAt.Equal(reg.UpdatedAt)
 }
 
 // jwksCache is one issuer's key set: fetched again when it is due, by one
@@ -125,6 +133,8 @@ type jwksCache struct {
 	fetch func(ctx context.Context) ([]byte, error)
 	// parse reads a fetched set; nil means parseJWKS.
 	parse func(data []byte) (map[string]*rsa.PublicKey, error)
+	// failed, when set, is told of each fetch that gave no set.
+	failed func(error)
 	// now is the clock the refresh schedule runs on; nil means time.Now.
 	now func() time.Time
 
@@ -202,13 +212,16 @@ func (a *JWKSAuthenticator) UseProofStore(ps store.ProofStore, perSubject int, u
 
 // UseRegistry makes the authenticator also accept tokens from the issuers r
 // holds. It is called before the host serves.
-func (a *JWKSAuthenticator) UseRegistry(r *IssuerRegistry) { a.registry = r }
+func (a *JWKSAuthenticator) UseRegistry(r *IssuerRegistry) {
+	a.registry = r
+	r.notifyReload(a.dropRemoved)
+}
 
 // NewJWKSAuthenticatorFromURL fetches the key set from url now, again every
 // five minutes so removed keys drop, and on a key id it does not hold at most
 // once a minute. Every fetch gives up after five seconds.
 func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience string) (*JWKSAuthenticator, error) {
-	fetch := jwksFetch(&http.Client{Timeout: jwksFetchTimeout}, url)
+	fetch := jwksFetch(&http.Client{Timeout: jwksFetchTimeout}, url, maxJWKSBytes)
 	body, err := fetch(ctx)
 	if err != nil {
 		return nil, err
@@ -221,8 +234,8 @@ func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience stri
 	return a, nil
 }
 
-// jwksFetch returns a fetch of url through client, of at most 1 MiB.
-func jwksFetch(client *http.Client, url string) func(ctx context.Context) ([]byte, error) {
+// jwksFetch returns a fetch of url through client, of at most maxBytes.
+func jwksFetch(client *http.Client, url string, maxBytes int64) func(ctx context.Context) ([]byte, error) {
 	return func(ctx context.Context) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -236,13 +249,17 @@ func jwksFetch(client *http.Client, url string) func(ctx context.Context) ([]byt
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("fetch JWKS: %s", resp.Status)
 		}
-		return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		if err == nil && int64(len(body)) > maxBytes {
+			return nil, fmt.Errorf("fetch JWKS: more than %d bytes", maxBytes)
+		}
+		return body, err
 	}
 }
 
 // remoteJWKSFetch is the fetch for a registered issuer's key set.
 func remoteJWKSFetch(jwksURL string) func(ctx context.Context) ([]byte, error) {
-	return jwksFetch(remoteJWKSClient(publicAddressOnly), jwksURL)
+	return jwksFetch(remoteJWKSClient(publicAddressOnly), jwksURL, maxRemoteJWKSBytes)
 }
 
 // remoteJWKSClient is the HTTP client for registered issuers' key sets. A
@@ -330,7 +347,14 @@ const (
 	maxRemoteRSABits      = 4096
 	maxRemoteExponentBits = 31 // so it is at most 2^31-1, and fits an int
 	maxRemoteKeys         = 16
+	// maxRemoteJWKSBytes is several times what 16 keys take. A set is parsed
+	// whole before its keys are counted, and small entries take far more memory
+	// than bytes.
+	maxRemoteJWKSBytes = 64 << 10
 )
+
+// maxJWKSBytes bounds the static issuer's set.
+const maxJWKSBytes = 1 << 20
 
 // remoteKey reads k within the limits.
 func remoteKey(k jwk) (*rsa.PublicKey, error) {
@@ -484,21 +508,43 @@ func (c *jwksCache) refresh(done chan struct{}) {
 	}
 	c.refreshing, c.refreshingAll = nil, false
 	c.mu.Unlock()
+	if err != nil && c.failed != nil {
+		c.failed(err)
+	}
 	close(done)
 }
 
+// dropRemoved forgets the key sets of issuers that are no longer registered as
+// they were: a node retired because its key leaked must not be trusted under
+// that key again when it is rebuilt at the same address.
+func (a *JWKSAuthenticator) dropRemoved() {
+	a.remoteMu.Lock()
+	defer a.remoteMu.Unlock()
+	for iss, rc := range a.remote {
+		if reg, ok := a.registry.Lookup(iss); !ok || !rc.isFor(reg) {
+			delete(a.remote, iss)
+		}
+	}
+}
+
 // remoteFor returns the key set of a registered issuer: an empty one the first
-// time, or after its JWKS URL changed, so the first request waits for a fetch.
+// time, or after its registration was written again, so the first request waits
+// for a fetch.
 func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwksCache {
 	a.remoteMu.Lock()
 	defer a.remoteMu.Unlock()
-	if rc, ok := a.remote[reg.DauthIssuer]; ok && rc.url == reg.JWKSURL {
+	if rc, ok := a.remote[reg.DauthIssuer]; ok && rc.isFor(reg) {
 		return rc.jwksCache
 	}
 	issuer, log := reg.DauthIssuer, a.registry.log
-	rc := &remoteCache{url: reg.JWKSURL, jwksCache: &jwksCache{
+	rc := &remoteCache{reg: reg, jwksCache: &jwksCache{
 		fetch: a.newRemoteFetch(reg.JWKSURL), now: a.clock,
 		parse: func(data []byte) (map[string]*rsa.PublicKey, error) { return parseRemoteJWKS(data, issuer, log) },
+		// At most once a minute, as fetches are. Nothing else says why a node's
+		// tokens are refused: to the node it is an unknown signing key.
+		failed: func(err error) {
+			log.Warn().Err(err).Str("dauth_issuer", issuer).Msg("could not fetch a registered issuer's JWKS")
+		},
 	}}
 	a.remote[reg.DauthIssuer] = rc
 	return rc.jwksCache

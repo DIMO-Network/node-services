@@ -368,7 +368,7 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		mux.HandleFunc("/elsewhere", func(http.ResponseWriter, *http.Request) { hits.Add(1) })
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
-		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/keys")(t.Context())
+		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/keys", 1<<20)(t.Context())
 		assert.ErrorContains(t, err, "may not redirect")
 		assert.Zero(t, hits.Load())
 	})
@@ -377,11 +377,13 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 2<<20)) })
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
-		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/missing")(t.Context())
+		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/missing", 1<<20)(t.Context())
 		assert.ErrorContains(t, err, "404")
-		body, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/big")(t.Context())
+		body, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20)(t.Context())
 		require.NoError(t, err)
-		assert.Len(t, body, 1<<20)
+		assert.Len(t, body, 2<<20)
+		_, err = jwksFetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20-1)(t.Context())
+		assert.ErrorContains(t, err, "more than", "refused, not cut short")
 	})
 }
 
@@ -585,4 +587,80 @@ func TestMultiIssuer_SlowIssuerBlocksOnlyItself(t *testing.T) {
 	assert.NoError(t, err)
 	close(release)
 	wg.Wait()
+}
+
+// A node retired because its key leaked, then registered again at the same
+// address, is not trusted under the old key: not even while its new dauth
+// cannot be reached, nor on a replica that never saw it gone.
+func TestMultiIssuer_RegisteredAgainForgetsItsKeys(t *testing.T) {
+	reg := nodeReg("n1", din1DID)
+	for name, again := range map[string]func(t *testing.T, f *regFixture){
+		"deleted, then registered": func(t *testing.T, f *regFixture) {
+			_, err := f.reg.Delete(t.Context(), "n1")
+			require.NoError(t, err)
+			assert.Empty(t, f.auth.remote, "the keys go with the registration")
+			_, err = f.reg.Put(t.Context(), reg)
+			require.NoError(t, err)
+		},
+		"both between two reloads": func(t *testing.T, f *regFixture) {
+			_, err := f.st.DeleteIssuer(t.Context(), "n1")
+			require.NoError(t, err)
+			_, err = f.st.PutIssuer(t.Context(), reg)
+			require.NoError(t, err)
+			require.NoError(t, f.reg.Reload(t.Context()))
+		},
+		"replaced": func(t *testing.T, f *regFixture) {
+			_, err := f.reg.Put(t.Context(), reg)
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRegFixture(t)
+			_, err := f.nodeToken(t, din1DID)
+			require.NoError(t, err)
+			require.NoError(t, f.reg.Reload(t.Context()))
+			require.Len(t, f.auth.remote, 1, "a reload that changes nothing keeps them")
+
+			f.remote.fail(errors.New("the new dauth is not up yet"))
+			again(t, f)
+			_, err = f.nodeToken(t, din1DID)
+			assert.ErrorIs(t, err, ErrUnauthenticated, "the leaked key")
+
+			f.remote.fail(nil)
+			rebuilt := newIssuer(t)
+			f.remote.serve(n1Issuer+"/keys", rebuilt.jwks())
+			f.clock.advance(61 * time.Second)
+			require.NoError(t, f.reg.Reload(t.Context()))
+			_, err = f.present(t, rebuilt, n1Issuer, din1DID)
+			assert.NoError(t, err)
+			_, err = f.nodeToken(t, din1DID)
+			assert.ErrorIs(t, err, ErrUnauthenticated)
+		})
+	}
+}
+
+// Why a node's tokens are refused is in the log, once per fetch.
+func TestMultiIssuer_FailedFetchIsLogged(t *testing.T) {
+	f := newRegFixture(t)
+	var buf lockedBuffer
+	f.reg.log = zerolog.New(&buf)
+	f.remote.fail(errors.New("refused address 10.1.2.3"))
+	for range 5 {
+		_, err := f.nodeToken(t, din1DID)
+		require.ErrorIs(t, err, ErrUnauthenticated)
+	}
+	require.Eventually(t, func() bool { return len(buf.lines(t)) > 0 }, 5*time.Second, time.Millisecond)
+	lines := buf.lines(t)
+	require.Len(t, lines, 1)
+	assert.Equal(t, "warn", lines[0]["level"])
+	assert.Equal(t, n1Issuer, lines[0]["dauth_issuer"])
+	assert.Contains(t, lines[0]["error"], "refused address 10.1.2.3")
+}
+
+func TestRemoteJWKS_SetAtEveryLimitFits(t *testing.T) {
+	var set []map[string]string
+	for i := range maxRemoteKeys {
+		set = append(set, rsaJWK(fmt.Sprintf("%064d", i), oddOf(maxRemoteRSABits), big.NewInt(1<<31-1)))
+	}
+	assert.Less(t, 2*len(rsaSet(t, set...)), maxRemoteJWKSBytes)
 }

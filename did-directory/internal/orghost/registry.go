@@ -130,6 +130,8 @@ type IssuerRegistry struct {
 	byIssuer map[string]store.IssuerRegistration
 	dids     map[string]bool
 	loadedAt time.Time
+	// onReload is called after each successful reload.
+	onReload func()
 }
 
 // NewIssuerRegistry builds an empty registry over st that Run reloads every
@@ -166,9 +168,20 @@ func (r *IssuerRegistry) Reload(ctx context.Context) error {
 		}
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.byIssuer, r.dids, r.loadedAt = byIssuer, dids, at
+	onReload := r.onReload
+	r.mu.Unlock()
+	if onReload != nil {
+		onReload()
+	}
 	return nil
+}
+
+// notifyReload makes f run after each successful reload.
+func (r *IssuerRegistry) notifyReload(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onReload = f
 }
 
 // Lookup returns the registration whose DauthIssuer is exactly iss. A stale
