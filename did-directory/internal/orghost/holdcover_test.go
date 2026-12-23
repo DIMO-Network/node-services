@@ -125,3 +125,33 @@ func TestExclusiveHold_EditThatDoesNotCount(t *testing.T) {
 		})
 	}
 }
+
+// Who holds a car exclusively may pass that on, also when its grant doesn't say so
+// (redelegate.exclusive). The newer hold is in force against the older one too.
+func TestExclusiveHold_PassedOn(t *testing.T) {
+	const unlock = "command:unlock"
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			car, platform, driver := carOf(org), org+"-platform", org+"-driver"
+			h.fleet(org)
+			h.publish(platform)
+			status, body := h.do(http.MethodPost, "/orgs/"+platform, platform, nil)
+			require.Equal(t, http.StatusCreated, status, body)
+			h.grantRole(platform, roleRecord(platform, admin, delegation.Covers{Inherit: true}, "org:admin", "org:members", "delegation:create"))
+			h.clock = day(1)
+			own := h.grantTo(org, platform, "own", delegation.Record{Covers: delegation.Covers{Vehicle: car}, Abilities: []string{unlock}, Exclusive: []string{unlock},
+				Redelegate: delegation.Redelegate{Mode: delegation.RedelegateAttenuated, MaxDepth: 1}})
+			status, body = h.authorize(day(2), own, platform, car, unlock)
+			require.Equal(t, http.StatusOK, status, body)
+			h.clock = day(3)
+			passed := h.grantTo(platform, driver, "passed", delegation.Record{Covers: delegation.Covers{Vehicle: car}, Basis: []string{own}, Abilities: []string{unlock}, Exclusive: []string{unlock}})
+			status, body = h.authorize(day(4), passed, driver, car, unlock)
+			require.Equal(t, http.StatusOK, status, body)
+			status, body = h.authorize(day(4), own, platform, car, unlock)
+			assert.Equal(t, http.StatusForbidden, status, body)
+			assert.Equal(t, CodeExclusiveHold, body["code"])
+		})
+	}
+}
