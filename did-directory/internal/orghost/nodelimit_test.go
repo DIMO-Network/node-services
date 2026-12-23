@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -117,7 +118,8 @@ func TestNodeLimit_TotalLeavesRoomForStaticIssuers(t *testing.T) {
 		h.admitted(h.node("n1", din1DID), "n1")
 		h.admitted(h.node("n2", "did:dimo:din2"), "n2")
 	}
-	h.limited(h.node("n3", "did:dimo:din3"), "the total is spent")
+	h.admitted(h.node("n3", "did:dimo:din3"), "the total is spent, but n3 has had none of it")
+	h.limited(h.node("n3", "did:dimo:din3"), "and gets no more")
 	for range 20 {
 		h.admitted(h.static(), "DIMO's own issuers have the rest")
 	}
@@ -138,10 +140,82 @@ func TestNodeLimit_RefusedRequestsDoNotSpendTheTotal(t *testing.T) {
 		ok, _, _ := l.allow(n, now)
 		assert.True(t, ok, n)
 	}
-	ok, wait, total := l.allow("n5", now)
-	assert.False(t, ok)
-	assert.True(t, total)
+	assert.Zero(t, l.all.common, "four requests of the total's four")
+}
+
+// Nodes that ask for all they may cannot take a quieter node's share of the
+// total, and together get no more than the total.
+func TestNodeLimit_BusyNodesDoNotStarveAnother(t *testing.T) {
+	l := newNodeLimits(0, 0, 0)
+	now := time.Now()
+	const seconds = 60
+	quiet, asked, busy := 0, 0, 0
+	for ms := range seconds * 1000 {
+		at := now.Add(time.Duration(ms) * time.Millisecond)
+		if ms%10 == 0 {
+			for i := range 6 {
+				if ok, _, _ := l.allow(fmt.Sprintf("busy%d", i), at); ok {
+					busy++
+				}
+			}
+		}
+		// Comes late, and stays under an equal share, 50/7.
+		if ms > 5000 && ms%200 == 1 {
+			asked++
+			if ok, _, _ := l.allow("quiet", at); ok {
+				quiet++
+			}
+		}
+	}
+	assert.Equal(t, asked, quiet, "all of the quiet node's requests pass")
+	total := DefaultAllNodesRatePerSecond*seconds + 2*DefaultAllNodesRatePerSecond
+	assert.LessOrEqual(t, busy+quiet, total+7, "a burst, the rate, and one request for each node that turns up")
+	assert.Greater(t, busy+quiet, total-DefaultAllNodesRatePerSecond, "none of the total is wasted")
+
+	ok, wait := true, time.Duration(0)
+	for ok {
+		ok, wait = l.all.allow("busy0", now.Add(seconds*time.Second))
+	}
 	assert.Positive(t, wait)
+	assert.LessOrEqual(t, wait, time.Second)
+}
+
+// countedProofs counts what reaches the proof store.
+type countedProofs struct {
+	store.ProofStore
+	recorded int
+}
+
+func (c *countedProofs) RecordProof(ctx context.Context, p store.Proof, now time.Time, perSubject int) error {
+	c.recorded++
+	return c.ProofStore.RecordProof(ctx, p, now, perSubject)
+}
+
+// What a node may not do is refused before its proof is recorded, which takes
+// the database.
+func TestNodeLimit_RefusedRequestsDoNotReachTheProofStore(t *testing.T) {
+	var buf lockedBuffer
+	h := newLimitedHost(t, &buf, func(o *Options) { o.NodeRatePerSecond, o.NodeBurst = 1, 2 })
+	proofs := &countedProofs{ProofStore: store.NewMemoryProofs(0)}
+	h.auth.UseProofStore(proofs, DefaultProofsPerSubject, []string{dauthDID})
+	h.admitted(h.node("n1", din1DID), "within the burst")
+	h.admitted(h.node("n1", din1DID), "within the burst")
+	for range 5 {
+		h.limited(h.node("n1", din1DID), "over it")
+	}
+	status, body, err := h.send(http.MethodGet, "/me/roles", h.node("n2", dauthDID), nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "issuer_scope", body["code"])
+	assert.Equal(t, 2, proofs.recorded)
+
+	// Somebody without the node's credentials spends none of its rate.
+	for range 5 {
+		status, _ := h.ask("not a token")
+		assert.Equal(t, http.StatusUnauthorized, status)
+	}
+	h.clock = h.clock.Add(time.Second)
+	h.admitted(h.node("n1", din1DID), "one a second")
 }
 
 // The defaults leave at least half of the directory's limit to DIMO's own

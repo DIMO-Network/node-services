@@ -118,7 +118,8 @@ type Options struct {
 	StaticIssuer string
 	// NodeRatePerSecond and NodeBurst limit how fast each registered node may
 	// call POST /authorize, and AllNodesRatePerSecond how fast all of them
-	// together may, with twice that as burst. Below one means the default.
+	// together may, with twice that as burst: when they want more, each gets
+	// an equal share. Below one means the default.
 	NodeRatePerSecond, NodeBurst, AllNodesRatePerSecond int
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
@@ -197,7 +198,7 @@ func New(o Options) *fiber.App {
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, s.limitNode, read, s.authorize)
+	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)
@@ -285,6 +286,10 @@ const scopesKey = "scopes"
 
 const nodeKey = "node"
 
+// errIssuerScope refuses a registered issuer's token on every route but
+// /authorize.
+var errIssuerScope = errors.New("a registered issuer's token may only call /authorize")
+
 // authenticate resolves the caller's DID into c.Locals(callerKey) and its
 // token's scopes into c.Locals(scopesKey). Bad credentials are 401
 // invalid_token; credentials that could not be checked (ErrUnavailable, or any
@@ -303,8 +308,27 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 		Proof:         c.Get(dpop.HeaderName),
 		Method:        c.Method(),
 		Path:          strings.Clone(c.Path()),
+		// Asked before the proof is recorded, so what a node may not do costs
+		// the database nothing.
+		Admit: func(id Identity) error {
+			switch {
+			case id.Node == "":
+				return nil
+			case !allowRegistered:
+				return errIssuerScope
+			}
+			return s.limitNode(id.Node)
+		},
 	})
 	if err != nil {
+		var limited *nodeLimitedError
+		if errors.As(err, &limited) {
+			c.Set(fiber.HeaderRetryAfter, strconv.Itoa(retryAfterSeconds(limited.wait)))
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error(), "code": "too_many_requests"})
+		}
+		if errors.Is(err, errIssuerScope) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "issuer_scope"})
+		}
 		if errors.Is(err, ErrUnauthenticated) {
 			c.Set(fiber.HeaderWWWAuthenticate, `DPoP error="invalid_token"`)
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": err.Error(), "code": "invalid_token"})
@@ -321,12 +345,6 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"error": "could not check the request's credentials, retry shortly",
 			"code":  "temporarily_unavailable",
-		})
-	}
-	if id.Node != "" && !allowRegistered {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-			"error": "a registered issuer's token may only call /authorize",
-			"code":  "issuer_scope",
 		})
 	}
 	c.Locals(callerKey, strings.Clone(id.DID))

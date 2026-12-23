@@ -108,7 +108,8 @@ ADMIN_DIDS: []
 ISSUER_ADMIN_DIDS: []
 # How fast each registered node may call POST /authorize, in requests a second
 # with this burst; past it that node gets 429 with Retry-After. The third is the
-# limit for all registered nodes together, with bursts of twice that. Each
+# limit for all registered nodes together, with bursts of twice that, shared
+# equally when they want more. Each
 # request may read the directory, so keep it at half the directory's
 # RATE_LIMIT_RPS or less. Each replica counts by itself, as the directory counts
 # it. They cannot be turned off. ISSUER_DIDS are not limited.

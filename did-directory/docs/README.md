@@ -33,7 +33,7 @@ Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control
 |---|---|---|
 | `NODE_RATE_LIMIT_RPS` | 20 | requests a second from one node |
 | `NODE_RATE_LIMIT_BURST` | 40 | one node's burst |
-| `ALL_NODES_RATE_LIMIT_RPS` | 50 (bursts of 100) | requests a second from all registered nodes together; keep it at half the directory's `RATE_LIMIT_RPS` (100) or less |
+| `ALL_NODES_RATE_LIMIT_RPS` | 50 (bursts of 100) | requests a second from all registered nodes together, shared equally when they want more; keep it at half the directory's `RATE_LIMIT_RPS` (100) or less |
 
 **Capacity.** din and vt remember a grant for a minute, so 20 a second covers about 1,200 active cars per node on each org host replica, before that node's dauth and vt add their own requests. This is arithmetic, not a load test. For a larger node raise `NODE_RATE_LIMIT_RPS` first, and `NODE_RATE_LIMIT_BURST` with it. When the nodes together come near the total, raise `ALL_NODES_RATE_LIMIT_RPS` and the directory's `RATE_LIMIT_RPS` with it.
 

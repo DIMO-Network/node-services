@@ -41,8 +41,8 @@ var ErrUnavailable = errors.New("authentication temporarily unavailable")
 // tests and a later service-to-service scheme can supply their own.
 type Authenticator interface {
 	// Authenticate returns the identity behind the request's credentials,
-	// ErrUnauthenticated when they are missing or bad, or ErrUnavailable when
-	// they could not be checked right now.
+	// ErrUnauthenticated when they are missing or bad, ErrUnavailable when
+	// they could not be checked right now, or what cred.Admit refused it with.
 	Authenticate(ctx context.Context, cred Credentials) (Identity, error)
 }
 
@@ -55,6 +55,10 @@ type Credentials struct {
 	// Path is the request path; the proof's htu is this host's public URL
 	// (the audience) followed by it.
 	Path string
+	// Admit, when set, is asked about the caller once its credentials check
+	// out, before anything is written down for the request. Its error refuses
+	// the request, and Authenticate returns it as it is.
+	Admit func(Identity) error
 }
 
 // Identity is an authenticated caller: its DID and the scopes its token
@@ -675,6 +679,11 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 		subject = reg.NodeID + " " + claims.Sub
 	case a.unlimited[claims.Sub]:
 		limit = 0
+	}
+	if cred.Admit != nil {
+		if err := cred.Admit(id); err != nil {
+			return Identity{}, err
+		}
 	}
 	if err := a.remember(ctx, cred.Proof, jkt, subject, limit); err != nil {
 		return Identity{}, err
