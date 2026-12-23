@@ -251,8 +251,7 @@ var indexes = []index{
 	{name: "commits_link_idx", on: `commits (org, md5(` + firstBasisSQL + `), md5(` + targetSQL + `)) WHERE collection = 'network.dimo.delegation'`},
 	{name: "commits_links_idx", on: `commits (org, md5(` + targetSQL + `)) WHERE collection = 'network.dimo.delegation' AND record_json->'dimo:basis'->>1 IS NOT NULL`},
 	// For replicas of the version before these, during an update and after a
-	// rollback. Nothing here uses them: drop them in the release after.
-	{name: "commits_membership_vehicle_hash_idx", on: `commits (md5(record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
+	// rollback. Nothing here uses it: drop it in the release after.
 	{name: "commits_exclusive_target_idx", on: `commits ((record_json->'permission'->0->>'target')) WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array'`},
 	// commits.opens is the control commitment that a version of a vehicleControl
 	// record opens, empty when it opens none, and NULL when nobody worked it out

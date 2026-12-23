@@ -494,7 +494,7 @@ func catalog(t *testing.T, db *pgxpool.Pool) []string {
 func TestPostgres_UpgradesFromEveryEarlierSchema(t *testing.T) {
 	registry := []string{`DROP TABLE issuer_registrations`}
 	var lookup []string
-	for _, index := range []string{"commits_assignee_vehicle_hash_idx", "commits_membership_vehicle_hash_idx", "commits_link_idx", "commits_links_idx", "commits_opens_idx", "commits_unopened_idx"} {
+	for _, index := range []string{"commits_assignee_vehicle_hash_idx", "commits_link_idx", "commits_links_idx", "commits_opens_idx", "commits_unopened_idx"} {
 		lookup = append(lookup, `DROP INDEX IF EXISTS `+index)
 	}
 	// These had the same names, over whole DIDs.
