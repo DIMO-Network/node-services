@@ -69,8 +69,17 @@ func TestMain(m *testing.M) {
 		build := exec.Command("go", "build", "-C", repo, "-o", dir, "./dauth/cmd/dauth", "./did-directory/cmd/did-directory", "./did-directory/cmd/org-host",
 			"./did-directory/cmd/dimocli", "./din/cmd/din", "./relay/cmd/node-relay")
 		build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=1")
+		named, err := orgHostThatDials(dir)
+		if err != nil {
+			log.Print(err)
+			return 1
+		}
 		if bin != dir {
-			build = exec.Command("true")
+			build, named = exec.Command("true"), exec.Command("true")
+		}
+		if out, err := named.CombinedOutput(); err != nil {
+			log.Printf("build: %v\n%s", err, out)
+			return 1
 		}
 		if out, err := build.CombinedOutput(); err != nil {
 			log.Printf("build: %v\n%s", err, out)
@@ -221,20 +230,35 @@ func (d *dimo) startDauth(t *testing.T, port, base string, env ...string) *rsa.P
 	return &key.PublicKey
 }
 
-// startDIMO runs all of DIMO's side. issuer is the DID of the node's din, which
-// may ask the org host about grants, and relayURL the relay's API.
-func (d *dimo) start(t *testing.T, issuer, relayURL string) {
+// start runs all of DIMO's side. relayURL is the relay's API. The node's din,
+// whose DID is issuer, may ask the org host about grants: by the host's own
+// settings, or, for a customer's node c, once it is registered.
+func (d *dimo) start(t *testing.T, issuer, relayURL string, c *customer) {
 	t.Helper()
 	dauthPort, orgPort := port(t), port(t)
 	d.dauth, d.orgHost = "http://127.0.0.1:"+dauthPort, "http://127.0.0.1:"+orgPort
+	program, env := "org-host", []string(nil)
+	if c != nil {
+		c.front = newFront(t, d.orgHost)
+		d.orgHost = c.front.URL
+		program, env = "org-host-dials", []string{"SSL_CERT_FILE=" + c.roots, dialEnv + "=" + c.dauth}
+	}
 	d.startDauth(t, dauthPort, d.dauth, "SIGNIN_ALLOWED_AUDIENCES="+d.orgHost+","+relayURL)
-	settings := file(t, "org-host.yaml", must(json.Marshal(map[string]any{ // JSON is YAML
+	m := map[string]any{
 		"PORT": must(net.LookupPort("tcp", orgPort)), "LOG_LEVEL": "info", "ORG_SIGNER": "local",
 		"MASTER_KEY":        base64.StdEncoding.EncodeToString(make([]byte, 32)),
 		"IDENTITY_JWKS_URL": d.dauth + "/signin/keys", "IDENTITY_ISSUER": d.dauth + "/signin", "IDENTITY_AUDIENCE": d.orgHost,
 		"DIRECTORY_URL": d.directory, "ISSUER_DIDS": []string{issuer}, "CONTROL_CACHE_TTL": "100ms",
-	})))
-	start(t, "org-host", []string{"-settings", settings})
+	}
+	if c != nil {
+		m["ISSUER_DIDS"], m["ISSUER_ADMIN_DIDS"] = []string{}, []string{c.admin.DID}
+		m["NODE_RATE_LIMIT_RPS"], m["NODE_RATE_LIMIT_BURST"] = c.rps, c.burst
+	}
+	settings := file(t, "org-host.yaml", must(json.Marshal(m))) // JSON is YAML
+	_, out := start(t, program, []string{"-settings", settings}, env...)
+	if c != nil {
+		c.log = out
+	}
 	waitFor(t, http.DefaultClient, d.orgHost+"/health")
 }
 
@@ -265,11 +289,17 @@ func relayProvisioner(issuer string, pub *rsa.PublicKey) map[string]any {
 	}
 }
 
-// startNode runs a node that lists relay.
-func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog string) *node {
+// startNode runs a node that lists relay. Its own dauth speaks for it to the org
+// host when it is a customer's, c, and DIMO's does otherwise.
+func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog string, c *customer) *node {
 	t.Helper()
 	n := &node{din: din, addr: map[string]string{}, pool: x509.NewCertPool(), lake: catalog, data: t.TempDir()}
-	web := must(minica.New(minica.WithName("web"))) // the public CA that the bare web names use
+	var web *minica.CA // the public CA that the bare web names use
+	if c != nil {
+		web, n.addr["dauth"] = c.web, c.dauth
+	} else {
+		web = must(minica.New(minica.WithName("web")))
+	}
 	n.pool.AddCert(web.Root)
 	leaf := func(ca *minica.CA, name string) (crt, key []byte) {
 		k := must(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
@@ -279,6 +309,10 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 	proxy := func(name string, h http.Handler) {
 		crt, key := leaf(web, name)
 		s := httptest.NewUnstartedServer(h)
+		if at := n.addr[name]; at != "" {
+			_ = s.Listener.Close()
+			s.Listener = must(net.Listen("tcp", at))
+		}
 		s.TLS = &tls.Config{Certificates: []tls.Certificate{must(tls.X509KeyPair(crt, key))}}
 		s.StartTLS()
 		t.Cleanup(s.Close)
@@ -286,8 +320,18 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 	}
 
 	base, dauthPort := "https://dauth."+hostname, port(t)
-	signKey := d.startDauth(t, dauthPort, base, "SIGNIN_RELAY_AUDIENCE=https://cae."+hostname+relaycert.SignPath, "SIGNIN_RELAY_DIDS="+relay)
+	dauthEnv, dinEnv := []string{"SIGNIN_RELAY_AUDIENCE=https://cae." + hostname + relaycert.SignPath, "SIGNIN_RELAY_DIDS=" + relay},
+		[]string{"SOURCES_DAUTH_URL=" + d.dauth, "SOURCES_GRANT_TTL=1s"}
+	if c != nil {
+		dauthEnv = append(dauthEnv, "SIGNIN_ALLOWED_AUDIENCES="+d.orgHost, "ORG_HOST_URL="+d.orgHost, "DAUTH_DID="+sharedDauthDID,
+			"EXCHANGE_ISSUER="+base+"/exchange", "EXCHANGE_SIGNING_KEY_1="+keyPEM(must(rsa.GenerateKey(rand.Reader, 2048))))
+		dinEnv = append(c.reach(t), "SOURCES_DAUTH_URL="+base, "SOURCES_GRANT_TTL="+c.grantTTL)
+	}
+	signKey := d.startDauth(t, dauthPort, base, dauthEnv...)
 	proxy("dauth", httputil.NewSingleHostReverseProxy(must(url.Parse("http://127.0.0.1:"+dauthPort))))
+	if c != nil {
+		c.register(t, d, base, din.DID)
+	}
 
 	// The external CA, which signs relays' certificates.
 	cae := must(minica.New(minica.WithName("CAE")))
@@ -320,15 +364,15 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 	dinRoot := pemOf("CERTIFICATE", internal.Root.Raw)
 	n.addr["din"] = "127.0.0.1:" + port(t)
 	ops := port(t)
-	start(t, "din", nil,
+	start(t, "din", nil, append(dinEnv,
 		"DIS_CONNECTION_ADDRESS="+n.addr["din"], "DIS_ATTESTATION_ADDRESS=127.0.0.1:"+port(t), "OPS_ADDRESS=127.0.0.1:"+ops,
 		"TLS_CERT_FILE="+put("din.crt", crt), "TLS_KEY_FILE="+put("din.key", key), "TLS_CA_CERT_FILE="+put("clients.crt", caeRoot),
-		"SOURCES_ORG_HOST_URL="+d.orgHost, "SOURCES_DIRECTORY_URL="+d.directory, "SOURCES_DAUTH_URL="+d.dauth,
+		"SOURCES_ORG_HOST_URL="+d.orgHost, "SOURCES_DIRECTORY_URL="+d.directory,
 		"SOURCES_DID="+din.DID, "SOURCES_KEY_FILE="+put("signing.pem", []byte(keyPEM(din.Key))), "SOURCES_RELAY_DIDS="+relay,
-		"SOURCES_GRANT_TTL=1s", "SOURCES_KEY_TTL=1s",
+		"SOURCES_KEY_TTL=1s",
 		"NATS_MODE=embedded", "NATS_STORE_DIR="+t.TempDir(), "BLOB_BUCKET="+t.TempDir(),
 		"DUCKLAKE_CATALOG_DSN="+n.lake, "DUCKLAKE_DATA_PATH="+n.data, "SINK_MAX_AGE=200ms", "SINK_MIN_FLUSH_BYTES=1",
-	)
+	)...)
 
 	proxy("storage-node", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/index.json" {

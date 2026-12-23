@@ -154,6 +154,11 @@ func grantOf(t *testing.T, from, to, vehicle, ability string) json.RawMessage {
 
 func produce(t *testing.T, k *kgo.Client, speed float64) {
 	t.Helper()
+	produceFor(t, k, token, speed)
+}
+
+func produceFor(t *testing.T, k *kgo.Client, token int, speed float64) {
+	t.Helper()
 	key := fmt.Sprintf("did:erc721:137:%s:%d", contract, token)
 	now := time.Now()
 	h := cloudevent.CloudEventHeader{SpecVersion: "1.0", ID: rand.Text(), Source: "0xConnection", Producer: "did:erc721:137:0x9c94C395cBcBDe662235E0A9d3bB87Ad708561BA:7",
@@ -171,6 +176,7 @@ type rig struct {
 	dex   *dex
 	relay identity
 	api   string
+	ops   http.Handler
 	kafka *kgo.Client
 	lake  *sql.DB
 }
@@ -179,14 +185,23 @@ func postgresDB(t *testing.T) string { return pgtest.URL(t) }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigOf(t, nil)
+}
+
+// newRigOf is newRig with the node a customer's.
+func newRigOf(t *testing.T, c *customer) *rig {
+	t.Helper()
 	db, catalog := postgresDB(t), postgresDB(t)
 	r := &rig{t: t, dimo: startDirectory(t), w: worldtest.New(t), dex: newDex(t)}
 	r.relay = r.identity(t)
 	din := r.identity(t)
 	listener := httptest.NewUnstartedServer(nil)
 	r.api = "http://" + listener.Listener.Addr().String()
-	r.start(t, din.DID, r.api)
-	r.node = r.startNode(t, din, r.relay.DID, catalog)
+	if c != nil {
+		c.admin = r.identity(t)
+	}
+	r.start(t, din.DID, r.api, c)
+	r.node = r.startNode(t, din, r.relay.DID, catalog, c)
 	r.w.SetNodes(worldtest.Node{ID: "acme", Hostname: hostname, ConnectCode: "code"})
 	r.w.SetOwner(token, wallet)
 
@@ -208,6 +223,7 @@ func newRig(t *testing.T) *rig {
 		return c
 	}))
 	require.NoError(t, err)
+	r.ops = a.Ops
 	listener.Config.Handler = a.API
 	listener.Start()
 	t.Cleanup(listener.Close)
