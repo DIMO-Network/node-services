@@ -516,9 +516,10 @@ func (b *bundle) Party(_ context.Context, did string) (delegation.Party, error) 
 }
 
 // Exclusives implements delegation.Resolver as the host's store does: live
-// delegations claiming exclusive abilities over the vehicle, directly or
-// through a tag the vehicle has a membership in at time at, whose validity
-// contains at.
+// delegations claiming exclusive abilities over the vehicle, directly, through a
+// tag the vehicle has a membership in at time at, or by inheriting their basis's
+// cover, whose validity contains at. Of what they inherit the evaluator decides,
+// as of every claim.
 func (b *bundle) Exclusives(_ context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
 	tags := map[string]bool{}
 	for _, e := range b.entries {
@@ -546,7 +547,7 @@ func (b *bundle) Exclusives(_ context.Context, vehicle string, at time.Time) ([]
 		if len(rec.Exclusive) == 0 || !rec.Validity.Set().Contains(at) {
 			continue
 		}
-		if rec.Covers.Vehicle != vehicle && !tags[rec.Covers.Tag] {
+		if rec.Covers.Vehicle != vehicle && !rec.Covers.Inherit && !tags[rec.Covers.Tag] {
 			continue
 		}
 		since := s.CommittedAt

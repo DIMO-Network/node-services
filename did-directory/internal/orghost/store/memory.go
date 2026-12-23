@@ -484,7 +484,7 @@ func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, orgs []strin
 			if ex, _ := rec["dimo:exclusive"].([]any); len(ex) == 0 {
 				return
 			}
-			if t := target(rec); t == vehicle || tags[t] {
+			if t := target(rec); t == vehicle || t == targetInherit || tags[t] {
 				out = append(out, st)
 			}
 		})

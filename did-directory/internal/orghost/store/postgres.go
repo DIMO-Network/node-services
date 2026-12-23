@@ -717,7 +717,7 @@ func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, orgs []s
 		AND r.org = ANY ($2::text[])
 		AND jsonb_typeof(r.record_json->'dimo:exclusive') = 'array' AND r.record_json->'dimo:exclusive' <> '[]'::jsonb
 		AND md5(r.record_json->'permission'->0->>'target') = ANY (SELECT md5(t) FROM unnest($1::text[]) t)
-		AND r.record_json->'permission'->0->>'target' = ANY ($1::text[])`, append(tags, vehicle), orgs)
+		AND r.record_json->'permission'->0->>'target' = ANY ($1::text[])`, append(tags, vehicle, targetInherit), orgs)
 }
 
 // strings runs a query of one text column.

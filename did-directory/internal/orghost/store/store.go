@@ -12,8 +12,12 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
+
+// targetInherit is the target of a delegation that covers what its basis does.
+const targetInherit = odrl.Prefix + "inherit"
 
 const collectionVehicleControl = "network.dimo.org.vehicleControl"
 
@@ -247,9 +251,10 @@ type Store interface {
 	// role.
 	GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error)
 	// Exclusives returns the live delegation records by orgs that claim exclusive
-	// abilities and cover vehicle: directly, or through a tag of one of orgs that
-	// the vehicle has a membership in at time at. Validity is the caller's to
-	// check.
+	// abilities and may cover vehicle: directly, through a tag of one of orgs that
+	// the vehicle has a membership in at time at, or by inheriting what their
+	// basis covers. Validity, and what an inherited cover comes to, are the
+	// caller's to check.
 	Exclusives(ctx context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error)
 
 	// DelegationsOver returns org's live delegation records whose target is
