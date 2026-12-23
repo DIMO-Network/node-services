@@ -139,11 +139,11 @@ var refusalCodes = []struct {
 }
 
 // authorize runs the evaluator for the issuer (plan §1 decision A). The caller
-// is dauth, authenticated as one of the configured issuer DIDs; the principal
-// being authorized is in the body, because dauth is the one that authenticated
-// them.
+// is dauth, authenticated as one of the configured issuer DIDs or as one a
+// registered customer node may assert; the principal being authorized is in the
+// body, because dauth is the one that authenticated them.
 func (s *Server) authorize(c *fiber.Ctx) error {
-	if !s.issuers[caller(c)] {
+	if !s.issuers[caller(c)] && !s.registry.IsIssuerDID(caller(c)) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
 	}
 	var req AuthorizeRequest

@@ -34,7 +34,9 @@ import (
 // a live role, and each write takes the role and ability plan §3.2 names,
 // passes delegation.CheckCommit under that role's policy, and lands as
 // pending when the policy wants a second approval. /authorize is for the
-// issuer (dauth) and /parties for DIMO, each an allowlist of DIDs.
+// issuer (dauth) and /parties for DIMO, each an allowlist of DIDs. A customer
+// node registered in the issuer registry may call /authorize too, and no other
+// route.
 type Server struct {
 	repo      *Repository
 	auth      Authenticator
@@ -54,8 +56,14 @@ type Server struct {
 	admins   map[string]bool
 	// feedReaders may read any org's commit log on this host, and nothing else.
 	feedReaders map[string]bool
-	pageSize    int
-	log         zerolog.Logger
+	// registry holds the customer nodes whose dauths this host trusts; nil
+	// means none. issuerAdmins are the DIDs that may change it, and
+	// staticIssuer is the host's own IDENTITY_ISSUER.
+	registry     *IssuerRegistry
+	issuerAdmins map[string]bool
+	staticIssuer string
+	pageSize     int
+	log          zerolog.Logger
 }
 
 // Options configures a Server.
@@ -93,6 +101,16 @@ type Options struct {
 	// it and verifies each control opening, which the feed carries redacted
 	// (spec 2026-12-02 §5, decision 47). They may read nothing else.
 	FeedReaders []string
+	// Registry holds the customer nodes registered at runtime, whose issuer
+	// DIDs may call POST /authorize beside Issuers. Auth must use the same one
+	// (JWKSAuthenticator.UseRegistry). Nil means none.
+	Registry *IssuerRegistry
+	// IssuerAdmins are the DIDs that may read and change Registry: node-control.
+	// They are not Admins, and Admins are not among them.
+	IssuerAdmins []string
+	// StaticIssuer is the iss of this host's own identity tokens, whose host
+	// no registration may claim.
+	StaticIssuer string
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
 	Policies Policies
@@ -135,6 +153,7 @@ func New(o Options) *fiber.App {
 		maxPerDay: o.RegisterMaxPerDay,
 		policies:  policies,
 		issuers:   set(o.Issuers), admins: set(o.Admins), feedReaders: set(o.FeedReaders),
+		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins), staticIssuer: o.StaticIssuer,
 		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
@@ -162,7 +181,7 @@ func New(o Options) *fiber.App {
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", s.authenticate, read, s.authorize)
+	app.Post("/authorize", s.authenticateIssuer, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)
@@ -199,8 +218,16 @@ const scopesKey = "scopes"
 // authenticate resolves the caller's DID into c.Locals(callerKey) and its
 // token's scopes into c.Locals(scopesKey). Bad credentials are 401
 // invalid_token; credentials that could not be checked (ErrUnavailable, or any
-// other failure that is not ErrUnauthenticated) are 503, retryable.
-func (s *Server) authenticate(c *fiber.Ctx) error {
+// other failure that is not ErrUnauthenticated) are 503, retryable. A token
+// from a registered issuer is 403 issuer_scope: a customer node's dauth is
+// trusted to ask what its users may do, and to do nothing here itself.
+func (s *Server) authenticate(c *fiber.Ctx) error { return s.authenticateWith(c, false) }
+
+// authenticateIssuer is authenticate for POST /authorize, the one route a
+// registered issuer's token may reach.
+func (s *Server) authenticateIssuer(c *fiber.Ctx) error { return s.authenticateWith(c, true) }
+
+func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	id, err := s.auth.Authenticate(c.Context(), Credentials{
 		Authorization: c.Get(fiber.HeaderAuthorization),
 		Proof:         c.Get(dpop.HeaderName),
@@ -224,6 +251,12 @@ func (s *Server) authenticate(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"error": "could not check the request's credentials, retry shortly",
 			"code":  "temporarily_unavailable",
+		})
+	}
+	if id.Node != "" && !allowRegistered {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "a registered issuer's token may only call /authorize",
+			"code":  "issuer_scope",
 		})
 	}
 	c.Locals(callerKey, strings.Clone(id.DID))
