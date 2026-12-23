@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -133,4 +134,14 @@ func (s *Server) myDelegations(c *fiber.Ctx) error {
 		resp["vehicle"] = vehicle
 	}
 	return c.JSON(resp)
+}
+
+// assignee is who a stored delegation is to, empty when it can't be read: the
+// evaluator refuses those.
+func assignee(st store.Stored) string {
+	var rec struct {
+		Assignee string `json:"assignee"`
+	}
+	_ = json.Unmarshal(st.Record, &rec)
+	return rec.Assignee
 }

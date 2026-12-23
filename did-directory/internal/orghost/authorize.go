@@ -2,7 +2,6 @@ package orghost
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -266,16 +265,6 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 		return nil, deleted
 	}
 	return nil, delegation.ErrNotCovered
-}
-
-// assignee is who a stored delegation is to, empty when it can't be read: the
-// evaluator refuses those.
-func assignee(st store.Stored) string {
-	var rec struct {
-		Assignee string `json:"assignee"`
-	}
-	_ = json.Unmarshal(st.Record, &rec)
-	return rec.Assignee
 }
 
 func (r *AuthorizeRequest) validate() error {
