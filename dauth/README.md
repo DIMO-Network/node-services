@@ -137,6 +137,15 @@ dauth reads the app's document once per challenge, after the rest of the
 request has been checked, and not again at `/signin/token`. A value on the
 static list is never resolved, even when it is a DID.
 
+`SIGNIN_RELAY_AUDIENCE` is one more audience, for relays: the certificate
+endpoint of the node's external CA (`https://cae.<host>/1.0/sign`), which
+trades the token for a client certificate naming the relay's DID. Only a DID
+in `SIGNIN_RELAY_DIDS` gets a challenge for it; any other is 403
+`relay_not_allowed`. It must be the only audience, with scope exactly `read`,
+or the answer is 400 `invalid_request`. The list is checked here and not at
+the CA because step-ca writes about 1 KB to its database even for a token it
+refuses: a stranger who could get tokens could fill its volume.
+
 ### `POST /signin/token`
 
 ```json
@@ -403,6 +412,8 @@ host accepts one, since the older codec refuses the constraints.
 | `SIGNIN_DOMAIN` | | host of `PUBLIC_BASE_URL` | Shown in the challenge text |
 | `JWT_AUDIENCE` | yes | | Default `aud` of identity tokens (comma-separated) |
 | `SIGNIN_ALLOWED_AUDIENCES` | | | Audiences a challenge may request instead; none may end in `/` |
+| `SIGNIN_RELAY_AUDIENCE` | with `SIGNIN_RELAY_DIDS` | | The external CA's sign URL, the audience of a relay's certificate enrolment; may not also be in `SIGNIN_ALLOWED_AUDIENCES` or `JWT_AUDIENCE` |
+| `SIGNIN_RELAY_DIDS` | with `SIGNIN_RELAY_AUDIENCE` | | Relay DIDs that may ask for it (comma-separated) |
 | `SIGNIN_CORS_ORIGINS` | | | Browser origins allowed to call `/signin` (comma-separated), each exactly as a browser sends `Origin`: lowercase `scheme://host[:port]`, no path, trailing `/`, `*` or default port (`:443`, `:80`); empty sends no CORS headers |
 | `SIGNIN_RATE_LIMIT_PER_SECOND` | | `5` | Per-client limit (IPv4 address or IPv6 /64, per pod) on the two `/signin` POSTs, burst twice the rate; `0` turns it off |
 | `SIGNIN_TRUSTED_PROXIES` | | | CIDRs or addresses whose `X-Forwarded-For` names the client (comma-separated) |

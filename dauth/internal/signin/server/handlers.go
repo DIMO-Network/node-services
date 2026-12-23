@@ -85,6 +85,12 @@ type Handlers struct {
 	// omits `audience`, the issuer's configured default audience is used.
 	AllowedAudiences []string
 
+	// RelayAudience, when set, is the audience a relay enrols its client
+	// certificate with (the node's external CA). It must be a challenge's only
+	// audience, with scope read, and only a DID in RelayDIDs may ask for it.
+	RelayAudience string
+	RelayDIDs     []string
+
 	Log zerolog.Logger
 	Now func() time.Time // injectable clock; nil uses time.Now
 }
@@ -172,6 +178,16 @@ func (h *Handlers) Challenge() http.Handler {
 		if hasDuplicate(req.Audience) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "audience lists a value more than once")
 			return
+		}
+		if h.RelayAudience != "" && contains(req.Audience, h.RelayAudience) {
+			if len(req.Audience) != 1 || strings.TrimSpace(req.Scope) != identity.ScopeRead {
+				writeError(w, http.StatusBadRequest, "invalid_request", "certificate enrolment takes one audience and scope read")
+				return
+			}
+			if !contains(h.RelayDIDs, req.DID) {
+				writeError(w, http.StatusForbidden, "relay_not_allowed", "this node does not accept this relay")
+				return
+			}
 		}
 		apps, ok := h.appCandidates(req.Audience)
 		if !ok {
@@ -482,7 +498,7 @@ func hasDuplicate(list []string) bool {
 func (h *Handlers) appCandidates(requested []string) (apps []string, ok bool) {
 	for _, want := range requested {
 		switch {
-		case contains(h.AllowedAudiences, want):
+		case contains(h.AllowedAudiences, want), h.RelayAudience != "" && want == h.RelayAudience:
 		case isAppDID(want):
 			apps = append(apps, want)
 		default:
