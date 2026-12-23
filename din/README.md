@@ -93,6 +93,26 @@ Every 400 and 403 carries `X-Dimo-Refusal`, saying what was refused, and an answ
 - `event`: malformed, or a time outside the window.
 - `grant:<code>`: the org host's answer for that vehicle, such as `grant:not_covered`. Only this one is about one vehicle's permission.
 
+**Which events.** A relay that sends `Accept: application/vnd.dimo.refusals+json` gets, under the same status and headers, a JSON body in place of the text (`internal/ingest`):
+
+```json
+{"message": "event 3 (a1): forbidden: ...", "refused": [{"index": 3, "id": "a1", "code": "no-grant"}, {"index": 9, "id": "b7", "code": "unavailable"}]}
+```
+
+`message` is the text any other relay gets. `refused` lists every event refused so far, at most 1000, with its id cut to 128 bytes. None of the request was stored, so send the rest again without them. din still checks headers and times first: an event that isn't listed can be refused for its signature or its grant next time, so at most three requests settle a batch. Asking costs a check of every vehicle in the batch, where the plain answer stops at the first one refused.
+
+| Code | Meaning |
+| --- | --- |
+| `malformed` | its header, subject or type; never accepted |
+| `time-ahead`, `time-old` | its time against din's clock |
+| `no-grant` | no grant lets this relay write about the vehicle |
+| `source`, `signature` | the relay's own: `source` isn't the certificate's DID, or a signature is missing or doesn't verify |
+| `unavailable` | the directory or the org host did not answer about it; send it again. A 503 can carry these |
+
+An event sent twice in one request is not a refusal: din stores it once and answers 200.
+
+Admission is all or nothing, but what comes after it is not. If a blob upload or a publish fails (503, or 413 for an event over the NATS limit), the other events of the request may have been stored. Such an answer has no list. Send everything again: din drops an id it stored in the last 2 minutes.
+
 Each request runs under one deadline, 20s from the handler's start on :9443 (25s on :9442): body read, admission (at most 10s of it), blob uploads and the publish-ack wait share it, 5s inside the listener's write timeout so the 503 is always written. A `data` payload over `DOCUMENT_SIZE_THRESHOLD` goes to the blob store (4 uploads at a time per request) under `BLOB_PREFIX<subject>/<yyyy>/<mm>/<dd>/<msgid>-<digest>`, dated by the event's `time` in UTC, where `msgid` is the event's JetStream dedup ID and `digest` the first 16 bytes of SHA-256 of the payload, in hex. A retry of the same event overwrites its own blob instead of leaving an unreferenced one; blobs orphaned before this layout (random UUID names, dated by arrival) are not swept. On SIGTERM din stops accepting and lets in-flight requests finish for up to 30s, the longer listener write timeout.
 
 din caches each source's DID document for `SOURCES_KEY_TTL` (default 1m, ±10% so a batch's entries do not expire together) and a directory refusal for 10s, so a batch costs one directory read per distinct DID (source or producer) rather than one per event. A kid the cached document does not list is rechecked once the document is 10s old. Outages are never cached. Grant answers are cached for `SOURCES_GRANT_TTL` ±10% (refusals 10s ±10%), one check per distinct vehicle in a batch. Directory and org host reads run 4 at a time per request and are paced twice: each relay (keyed on its certificate DID) gets 20 calls/s with a burst of 50, and all relays together share 80 calls/s with a burst of 200. din reaches both services on their public URLs, behind Traefik's per-IP limit (100/s average, burst 300) on the node's one egress IP, where a 429 would fail the whole batch; the per-relay share keeps one relay sending cold batches back to back from using up the pace every other relay is admitted on. The paces are per replica, so two ingest replicas can together exceed Traefik's average. Concurrent misses on one DID or one grant share one call, and a relay that gives up does not fail the others waiting on that call. Each relay takes its own turn before it starts or joins a call, so a relay whose share is spent waits (or gets 503) alone; the shared call then waits only for its global turn (at most 5s) and still gets its full read timeout (5s directory, 10s org host) after that wait. A batch's cold cost is its distinct DID producers plus its distinct vehicles. At 20/s with a burst of 50, plan on at most about 150–200 of them per cold batch per relay within the 10s admission budget, and fewer when many relays are being admitted at once and the shared 80/s is the bound. A larger cold batch gets 503; the retries make progress, because every answer already fetched stays cached for about a minute, so such a batch may take a few 503/retry rounds. The same pace also caps a relay's steady state: grants and DID documents stay cached for about a minute and the caches are per replica, so a relay stays admitted only while its distinct vehicles plus distinct producer DIDs per minute per replica stay under about 1,200 (20/s × 60s; about 600 vehicles when each vehicle signs with its own producer key, fewer when the shared 80/s is contended). Past that every minute's cache refill outruns the pace and the relay gets 503s for good. Point din at in-cluster directory and org host URLs (a follow-up) before onboarding a fleet-scale relay.

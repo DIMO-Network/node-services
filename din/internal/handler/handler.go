@@ -28,6 +28,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
@@ -212,8 +213,16 @@ func (h *Handlers) Connection() http.Handler {
 			return
 		}
 
-		events, err := h.admit(ctx, source, body)
+		admitCtx := ctx
+		if ingest.IsRefusals(r.Header.Get("Accept")) {
+			admitCtx = admit.WithEveryRefusal(ctx)
+		}
+		events, err := h.admit(admitCtx, source, body)
 		if err != nil {
+			var refused *admit.RefusedError
+			if errors.As(err, &refused) { // only when the relay asked
+				w = &listing{ResponseWriter: w, refused: refused.Refused}
+			}
 			h.refuse(w, source, body, err)
 			return
 		}
@@ -264,6 +273,29 @@ func (h *Handlers) Connection() http.Handler {
 		server.CountAdmit(server.OutcomeOK)
 		w.WriteHeader(http.StatusOK)
 	})
+}
+
+// listing turns the one plain-text answer http.Error writes to it into
+// ingest.Refusals. The status and the other headers stay as they are.
+type listing struct {
+	http.ResponseWriter
+	refused []ingest.Refused
+}
+
+func (l *listing) WriteHeader(status int) {
+	l.Header().Set("Content-Type", ingest.RefusalsType)
+	l.ResponseWriter.WriteHeader(status)
+}
+
+func (l *listing) Write(text []byte) (int, error) {
+	b, err := ingest.Marshal(strings.TrimSpace(string(text)), l.refused)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := l.ResponseWriter.Write(b); err != nil {
+		return 0, err
+	}
+	return len(text), nil
 }
 
 // DocumentAuthenticator checks a /v2/documents request's access token and

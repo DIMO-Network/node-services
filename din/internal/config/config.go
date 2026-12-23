@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/internal/duckdbsize"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 )
 
 // Settings is the full runtime configuration.
@@ -474,12 +475,12 @@ func Load() (Settings, error) {
 	} else if s.SourcesMaxEvents < 1 {
 		return s, errors.New("MAX_EVENTS_PER_REQUEST must be at least 1")
 	}
-	if s.RelayEventsPerSecond, err = envFloat("RELAY_EVENTS_PER_SECOND", 500); err != nil {
+	if s.RelayEventsPerSecond, err = envFloat("RELAY_EVENTS_PER_SECOND", ingest.RelayEventsPerSecond); err != nil {
 		return s, err
 	} else if !(s.RelayEventsPerSecond > 0) || math.IsInf(s.RelayEventsPerSecond, 0) {
 		return s, fmt.Errorf("RELAY_EVENTS_PER_SECOND must be a positive number: %q", os.Getenv("RELAY_EVENTS_PER_SECOND"))
 	}
-	if s.RelayEventsBurst, err = envInt("RELAY_EVENTS_BURST", 2000); err != nil {
+	if s.RelayEventsBurst, err = envInt("RELAY_EVENTS_BURST", ingest.RelayEventsBurst); err != nil {
 		return s, err
 	} else if s.RelayEventsBurst < s.SourcesMaxEvents {
 		return s, fmt.Errorf("RELAY_EVENTS_BURST (%d) must be at least MAX_EVENTS_PER_REQUEST (%d), or a full batch could never pass", s.RelayEventsBurst, s.SourcesMaxEvents)

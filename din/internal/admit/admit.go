@@ -26,6 +26,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -81,6 +82,78 @@ func Charge(ctx context.Context, n int) error {
 		return fn(n)
 	}
 	return nil
+}
+
+type everyKey struct{}
+
+// WithEveryRefusal returns a context whose Admit looks past the first event it
+// refuses and returns a *RefusedError naming every one it can. The error is
+// otherwise the same. Without it Admit stops at the first, which costs the
+// directory and the org host fewer calls.
+func WithEveryRefusal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, everyKey{}, true)
+}
+
+func everyRefusal(ctx context.Context) bool {
+	v, _ := ctx.Value(everyKey{}).(bool)
+	return v
+}
+
+// RefusedError is Err, which is about the first event refused, with every event
+// that was, by index.
+type RefusedError struct {
+	Err     error
+	Refused []ingest.Refused
+}
+
+func (e *RefusedError) Error() string { return e.Err.Error() }
+func (e *RefusedError) Unwrap() error { return e.Err }
+
+// timeError is a validation error about an event's time.
+type timeError struct {
+	code ingest.Code
+	err  error
+}
+
+func (e *timeError) Error() string { return e.err.Error() }
+func (e *timeError) Unwrap() error { return e.err }
+
+// sourceError is an event from another source than the certificate's.
+type sourceError struct{ err error }
+
+func (e *sourceError) Error() string { return e.err.Error() }
+func (e *sourceError) Unwrap() error { return e.err }
+
+// codeOf is what err, about one event, is told to a relay as.
+func codeOf(err error) ingest.Code {
+	var when *timeError
+	var source *sourceError
+	var grant *Refusal
+	switch {
+	case errors.As(err, &when):
+		return when.code
+	case errors.As(err, &source):
+		return ingest.CodeSource
+	case errors.As(err, &grant):
+		return ingest.CodeNoGrant
+	case errors.Is(err, ErrForbidden):
+		return ingest.CodeSignature
+	case errors.Is(err, convert.ErrValidation):
+		return ingest.CodeMalformed
+	default:
+		return ingest.CodeUnavailable
+	}
+}
+
+// refusals is err with the events errs says were refused, one error an event.
+func refusals(err error, events []cloudevent.RawEvent, errs []error) error {
+	out := &RefusedError{Err: err}
+	for i, e := range errs {
+		if e != nil {
+			out.Refused = append(out.Refused, ingest.Refused{Index: i, ID: events[i].ID, Code: codeOf(e)})
+		}
+	}
+	return out
 }
 
 // didSyntax is a DID with no path, query or fragment and no percent-encoding.
@@ -151,9 +224,9 @@ type Admitter struct {
 const (
 	// DefaultMaxEventAge is the oldest event time admitted: a year, the
 	// sink's broken-clock window.
-	DefaultMaxEventAge = 365 * 24 * time.Hour
+	DefaultMaxEventAge = ingest.MaxEventAge
 	// DefaultTimeSkew is how far ahead of din's clock an event time may be.
-	DefaultTimeSkew = 5 * time.Minute
+	DefaultTimeSkew = ingest.TimeSkew
 	// DefaultMaxEvents is the most events one request may carry.
 	DefaultMaxEvents = 1000
 	// DefaultConcurrency is how many directory or org host reads one request
@@ -198,14 +271,34 @@ func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]clo
 	ctx = withSource(ctx, source) // whose share of the upstream pace the calls take
 	arrived := a.now().UTC()
 	abilities := make([]string, len(events))
-	for i := range events {
-		if abilities[i], err = a.check(source, &events[i], arrived); err != nil {
-			return nil, fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
-		}
+	every := everyRefusal(ctx)
+	var errs []error // one an event, when every refusal is wanted
+	if every {
+		errs = make([]error, len(events))
 	}
-	grants, failAt, err := a.verify(ctx, source, events, abilities)
+	var firstErr error
+	for i := range events {
+		if abilities[i], err = a.check(source, &events[i], arrived); err == nil {
+			continue
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("event %d (%s): %w", i, events[i].ID, err)
+		}
+		if !every {
+			return nil, firstErr
+		}
+		errs[i] = err
+	}
+	if firstErr != nil {
+		return nil, refusals(firstErr, events, errs)
+	}
+	grants, failAt, err := a.verify(ctx, source, events, abilities, errs)
 	if err != nil {
-		return nil, fmt.Errorf("event %d (%s): %w", failAt, events[failAt].ID, err)
+		err = fmt.Errorf("event %d (%s): %w", failAt, events[failAt].ID, err)
+		if every {
+			err = refusals(err, events, errs)
+		}
+		return nil, err
 	}
 	for i := range events {
 		if events[i].Extras == nil {
@@ -226,7 +319,10 @@ func (a *Admitter) Admit(ctx context.Context, source string, body []byte) ([]clo
 // producer DID is resolved by the first event that names it, before the
 // events that repeat it, which find it cached; a repeated (vehicle, ability)
 // is asked once.
-func (a *Admitter) verify(ctx context.Context, source string, events []cloudevent.RawEvent, abilities []string) ([]string, int, error) {
+//
+// With errs, one an event, it checks every event and writes each one's error
+// there; its answer stays the same.
+func (a *Admitter) verify(ctx context.Context, source string, events []cloudevent.RawEvent, abilities []string, errs []error) ([]string, int, error) {
 	limit := cmp.Or(a.Concurrency, DefaultConcurrency)
 	var first, rest []int
 	seen := map[string]bool{}
@@ -238,19 +334,37 @@ func (a *Admitter) verify(ctx context.Context, source string, events []cloudeven
 		}
 		rest = append(rest, i)
 	}
-	sig := func(i int) error { return a.signatures(ctx, &events[i]) }
-	failAt, failErr := firstFailure(first, len(events), limit, sig)
-	if at, err := firstFailure(rest, failAt, limit, sig); err != nil {
+	every := errs != nil
+	sig := func(i int) error {
+		err := a.signatures(ctx, &events[i])
+		if every {
+			errs[i] = err
+		}
+		return err
+	}
+	failAt, failErr := firstFailure(first, len(events), limit, every, sig)
+	bound := failAt
+	if every {
+		bound = len(events)
+	}
+	if at, err := firstFailure(rest, bound, limit, every, sig); err != nil && at < failAt {
 		failAt, failErr = at, err
 	}
 
 	// Grants, only for the events before the first bad signature: an event
 	// past it does not change the answer.
 	type grantKey struct{ vehicle, ability string }
-	keyOf := make([]grantKey, failAt)
+	bound = failAt
+	if every {
+		bound = len(events)
+	}
+	keyOf := make([]grantKey, bound)
 	owner := map[grantKey]int{} // the first event asking
 	var asks []int
-	for i := range failAt {
+	for i := range bound {
+		if every && errs[i] != nil {
+			continue
+		}
 		k := grantKey{events[i].Subject, abilities[i]}
 		keyOf[i] = k
 		if _, ok := owner[k]; !ok {
@@ -259,12 +373,17 @@ func (a *Admitter) verify(ctx context.Context, source string, events []cloudeven
 		}
 	}
 	answers := make([]string, len(events))
-	if at, err := firstFailure(asks, failAt, limit, func(i int) error {
-		grant, err := a.authorize(ctx, source, events[i].Subject, abilities[i])
-		answers[i] = grant
-		return err
-	}); err != nil {
+	refused := make([]error, len(events)) // by the event that asked
+	if at, err := firstFailure(asks, bound, limit, every, func(i int) error {
+		answers[i], refused[i] = a.authorize(ctx, source, events[i].Subject, abilities[i])
+		return refused[i]
+	}); err != nil && at < failAt {
 		failAt, failErr = at, err
+	}
+	for i := range errs {
+		if errs[i] == nil {
+			errs[i] = refused[owner[keyOf[i]]]
+		}
 	}
 	if failErr != nil {
 		return nil, failAt, failErr
@@ -280,8 +399,9 @@ func (a *Admitter) verify(ctx context.Context, source string, events []cloudeven
 // goroutines and returns the lowest index whose fn failed, with its error,
 // or bound and nil. Indices are handed out in order and none at or past
 // bound or a failure already seen is started, so every index below the
-// returned one was run: the answer is the one a serial loop would give.
-func firstFailure(idxs []int, bound, limit int, fn func(int) error) (int, error) {
+// returned one was run: the answer is the one a serial loop would give. With
+// every, a failure stops nothing.
+func firstFailure(idxs []int, bound, limit int, every bool, fn func(int) error) (int, error) {
 	var (
 		mu      sync.Mutex
 		next    int
@@ -293,7 +413,7 @@ func firstFailure(idxs []int, bound, limit int, fn func(int) error) (int, error)
 		wg.Go(func() {
 			for {
 				mu.Lock()
-				if next >= len(idxs) || idxs[next] >= failAt {
+				if next >= len(idxs) || idxs[next] >= bound || (!every && idxs[next] >= failAt) {
 					mu.Unlock()
 					return
 				}
@@ -344,7 +464,7 @@ func parse(body []byte, maxEvents int) ([]cloudevent.RawEvent, error) {
 // its header, and its time. It returns the ability writing ev takes.
 func (a *Admitter) check(source string, ev *cloudevent.RawEvent, arrived time.Time) (string, error) {
 	if ev.Source != source {
-		return "", fmt.Errorf("%w: source %q is not the certificate's %q", ErrForbidden, ev.Source, source)
+		return "", &sourceError{fmt.Errorf("%w: source %q is not the certificate's %q", ErrForbidden, ev.Source, source)}
 	}
 	if !didSyntax.MatchString(ev.Subject) {
 		return "", fmt.Errorf("%w: subject must be the vehicle's DID", convert.ErrValidation)
@@ -369,11 +489,12 @@ func (a *Admitter) check(source string, ev *cloudevent.RawEvent, arrived time.Ti
 	// The time partitions the stored row (by day) and makes it a vehicle's
 	// latest, so a broken or runaway relay clock is refused here; the sink's
 	// clamp does not touch signed relay events.
-	if skew := cmp.Or(a.TimeSkew, DefaultTimeSkew); ev.Time.After(arrived.Add(skew)) {
-		return "", fmt.Errorf("%w: time %s is more than %s ahead of din's clock", convert.ErrValidation, ev.Time.Format(time.RFC3339), skew)
-	}
-	if age := cmp.Or(a.MaxEventAge, DefaultMaxEventAge); ev.Time.Before(arrived.Add(-age)) {
-		return "", fmt.Errorf("%w: time %s is more than %s old", convert.ErrValidation, ev.Time.Format(time.RFC3339), age)
+	skew, age := cmp.Or(a.TimeSkew, DefaultTimeSkew), cmp.Or(a.MaxEventAge, DefaultMaxEventAge)
+	switch code := ingest.TimeCodeWithin(ev.Time, arrived, age, skew); code {
+	case ingest.CodeTimeAhead:
+		return "", &timeError{code, fmt.Errorf("%w: time %s is more than %s ahead of din's clock", convert.ErrValidation, ev.Time.Format(time.RFC3339), skew)}
+	case ingest.CodeTimeOld:
+		return "", &timeError{code, fmt.Errorf("%w: time %s is more than %s old", convert.ErrValidation, ev.Time.Format(time.RFC3339), age)}
 	}
 	return ability, nil
 }
