@@ -287,7 +287,7 @@ func checkOne(c *Checker, veh string) (Decision, error) {
 func TestCheckHangOnOneVehicleHoldsOnlyIt(t *testing.T) {
 	t.Parallel()
 	auth := &hangingAuthorizer{hangs: func(v string) bool { return v == vehicle }}
-	c := NewChecker(auth, Config{})
+	c := NewChecker(auth, Config{ErrorTTL: 10 * time.Millisecond})
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Go(func() {
@@ -302,10 +302,13 @@ func TestCheckHangOnOneVehicleHoldsOnlyIt(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int32(2), auth.calls.Load(), "asked once, not once a message")
 
+	// A timeout is remembered longer than other failures, for timeoutTTL.
+	time.Sleep(100 * time.Millisecond)
 	started := time.Now()
 	_, err = checkOne(c, vehicle)
 	assert.ErrorIs(t, err, vtnats.ErrUpstream)
 	assert.Less(t, time.Since(started), time.Second, "and not again right away")
+	assert.Equal(t, int32(2), auth.calls.Load())
 	_, err = checkOne(c, "did:dimo:third")
 	assert.NoError(t, err, "the host answers others, so it is still asked")
 }

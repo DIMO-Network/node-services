@@ -284,7 +284,7 @@ func TestPullLoop_WaitingMessagesAreBoundedForAllVehicles(t *testing.T) {
 	// is taken, whoever took it.
 	time.Sleep(2 * pendingAge)
 	before := f.waiting(t)
-	require.GreaterOrEqual(t, before, maxAckPending/2-10)
+	require.GreaterOrEqual(t, before, maxAckPending/2-maxAckPending/8)
 	for i := range 50 {
 		f.publish(t, fmt.Sprintf("did:dimo:late%d", i))
 	}

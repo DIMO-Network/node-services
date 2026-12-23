@@ -35,7 +35,21 @@ Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control
 | `NODE_RATE_LIMIT_BURST` | 40 | one node's burst |
 | `ALL_NODES_RATE_LIMIT_RPS` | 50 (bursts of 100) | requests a second from all registered nodes together, shared equally when they want more; keep it at half the directory's `RATE_LIMIT_RPS` (100) or less |
 
-**Capacity.** din and vt remember a grant for a minute, so 20 a second covers about 1,200 active cars per node on each org host replica, before that node's dauth and vt add their own requests. This is arithmetic, not a load test. It is for a node that is running: after a cold start every active car is asked about at once, so 1,000 cars take about a minute to get their first answers, during which vt holds readings back and din may answer relays 503. For a larger node raise `NODE_RATE_LIMIT_RPS` first, and `NODE_RATE_LIMIT_BURST` with it. When the nodes together come near the total, raise `ALL_NODES_RATE_LIMIT_RPS` and the directory's `RATE_LIMIT_RPS` with it.
+**Capacity.** vt and din remember a grant for a minute, each replica for itself. With two vt replicas every active car is asked about twice a minute, so the default 20 a second is enough for about 600 active cars on one node. In simulation, 1,000 cars stayed 25% late at 20 a second and were fine at 40. Raise `NODE_RATE_LIMIT_RPS` once a node has more than about 700 active cars, to active cars / 25, and the settings after it in step:
+
+| Active cars on one node | `NODE_RATE_LIMIT_RPS` / `_BURST` | `ALL_NODES_RATE_LIMIT_RPS`, at least | Directory `RATE_LIMIT_RPS` / `_BURST` | `DPOP_MAX_PROOFS_PER_SUBJECT` |
+|---|---|---|---|---|
+| up to 600 | 20 / 40 | 50 | 100 / 200 | 10000 |
+| 1,000 | 40 / 80 | 50 | 100 / 200 | 15000 |
+| 2,500 | 100 / 200 | 100 | 200 / 400 | 36000 |
+| 5,000 | 200 / 400 | 200 | 400 / 800 | 72000 |
+
+- Only the first two rows were simulated; the others are the same arithmetic.
+- `ALL_NODES_RATE_LIMIT_RPS` is for this node alone: add what the other nodes use at the same time. The directory's limit is twice that, so this host's own issuers keep half.
+- `DPOP_MAX_PROOFS_PER_SUBJECT` counts one DID's proofs over six minutes, on all replicas together. At 10000 it stops vt's DID at about 28 requests a second, whatever `NODE_RATE_LIMIT_RPS` says.
+- A proxy in front of this host or the directory may have its own limit for each client address. dimo-node's Traefik allows 100 a second on each of its pods, which 5,000 cars may pass.
+- The figures are for vt alone, with a webhook condition met for every car. If din checks relays' events about the same cars, double them.
+- After a cold start every active car is asked about at once, so the first answers take about a minute even at the right rate. Meanwhile vt delivers readings late and din may answer relays 503.
 
 Request bodies must be uncompressed: any `Content-Encoding` but `identity` is 415.
 
