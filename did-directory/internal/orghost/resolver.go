@@ -49,6 +49,11 @@ type Resolver struct {
 	cache map[string]cachedControl
 }
 
+// maxCachedControls bounds the control states a Resolver remembers. A caller
+// names the vehicle, and one the directory does not hold is remembered too, so
+// without a bound callers decide how much memory this takes.
+const maxCachedControls = 10_000
+
 type cachedControl struct {
 	state   *control.State
 	fetched time.Time
@@ -208,9 +213,28 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 	if r.cache == nil {
 		r.cache = map[string]cachedControl{}
 	}
+	if _, ok := r.cache[vehicle]; !ok && len(r.cache) >= maxCachedControls {
+		r.makeRoomLocked(now)
+	}
 	r.cache[vehicle] = cachedControl{state: state, fetched: now}
 	r.mu.Unlock()
 	return state, nil
+}
+
+// makeRoomLocked drops the expired control states, and when none are, a tenth
+// of the rest: they are only asked for again.
+func (r *Resolver) makeRoomLocked(now time.Time) {
+	for did, c := range r.cache {
+		if now.Sub(c.fetched) >= r.controlTTL() {
+			delete(r.cache, did)
+		}
+	}
+	for did := range r.cache {
+		if len(r.cache) <= maxCachedControls-maxCachedControls/10 {
+			return
+		}
+		delete(r.cache, did)
+	}
 }
 
 // Opening implements delegation.Resolver from any version of the

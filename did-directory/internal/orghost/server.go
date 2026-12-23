@@ -189,7 +189,7 @@ func New(o Options) *fiber.App {
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", s.authenticateIssuer, read, s.authorize)
+	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)

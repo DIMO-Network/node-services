@@ -28,6 +28,8 @@ const (
 	// registryReloadTimeout bounds one reload, so a database that hangs holds up
 	// neither the next reload nor a write waiting for its turn.
 	registryReloadTimeout = 10 * time.Second
+	// maxIssuerURLLength bounds a registration's URLs.
+	maxIssuerURLLength = 2048
 )
 
 var nodeIDRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -68,6 +70,8 @@ func ValidateRegistration(reg store.IssuerRegistration, staticIssuer string, res
 	seen := map[string]bool{}
 	for _, d := range reg.IssuerDIDs {
 		switch {
+		case len(d) > maxDIDLength:
+			return fmt.Errorf("%w: issuerDIDs: a DID has %d bytes, at most %d are allowed", ErrInvalid, len(d), maxDIDLength)
 		case !isDID(d):
 			return fmt.Errorf("%w: issuerDIDs: not a DID: %q", ErrInvalid, d)
 		case seen[d]:
@@ -84,6 +88,9 @@ func ValidateRegistration(reg store.IssuerRegistration, staticIssuer string, res
 // form (parseHostURL): iss is compared byte for byte, so a registration
 // written any other way would silently match no token.
 func httpsURL(field, raw string) (*url.URL, error) {
+	if len(raw) > maxIssuerURLLength {
+		return nil, fmt.Errorf("%w: %s has %d bytes, at most %d are allowed", ErrInvalid, field, len(raw), maxIssuerURLLength)
+	}
 	n, err := parseHostURL(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s %w", ErrInvalid, field, err)

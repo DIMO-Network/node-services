@@ -118,6 +118,7 @@ func TestValidateRegistration(t *testing.T) {
 	for _, iss := range []string{
 		"", "http://dauth.n1.example/signin", "https://dauth.n1.example/signin/", "https://DAUTH.n1.example/signin",
 		"https://dauth.n1.example:443/signin", "https://u@dauth.n1.example/signin", "https://auth.test/other", "https://auth.test:8443/x",
+		"https://dauth.n1.example/" + strings.Repeat("a", maxIssuerURLLength),
 	} {
 		check("dauthIssuer", iss, func(r *store.IssuerRegistration) { r.DauthIssuer = iss })
 	}
@@ -129,7 +130,7 @@ func TestValidateRegistration(t *testing.T) {
 	}
 	for _, d := range [][]string{
 		nil, {}, {"did:dimo:a", "did:dimo:b", "did:dimo:c", "did:dimo:d", "did:dimo:e"},
-		{"did:dimo:a", "did:dimo:a"}, {"din1"}, {"did:dimo:nc"},
+		{longDID(maxDIDLength + 1)}, {"did:dimo:a", "did:dimo:a"}, {"din1"}, {"did:dimo:nc"},
 	} {
 		check("issuerDIDs", strings.Join(d, ","), func(r *store.IssuerRegistration) { r.IssuerDIDs = d })
 	}

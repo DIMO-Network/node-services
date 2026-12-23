@@ -2,8 +2,10 @@ package orghost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -11,9 +13,32 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 )
+
+// Limits on what POST /authorize takes, from every caller. Customer nodes call
+// it, and what a request names is evaluated, logged, and asked of the
+// directory.
+const (
+	// maxAuthorizeAbilities is well over the abilities there are, about twenty;
+	// din asks for one at a time and vt for a signal's few.
+	maxAuthorizeAbilities = 64
+	maxAbilityLength      = 128
+	// maxDIDLength is generous for a DID that names a vehicle or an app. A
+	// caller may also be a did:key, the longest DID there is.
+	maxDIDLength    = 2048
+	maxCallerLength = didkey.MaxLength
+	// maxURILength is a repository DID, a collection and a record key.
+	maxURILength = maxDIDLength + 1024
+	// maxAuthorizeBody holds a request at every limit above.
+	maxAuthorizeBody = 32 << 10
+)
+
+// vehicleDID is DID syntax. The vehicle goes into a directory URL, so it may
+// hold nothing that would change which URL that is.
+var vehicleDID = regexp.MustCompile(`^did:[a-z0-9]+:(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+$`)
 
 // AuthorizeRequest is the body of POST /authorize (plan §3.3): the delegation
 // the caller is exercising, who they are, over which vehicle, for what. With
@@ -152,7 +177,9 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
 	}
 	var req AuthorizeRequest
-	if err := c.BodyParser(&req); err != nil {
+	// The body as sent: Fiber's own readers inflate a compressed one, and a few
+	// kilobytes can inflate to gigabytes.
+	if err := json.Unmarshal(c.Request().Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("invalid JSON: %v", err)})
 	}
 	if err := req.validate(); err != nil {
@@ -280,7 +307,38 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	return nil, delegation.ErrNotCovered
 }
 
+// limitAuthorizeBody refuses a body no valid request has. The server has read
+// it by then, up to maxBodyBytes: Fiber has one read limit for the whole app.
+func limitAuthorizeBody(c *fiber.Ctx) error {
+	if n := len(c.Request().Body()); n > maxAuthorizeBody {
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
+			"error": fmt.Sprintf("the body has %d bytes, at most %d are allowed", n, maxAuthorizeBody), "code": "too_large",
+		})
+	}
+	return c.Next()
+}
+
 func (r *AuthorizeRequest) validate() error {
+	// Lengths first: the checks after them quote what they refuse.
+	for _, f := range []struct {
+		name, value string
+		max         int
+	}{
+		{"uri", r.URI, maxURILength}, {"caller", r.Caller, maxCallerLength},
+		{"clientId", r.ClientID, maxDIDLength}, {"vehicle", r.Vehicle, maxDIDLength},
+	} {
+		if len(f.value) > f.max {
+			return fmt.Errorf("%s has %d bytes, at most %d are allowed", f.name, len(f.value), f.max)
+		}
+	}
+	if len(r.Abilities) > maxAuthorizeAbilities {
+		return fmt.Errorf("abilities names %d, at most %d are allowed", len(r.Abilities), maxAuthorizeAbilities)
+	}
+	for i, a := range r.Abilities {
+		if len(a) > maxAbilityLength {
+			return fmt.Errorf("abilities[%d] has %d bytes, at most %d are allowed", i, len(a), maxAbilityLength)
+		}
+	}
 	// No uri asks for the vehicle as its controller; a client allowlist is a
 	// delegation's, so there is none to check.
 	if r.AnyGrant && r.URI != "" {
@@ -294,7 +352,7 @@ func (r *AuthorizeRequest) validate() error {
 	if !isDID(r.Caller) {
 		return errors.New("caller must be a DID")
 	}
-	if !isDID(r.Vehicle) {
+	if !vehicleDID.MatchString(r.Vehicle) {
 		return errors.New("vehicle must be a DID")
 	}
 	if len(r.Abilities) == 0 {

@@ -74,8 +74,10 @@ func (e *Evaluator) AuthorizeController(ctx context.Context, caller string, acti
 // ExclusiveHoldError when everything asked for is held by someone driving it.
 func (e *Evaluator) controllerCoverage(ctx context.Context, org, vehicle string, abilities []string, at time.Time) (*Coverage, error) {
 	var asked []string
+	seen := make(map[string]bool, len(abilities))
 	for _, a := range abilities {
-		if ClassOf(a) != Admin && !slices.Contains(asked, a) {
+		if ClassOf(a) != Admin && !seen[a] {
+			seen[a] = true
 			asked = append(asked, a)
 		}
 	}
