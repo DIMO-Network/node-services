@@ -177,8 +177,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
 	}
 	var req AuthorizeRequest
-	// The body as sent: Fiber's own readers inflate a compressed one, and a few
-	// kilobytes can inflate to gigabytes.
+	// The body as sent, which limitAuthorizeBody measured.
 	if err := json.Unmarshal(c.Request().Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("invalid JSON: %v", err)})
 	}

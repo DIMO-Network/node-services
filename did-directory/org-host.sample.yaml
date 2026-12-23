@@ -112,6 +112,11 @@ ISSUER_ADMIN_DIDS: []
 # request may read the directory, so keep it at half the directory's
 # RATE_LIMIT_RPS or less. Each replica counts by itself, as the directory counts
 # it. They cannot be turned off. ISSUER_DIDS are not limited.
+# Capacity: din and vt remember a grant for a minute, so at 20 a second one node
+# can have about 1,200 cars active at once on each replica of this host, before
+# its dauth's and vt's own requests. For a larger node raise NODE_RATE_LIMIT_RPS
+# first (and the burst with it), then ALL_NODES_RATE_LIMIT_RPS and the
+# directory's RATE_LIMIT_RPS once the nodes together near the total.
 NODE_RATE_LIMIT_RPS: 20
 NODE_RATE_LIMIT_BURST: 40
 ALL_NODES_RATE_LIMIT_RPS: 50

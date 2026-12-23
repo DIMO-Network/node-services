@@ -120,24 +120,49 @@ func TestAuthorize_OversizedRequestsCostNothing(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, status, raw)
 }
 
-// A compressed body is not inflated, so a small one cannot fill memory.
-func TestAuthorize_CompressedBodyIsNotInflated(t *testing.T) {
-	h := newHost(t, store.NewMemoryStore())
-	body, err := json.Marshal(AuthorizeRequest{Caller: renter, Vehicle: "did:dimo:car", Abilities: []string{"telemetry:read"}})
-	require.NoError(t, err)
+// Fiber inflates a compressed body without a limit wherever one is read, so no
+// route takes one, however the header is written and whoever sends it.
+func TestServer_RefusesCompressedBodies(t *testing.T) {
+	h := newRegistryHost(t, nil)
 	var zipped bytes.Buffer
 	w := gzip.NewWriter(&zipped)
-	_, err = w.Write(body)
+	_, err := w.Write([]byte(`{"kind":"org"}`))
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
-	req := httptest.NewRequest(http.MethodPost, "/authorize", &zipped)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Content-Encoding", "gzip")
-	require.NoError(t, h.issuer.present(req, h.issuer.identity(t, dauthDID)))
-	resp, err := h.app.Test(req, -1)
-	require.NoError(t, err)
-	_ = resp.Body.Close()
-	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	send := func(method, path, as string, body []byte, encodings ...string) int {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		for _, e := range encodings {
+			req.Header.Add("Content-Encoding", e)
+		}
+		if as != "" {
+			require.NoError(t, h.issuer.present(req, h.issuer.identity(t, as)))
+		}
+		resp, err := h.app.Test(req, -1)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Every route the app has, so one added later is covered too.
+	tried := 0
+	for _, r := range h.app.GetRoutes(true) {
+		if r.Method == http.MethodHead || r.Path == "/ping" || r.Path == "/health" {
+			continue
+		}
+		tried++
+		path := strings.NewReplacer(":org", "did:dimo:org", ":collection", "c", ":rkey", "k", ":did", "did:dimo:x", ":id", "i", ":vehicle", "did:dimo:v", ":nodeId", "n1").Replace(r.Path)
+		assert.Equal(t, http.StatusUnsupportedMediaType, send(r.Method, path, "", zipped.Bytes(), "gzip"), "%s %s", r.Method, r.Path)
+	}
+	assert.Greater(t, tried, 20)
+
+	const party = "/parties/did:dimo:x"
+	for _, encodings := range [][]string{{"gzip"}, {"br"}, {"deflate"}, {"GZIP"}, {"identity, gzip"}, {"identity", "gzip"}, {"gzip", "identity"}, {"gzip, gzip"}} {
+		assert.Equal(t, http.StatusUnsupportedMediaType, send(http.MethodPut, party, dimoDID, zipped.Bytes(), encodings...), encodings)
+	}
+	for _, encodings := range [][]string{nil, {"identity"}} {
+		assert.Equal(t, http.StatusOK, send(http.MethodPut, party, dimoDID, []byte(`{"kind":"org"}`), encodings...), encodings)
+	}
 }
 
 func TestResolver_ControlCacheIsBounded(t *testing.T) {

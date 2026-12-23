@@ -190,6 +190,7 @@ func New(o Options) *fiber.App {
 	})
 	// Readiness: includes the store.
 	app.Get("/health", s.health())
+	app.Use(refuseEncodedBody)
 
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
@@ -230,6 +231,22 @@ func New(o Options) *fiber.App {
 	orgs.Get("/:org/:collection/:rkey", read, s.get)
 	orgs.Delete("/:org/:collection/:rkey", write, s.tombstone)
 	return app
+}
+
+// refuseEncodedBody answers 415 to a request whose body is compressed. Fiber
+// inflates one wherever a handler reads the body, with no limit on what comes
+// out, so a small request could fill this process's memory. Nothing that calls
+// this host compresses what it sends, and its bodies are small.
+func refuseEncodedBody(c *fiber.Ctx) error {
+	// Every value: Fiber acts on the last header of several.
+	for _, v := range c.Request().Header.PeekAll(fiber.HeaderContentEncoding) {
+		if e := strings.TrimSpace(string(v)); e != "" && !strings.EqualFold(e, "identity") {
+			return c.Status(fiber.StatusUnsupportedMediaType).JSON(fiber.Map{
+				"error": "send the body uncompressed: Content-Encoding is not accepted", "code": "unsupported_encoding",
+			})
+		}
+	}
+	return c.Next()
 }
 
 // healthPingTimeout is how long the store has to answer a health check.
