@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -202,6 +203,16 @@ func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req
 		return nil, resolveErr(err)
 	}
 	return ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
+}
+
+// assignee is who a stored delegation is to, empty when it can't be read: the
+// evaluator refuses those.
+func assignee(st store.Stored) string {
+	var rec struct {
+		Assignee string `json:"assignee"`
+	}
+	_ = json.Unmarshal(st.Record, &rec)
+	return rec.Assignee
 }
 
 // authorizeAny answers an AnyGrant request: the controller root first, then
