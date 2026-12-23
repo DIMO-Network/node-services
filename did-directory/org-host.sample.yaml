@@ -106,6 +106,15 @@ ADMIN_DIDS: []
 # host trusts for POST /authorize. This is node-control, and is not ADMIN_DIDS.
 # Empty means nobody may. Comma-separated when given in the environment.
 ISSUER_ADMIN_DIDS: []
+# How fast each registered node may call POST /authorize, in requests a second
+# with this burst; past it that node gets 429 with Retry-After. The third is the
+# limit for all registered nodes together, with bursts of twice that. Each
+# request may read the directory, so keep it at half the directory's
+# RATE_LIMIT_RPS or less. Each replica counts by itself, as the directory counts
+# it. They cannot be turned off. ISSUER_DIDS are not limited.
+NODE_RATE_LIMIT_RPS: 20
+NODE_RATE_LIMIT_BURST: 40
+ALL_NODES_RATE_LIMIT_RPS: 50
 # Where Prometheus metrics are served (/metrics), such as 0.0.0.0:9090, on a
 # port other than PORT: they are never on the public one. Empty serves none.
 OPS_ADDRESS: ""

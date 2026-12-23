@@ -65,6 +65,7 @@ type Server struct {
 	// reserved are the DIDs no registered node may assert: every operator's.
 	reserved     map[string]bool
 	staticIssuer string
+	nodeLimits   *nodeLimits
 	pageSize     int
 	log          zerolog.Logger
 }
@@ -114,6 +115,10 @@ type Options struct {
 	// StaticIssuer is the iss of this host's own identity tokens, whose host
 	// no registration may claim.
 	StaticIssuer string
+	// NodeRatePerSecond and NodeBurst limit how fast each registered node may
+	// call POST /authorize, and AllNodesRatePerSecond how fast all of them
+	// together may, with twice that as burst. Below one means the default.
+	NodeRatePerSecond, NodeBurst, AllNodesRatePerSecond int
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
 	Policies Policies
@@ -158,7 +163,8 @@ func New(o Options) *fiber.App {
 		issuers:   set(o.Issuers), admins: set(o.Admins), feedReaders: set(o.FeedReaders),
 		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins),
 		reserved: set(slices.Concat(o.IssuerAdmins, o.Admins, o.FeedReaders)), staticIssuer: o.StaticIssuer,
-		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
+		nodeLimits: newNodeLimits(o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond),
+		pageSize:   o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
 	app := fiber.New(fiber.Config{
@@ -189,7 +195,7 @@ func New(o Options) *fiber.App {
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
+	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, s.limitNode, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)

@@ -216,3 +216,29 @@ func TestLoadSettings_Feed(t *testing.T) {
 	_, err = s.Feed()
 	assert.ErrorContains(t, err, "FEED_SWEEP_INTERVAL")
 }
+
+func TestLoadSettings_NodeRateLimits(t *testing.T) {
+	for _, path := range []string{"/nonexistent", "../../org-host.sample.yaml"} {
+		s, err := LoadSettings(path)
+		require.NoError(t, err)
+		assert.Equal(t, []int{20, 40, 50}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS}, path)
+	}
+	for _, name := range []string{"NODE_RATE_LIMIT_RPS", "NODE_RATE_LIMIT_BURST", "ALL_NODES_RATE_LIMIT_RPS"} {
+		t.Run(name, func(t *testing.T) {
+			for _, bad := range []string{"0", "-1", "off", "1.5"} {
+				t.Setenv(name, bad)
+				_, err := LoadSettings("/nonexistent")
+				assert.ErrorContains(t, err, name, "%q would lift the limit", bad)
+			}
+			t.Setenv(name, "7")
+			_, err := LoadSettings("/nonexistent")
+			assert.NoError(t, err)
+		})
+	}
+	t.Setenv("NODE_RATE_LIMIT_RPS", "5")
+	t.Setenv("NODE_RATE_LIMIT_BURST", "6")
+	t.Setenv("ALL_NODES_RATE_LIMIT_RPS", "7")
+	s, err := LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	assert.Equal(t, []int{5, 6, 7}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS})
+}

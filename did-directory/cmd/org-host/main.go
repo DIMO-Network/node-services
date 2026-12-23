@@ -140,6 +140,7 @@ func main() {
 	auth.UseRegistry(registry)
 	go registry.Run(ctx)
 	log.Info().Int("registered_issuers", registry.Len()).Int("issuer_admins", len(cfg.IssuerAdminDIDs)).
+		Int("node_rps", cfg.NodeRateLimitRPS).Int("node_burst", cfg.NodeRateLimitBurst).Int("all_nodes_rps", cfg.AllNodesRateLimitRPS).
 		Msg("Registered customer nodes may call /authorize; issuer admins may change which")
 
 	if cfg.DirectoryURL == "" {
@@ -247,6 +248,9 @@ func main() {
 		Registry:                           registry,
 		IssuerAdmins:                       cfg.IssuerAdminDIDs,
 		StaticIssuer:                       cfg.IdentityIssuer,
+		NodeRatePerSecond:                  cfg.NodeRateLimitRPS,
+		NodeBurst:                          cfg.NodeRateLimitBurst,
+		AllNodesRatePerSecond:              cfg.AllNodesRateLimitRPS,
 		Policies:                           policies,
 		PageSize:                           cfg.PageSize,
 		ControlCacheTTL:                    controlTTL,

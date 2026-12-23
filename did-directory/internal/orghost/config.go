@@ -81,6 +81,15 @@ type Settings struct {
 	// They are not AdminDIDs: neither list may do what the other may. Empty
 	// means nobody may; nodes already registered are still trusted.
 	IssuerAdminDIDs []string `yaml:"ISSUER_ADMIN_DIDS"`
+	// NodeRateLimitRPS and NodeRateLimitBurst limit how fast each registered
+	// node may call POST /authorize, on each replica. AllNodesRateLimitRPS is
+	// the limit for all of them together, with bursts of twice that: keep it at
+	// half the directory's RATE_LIMIT_RPS or less, since each of those requests
+	// may read the directory. None can be turned off. ISSUER_DIDS are not
+	// limited.
+	NodeRateLimitRPS     int `yaml:"NODE_RATE_LIMIT_RPS"`
+	NodeRateLimitBurst   int `yaml:"NODE_RATE_LIMIT_BURST"`
+	AllNodesRateLimitRPS int `yaml:"ALL_NODES_RATE_LIMIT_RPS"`
 	// OpsAddress is where Prometheus metrics are served, host:port on a port
 	// other than Port; empty serves none.
 	OpsAddress string `yaml:"OPS_ADDRESS"`
@@ -145,7 +154,8 @@ func (s *Settings) Feed() (*FeedSettings, error) {
 func LoadSettings(path string) (*Settings, error) {
 	s := &Settings{Port: 8081, LogLevel: "info", PageSize: 100, Signer: "local", KMSAliasPrefix: "alias/dimo-org/",
 		RegisterRateLimitPerMinute: 10, RegisterRateLimitPerCallerPerMinute: 3, RegisterMaxPerDay: 200, RegisterAttemptsPerCallerPerMinute: 30,
-		DPoPMaxProofsPerSubject: DefaultProofsPerSubject}
+		DPoPMaxProofsPerSubject: DefaultProofsPerSubject,
+		NodeRateLimitRPS:        DefaultNodeRatePerSecond, NodeRateLimitBurst: DefaultNodeBurst, AllNodesRateLimitRPS: DefaultAllNodesRatePerSecond}
 	if data, err := os.ReadFile(path); err == nil {
 		if err := yaml.Unmarshal(data, s); err != nil {
 			return nil, err
@@ -217,6 +227,26 @@ func LoadSettings(path string) (*Settings, error) {
 	envInt("ORG_REGISTER_MAX_PER_DAY", &s.RegisterMaxPerDay)
 	envInt("REGISTER_ATTEMPTS_PER_CALLER_PER_MINUTE", &s.RegisterAttemptsPerCallerPerMinute)
 	envInt("DPOP_MAX_PROOFS_PER_SUBJECT", &s.DPoPMaxProofsPerSubject)
+	// These protect everyone else, so a value that would lift one, or that
+	// cannot be read, is an error and not the default.
+	for _, l := range []struct {
+		name string
+		dst  *int
+	}{
+		{"NODE_RATE_LIMIT_RPS", &s.NodeRateLimitRPS}, {"NODE_RATE_LIMIT_BURST", &s.NodeRateLimitBurst},
+		{"ALL_NODES_RATE_LIMIT_RPS", &s.AllNodesRateLimitRPS},
+	} {
+		if v := os.Getenv(l.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, fmt.Errorf("%s must be a whole number, not %q", l.name, v)
+			}
+			*l.dst = n
+		}
+		if *l.dst < 1 {
+			return nil, fmt.Errorf("%s must be 1 or more: registered nodes are always limited", l.name)
+		}
+	}
 	return s, nil
 }
 

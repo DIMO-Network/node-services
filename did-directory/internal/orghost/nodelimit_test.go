@@ -1,0 +1,158 @@
+package orghost
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	dirconfig "github.com/DIMO-Network/node-services/did-directory/internal/config"
+	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// limitedHost is a host with nodes n1 to n3 registered, on a clock the test
+// moves, and the directory reads each request makes counted.
+type limitedHost struct {
+	*registryHost
+	nodes map[string]*nodeDauth
+	cars  int
+}
+
+func newLimitedHost(t *testing.T, buf *lockedBuffer, opts ...func(*Options)) *limitedHost {
+	t.Helper()
+	regs := []store.IssuerRegistration{nodeReg("n1", din1DID, "did:dimo:vt1"), nodeReg("n2", "did:dimo:din2"), nodeReg("n3", "did:dimo:din3")}
+	h := &limitedHost{registryHost: newRegistryHost(t, regs, append([]func(*Options){logTo(buf)}, opts...)...), nodes: map[string]*nodeDauth{}}
+	h.clock = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	for _, r := range regs {
+		h.nodes[r.NodeID] = h.serveNode(r.NodeID)
+	}
+	return h
+}
+
+// ask calls /authorize over a vehicle not asked about before, so an admitted
+// request reads the directory once. It returns the status and Retry-After.
+func (h *limitedHost) ask(token string) (int, int) {
+	h.t.Helper()
+	h.cars++
+	body, err := json.Marshal(AuthorizeRequest{Caller: renter, Vehicle: fmt.Sprintf("did:dimo:car%d", h.cars), Abilities: []string{"telemetry:read"}})
+	require.NoError(h.t, err)
+	req := httptest.NewRequest(http.MethodPost, "/authorize", bytes.NewReader(body))
+	require.NoError(h.t, h.issuer.present(req, token))
+	resp, err := h.app.Test(req, -1)
+	require.NoError(h.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	after, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+	return resp.StatusCode, after
+}
+
+func (h *limitedHost) node(node, did string) string { return h.nodes[node].identity(h.t, did) }
+
+func (h *limitedHost) static() string { return h.issuer.identity(h.t, dauthDID) }
+
+// admitted asserts the request was evaluated: there is no such car, so 403.
+func (h *limitedHost) admitted(token, why string) {
+	h.t.Helper()
+	status, _ := h.ask(token)
+	require.Equal(h.t, http.StatusForbidden, status, why)
+}
+
+func (h *limitedHost) limited(token, why string) {
+	h.t.Helper()
+	calls := h.directory.calls
+	status, after := h.ask(token)
+	require.Equal(h.t, http.StatusTooManyRequests, status, why)
+	assert.GreaterOrEqual(h.t, after, 1, why)
+	assert.Equal(h.t, calls, h.directory.calls, "%s: refused before the directory is read", why)
+}
+
+// One node over its rate is refused alone, whichever of its DIDs it calls as.
+func TestNodeLimit_OneNodeIsLimitedAlone(t *testing.T) {
+	var buf lockedBuffer
+	h := newLimitedHost(t, &buf, func(o *Options) { o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond = 2, 3, 50 })
+	for _, did := range []string{din1DID, dauthDID, "did:dimo:vt1"} {
+		h.admitted(h.node("n1", did), "within the burst")
+	}
+	assert.Equal(t, 3, h.directory.calls, "an admitted request reads the directory")
+	for _, did := range []string{din1DID, dauthDID, "did:dimo:vt1", din1DID} {
+		h.limited(h.node("n1", did), "the node's DIDs share its budget")
+	}
+	h.admitted(h.node("n2", dauthDID), "n2, whose dauth is the same DID")
+	for range 60 {
+		h.admitted(h.static(), "DIMO's own issuers are not limited")
+	}
+	h.admitted(h.issuer.identity(t, din1DID), "nor n1's DID signed in at DIMO")
+
+	h.clock = h.clock.Add(500 * time.Millisecond)
+	h.admitted(h.node("n1", din1DID), "two a second")
+	h.limited(h.node("n1", din1DID), "and no more")
+
+	limitLines := 0
+	for _, l := range buf.lines(t) {
+		if l["message"] == "registered node is over its rate on /authorize" {
+			limitLines++
+			assert.Equal(t, "n1", l["node"])
+			assert.Equal(t, false, l["all_nodes"])
+		}
+	}
+	assert.Equal(t, 1, limitLines, "said once a minute, however many are refused")
+}
+
+// All nodes together are held to the total, and DIMO's own issuers are not.
+func TestNodeLimit_TotalLeavesRoomForStaticIssuers(t *testing.T) {
+	var buf lockedBuffer
+	h := newLimitedHost(t, &buf, func(o *Options) { o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond = 3, 3, 3 })
+	for range 3 {
+		h.admitted(h.node("n1", din1DID), "n1")
+		h.admitted(h.node("n2", "did:dimo:din2"), "n2")
+	}
+	h.limited(h.node("n3", "did:dimo:din3"), "the total is spent")
+	for range 20 {
+		h.admitted(h.static(), "DIMO's own issuers have the rest")
+	}
+	h.clock = h.clock.Add(time.Second)
+	h.admitted(h.node("n3", "did:dimo:din3"), "refilled")
+}
+
+// A node over its own rate takes nothing from the total.
+func TestNodeLimit_RefusedRequestsDoNotSpendTheTotal(t *testing.T) {
+	l := newNodeLimits(1, 1, 2)
+	now := time.Now()
+	for i := range 50 {
+		ok, _, total := l.allow("n1", now)
+		assert.Equal(t, i == 0, ok)
+		assert.False(t, total)
+	}
+	for _, n := range []string{"n2", "n3", "n4"} {
+		ok, _, _ := l.allow(n, now)
+		assert.True(t, ok, n)
+	}
+	ok, wait, total := l.allow("n5", now)
+	assert.False(t, ok)
+	assert.True(t, total)
+	assert.Positive(t, wait)
+}
+
+// The defaults leave at least half of the directory's limit to DIMO's own
+// issuers, and no value turns a limit off.
+func TestNodeLimit_Defaults(t *testing.T) {
+	assert.LessOrEqual(t, 2*DefaultAllNodesRatePerSecond, dirconfig.DefaultRateLimitRPS)
+	assert.LessOrEqual(t, 2*(2*DefaultAllNodesRatePerSecond), dirconfig.DefaultRateLimitBurst)
+	assert.LessOrEqual(t, DefaultNodeRatePerSecond, DefaultAllNodesRatePerSecond)
+	for _, v := range []int{0, -1} {
+		l := newNodeLimits(v, v, v)
+		now := time.Now()
+		passed := 0
+		for range 1000 {
+			if ok, _, _ := l.allow("n1", now); ok {
+				passed++
+			}
+		}
+		assert.Equal(t, DefaultNodeBurst, passed)
+	}
+}
