@@ -96,48 +96,37 @@ const holdRetry = time.Second
 
 // pendingRoom says whether one more message may wait without the waiting ones
 // taking over half of the consumer's MaxAckPending. The count is the server's,
-// for every process that shares the consumer, read every pendingPoll; what this
-// process has added since is counted on top.
+// for every process that shares the consumer, plus what this process has added
+// since. It is asked for again once it is pendingAge old or this process has
+// added an eighth of the room, so processes that fill it at the same moment
+// cannot each take all of it.
 type pendingRoom struct {
-	max int
+	max   int
+	count func(context.Context) (int, error)
 
 	mu      sync.Mutex
 	pending int // the server's last count
-	added   int // since it was asked for
+	added   int // since then
+	asked   time.Time
 }
 
-const pendingPoll = time.Second
+const pendingAge = time.Second
 
-func (p *pendingRoom) take() bool {
+func (p *pendingRoom) take(ctx context.Context) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.added >= max(1, p.max/8) || time.Since(p.asked) >= pendingAge {
+		// Without an answer the last count stands, with what was added to it.
+		if n, err := p.count(ctx); err == nil {
+			p.pending, p.added = n, 0
+		}
+		p.asked = time.Now()
+	}
 	if p.pending+p.added >= p.max {
 		return false
 	}
 	p.added++
 	return true
-}
-
-// poll keeps the count up to date until ctx ends. When the server's cannot be
-// read the last one stands, with what was added since.
-func (p *pendingRoom) poll(ctx context.Context, count func(context.Context) (int, error)) {
-	t := time.NewTicker(pendingPoll)
-	defer t.Stop()
-	for {
-		p.mu.Lock()
-		before := p.added
-		p.mu.Unlock()
-		if n, err := count(ctx); err == nil {
-			p.mu.Lock()
-			p.pending, p.added = n, p.added-before
-			p.mu.Unlock()
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
 }
 
 // errNoOutcome is why a message is dead-lettered that was delivered MaxDeliver
@@ -190,18 +179,16 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 	}()
 
 	info := cons.CachedInfo()
-	room := &pendingRoom{max: max(1, info.Config.MaxAckPending/2)}
-	// Asked for by name each time: Info on cons would write to what the iterator
-	// reads.
-	go room.poll(ctx, func(ctx context.Context) (int, error) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	room := &pendingRoom{max: max(1, info.Config.MaxAckPending/2), count: func(ctx context.Context) (int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
+		// Asked for by name: Info on cons would write to what the iterator reads.
 		now, err := c.JS.Consumer(ctx, info.Stream, info.Name)
 		if err != nil {
 			return 0, err
 		}
 		return now.CachedInfo().NumAckPending, nil
-	})
+	}}
 	for {
 		msg, err := iter.Next()
 		if err != nil {
@@ -251,7 +238,7 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 			// again.
 			mayWait := false
 			for errors.Is(err, ErrUpstream) {
-				mayWait = !last && room.take()
+				mayWait = !last && room.take(ctx)
 				if mayWait || !errors.Is(err, ErrLimited) {
 					break
 				}

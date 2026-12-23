@@ -215,7 +215,8 @@ func TestPullLoop_LongReasonIsCut(t *testing.T) {
 }
 
 // Vehicles that fail take at most half of what the consumer may have pending,
-// counting what another process sharing the consumer has waiting.
+// counting what another process sharing the consumer has waiting, even when both
+// start on a backlog at the same moment.
 func TestPullLoop_WaitingMessagesAreBoundedForAllVehicles(t *testing.T) {
 	setNakDelay(t, 30*time.Second)
 	const failing, maxAckPending = 600, 400
@@ -242,7 +243,7 @@ func TestPullLoop_WaitingMessagesAreBoundedForAllVehicles(t *testing.T) {
 
 	// The count is the server's, so a second later nothing more waits once half
 	// is taken, whoever took it.
-	time.Sleep(2 * pendingPoll)
+	time.Sleep(2 * pendingAge)
 	before := f.waiting(t)
 	require.GreaterOrEqual(t, before, maxAckPending/2-10)
 	for i := range 50 {
