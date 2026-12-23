@@ -408,11 +408,11 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 	w.leave("A", p, 50)
 	w.leave("A", p, 70)
 	w.leave("A", gone, 5)
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.Equal(t, int64(50), w.parts[p].done)
 	w.parts[p].done = 60 // so far
 	w.leave("B", p, 58)
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.Equal(t, int64(58), w.parts[p].done)
 	assert.Equal(t, int64(100), w.parts[p].again)
 	for car, want := range map[string]map[int64]bool{
@@ -429,14 +429,14 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 	// Half of the memory is not free, but a share is: that is enough only later.
 	w.leave("A", p, 40)
 	w.wait.events = maxWaiting - maxWaiting/shares
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.True(t, w.waits("A"))
 	w.Now = func() time.Time { return time.Now().Add(lessRoom) }
 	w.wait.events++
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.True(t, w.waits("A"))
 	w.wait.events--
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.False(t, w.waits("A"))
 }
 
@@ -474,6 +474,129 @@ func TestWorker_NeverChecked(t *testing.T) {
 	assert.Zero(t, places[5], "no reason yet to lose anything")
 	require.Eventually(t, func() bool { return committed(b, "never") > (hours*each)/2 }, 10*time.Second, 10*time.Millisecond)
 	assert.Positive(t, result("never", metrics.Unchecked))
+}
+
+// The org host fails for some cars at first, and then for all of them, for seven
+// hours. The cars that waited from the start are no worse than the others: once
+// the node takes nobody's, none loses its oldest.
+func TestWorker_OutageThatBeginsWithSome(t *testing.T) {
+	b, n := newBedOf(t, 3), newFakeNode(t)
+	fresh("some")
+	var cars []uint64
+	for c := range uint64(20) {
+		cars = append(cars, c+1)
+	}
+	b.route("some", cars...)
+	w := b.worker("some", n.URL)
+	w.wait.most = 200
+	var ahead atomic.Int64
+	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	b.run(w)
+	var want []string
+	each := func(at time.Duration) {
+		ahead.Store(int64(at))
+		var recs []*kgo.Record
+		for _, c := range cars {
+			recs = append(recs, b.reading(c, float64(len(want)), time.Now()))
+			want = append(want, fmt.Sprintf("%s/%d", car(c), len(want)))
+		}
+		b.many(recs...)
+		before := n.requests()
+		require.Eventually(t, func() bool { return n.requests() > before+2 }, 5*time.Second, time.Millisecond)
+	}
+	n.judges(judgeCars(ingest.CodeUnavailable, cars[:10]...))
+	for m := range 5 {
+		each(time.Duration(m) * time.Minute)
+	}
+	require.Eventually(t, func() bool { alone, _ := w.Waiting(); return alone == 10 }, 5*time.Second, time.Millisecond, "for now it looks like theirs")
+	n.judges(judgeCars(ingest.CodeUnavailable, cars...))
+	for at := 30 * time.Minute; at <= 7*time.Hour; at += 30 * time.Minute {
+		each(at)
+	}
+	n.judges(nil)
+	within(t, 30*time.Second, want, n)
+	assert.Zero(t, result("some", metrics.Unchecked))
+}
+
+// The node refuses only the later of two events of a car, and that one takes the
+// last room there is. The earlier one, refused after it, still goes first.
+func TestWorker_EarlierOfTwoWaitsToo(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	fresh("two")
+	b.route("two", 2)
+	turn := 0
+	n.judges(func(e fakeEvent) ingest.Code {
+		if turn++; turn == 2 || turn == 3 { // of the first request the later one, then the earlier one
+			return ingest.CodeTimeAhead
+		}
+		return ""
+	})
+	b.many(b.reading(2, 1, time.Now()), b.reading(2, 2, time.Now()))
+	w := b.worker("two", n.URL)
+	w.wait.most = 1
+	b.run(w)
+	b.finished("two")
+	assert.Equal(t, []string{car(2) + "/1", car(2) + "/2"}, n.taken())
+}
+
+// A partition goes to another pod and comes back while records of it are in hand.
+// It goes on from the commit then: what waited of it was let go, and is not behind
+// the records in hand.
+func TestWorker_PartitionGoneAndBack(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("back", 1)
+	w := b.worker("back", n.URL)
+	p, theirs := partition{signalsTopic, 0}, map[string][]int32{signalsTopic: {0}}
+	first, second := b.reading(1, 1, time.Now()), b.reading(1, 2, time.Now())
+	first.Topic, first.Offset, second.Topic, second.Offset = p.topic, 0, p.topic, 1
+	read := func(recs ...*kgo.Record) {
+		w.count(kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: p.topic, Partitions: []kgo.FetchPartition{{Partition: p.id, Records: recs}}}}}})
+	}
+	w.assigned(theirs)
+	w.goesOn(p, 0)
+	read(first)
+	batch, _, err := w.batch([]*kgo.Record{first})
+	require.NoError(t, err)
+	w.setAside(batch[0], ingest.CodeUnavailable)
+	w.finish([]*kgo.Record{first})
+	require.EqualValues(t, 1, w.parts[p].done)
+
+	read(second)
+	w.lost(theirs)
+	require.NoError(t, w.retry(t.Context()))
+	require.Empty(t, w.wait.cars, "the other pod's now")
+	w.assigned(theirs)
+	w.goesOn(p, 0)
+	w.finish([]*kgo.Record{second})
+	assert.EqualValues(t, 0, w.parts[p].done)
+	read(first, second)
+	w.finish([]*kgo.Record{first, second})
+	assert.EqualValues(t, 2, w.parts[p].done)
+}
+
+// Going back in Kafka for one car's events counts nothing of the others' again.
+func TestWorker_ReadAgainCountsOnce(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	fresh("once")
+	b.route("once", 1, 2, 3)
+	n.judges(func(e fakeEvent) ingest.Code {
+		return map[string]ingest.Code{car(2): ingest.CodeUnavailable, car(3): ingest.CodeNoGrant}[e.Subject]
+	})
+	early := b.reading(1, 0, b.start.Add(-time.Minute))
+	early.Timestamp = b.start.Add(-time.Minute)
+	b.many(b.reading(2, 1, time.Now()), b.reading(2, 2, time.Now()), early, b.reading(3, 1, time.Now()))
+	w := b.worker("once", n.URL)
+	w.wait.most = 1
+	b.run(w)
+	require.Eventually(t, func() bool { return result("once", metrics.NoGrant) == 1 }, 5*time.Second, time.Millisecond)
+	b.many(b.reading(3, 2, time.Now())) // while it is left out
+	require.Eventually(t, func() bool { return result("once", metrics.NoGrant) == 2 }, 5*time.Second, time.Millisecond)
+	n.judges(nil)
+	b.many(b.reading(1, 1, time.Now()))
+	eventually(t, []string{car(2) + "/1", car(1) + "/1", car(2) + "/2"}, n)
+	b.finished("once")
+	assert.Equal(t, 1, result("once", metrics.TooEarly))
+	assert.Equal(t, 2, result("once", metrics.NoGrant))
 }
 
 // The first of a waiting car's events is given up while it is sent. That says

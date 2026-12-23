@@ -123,6 +123,9 @@ func (r *recorder) Roles(ctx context.Context, org, member string) ([]delegation.
 }
 
 func (r *recorder) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
+	if r.control != nil { // the one vehicle, and one state for all of the proof
+		return r.control, nil
+	}
 	state, err := r.Resolver.ControlState(ctx, vehicle)
 	if err == nil {
 		r.control = state
@@ -151,7 +154,11 @@ func (r *recorder) Party(ctx context.Context, did string) (delegation.Party, err
 }
 
 func (r *recorder) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.exclusives(ctx, vehicle, at)
+	state, err := r.ControlState(ctx, vehicle)
+	if err != nil {
+		return nil, err
+	}
+	sts, err := r.exclusives(ctx, state, vehicle, r.at)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +358,7 @@ func (s *Server) descendants(c *fiber.Ctx) error {
 	}
 
 	at := s.repo.now()
-	out, err := s.walkDescendants(c.Context(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
+	out, err := s.walkDescendants(c.Context(), s.evaluator(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -455,7 +462,7 @@ func (s *Server) candidates(ctx context.Context, rec *delegation.Record, depth i
 // roots, breadth first to the chain depth limit, each resolved over vehicle
 // at time at. seen holds what is already listed, the roots included, so a
 // record reached twice is listed once.
-func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
+func (s *Server) walkDescendants(ctx context.Context, ev *delegation.Evaluator, roots []string, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
 	maxDepth := delegation.DefaultPolicy().MaxChainDepth
 	out := []Descendant{}
 	frontier := roots
@@ -471,7 +478,7 @@ func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle st
 					continue
 				}
 				seen[sts[i].URI] = true
-				d, err := s.resolveOver(ctx, &sts[i], depth, vehicle, at)
+				d, err := s.resolveOver(ctx, ev, &sts[i], depth, vehicle, at)
 				if err != nil {
 					return nil, err
 				}
@@ -486,7 +493,7 @@ func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle st
 
 // resolveOver describes one delegation and what it gives over vehicle at time
 // at, or why it gives nothing.
-func (s *Server) resolveOver(ctx context.Context, sto *store.Stored, depth int, vehicle string, at time.Time) (Descendant, error) {
+func (s *Server) resolveOver(ctx context.Context, ev *delegation.Evaluator, sto *store.Stored, depth int, vehicle string, at time.Time) (Descendant, error) {
 	org, _, _, err := delegation.ParseURI(sto.URI)
 	if err != nil {
 		return Descendant{}, err
@@ -499,7 +506,7 @@ func (s *Server) resolveOver(ctx context.Context, sto *store.Stored, depth int, 
 		URI: st.URI, From: st.Record.From, To: st.Record.To, Depth: depth,
 		Basis: st.Record.Basis, Covers: st.Record.Covers, Abilities: st.Record.Abilities, Purpose: st.Record.Purpose,
 	}
-	cov, err := s.evaluator().Coverage(ctx, st.URI, vehicle, at)
+	cov, err := ev.Coverage(ctx, st.URI, vehicle, at)
 	switch {
 	case err == nil:
 		d.Coverage = cov
@@ -540,6 +547,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 	}
 
 	at := s.repo.now()
+	ev := s.evaluator()
 	out := []Descendant{}
 	seen := map[string]bool{}
 	var roots []string
@@ -553,7 +561,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 				continue
 			}
 			seen[sts[i].URI] = true
-			d, err := s.resolveOver(c.Context(), &sts[i], 1, vehicle, at)
+			d, err := s.resolveOver(c.Context(), ev, &sts[i], 1, vehicle, at)
 			if err != nil {
 				return s.fail(c, err)
 			}
@@ -561,7 +569,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 			roots = append(roots, d.URI)
 		}
 	}
-	below, err := s.walkDescendants(c.Context(), roots, vehicle, at, seen)
+	below, err := s.walkDescendants(c.Context(), ev, roots, vehicle, at, seen)
 	if err != nil {
 		return s.fail(c, err)
 	}

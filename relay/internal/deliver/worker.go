@@ -92,6 +92,8 @@ type Worker struct {
 	seq  uint64
 	pace *rate.Limiter
 	said *rate.Limiter
+	// hand is what each partition was when the records in hand were read.
+	hand map[partition]*position
 
 	mu      sync.Mutex
 	parts   map[partition]*position // the partitions this member owns
@@ -150,6 +152,7 @@ func (w *Worker) KafkaOpts(since time.Time, topics ...string) []kgo.Opt {
 		}),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
+		kgo.BlockRebalanceOnPoll(), // until count knows whose records it was given
 		kgo.FetchMaxBytes(1 << 20),
 		kgo.FetchMaxPartitionBytes(256 << 10),
 		kgo.OnPartitionsAssigned(func(_ context.Context, c *kgo.Client, m map[string][]int32) {
@@ -282,8 +285,12 @@ func (w *Worker) Run(ctx context.Context) error {
 			return err
 		}
 		w.setOldest(nil)
-		w.goBack()
+		if err := w.goBack(); err != nil {
+			return err
+		}
 		fetches, err := w.poll(ctx)
+		w.count(fetches)
+		w.Kafka.AllowRebalance()
 		if err != nil {
 			return err
 		}
@@ -300,7 +307,6 @@ func (w *Worker) Run(ctx context.Context) error {
 		if len(recs) == 0 && failed != nil {
 			return failed
 		}
-		w.count(fetches)
 		if err := w.deliver(ctx, recs); err != nil {
 			return err
 		}
@@ -406,8 +412,10 @@ func (w *Worker) commit(ctx context.Context) error {
 func (w *Worker) count(fetches kgo.Fetches) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.hand = map[partition]*position{}
 	fetches.EachPartition(func(p kgo.FetchTopicPartition) {
 		pos := w.parts[partition{p.Topic, p.Partition}]
+		w.hand[partition{p.Topic, p.Partition}] = pos
 		if pos == nil || len(p.Records) == 0 {
 			return
 		}
@@ -460,12 +468,15 @@ func (w *Worker) deliver(ctx context.Context, recs []*kgo.Record) error {
 	return nil
 }
 
-// finish moves each partition past recs, which were dealt with or set aside.
+// finish moves each partition past recs, which were dealt with or set aside. Not
+// one that went to another pod and came back since they were read: it is read
+// again from the commit, and what waited of it may have been let go meanwhile.
 func (w *Worker) finish(recs []*kgo.Record) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, r := range recs {
-		if p := w.parts[partition{r.Topic, r.Partition}]; p != nil {
+		id := partition{r.Topic, r.Partition}
+		if p := w.parts[id]; p != nil && p == w.hand[id] {
 			p.done, p.epoch = r.Offset+1, r.LeaderEpoch
 		}
 	}
@@ -491,6 +502,11 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 		if !vehicles[rt.VehicleDID] && len(vehicles) >= w.Limits.MaxVehicles {
 			break
 		}
+		p := partition{r.Topic, r.Partition}
+		if w.dealtWith(rt.VehicleDID, p, r.Offset) { // and counted
+			used++
+			continue
+		}
 		if r.Timestamp.Before(rt.Since) {
 			used++
 			metrics.Events.WithLabelValues(w.NodeID, metrics.TooEarly).Inc()
@@ -504,11 +520,6 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 				continue
 			}
 			delete(w.held, rt.VehicleDID)
-		}
-		p := partition{r.Topic, r.Partition}
-		if w.dealtWith(rt.VehicleDID, p, r.Offset) {
-			used++
-			continue
 		}
 		if w.wait.left[rt.VehicleDID] != nil { // it would only be left too
 			used++

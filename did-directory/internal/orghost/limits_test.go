@@ -147,12 +147,7 @@ func TestAuthorizeAnyGrant_FindsEveryDIDInUse(t *testing.T) {
 			org := newOrgDID()
 			car := carOf(org)
 			h.fleet(org)
-			dids := append(others, machines[0])
-			if name == "memory" {
-				// Postgres can't store a grant to a post-quantum did:key, and never
-				// could: its assignee is longer than a row of commits_assignee_idx.
-				dids = append(dids, machines[1:]...)
-			}
+			dids := append(others, machines...)
 			for i, d := range dids {
 				h.clock = day(5)
 				uri := h.writeGrantAs(fmt.Sprint("to-", i), org, d, car)

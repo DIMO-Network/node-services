@@ -37,6 +37,10 @@ var (
 	// usual, and ErrDeleted is returned only when the deleted eras were all a
 	// root had.
 	ErrDeleted = errors.New("vehicle has been deleted")
+	// ErrResolver is for a Resolver to mark that it could not read something. A
+	// record that is not there is not that. Whatever else an evaluation found, it
+	// can't answer then: what is missing may decide.
+	ErrResolver = errors.New("resolver")
 )
 
 // refusals are the errors that mean an evaluation said no, as opposed to the
@@ -853,6 +857,9 @@ func (e *Evaluator) parents(ctx context.Context, s *Stored, vehicle, clientID st
 
 	for _, uri := range rec.Basis {
 		p, err := e.Resolver.Record(ctx, uri)
+		if errors.Is(err, ErrResolver) {
+			return nil, nil, nil, err
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -862,6 +869,9 @@ func (e *Evaluator) parents(ctx context.Context, s *Stored, vehicle, clientID st
 			continue
 		}
 		pc, err := e.evaluate(ctx, p, vehicle, clientID, at, depth+1, seen)
+		if errors.Is(err, ErrResolver) {
+			return nil, nil, nil, err
+		}
 		if err != nil {
 			lastErr = err
 			continue

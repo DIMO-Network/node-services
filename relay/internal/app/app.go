@@ -294,6 +294,12 @@ func (g *goneNodes) stop(ctx context.Context, s *links.Store) error {
 	if err != nil {
 		return err
 	}
+	// Nor does one that is empty while vehicles are connected, as after a bad
+	// restore: stopping every link has every controller connect again.
+	if len(linked) > 0 && len(g.list.All()) == 0 {
+		g.since = nil
+		return errors.New("node-control lists no node, though vehicles are connected; no link is stopped")
+	}
 	// Without the groups the links are looked at all the same.
 	known, failed := g.groups.Nodes(ctx)
 	group := map[string]bool{}

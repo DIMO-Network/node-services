@@ -19,6 +19,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/defaultmodule"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -30,6 +31,7 @@ import (
 	"github.com/DIMO-Network/node-services/relay/internal/checks"
 	"github.com/DIMO-Network/node-services/relay/internal/deliver"
 	"github.com/DIMO-Network/node-services/relay/internal/links"
+	"github.com/DIMO-Network/node-services/relay/internal/metrics"
 	"github.com/DIMO-Network/node-services/relay/internal/nodes"
 	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
@@ -202,8 +204,22 @@ func TestGoneNodes(t *testing.T) {
 		require.NoError(t, err)
 		return fmt.Sprint(all[0].State, " ", all[0].Reason)
 	}
-	listed := func(n ...worldtest.Node) { r.w.SetNodes(n...); require.NoError(t, list.Refresh(t.Context())) }
+	spare := worldtest.Node{ID: "spare", Hostname: "nodes.spare.com", ConnectCode: "c"}
+	listed := func(n ...worldtest.Node) {
+		r.w.SetNodes(append(n, spare)...)
+		require.NoError(t, list.Refresh(t.Context()))
+	}
 	assert.Equal(t, "linked ", state())
+	// node-control lost all of its nodes: that is no reason to stop anything.
+	r.w.SetNodes()
+	require.NoError(t, list.Refresh(t.Context()))
+	for range 2 {
+		require.ErrorContains(t, g.stop(t.Context(), r.a.store), "lists no node")
+		c.ahead.Add(int64(48 * time.Hour))
+	}
+	c.ahead.Store(0)
+	require.NoError(t, r.a.set.Reload(t.Context()))
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.Links.WithLabelValues("node-unlisted")), "for the alert")
 	listed()
 	assert.Equal(t, "linked ", state(), "just now")
 	c.ahead.Store(int64(23 * time.Hour))
