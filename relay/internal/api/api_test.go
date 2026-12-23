@@ -647,11 +647,18 @@ func TestRefusesCompressedBodies(t *testing.T) {
 	z := gzip.NewWriter(&b)
 	_, _ = io.WriteString(z, good)
 	_ = z.Close()
-	for _, enc := range []string{"gzip", "deflate", "br", "zstd", "identity, gzip", ""} {
+	for _, enc := range [][]string{{"gzip"}, {"deflate"}, {"br"}, {"zstd"}, {"identity, gzip"}, {"identity", "gzip"}, {"gzip", "identity"}} {
 		req := r.request(r.me, http.MethodPut, "/v1/vehicles/7", b.String())
-		req.Header["Content-Encoding"] = []string{enc}
+		req.Header["Content-Encoding"] = enc
 		status, got := r.do(req)
 		r.refused(415, "encoded-body", status, got)
+	}
+	// As at every other service here, these say that the body is not compressed.
+	for _, enc := range []string{"", "identity", " Identity "} {
+		req := r.request(r.me, http.MethodPut, "/v1/vehicles/7", good)
+		req.Header["Content-Encoding"] = []string{enc}
+		status, got := r.do(req)
+		assert.Equal(t, 200, status, "%q: %v", enc, got)
 	}
 }
 

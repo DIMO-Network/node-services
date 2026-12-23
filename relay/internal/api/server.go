@@ -21,6 +21,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 
 	"github.com/DIMO-Network/node-services/relay/internal/clean"
 	"github.com/DIMO-Network/node-services/relay/internal/links"
@@ -79,10 +80,10 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		// A compressed body could be a small one that grows without end. No client
-		// of this API has reason to send one.
-		if len(r.Header.Values("Content-Encoding")) > 0 {
-			fail(w, http.StatusUnsupportedMediaType, "encoded-body", "send the body as it is, without Content-Encoding")
+		// The rule of every service here (httpmw.EncodedBody). No client of this
+		// API has reason to compress a body, and nothing here would decode it.
+		if compressed(r) {
+			fail(w, http.StatusUnsupportedMediaType, "encoded-body", "send the body uncompressed: Content-Encoding is not accepted")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -90,6 +91,14 @@ func (s *Server) Handler() http.Handler {
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func compressed(r *http.Request) bool {
+	var encodings [][]byte
+	for _, v := range r.Header.Values("Content-Encoding") {
+		encodings = append(encodings, []byte(v))
+	}
+	return httpmw.EncodedBody(encodings)
 }
 
 type nodeAnswer struct {

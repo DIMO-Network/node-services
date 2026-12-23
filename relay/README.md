@@ -33,7 +33,7 @@ Two credentials:
 
 Connecting takes three steps, in this order: the grant, `PUT`, the address in the document. Until the last one the state is `waiting-address` and nothing is public. States: `sending`, `waiting-address`, `elsewhere` (the address names another node), and `stopped` with `owner-changed`, `no-grant`, `node-gone` or `vehicle-deleted`.
 
-Request bodies are at most 4 KiB, and one with a `Content-Encoding` is refused. A caller gets 60 writes a minute from each pod.
+Request bodies are at most 4 KiB, and one that is compressed is refused with 415. A caller gets 60 writes a minute from each pod.
 
 ## Checks
 
