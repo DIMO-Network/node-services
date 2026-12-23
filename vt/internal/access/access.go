@@ -99,9 +99,9 @@ type Config struct {
 
 // askTimeout is how long one question may take. One that takes longer is not
 // asked again for timeoutTTL, or each message of a vehicle the org host hangs
-// on would hold a delivery slot that long. When nothing else was answered in the
-// meantime either, the host is hanging, not slow, and vt stops asking for
-// hangPause.
+// on would hold a delivery slot that long. When the host said nothing to any
+// other question meanwhile, not even an error, it is hanging, not slow, and vt
+// stops asking for hangPause.
 const (
 	askTimeout = 5 * time.Second
 	timeoutTTL = 30 * time.Second
@@ -124,7 +124,7 @@ type Checker struct {
 	mu          sync.Mutex
 	pausedUntil time.Time
 	pauseErr    error
-	answeredAt  time.Time
+	heardAt     time.Time // when the host last said anything
 }
 
 // NewChecker builds a Checker over a. Zero TTLs take the defaults.
@@ -221,16 +221,17 @@ func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx.Err() == nil {
+		c.heardAt = time.Now()
+	}
 	var refusal *Refusal
 	var busy *BusyError
 	switch {
 	case err == nil:
-		c.answeredAt = time.Now()
 		c.cache.Set(key, cov, c.cfg.GrantTTL)
 		countCache("miss")
 		return cov
 	case errors.As(err, &refusal):
-		c.answeredAt = time.Now()
 		c.cache.Set(key, refusal, c.cfg.RefusalTTL)
 		countCache("miss")
 		return refusal
@@ -242,7 +243,7 @@ func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities
 	ttl := c.cfg.ErrorTTL
 	if ctx.Err() != nil {
 		ttl = timeoutTTL
-		if c.answeredAt.Before(started) {
+		if c.heardAt.Before(started) {
 			c.pause(hangPause, transient(errors.New("org host: not answering")))
 		}
 	}

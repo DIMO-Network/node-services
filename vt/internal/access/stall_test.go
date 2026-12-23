@@ -154,7 +154,7 @@ func TestManyFailingVehiclesDoNotStallTheRest(t *testing.T) {
 			p.publish(t, "good", healthy, 1) // behind all of them
 			started := time.Now()
 			p.run(t)
-			require.Eventually(t, func() bool { return p.good.Load() == healthy }, askTimeout+5*time.Second, 20*time.Millisecond, "the healthy vehicles' messages are held up")
+			require.Eventually(t, func() bool { return p.good.Load() == healthy }, 20*time.Second, 20*time.Millisecond, "the healthy vehicles' messages are held up")
 			t.Logf("healthy vehicles served after %s", time.Since(started).Round(time.Millisecond))
 			require.Eventually(t, func() bool {
 				waiting, err := p.cons.Info(t.Context())

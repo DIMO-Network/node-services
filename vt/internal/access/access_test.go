@@ -2,8 +2,10 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -306,6 +308,33 @@ func TestCheckHangOnOneVehicleHoldsOnlyIt(t *testing.T) {
 	assert.Less(t, time.Since(started), time.Second, "and not again right away")
 	_, err = checkOne(c, "did:dimo:third")
 	assert.NoError(t, err, "the host answers others, so it is still asked")
+}
+
+// A host that fails fast is not hanging, though one question times out: it is
+// asked on, and answers whom it can.
+func TestCheckFailingHostIsStillAsked(t *testing.T) {
+	t.Parallel()
+	host := newOrgHost(t, func(w http.ResponseWriter, r *http.Request) {
+		var req authorizeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Vehicle {
+		case "did:dimo:hung":
+			<-r.Context().Done()
+		case "did:dimo:bad":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			grantAll(w)
+		}
+	})
+	c := NewChecker(host, Config{})
+	hung := make(chan error, 1)
+	go func() { _, err := checkOne(c, "did:dimo:hung"); hung <- err }()
+	time.Sleep(askTimeout / 2)
+	_, err := checkOne(c, "did:dimo:bad")
+	require.ErrorIs(t, err, vtnats.ErrUpstream)
+	require.Error(t, <-hung)
+	_, err = checkOne(c, vehicle)
+	assert.NoError(t, err)
 }
 
 // A host that answers nobody is not asked for a while: checks fail at once.
