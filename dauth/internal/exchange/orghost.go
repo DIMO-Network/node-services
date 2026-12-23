@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
@@ -60,6 +61,19 @@ func (r *Refusal) Error() string {
 // ErrOrgHost wraps any failure to get an answer from the host: unreachable,
 // a 5xx, or a body that does not parse. The exchange answers 502 for these.
 var ErrOrgHost = errors.New("org host unavailable")
+
+// BusyError is the host asking dauth to slow down (429): an ErrOrgHost that
+// passes on retry. A customer node's dauth shares its node's rate there.
+type BusyError struct {
+	// RetryAfter is the host's Retry-After, in seconds, at least 1.
+	RetryAfter int
+}
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("%v: too many requests, retry after %ds", ErrOrgHost, e.RetryAfter)
+}
+
+func (e *BusyError) Is(target error) bool { return target == ErrOrgHost }
 
 // Authorizer asks the org host whether a caller may exercise a delegation.
 type Authorizer interface {
@@ -132,6 +146,9 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 			return nil, fmt.Errorf("%w: %s: %s", ErrOrgHost, resp.Status, string(data))
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}
+	case http.StatusTooManyRequests:
+		after, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return nil, &BusyError{RetryAfter: max(1, after)}
 	case http.StatusBadRequest:
 		// The caller's request, relayed, did not parse on the host: the caller's
 		// error, not an outage.

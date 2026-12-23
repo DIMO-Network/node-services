@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,22 @@ func orgHostTransport() *http.Transport {
 	return tr
 }
 
+// maxBusyRetries is how often one check waits out the org host's 429. A
+// customer node has a rate of its own there, under din's own pace, and a grant
+// is asked for one car at a time: failing the first 429 would fail the whole
+// batch, and a large cold one might never get all its cars' answers in.
+const maxBusyRetries = 3
+
+// busyError is the org host's 429: an outage that passes after wait.
+type busyError struct {
+	wait time.Duration
+	msg  string
+}
+
+func (e *busyError) Error() string { return fmt.Sprintf("%v: org host: %s", ErrUnavailable, e.msg) }
+
+func (e *busyError) Is(target error) bool { return target == ErrUnavailable }
+
 type authorizeRequest struct {
 	AnyGrant  bool     `json:"anyGrant"`
 	Caller    string   `json:"caller"`
@@ -69,8 +86,28 @@ type authorizeRequest struct {
 
 // Authorize returns the URI of the grant that lets source exercise abilities
 // on vehicle now, a *Refusal when none does, or an error wrapping
-// ErrUnavailable when the host gave no answer.
+// ErrUnavailable when the host gave no answer. When the host is limiting din it
+// waits as long as the host says, within ctx, and asks again.
 func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
+	for try := 0; ; try++ {
+		grant, err := h.authorize(ctx, source, vehicle, abilities)
+		var busy *busyError
+		if !errors.As(err, &busy) || try == maxBusyRetries {
+			return grant, err
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= busy.wait {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-time.After(busy.wait):
+		}
+	}
+}
+
+// authorize asks once.
+func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w: din's identity token: %w", ErrUnavailable, ErrIdentity, err)
@@ -117,6 +154,9 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 			return "", fmt.Errorf("%w: org host answered with no chain", ErrUnavailable)
 		}
 		return answer.Chain[0], nil
+	case resp.StatusCode == http.StatusTooManyRequests:
+		after, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return "", &busyError{wait: time.Duration(max(1, after)) * time.Second, msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
 	case resp.StatusCode == http.StatusForbidden:

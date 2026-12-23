@@ -13,11 +13,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -166,4 +168,35 @@ func TestNewOrgHost(t *testing.T) {
 	cfg.DID = ""
 	_, err = NewOrgHost(cfg)
 	require.Error(t, err, "every setting is required")
+}
+
+// The org host limiting vt is neither a refusal nor a fire to drop: it is
+// backpressure, through the Checker's memory of failures too, and the next
+// answer counts once that has passed.
+func TestOrgHostAuthorizeRateLimited(t *testing.T) {
+	t.Parallel()
+	var limited atomic.Bool
+	limited.Store(true)
+	h := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+		if limited.Load() {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests from this node","code":"too_many_requests"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"live":[],"historical":{"telemetry:read":[[null,null]]}}`))
+	})
+	c := NewChecker(h, Config{ErrorTTL: 50 * time.Millisecond})
+	for range 2 {
+		_, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, err, vtnats.ErrBackpressure)
+		var refusal *Refusal
+		assert.False(t, errors.As(err, &refusal))
+	}
+	limited.Store(false)
+	require.Eventually(t, func() bool {
+		d, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		return err == nil && d == Allowed
+	}, 5*time.Second, 10*time.Millisecond)
 }

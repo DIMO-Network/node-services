@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -167,6 +168,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var refusal *Refusal
+		var busy *BusyError
 		switch {
 		case errors.As(err, &refusal):
 			h.Log.Info().Str("caller", caller).Str("grant", req.Grant).Str("vehicle", req.Vehicle).Str("code", refusal.Code).Msg("exchange refused")
@@ -175,6 +177,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				status = refusal.Status
 			}
 			writeJSON(w, status, errorResponse{Error: refusal.Code, ErrorDescription: refusal.Message, Suspended: refusal.Suspended})
+		case errors.As(err, &busy):
+			h.Log.Warn().Err(err).Msg("org host is limiting this dauth")
+			w.Header().Set("Retry-After", strconv.Itoa(busy.RetryAfter))
+			writeError(w, http.StatusServiceUnavailable, "server_error", "the org host is busy, retry shortly")
 		case errors.Is(err, ErrOrgHost):
 			h.Log.Error().Err(err).Str("grant", req.Grant).Msg("org host unavailable")
 			writeError(w, http.StatusBadGateway, "server_error", "the org host could not be reached, retry shortly")

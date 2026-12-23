@@ -309,6 +309,54 @@ func TestOrgHost(t *testing.T) {
 	assert.False(t, errors.As(err, &refusal))
 }
 
+// The org host limits a customer node to a rate of its own, so din waits a 429
+// out within the time its check has. When it cannot, that is an outage the
+// relay retries, and is not remembered as a refusal.
+func TestAdmit_OrgHostRateLimit(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	var calls, busy atomic.Int32
+	var proofs sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, used := proofs.LoadOrStore(r.Header.Get("DPoP"), true)
+		assert.False(t, used, "each try has a proof of its own")
+		if busy.Add(-1) >= 0 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests from this node","code":"too_many_requests"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	f := newFixture(t)
+	host := &OrgHost{BaseURL: srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
+	f.admit.Authorizer = host
+
+	busy.Store(1)
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event(car)).json()))
+	require.NoError(t, err, "waited out")
+	assert.Equal(t, int32(2), calls.Load())
+
+	calls.Store(0)
+	busy.Store(1000)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err = host.Authorize(ctx, relay, car, []string{"telemetry:write"})
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.False(t, errorsAsRefusal(err))
+	assert.Equal(t, int32(1), calls.Load(), "a wait that cannot fit is not started")
+
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event("did:dimo:car2")).json()))
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.NotErrorIs(t, err, ErrForbidden)
+	assert.Equal(t, int32(1+1+maxBusyRetries), calls.Load(), "and it gives up")
+	busy.Store(0)
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event("did:dimo:car2")).json()))
+	assert.NoError(t, err, "nothing was remembered against the car")
+}
+
 // timed is f.event(car) sent at t, signed.
 func (f *fixture) timed(t time.Time) event {
 	e := f.event(car)

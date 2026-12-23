@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
@@ -14,6 +16,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhookcache"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhookdispatcher"
+	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,4 +70,20 @@ func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
 		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, failEval, okBuild, false, nil)
 	assert.NoError(t, err, "a per-webhook eval failure must be swallowed, not NAK the whole message")
+}
+
+// The org host limiting vt fails the evaluation, not the webhook: the message
+// must come back, or the fire is lost. This is the error as the evaluator
+// returns it.
+func TestFanoutAndFire_PropagatesOrgHostRateLimit(t *testing.T) {
+	m := &MetricListener{dispatcher: &fakeDispatcher{}, maxFailureCount: 100}
+	limited := func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+		return nil, richerrors.Error{
+			Err:         fmt.Errorf("%w: org host: 429: %w", access.ErrUnavailable, vtnats.ErrBackpressure),
+			ExternalMsg: "failed to check permissions for signal trigger",
+		}
+	}
+	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, limited, okBuild, false, nil)
+	assert.ErrorIs(t, err, vtnats.ErrBackpressure)
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 )
 
 // OrgHost asks a did-directory org host what a webhook's owner may do with a
@@ -123,6 +124,11 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	_ = json.Unmarshal(data, &refusal)
 	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" {
 		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		// The host asks vt to slow down. As backpressure, the message is
+		// delivered again later; any other failure drops the webhook's fire.
+		return nil, fmt.Errorf("%w: org host: %s: %w", ErrUnavailable, resp.Status, vtnats.ErrBackpressure)
 	}
 	// Includes a 403 with no code, which is the host refusing vt itself (not
 	// configured as an issuer): an outage, not the owner's lack of a grant.
