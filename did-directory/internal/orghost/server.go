@@ -158,6 +158,8 @@ func New(o Options) *fiber.App {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
+	app.Use(refuseCompressedBody)
+
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
