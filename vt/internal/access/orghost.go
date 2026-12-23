@@ -159,6 +159,15 @@ const maxErrorBody = 512
 // owner. Taken for a refusal of the owner, one would unsubscribe the vehicle.
 var aboutVT = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
 
+// BusyError is the org host limiting vt (429).
+type BusyError struct{ RetryAfter time.Duration }
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("org host: too many requests, retry after %s", e.RetryAfter)
+}
+
+func (e *BusyError) Unwrap() []error { return []error{ErrUnavailable, vtnats.ErrLimited} }
+
 // transient marks err as a failure to get an answer that may pass: the message
 // that needed it is delivered again later.
 func transient(err error) error {

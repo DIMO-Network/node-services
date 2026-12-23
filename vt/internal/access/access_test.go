@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -259,106 +258,110 @@ func TestRefusalIsAnError(t *testing.T) {
 	assert.False(t, errors.Is(err, ErrUnavailable))
 }
 
-// hangingAuthorizer hangs on one vehicle until released, and answers the rest.
+// hangingAuthorizer never answers for the vehicles hangs says, and answers the
+// rest after delay.
 type hangingAuthorizer struct {
-	hangOn  string
-	release chan struct{}
-	calls   atomic.Int32
+	hangs func(vehicle string) bool
+	delay time.Duration
+	calls atomic.Int32
 }
 
-func (h *hangingAuthorizer) Authorize(_ context.Context, _, veh string, _ []string) (*delegation.Coverage, error) {
-	if veh == h.hangOn {
-		h.calls.Add(1)
-		<-h.release
+func (h *hangingAuthorizer) Authorize(ctx context.Context, _, veh string, _ []string) (*delegation.Coverage, error) {
+	h.calls.Add(1)
+	if h.hangs(veh) {
+		<-ctx.Done()
+		return nil, transient(ctx.Err())
 	}
+	time.Sleep(h.delay)
 	return &delegation.Coverage{Historical: map[string]delegation.Set{"telemetry:read": delegation.All()}}, nil
 }
 
-// The org host hanging on one vehicle holds that vehicle's messages only
-// briefly, and nobody else's, however many of them there are.
-func TestCheckHangHoldsOnlyItsVehicleBriefly(t *testing.T) {
-	t.Parallel()
-	auth := &hangingAuthorizer{hangOn: vehicle, release: make(chan struct{})}
-	c := NewChecker(auth, Config{})
-	c.maxWait = 20 * time.Millisecond
-	abilities := []string{"telemetry:read"}
+func checkOne(c *Checker, veh string) (Decision, error) {
+	return c.Check(context.Background(), owner, veh, []string{"telemetry:read"}, time.Now())
+}
 
+// The org host hanging on one vehicle holds that vehicle's messages once, not
+// each time, and nobody else's.
+func TestCheckHangOnOneVehicleHoldsOnlyIt(t *testing.T) {
+	t.Parallel()
+	auth := &hangingAuthorizer{hangs: func(v string) bool { return v == vehicle }}
+	c := NewChecker(auth, Config{})
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Go(func() {
-			_, err := c.Check(context.Background(), owner, vehicle, abilities, time.Now())
-			assert.ErrorIs(t, err, ErrUnavailable)
+			_, err := checkOne(c, vehicle)
 			assert.ErrorIs(t, err, vtnats.ErrUpstream)
 		})
 	}
-	got, err := c.Check(context.Background(), owner, "did:dimo:other", abilities, time.Now())
+	time.Sleep(time.Second)
+	got, err := checkOne(c, "did:dimo:other")
 	require.NoError(t, err)
 	assert.Equal(t, Allowed, got)
 	wg.Wait()
-	assert.Equal(t, int32(1), auth.calls.Load(), "asked once, not once a message")
+	assert.Equal(t, int32(2), auth.calls.Load(), "asked once, not once a message")
 
-	// Its answer, when it comes, is there for the redelivery.
-	close(auth.release)
-	require.Eventually(t, func() bool {
-		got, err := c.Check(context.Background(), owner, vehicle, abilities, time.Now())
-		return err == nil && got == Allowed
-	}, 5*time.Second, time.Millisecond)
-	assert.Equal(t, int32(1), auth.calls.Load())
+	started := time.Now()
+	_, err = checkOne(c, vehicle)
+	assert.ErrorIs(t, err, vtnats.ErrUpstream)
+	assert.Less(t, time.Since(started), time.Second, "and not again right away")
+	_, err = checkOne(c, "did:dimo:third")
+	assert.NoError(t, err, "the host answers others, so it is still asked")
 }
 
-// Once a question went unanswered for the whole wait, only MaxWaiting checks at
-// a time wait that long; the others give up soon, whichever vehicle they are
-// about, and the answer still lands.
-func TestCheckFewWaitLongAtOnceWhileTheHostHangs(t *testing.T) {
+// A host that answers nobody is not asked for a while: checks fail at once.
+// Then it is asked again.
+func TestCheckHangingHostIsLeftAlone(t *testing.T) {
 	t.Parallel()
-	auth := &slowAuthorizer{release: make(chan struct{})}
-	c := NewChecker(auth, Config{MaxWaiting: 2})
-	check := func(i int) error {
-		_, err := c.Check(context.Background(), owner, fmt.Sprintf("did:dimo:v%d", i), []string{"telemetry:read"}, time.Now())
-		return err
-	}
-	c.maxWait = 20 * time.Millisecond
-	require.Error(t, check(0), "the host hangs")
-	c.maxWait = maxAskWait
-
-	var gaveUp, answered atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 20 {
-		wg.Go(func() {
-			if err := check(i + 1); err != nil {
-				assert.ErrorIs(t, err, vtnats.ErrUpstream)
-				assert.NotErrorIs(t, err, vtnats.ErrLimited)
-				gaveUp.Add(1)
-				return
-			}
-			answered.Add(1)
-		})
-	}
-	require.Eventually(t, func() bool { return gaveUp.Load() == 18 }, 2*time.Second, time.Millisecond, "well before the full wait")
-	close(auth.release)
-	wg.Wait()
-	assert.Equal(t, int32(2), answered.Load())
+	var hanging atomic.Bool
+	hanging.Store(true)
+	auth := &hangingAuthorizer{hangs: func(string) bool { return hanging.Load() }}
+	c := NewChecker(auth, Config{})
+	_, err := checkOne(c, "did:dimo:first")
+	require.Error(t, err)
+	hanging.Store(false)
+	started := time.Now()
+	_, err = checkOne(c, vehicle)
+	assert.ErrorIs(t, err, vtnats.ErrUpstream)
+	assert.NotErrorIs(t, err, vtnats.ErrLimited)
+	assert.Less(t, time.Since(started), time.Second)
+	assert.Equal(t, int32(1), auth.calls.Load())
 	require.Eventually(t, func() bool {
-		for i := range 21 {
-			if check(i) != nil {
-				return false
-			}
-		}
-		return true
-	}, time.Second, 5*time.Millisecond)
-	assert.Equal(t, int32(21), auth.calls.Load(), "each asked once")
+		got, err := checkOne(c, vehicle)
+		return err == nil && got == Allowed
+	}, hangPause+time.Second, 20*time.Millisecond)
+}
+
+// A 429 stops every question for as long as it says, and no longer. Answers
+// already known still count.
+func TestCheckPausesForRetryAfter(t *testing.T) {
+	t.Parallel()
+	auth := &fakeAuthorizer{cov: &delegation.Coverage{Historical: map[string]delegation.Set{"telemetry:read": delegation.All()}}}
+	c := NewChecker(auth, Config{})
+	_, err := checkOne(c, "did:dimo:known")
+	require.NoError(t, err)
+	auth.err = &BusyError{RetryAfter: 300 * time.Millisecond}
+	started := time.Now()
+	_, err = checkOne(c, vehicle)
+	require.ErrorIs(t, err, vtnats.ErrLimited)
+	auth.err = nil
+	_, err = checkOne(c, "did:dimo:other")
+	require.ErrorIs(t, err, vtnats.ErrLimited)
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Equal(t, 2, auth.calls)
+	_, err = checkOne(c, "did:dimo:known")
+	require.NoError(t, err)
+	time.Sleep(time.Until(started.Add(320 * time.Millisecond)))
+	got, err := checkOne(c, vehicle)
+	require.NoError(t, err, "a 429 is not remembered against the vehicle")
+	assert.Equal(t, Allowed, got)
 }
 
 // A host that takes its time is waited for, however many checks do.
 func TestCheckSlowHostIsWaitedFor(t *testing.T) {
 	t.Parallel()
-	host := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(3 * quickWait)
-		_, _ = w.Write([]byte(`{"historical":{"telemetry:read":[[null,null]]}}`))
-	})
-	c := NewChecker(host, Config{MaxWaiting: 2})
+	c := NewChecker(&hangingAuthorizer{hangs: func(string) bool { return false }, delay: 300 * time.Millisecond}, Config{})
 	var wg sync.WaitGroup
-	for i := range 40 {
+	for i := range 200 {
 		wg.Go(func() {
 			got, err := c.Check(context.Background(), fmt.Sprintf("did:dimo:owner%d", i), vehicle, []string{"telemetry:read"}, time.Now())
 			assert.NoError(t, err)
@@ -366,45 +369,6 @@ func TestCheckSlowHostIsWaitedFor(t *testing.T) {
 		})
 	}
 	wg.Wait()
-}
-
-// slowAuthorizer answers when released, or fails when its context ends.
-type slowAuthorizer struct {
-	release chan struct{}
-	calls   atomic.Int32
-}
-
-func (s *slowAuthorizer) Authorize(ctx context.Context, _, _ string, _ []string) (*delegation.Coverage, error) {
-	s.calls.Add(1)
-	select {
-	case <-s.release:
-		return &delegation.Coverage{Historical: map[string]delegation.Set{"telemetry:read": delegation.All()}}, nil
-	case <-ctx.Done():
-		return nil, transient(ctx.Err())
-	}
-}
-
-// A host that hangs on everything is asked only so many questions at once, and
-// a new one still gets asked.
-func TestCheckOpenQuestionsAreBounded(t *testing.T) {
-	t.Parallel()
-	auth := &slowAuthorizer{release: make(chan struct{})}
-	c := NewChecker(auth, Config{MaxWaiting: 1})
-	c.maxWait = time.Nanosecond
-	const extra = 50
-	for i := range maxAsks + extra {
-		_, err := c.Check(context.Background(), owner, fmt.Sprintf("did:dimo:v%d", i), []string{"telemetry:read"}, time.Now())
-		require.Error(t, err)
-	}
-	c.mu.Lock()
-	open := len(c.asks)
-	_, first := c.asks[cacheKey(owner, "did:dimo:v0", []string{"telemetry:read"})]
-	_, last := c.asks[cacheKey(owner, fmt.Sprintf("did:dimo:v%d", maxAsks+extra-1), []string{"telemetry:read"})]
-	c.mu.Unlock()
-	assert.Equal(t, maxAsks, open)
-	assert.False(t, first, "the oldest are given up")
-	assert.True(t, last)
-	close(auth.release)
 }
 
 // A host that times out is remembered like any other failure.
@@ -417,28 +381,4 @@ func TestCheckTimeoutIsRemembered(t *testing.T) {
 		require.ErrorIs(t, err, vtnats.ErrUpstream)
 	}
 	assert.Equal(t, 1, auth.calls)
-}
-
-// Waiting for a turn is told apart from an outage only while the line can be
-// expected to clear.
-func TestUnansweredWhileLimited(t *testing.T) {
-	t.Parallel()
-	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
-	for name, tc := range map[string]struct {
-		pace    pace
-		limited bool
-	}{
-		"not limited":              {pace{since: ago(time.Second), okAt: ago(time.Second)}, false},
-		"just begun":               {pace{on: true, since: ago(time.Second)}, true},
-		"answering":                {pace{on: true, since: ago(time.Minute), okAt: ago(time.Second)}, true},
-		"answering nothing":        {pace{on: true, since: ago(time.Minute), okAt: ago(time.Minute)}, false},
-		"longer than a cold start": {pace{on: true, since: ago(catchUp + time.Second), okAt: ago(time.Second)}, false},
-	} {
-		c := NewChecker(&fakeAuthorizer{}, Config{})
-		c.pace = tc.pace
-		err := c.unanswered(errors.New("no answer yet"))
-		assert.ErrorIs(t, err, ErrUnavailable, name)
-		assert.ErrorIs(t, err, vtnats.ErrUpstream, name)
-		assert.Equal(t, tc.limited, errors.Is(err, vtnats.ErrLimited), name)
-	}
 }

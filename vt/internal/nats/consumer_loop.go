@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -84,15 +85,36 @@ var ErrBackpressure = errors.New("nats: handler backpressure")
 // past that, a message goes to the DLQ at once.
 var ErrUpstream = fmt.Errorf("upstream unavailable: %w", ErrBackpressure)
 
-// ErrLimited is ErrUpstream from a service that answers, but only at its own
-// pace, as after a cold start. Its line gets shorter, so past the same half,
-// or on the last delivery, PullLoop holds the message and runs the handler
-// again until the answer is there: nothing is dead-lettered for having to
-// queue.
-var ErrLimited = fmt.Errorf("waiting for a turn: %w", ErrUpstream)
+// ErrLimited is ErrUpstream from a service that answers, but only so many
+// questions at a time, as after a cold start. The messages it does not get to
+// come back spread over twice BackpressureNakDelay, or they would all be
+// refused together again. Past the same half PullLoop holds a message and runs
+// its handler again every holdRetry instead of dead-lettering it, but only for
+// holdFor: a service that is still limiting after that is not catching up, and
+// holding keeps every other message waiting too.
+var ErrLimited = fmt.Errorf("limited: %w", ErrUpstream)
 
-// holdRetry is how often a held message's handler is run again.
-const holdRetry = time.Second
+const (
+	holdRetry = time.Second
+	holdFor   = 2 * time.Minute
+)
+
+// holdWindow says whether messages may still be held: for holdFor from the
+// first one, and again once none has asked for five times as long.
+type holdWindow struct {
+	mu          sync.Mutex
+	since, last time.Time
+}
+
+func (h *holdWindow) open(now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if now.Sub(h.last) > 5*holdFor {
+		h.since = now
+	}
+	h.last = now
+	return now.Sub(h.since) < holdFor
+}
 
 // pendingRoom says whether one more message may wait without the waiting ones
 // taking over half of the consumer's MaxAckPending. The count is the server's,
@@ -189,6 +211,7 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 		}
 		return now.CachedInfo().NumAckPending, nil
 	}}
+	held := &holdWindow{}
 	for {
 		msg, err := iter.Next()
 		if err != nil {
@@ -237,9 +260,13 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 			// mayWait: there is room for the message to wait to be delivered
 			// again.
 			mayWait := false
-			for errors.Is(err, ErrUpstream) {
-				mayWait = !last && room.take(ctx)
-				if mayWait || !errors.Is(err, ErrLimited) {
+			for errors.Is(err, ErrUpstream) && !last {
+				if ctx.Err() != nil {
+					// The handler was cut short; the next process has a go.
+					_ = m.Nak()
+					return
+				}
+				if mayWait = room.take(ctx); mayWait || !errors.Is(err, ErrLimited) || !held.open(time.Now()) {
 					break
 				}
 				// Held: keep the message from being delivered to another
@@ -248,8 +275,7 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 				_ = m.InProgress()
 				select {
 				case <-ctx.Done():
-					_ = m.Nak()
-					return
+					continue
 				case <-time.After(holdRetry):
 				}
 				err = handler(WithMsgMeta(handlerCtx, MsgMeta{Stream: stream, StreamSeq: seq, NumDelivered: max(2, numDelivered)}), payload)
@@ -265,7 +291,11 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 				full := errors.Is(err, ErrUpstream) && !last && !mayWait
 				if errors.Is(err, ErrBackpressure) && !last && !full {
 					log.Warn().Err(err).Str("subject", m.Subject()).Uint64("attempt", numDelivered).Msg("backpressure; nak with delay")
-					_ = m.NakWithDelay(BackpressureNakDelay)
+					delay := BackpressureNakDelay
+					if errors.Is(err, ErrLimited) {
+						delay = rand.N(2 * delay)
+					}
+					_ = m.NakWithDelay(delay)
 					MetricsConsume(stream, "nak_backpressure")
 					MetricsEvalLatency(stream, "nak_backpressure", arrived)
 					return

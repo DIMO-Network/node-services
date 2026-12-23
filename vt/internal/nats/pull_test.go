@@ -200,6 +200,45 @@ func TestPullLoop_DeadLetterIsRetried(t *testing.T) {
 	assert.Equal(t, int32(5), got.Load())
 }
 
+// A stop cuts handlers short, which says nothing about their messages: none is
+// dead-lettered for it, however full the consumer is.
+func TestPullLoop_StoppingDeadLettersNothing(t *testing.T) {
+	setNakDelay(t, 30*time.Second)
+	f := newPullFixture(t, 4) // two may wait
+	f.makeDLQ(t)
+	for range 8 {
+		f.publish(t, "did:dimo:v")
+	}
+	var running atomic.Int32
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = f.client.PullLoop(ctx, f.cons, 4, func(ctx context.Context, _ []byte) error {
+			running.Add(1)
+			<-ctx.Done()
+			return fmt.Errorf("cut short: %w", ErrUpstream)
+		})
+	}()
+	require.Eventually(t, func() bool { return running.Load() == 4 }, 5*time.Second, 10*time.Millisecond)
+	stop()
+	<-done
+	assert.Empty(t, f.dead(t))
+	assert.Equal(t, 8, f.waiting(t))
+}
+
+// Holding is for catching up: a service that goes on limiting stops being
+// waited for, until it has been quiet for a while.
+func TestHoldWindow(t *testing.T) {
+	h, now := &holdWindow{}, time.Now()
+	assert.True(t, h.open(now))
+	assert.True(t, h.open(now.Add(holdFor-time.Second)))
+	for d := holdFor; d < 20*holdFor; d += holdFor {
+		assert.False(t, h.open(now.Add(d)))
+	}
+	assert.True(t, h.open(now.Add(30*holdFor)))
+}
+
 // A long answer from a failing service does not make the dead letter too large
 // to write.
 func TestPullLoop_LongReasonIsCut(t *testing.T) {
