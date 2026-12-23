@@ -20,7 +20,8 @@ type MemoryStore struct {
 	mu      sync.RWMutex
 	orgs    map[string]*memOrg
 	parties map[string]Party
-	pending map[string]Pending // org + "/" + id
+	pending map[string]Pending            // org + "/" + id
+	issuers map[string]IssuerRegistration // by node id
 }
 
 type memOrg struct {
@@ -39,7 +40,8 @@ type memHead struct {
 
 // NewMemoryStore creates an empty in-memory store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{orgs: map[string]*memOrg{}, parties: map[string]Party{}, pending: map[string]Pending{}}
+	return &MemoryStore{orgs: map[string]*memOrg{}, parties: map[string]Party{}, pending: map[string]Pending{},
+		issuers: map[string]IssuerRegistration{}}
 }
 
 func (s *MemoryStore) CreateOrg(_ context.Context, org Org) error {

@@ -121,6 +121,15 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			created_at   TIMESTAMPTZ NOT NULL,
 			PRIMARY KEY (org, id)
 		);
+		-- Customer nodes' dauth issuers and the DIDs each may assert (issuer registry).
+		CREATE TABLE IF NOT EXISTS issuer_registrations (
+			node_id      TEXT PRIMARY KEY,
+			dauth_issuer TEXT NOT NULL UNIQUE,
+			jwks_url     TEXT NOT NULL,
+			issuer_dids  TEXT[] NOT NULL,
+			updated_by   TEXT NOT NULL,
+			updated_at   TIMESTAMPTZ NOT NULL
+		);
 
 		-- The resolver's lookups (plan §3.3), as partial expression indexes over
 		-- the derived jsonb. They index every version of a record; the join to
@@ -765,6 +774,97 @@ func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...
 		}
 		c.CommittedAt = c.CommittedAt.UTC()
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+const issuerColumns = `node_id, dauth_issuer, jwks_url, issuer_dids, updated_by, updated_at`
+
+func scanIssuer(row rowScanner) (IssuerRegistration, error) {
+	var r IssuerRegistration
+	err := row.Scan(&r.NodeID, &r.DauthIssuer, &r.JWKSURL, &r.IssuerDIDs, &r.UpdatedBy, &r.UpdatedAt)
+	r.UpdatedAt = r.UpdatedAt.UTC()
+	return r, err
+}
+
+// oneIssuer returns row's registration, nil when there is none.
+func oneIssuer(row rowScanner) (*IssuerRegistration, error) {
+	r, err := scanIssuer(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *PostgresStore) PutIssuer(ctx context.Context, reg IssuerRegistration) (*IssuerRegistration, error) {
+	if reg.UpdatedAt.IsZero() {
+		reg.UpdatedAt = time.Now().UTC()
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("put issuer: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// No constraint can say "one node per DID" of an array, so writers take
+	// turns: two nodes cannot both pass the check below. Writes are rare.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('issuer_registrations'))`); err != nil {
+		return nil, fmt.Errorf("lock issuer registrations: %w", err)
+	}
+	var did string
+	err = tx.QueryRow(ctx, `SELECT d FROM issuer_registrations, unnest(issuer_dids) d
+		WHERE node_id <> $1 AND d = ANY($2) AND d <> $3 LIMIT 1`, reg.NodeID, reg.IssuerDIDs, SharedIssuerDID).Scan(&did)
+	if err == nil {
+		return nil, fmt.Errorf("%w: %s", ErrDIDTaken, did)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("check issuer DIDs: %w", err)
+	}
+	prev, err := oneIssuer(tx.QueryRow(ctx, `SELECT `+issuerColumns+` FROM issuer_registrations WHERE node_id = $1 FOR UPDATE`, reg.NodeID))
+	if err != nil {
+		return nil, fmt.Errorf("query issuer: %w", err)
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO issuer_registrations (`+issuerColumns+`) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (node_id) DO UPDATE SET dauth_issuer = EXCLUDED.dauth_issuer, jwks_url = EXCLUDED.jwks_url,
+			issuer_dids = EXCLUDED.issuer_dids, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+		reg.NodeID, reg.DauthIssuer, reg.JWKSURL, reg.IssuerDIDs, reg.UpdatedBy, reg.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "issuer_registrations_dauth_issuer_key" {
+		return nil, ErrIssuerTaken
+	}
+	if err != nil {
+		return nil, fmt.Errorf("put issuer: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("put issuer: %w", err)
+	}
+	return prev, nil
+}
+
+func (s *PostgresStore) DeleteIssuer(ctx context.Context, nodeID string) (*IssuerRegistration, error) {
+	old, err := oneIssuer(s.pool.QueryRow(ctx, `DELETE FROM issuer_registrations WHERE node_id = $1 RETURNING `+issuerColumns, nodeID))
+	if err != nil {
+		return nil, fmt.Errorf("delete issuer: %w", err)
+	}
+	return old, nil
+}
+
+func (s *PostgresStore) ListIssuers(ctx context.Context) ([]IssuerRegistration, error) {
+	// In byte order, as the memory store sorts, whatever the database's collation.
+	rows, err := s.pool.Query(ctx, `SELECT `+issuerColumns+` FROM issuer_registrations ORDER BY node_id COLLATE "C"`)
+	if err != nil {
+		return nil, fmt.Errorf("query issuers: %w", err)
+	}
+	defer rows.Close()
+	out := []IssuerRegistration{}
+	for rows.Next() {
+		r, err := scanIssuer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan issuer: %w", err)
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
