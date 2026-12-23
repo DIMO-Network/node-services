@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/internal/publicdial"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -342,9 +343,9 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		// Even when the environment names a proxy, which would dial for it.
 		t.Setenv("HTTPS_PROXY", srv.URL)
 		_, err = auth.newRemoteFetch(srv.URL)(t.Context())
-		assert.ErrorContains(t, err, "refused address 127.0.0.1")
+		assert.ErrorContains(t, err, "127.0.0.1 is not a public address")
 		assert.Zero(t, hits.Load())
-		assert.Nil(t, remoteJWKSClient(publicAddressOnly).Transport.(*http.Transport).Proxy)
+		assert.Nil(t, remoteJWKSClient(publicdial.Control).Transport.(*http.Transport).Proxy)
 	})
 	t.Run("addresses", func(t *testing.T) {
 		for _, addr := range []string{
@@ -354,10 +355,10 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 			"[::ffff:127.0.0.1]:443", "[::ffff:169.254.169.254]:443", "[::ffff:100.64.0.1]:443",
 			"[64:ff9b::a01:203]:443", "[64:ff9b:1::a01:203]:443", "[2002:a01:203::1]:443", "not an address",
 		} {
-			assert.Error(t, publicAddressOnly("tcp", addr, nil), addr)
+			assert.Error(t, publicdial.Control("tcp", addr, nil), addr)
 		}
 		for _, addr := range []string{"8.8.8.8:443", "[2606:4700::1]:443", "[::ffff:8.8.8.8]:443", "100.128.0.1:443"} {
-			assert.NoError(t, publicAddressOnly("tcp", addr, nil), addr)
+			assert.NoError(t, publicdial.Control("tcp", addr, nil), addr)
 		}
 	})
 	allow := func(string, string, syscall.RawConn) error { return nil }

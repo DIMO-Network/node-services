@@ -74,7 +74,8 @@ func Public(addr netip.Addr) bool {
 	return true
 }
 
-func control(_, address string, _ syscall.RawConn) error {
+// Control is the hook, for a dialer or client with settings of its own.
+func Control(_, address string, _ syscall.RawConn) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return fmt.Errorf("dial address: %w", err)
@@ -87,7 +88,7 @@ func control(_, address string, _ syscall.RawConn) error {
 
 // Dialer dials public addresses only.
 func Dialer() *net.Dialer {
-	return &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: control}
+	return &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: Control}
 }
 
 // Client is an HTTP client that reaches public addresses only. It uses no

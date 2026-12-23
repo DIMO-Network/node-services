@@ -13,7 +13,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/publicdial"
 	"github.com/rs/zerolog"
 )
 
@@ -264,7 +264,7 @@ func jwksFetch(client *http.Client, url string, maxBytes int64) func(ctx context
 
 // remoteJWKSFetch is the fetch for a registered issuer's key set.
 func remoteJWKSFetch(jwksURL string) func(ctx context.Context) ([]byte, error) {
-	return jwksFetch(remoteJWKSClient(publicAddressOnly), jwksURL, maxRemoteJWKSBytes)
+	return jwksFetch(remoteJWKSClient(publicdial.Control), jwksURL, maxRemoteJWKSBytes)
 }
 
 // remoteJWKSClient is the HTTP client for registered issuers' key sets. A
@@ -287,38 +287,6 @@ func remoteJWKSClient(control func(network, address string, c syscall.RawConn) e
 		// The redirect itself is then the answer, refused for its status.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-}
-
-// notPublic are the ranges netip has no predicate for that no public host
-// lives in: some reach inside a cloud network, and the NAT64 and 6to4 ones
-// carry an IPv4 address of the sender's choosing.
-var notPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT, used inside VPCs
-	netip.MustParsePrefix("192.0.0.0/24"),  // includes a cloud metadata address
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("240.0.0.0/4"),  // used for pods on some clusters; and broadcast
-	netip.MustParsePrefix("64:ff9b::/96"), // NAT64
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("2002::/16"), // 6to4
-	netip.MustParsePrefix("fec0::/10"), // site-local
-}
-
-// publicAddressOnly is a net.Dialer Control hook that refuses to connect to
-// anything but a public address: a registered issuer's hostname may resolve to
-// the cloud metadata service or to something inside this cluster.
-func publicAddressOnly(_, address string, _ syscall.RawConn) error {
-	ap, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return fmt.Errorf("refused address %q: %w", address, err)
-	}
-	// ::ffff:a.b.c.d is judged as the IPv4 address it reaches.
-	ip := ap.Addr().Unmap().WithZone("")
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() ||
-		slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(ip) }) {
-		return fmt.Errorf("refused address %s: not a public address", ip)
-	}
-	return nil
 }
 
 // jwk is an RSA signing key as a JWKS gives it.
