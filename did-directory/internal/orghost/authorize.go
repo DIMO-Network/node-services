@@ -240,14 +240,10 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	}
 	// The caller's own first, then those of each org it acts for.
 	to := func(st store.Stored) string {
-		var rec struct {
-			Assignee string `json:"assignee"`
+		if a := assignee(st); a != req.Caller {
+			return a
 		}
-		_ = json.Unmarshal(st.Record, &rec) // the evaluator refuses what this can't read
-		if rec.Assignee == req.Caller {
-			return ""
-		}
-		return rec.Assignee
+		return ""
 	}
 	slices.SortStableFunc(grants, func(a, b store.Stored) int { return strings.Compare(to(a), to(b)) })
 	for i := range grants {
@@ -270,6 +266,16 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 		return nil, deleted
 	}
 	return nil, delegation.ErrNotCovered
+}
+
+// assignee is who a stored delegation is to, empty when it can't be read: the
+// evaluator refuses those.
+func assignee(st store.Stored) string {
+	var rec struct {
+		Assignee string `json:"assignee"`
+	}
+	_ = json.Unmarshal(st.Record, &rec)
+	return rec.Assignee
 }
 
 func (r *AuthorizeRequest) validate() error {
