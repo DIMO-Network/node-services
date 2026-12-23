@@ -20,7 +20,7 @@ import (
 // ErrResolve marks a failure to read something an evaluation needed: the store
 // or the directory did not answer. It is distinct from an evaluation that read
 // everything and refused, which is the caller's problem and not the host's.
-var ErrResolve = errors.New("resolver")
+var ErrResolve = delegation.ErrResolver
 
 // ControlSource answers control-state lookups. The DID directory is the one
 // that counts (pkg/client.Client); tests supply their own.
@@ -209,8 +209,13 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 	if r.cache == nil {
 		r.cache = map[string]cachedControl{}
 	}
+	defer r.mu.Unlock()
+	// Answers don't arrive in the order they were asked for, and one that was not
+	// asked for after the one that is here may be from before a sale.
+	if c, ok := r.cache[vehicle]; ok && !now.After(c.fetched) {
+		return c.state, nil
+	}
 	r.cache[vehicle] = cachedControl{state: state, fetched: now}
-	r.mu.Unlock()
 	return state, nil
 }
 
@@ -227,10 +232,10 @@ func (r *Resolver) Opening(ctx context.Context, vehicle string, era uint64, cont
 	return o, r.found(ctx, vehicle, o)
 }
 
-// found is an error when the lookup that parties starts from misses the
-// controller whose opening o was just read. Then nobody can say which records
-// count: parties would leave that controller's out, and "no holds" would be an
-// answer about somebody's car that is not known to be true.
+// found is an error when the lookup that under starts from misses the controller
+// whose opening o was just read. Then nobody can say which records count: that
+// controller's would be left out, and "no holds" would be an answer about
+// somebody's car that is not known to be true.
 func (r *Resolver) found(ctx context.Context, vehicle string, o *control.Opening) error {
 	if o == nil {
 		return nil
@@ -240,7 +245,7 @@ func (r *Resolver) found(ctx context.Context, vehicle string, o *control.Opening
 		return nil //nolint:nilerr // the evaluator finds that it proves nothing
 	}
 	orgs, err := r.Store.Controllers(ctx, vehicle, []string{commitment})
-	if err == nil && !slices.Contains(orgs, o.Controller) {
+	if err == nil && orgs[commitment] != o.Controller {
 		err = fmt.Errorf("the opening of %s by %s is not found by its commitment", vehicle, o.Controller)
 	}
 	if err != nil {
@@ -284,55 +289,108 @@ func partyOf(p *store.Party) delegation.Party {
 // time when the validity is open at the front, as the evaluator's tie rule
 // expects.
 func (r *Resolver) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.exclusives(ctx, vehicle, at)
+	return r.witness().Exclusives(ctx, vehicle, at)
+}
+
+// exclusives looks for claims under state, which has to be the one that
+// everything else in the request goes by.
+//
+// A hold is of live abilities, so its chain starts from the controller of the era
+// in force, and passes only through grants that let their holder hold exclusively
+// or let others: a claim needs that of its basis. Whoever can make the chains many
+// could hold the car anyway.
+func (r *Resolver) exclusives(ctx context.Context, state *control.State, vehicle string, at time.Time) ([]store.Stored, error) {
+	live, _, err := r.controllers(ctx, state, vehicle, at)
 	if err != nil {
 		return nil, err
 	}
-	return holdsOf(sts, at)
-}
-
-func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time) ([]store.Stored, error) {
-	orgs, err := r.parties(ctx, vehicle)
-	if err != nil || len(orgs) == 0 {
+	sts, all, err := r.under(ctx, vehicle, live, "", at)
+	if err != nil {
 		return nil, err
 	}
-	sts, err := r.Store.Exclusives(ctx, vehicle, orgs, at)
-	if err != nil {
-		return nil, resolveErr(err)
+	if !all {
+		return nil, resolveErr(fmt.Errorf("%s has more than %d exclusive grants, or grants that allow them", vehicle, maxGrants))
 	}
-	return sts, nil
+	return slices.DeleteFunc(sts, func(st store.Stored) bool {
+		rec, err := odrl.Decode(st.Record)
+		return err != nil || len(rec.Exclusive) == 0
+	}), nil
 }
 
-// parties returns whose delegations over vehicle can hold: those who controlled
-// it in some era, proven by an opening here, and whoever may pass a grant of
-// theirs on. Everybody else's records are claims that the evaluator would refuse
-// one by one, and there is no limit to how many a stranger writes.
+// controllers returns who controls vehicle now, and who did in another era of
+// state, each proven by an opening here.
 //
 // None is an answer, not a failure: a controller may keep its records on another
 // host, or never have opened its era, and the evaluator then refuses every chain
 // that would start from it, holds too. Anything that could not be read, or
-// doesn't fit together (found), is an error, and never fewer parties.
-func (r *Resolver) parties(ctx context.Context, vehicle string) ([]string, error) {
-	state, err := r.ControlState(ctx, vehicle)
-	if err != nil {
-		return nil, err
-	}
+// doesn't fit together (found), is an error, and never fewer controllers.
+func (r *Resolver) controllers(ctx context.Context, state *control.State, vehicle string, at time.Time) (live, former []string, err error) {
 	var commitments []string
 	for i := range state.Eras {
 		commitments = append(commitments, state.Eras[i].Commitment)
 	}
-	controllers, err := r.Store.Controllers(ctx, vehicle, commitments)
+	if len(commitments) == 0 {
+		return nil, nil, nil
+	}
+	orgs, err := r.Store.Controllers(ctx, vehicle, commitments)
 	if err != nil {
-		return nil, resolveErr(err)
+		return nil, nil, resolveErr(err)
 	}
-	if len(controllers) == 0 {
-		return nil, nil
+	for i := range state.Eras {
+		if era := &state.Eras[i]; orgs[era.Commitment] != "" && delegation.Span(era.Start, era.End).Contains(at) && !slices.Contains(live, orgs[era.Commitment]) {
+			live = append(live, orgs[era.Commitment])
+		}
 	}
-	orgs, err := r.Store.Parties(ctx, controllers, vehicle)
-	if err != nil {
-		return nil, resolveErr(err)
+	for i := range state.Eras {
+		if org := orgs[state.Eras[i].Commitment]; org != "" && !slices.Contains(live, org) && !slices.Contains(former, org) {
+			former = append(former, org)
+		}
 	}
-	return orgs, nil
+	return live, former, nil
+}
+
+// maxGrants is the most delegations that are looked at for one question.
+const maxGrants = 1000
+
+// under returns the delegations in the chains over vehicle that start from roots:
+// those to member, or to an org it may act for, or, without a member, those that
+// hold something exclusively or let others. It follows what each was made under,
+// not everything its holder ever wrote, and stops at what is revoked, over, or not
+// to be passed on, since the evaluator refuses all that is under it. So nobody
+// adds to a question but those whom the controller lets, now, and as far. When
+// there are more than maxGrants, all is false.
+func (r *Resolver) under(ctx context.Context, vehicle string, roots []string, member string, at time.Time) (found []store.Stored, all bool, err error) {
+	var links []store.Link
+	for _, org := range roots {
+		links = append(links, store.Link{Org: org})
+	}
+	seen := map[string]bool{}
+	for depth := 1; len(links) > 0 && depth <= delegation.DefaultPolicy().MaxChainDepth; depth++ {
+		sts, err := r.Store.GrantsUnder(ctx, store.GrantQuery{Vehicle: vehicle, At: at, Links: links, Member: member, Limit: maxGrants - len(found) + 1})
+		if err != nil {
+			return nil, false, resolveErr(err)
+		}
+		links = nil
+		for i := range sts {
+			// A record that does not decode is one its writer could never act under.
+			rec, err := odrl.Decode(sts[i].Record)
+			if err != nil || seen[sts[i].URI] {
+				continue
+			}
+			seen[sts[i].URI] = true
+			if found = append(found, sts[i]); len(found) > maxGrants {
+				return found[:maxGrants], false, nil
+			}
+			passable := rec.Redelegate.Mode != "" && rec.Redelegate.Mode != delegation.RedelegateNone
+			if member == "" {
+				passable = passable && (rec.Redelegate.Exclusive || len(rec.Exclusive) > 0)
+			}
+			if passable && rec.Validity.Set().Contains(at) {
+				links = append(links, store.Link{Org: rec.To, Basis: sts[i].URI})
+			}
+		}
+	}
+	return found, true, nil
 }
 
 // holdsOf converts the delegations the store found to the holds in force at

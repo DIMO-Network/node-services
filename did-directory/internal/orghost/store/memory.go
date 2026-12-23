@@ -3,13 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
@@ -299,10 +299,19 @@ func (s *MemoryStore) KeyCommits(_ context.Context, org, collection, rkey string
 // each calls fn with the current state of every live record in collection
 // whose parsed body is wanted, in seq order, across the given orgs.
 func (o *memOrg) each(collection string, fn func(st Stored, rec map[string]any)) {
+	o.every(collection, func(st Stored, rec map[string]any) {
+		if st.Tombstone == nil {
+			fn(st, rec)
+		}
+	})
+}
+
+// every is each with the tombstoned records.
+func (o *memOrg) every(collection string, fn func(st Stored, rec map[string]any)) {
 	prefix := collection + "/"
 	var heads []memHead
 	for k, h := range o.heads {
-		if h.tombstone >= 0 || !strings.HasPrefix(k, prefix) {
+		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
 		heads = append(heads, h)
@@ -463,31 +472,6 @@ func (s *MemoryStore) Assigned(_ context.Context, collection, assignee string) (
 				out = append(out, st)
 			}
 		}
-	}
-	return out, nil
-}
-
-func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	tags := map[string]bool{}
-	for _, o := range s.of(orgs) {
-		o.each("network.dimo.org.tagMembership", func(_ Stored, rec map[string]any) {
-			if field(rec, "vehicle") == vehicle && memberAt(rec, at) {
-				tags[field(rec, "tag")] = true
-			}
-		})
-	}
-	out := []Stored{}
-	for _, o := range s.of(orgs) {
-		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
-			if ex, _ := rec["dimo:exclusive"].([]any); len(ex) == 0 {
-				return
-			}
-			if t := target(rec); t == vehicle || tags[t] {
-				out = append(out, st)
-			}
-		})
 	}
 	return out, nil
 }
@@ -699,49 +683,22 @@ func (s *MemoryStore) of(dids []string) []*memOrg {
 }
 
 // Controllers implements Store.
-func (s *MemoryStore) Controllers(_ context.Context, vehicle string, commitments []string) ([]string, error) {
+func (s *MemoryStore) Controllers(_ context.Context, vehicle string, commitments []string) (map[string]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := []string{}
+	out := map[string]string{}
 	for did, o := range s.orgs {
-		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
-			return c.Collection == collectionVehicleControl && c.RKey == vehicle && slices.Contains(commitments, openedCommitment(did, c.Record))
-		}) {
-			out = append(out, did)
-		}
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// Parties implements Store.
-func (s *MemoryStore) Parties(_ context.Context, controllers []string, vehicle string) ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	seen := map[string]bool{}
-	next := controllers
-	for depth := 0; len(next) > 0 && depth <= maxPartyDepth; depth++ {
-		var found []string
-		for _, d := range next {
-			if seen[d] {
+		for i := range o.commits {
+			c := &o.commits[i]
+			if c.Collection != collectionVehicleControl || c.RKey != vehicle {
 				continue
 			}
-			seen[d] = true
-			for _, o := range s.of([]string{d}) {
-				o.each("network.dimo.delegation", func(_ Stored, rec map[string]any) {
-					re, _ := rec["dimo:redelegate"].(map[string]any)
-					if mode, _ := re["mode"].(string); mode == "" || mode == "none" {
-						return
-					}
-					if t := target(rec); t == vehicle || !strings.HasPrefix(t, "did:") {
-						found = append(found, field(rec, "assignee"))
-					}
-				})
+			if opened := openedCommitment(did, c.Record); opened != "" && slices.Contains(commitments, opened) {
+				out[opened] = did
 			}
 		}
-		next = found
 	}
-	return slices.Sorted(maps.Keys(seen)), nil
+	return out, nil
 }
 
 // ActingFor implements Store.
@@ -757,7 +714,7 @@ func (s *MemoryStore) actingFor(member string, orgs []string) []string {
 	for _, o := range s.of(orgs) {
 		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
 			var rec map[string]any
-			return c.Collection == "network.dimo.org.role" && json.Unmarshal(c.Record, &rec) == nil && field(rec, "assignee") == member
+			return c.Collection == collectionRole && json.Unmarshal(c.Record, &rec) == nil && field(rec, "assignee") == member
 		}) {
 			out = append(out, o.org.DID)
 		}
@@ -765,15 +722,100 @@ func (s *MemoryStore) actingFor(member string, orgs []string) []string {
 	return out
 }
 
-// GrantsOver implements Store.
-func (s *MemoryStore) GrantsOver(_ context.Context, member, vehicle string, orgs []string) ([]Stored, error) {
+// tagsOf is the tags that any version of a live membership in o puts vehicle in.
+// s.mu is held.
+func (o *memOrg) tagsOf(vehicle string) map[string]bool {
+	tags := map[string]bool{}
+	for _, c := range o.commits {
+		var rec map[string]any
+		if h := o.heads[c.Collection+"/"+c.RKey]; c.Collection == "network.dimo.org.tagMembership" && h.tombstone < 0 &&
+			json.Unmarshal(c.Record, &rec) == nil && field(rec, "vehicle") == vehicle {
+			tags[field(rec, "tag")] = true
+		}
+	}
+	return tags
+}
+
+// GrantsUnder implements Store.
+func (s *MemoryStore) GrantsUnder(_ context.Context, q GrantQuery) ([]Stored, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	bases, orgs := map[Link]bool{}, []string{}
+	for _, l := range q.Links {
+		bases[l] = true
+		orgs = append(orgs, l.Org)
+	}
+	out := []Stored{}
+	for _, o := range s.of(orgs) {
+		tags := o.tagsOf(q.Vehicle)
+		o.every(collectionDelegation, func(st Stored, rec map[string]any) {
+			basis, _ := rec["dimo:basis"].([]any)
+			linked := len(basis) == 0 && bases[Link{o.org.DID, ""}]
+			for _, b := range basis {
+				uri, _ := b.(string)
+				linked = linked || uri != "" && bases[Link{o.org.DID, uri}]
+			}
+			t := target(rec)
+			if !linked || (t != q.Vehicle && !tags[t] && (t != targetInherit || len(basis) == 0)) || over(st, rec, o.org.DID, q.At) {
+				return
+			}
+			re, _ := rec["dimo:redelegate"].(map[string]any)
+			mode := field(re, "mode")
+			passable := mode != "" && mode != "none"
+			if q.Member == "" {
+				ex, _ := rec["dimo:exclusive"].([]any)
+				lets, _ := re["exclusive"].(bool)
+				if len(ex) == 0 && !(passable && lets) {
+					return
+				}
+			} else if to := field(rec, "assignee"); !passable && to != q.Member && len(s.actingFor(q.Member, []string{to})) == 0 {
+				return
+			}
+			out = append(out, st)
+		})
+	}
+	return out[:min(len(out), q.Limit)], nil
+}
+
+// over is whether nothing can come of a delegation any more (GrantQuery).
+func over(st Stored, rec map[string]any, org string, at time.Time) bool {
+	if t := st.Tombstone; t != nil && !at.Before(t.At) {
+		by := t.By
+		if by == "" {
+			by = org
+		}
+		from, to := by == field(rec, "assigner"), by == field(rec, "assignee")
+		switch field(rec, "dimo:revocableBy") {
+		case "to":
+			return to
+		case "either":
+			return from || to
+		default:
+			return from
+		}
+	}
+	perms, _ := rec["permission"].([]any)
+	if len(perms) == 0 {
+		return false
+	}
+	perm, _ := perms[0].(map[string]any)
+	constraints, _ := perm["constraint"].([]any)
+	return slices.ContainsFunc(constraints, func(c any) bool {
+		m, _ := c.(map[string]any)
+		end, ok := parseTime(field(m, "rightOperand"))
+		return ok && field(m, "leftOperand") == odrl.LeftDateTime && field(m, "operator") == odrl.OpLTEQ && end.Before(at.Add(-24*time.Hour))
+	})
+}
+
+// AssignedBy implements Store.
+func (s *MemoryStore) AssignedBy(_ context.Context, assignee, vehicle, org string) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []Stored{}
-	for _, o := range s.of(orgs) {
-		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
-			t, to := target(rec), field(rec, "assignee")
-			if (t == vehicle || !strings.HasPrefix(t, "did:")) && (to == member || len(s.actingFor(member, []string{to})) > 0) {
+	for _, o := range s.of([]string{org}) {
+		tags := o.tagsOf(vehicle)
+		o.every(collectionDelegation, func(st Stored, rec map[string]any) {
+			if t := target(rec); field(rec, "assignee") == assignee && (t == vehicle || t == targetInherit || tags[t]) {
 				out = append(out, st)
 			}
 		})

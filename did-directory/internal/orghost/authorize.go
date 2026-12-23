@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,27 +51,44 @@ type AuthorizeResponse struct {
 	Era *uint64   `json:"era,omitempty"`
 }
 
-// controlWitness pins the first control state an evaluation reads for its
-// vehicle: every later read of that vehicle in the same request gets the same
-// state, and the answer's era is that state's. One request then evaluates
-// against one state, so a cache that expires mid-request cannot pair the
-// seller's coverage with the buyer's era (which the data service would accept),
-// nor one attempt of an anyGrant search with another's.
+// controlWitness pins the first control state a request reads for a vehicle:
+// every later read of that vehicle in the same request gets the same state, the
+// lookup of exclusive holds among them, and the answer's era is that state's. One
+// request then evaluates against one state. A cache that expires or is replaced
+// mid-request cannot pair the seller's coverage with the buyer's era (which the
+// data service would accept), nor one attempt of an anyGrant search with
+// another's, nor a grant under one controller with the holds under another.
 type controlWitness struct {
-	delegation.Resolver
-	vehicle string
-	state   *control.State
+	*Resolver
+	states map[string]*control.State
+}
+
+func (r *Resolver) witness() *controlWitness {
+	return &controlWitness{Resolver: r, states: map[string]*control.State{}}
 }
 
 func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
-	if vehicle == w.vehicle && w.state != nil {
-		return w.state, nil
+	if st := w.states[vehicle]; st != nil {
+		return st, nil
 	}
 	st, err := w.Resolver.ControlState(ctx, vehicle)
-	if err == nil && vehicle == w.vehicle {
-		w.state = st
+	if err == nil {
+		w.states[vehicle] = st
 	}
 	return st, err
+}
+
+// Exclusives is the Resolver's, under the pinned state.
+func (w *controlWitness) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
+	state, err := w.ControlState(ctx, vehicle)
+	if err != nil {
+		return nil, err
+	}
+	sts, err := w.exclusives(ctx, state, vehicle, at)
+	if err != nil {
+		return nil, err
+	}
+	return holdsOf(sts, at)
 }
 
 // eraAt is the number of the era in force at at, or nil when none is. It is
@@ -157,7 +175,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	req.own()
 
 	at := s.repo.now()
-	witness := &controlWitness{Resolver: s.resolver, vehicle: req.Vehicle}
+	witness := s.resolver.witness()
 	ev := &delegation.Evaluator{Resolver: witness}
 	var cov *delegation.Coverage
 	var err error
@@ -179,7 +197,7 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		log = log.Bool("recoveryUsed", true)
 	}
 	log.Msg("authorized")
-	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.state, at)})
+	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
 }
 
 // authorizeController answers a request that names no delegation: the caller
@@ -187,22 +205,77 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 // controls it (spec §7, the implicit root). The orgs it may act for are those
 // that gave it a role on this host; the evaluator checks each role.
 func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	writers, err := s.resolver.parties(ctx, req.Vehicle)
+	live, former, err := s.controllers(ctx, ev, req.Vehicle, at)
 	if err != nil {
 		return nil, err
 	}
-	return s.asController(ctx, ev, req, writers, at)
+	return s.asController(ctx, ev, req, append(live, former...), at)
 }
 
-// asController is authorizeController given whose records count over the vehicle,
-// its controllers among them. A role from anybody else is not looked at: anybody
-// can give the caller one.
-func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, writers []string, at time.Time) (*delegation.Coverage, error) {
-	orgs, err := s.repo.Store.ActingFor(ctx, req.Caller, writers)
+// controllers is Resolver.controllers under the control state ev goes by.
+func (s *Server) controllers(ctx context.Context, ev *delegation.Evaluator, vehicle string, at time.Time) (live, former []string, err error) {
+	state, err := ev.Resolver.ControlState(ctx, vehicle)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.resolver.controllers(ctx, state, vehicle, at)
+}
+
+// asController is authorizeController given the vehicle's controllers. A role from
+// anybody else is not looked at: anybody can give the caller one.
+func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, controllers []string, at time.Time) (*delegation.Coverage, error) {
+	orgs, err := s.repo.Store.ActingFor(ctx, req.Caller, controllers)
 	if err != nil {
 		return nil, resolveErr(err)
 	}
 	return ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
+}
+
+// grantsTo returns the delegations to caller, or to an org it acts for, that a
+// chain over the vehicle from its controllers leads to: the caller's own first,
+// then by org. all is false when there were too many to look at every one.
+//
+// A former controller's lead to nothing but the history of its time, so they are
+// looked at only when some of that is asked for, or a hard delete may be the
+// answer, and separately: however many it writes, they take no room from those of
+// the controller now.
+func (s *Server) grantsTo(ctx context.Context, state *control.State, req AuthorizeRequest, live, former []string, at time.Time) (grants []store.Stored, all bool, err error) {
+	grants, all, err = s.resolver.under(ctx, req.Vehicle, live, req.Caller, at)
+	if err != nil {
+		return nil, false, err
+	}
+	if state.HardDeleted || slices.ContainsFunc(req.Abilities, func(a string) bool { return delegation.ClassOf(a) == delegation.Historical }) {
+		more, complete, err := s.resolver.under(ctx, req.Vehicle, former, req.Caller, at)
+		if err != nil {
+			return nil, false, err
+		}
+		grants, all = append(grants, more...), all && complete
+	}
+	to := map[string]string{} // by URI
+	var orgs []string
+	for _, g := range grants {
+		to[g.URI] = assignee(g)
+		if a := to[g.URI]; a != req.Caller && !slices.Contains(orgs, a) {
+			orgs = append(orgs, a)
+		}
+	}
+	if orgs, err = s.repo.Store.ActingFor(ctx, req.Caller, orgs); err != nil {
+		return nil, false, resolveErr(err)
+	}
+	grants = slices.DeleteFunc(grants, func(g store.Stored) bool { return to[g.URI] != req.Caller && !slices.Contains(orgs, to[g.URI]) })
+	slices.SortStableFunc(grants, func(a, b store.Stored) int {
+		x, y := to[a.URI], to[b.URI]
+		switch {
+		case x == y:
+		case x == req.Caller:
+			return -1
+		case y == req.Caller:
+			return 1
+		}
+		orgOf := func(uri string) string { org, _, _, _ := delegation.ParseURI(uri); return org }
+		return cmp.Or(strings.Compare(x, y), strings.Compare(orgOf(a.URI), orgOf(b.URI)), cmp.Compare(a.Seq, b.Seq))
+	})
+	return slices.CompactFunc(grants, func(a, b store.Stored) bool { return a.URI == b.URI }), all, nil
 }
 
 // assignee is who a stored delegation is to, empty when it can't be read: the
@@ -216,10 +289,9 @@ func assignee(st store.Stored) string {
 }
 
 // authorizeAny answers an AnyGrant request: the controller root first, then
-// every delegation to the caller or to an org it acts for, by somebody whose
-// delegations over the vehicle can hold (Resolver.parties), that doesn't name
-// another vehicle, until one covers the vehicle with every ability asked for.
-// The coverage's chain says which one did.
+// every delegation to the caller, or to an org it acts for, that a chain from the
+// vehicle's controllers leads to (grantsTo), until one covers the vehicle with
+// every ability asked for. The coverage's chain says which one did.
 //
 // When none does, the refusal is the one that says the most about the vehicle
 // rather than about any one grant: somebody holding it exclusively, then its
@@ -227,12 +299,16 @@ func assignee(st store.Stored) string {
 // deleted era), and otherwise not_covered. A caller with many grants would
 // learn nothing from hearing that one of them, picked by order, was revoked.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	writers, err := s.resolver.parties(ctx, req.Vehicle)
+	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
+	if err != nil {
+		return nil, err
+	}
+	live, former, err := s.resolver.controllers(ctx, state, req.Vehicle, at)
 	if err != nil {
 		return nil, err
 	}
 	var hold, deleted error
-	cov, err := s.asController(ctx, ev, req, writers, at)
+	cov, err := s.asController(ctx, ev, req, append(live, former...), at)
 	switch {
 	case err == nil:
 		return cov, nil
@@ -244,18 +320,10 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	case !errors.Is(err, delegation.ErrNotCovered):
 		return nil, err
 	}
-	grants, err := s.repo.Store.GrantsOver(ctx, req.Caller, req.Vehicle, writers)
+	grants, all, err := s.grantsTo(ctx, state, req, live, former, at)
 	if err != nil {
-		return nil, resolveErr(err)
+		return nil, err
 	}
-	// The caller's own first, then those of each org it acts for.
-	to := func(st store.Stored) string {
-		if a := assignee(st); a != req.Caller {
-			return a
-		}
-		return ""
-	}
-	slices.SortStableFunc(grants, func(a, b store.Stored) int { return strings.Compare(to(a), to(b)) })
 	for i := range grants {
 		cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
 		switch {
@@ -271,6 +339,9 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	}
 	if hold != nil {
 		return nil, hold
+	}
+	if !all {
+		return nil, resolveErr(fmt.Errorf("more than %d grants over %s, and none of those that were looked at covers it", maxGrants, req.Vehicle))
 	}
 	if deleted != nil {
 		return nil, deleted

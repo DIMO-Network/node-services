@@ -81,8 +81,9 @@ type write struct {
 
 func (w *write) uri() string { return "at://" + w.org + "/" + w.collection + "/" + w.rkey }
 
+// evaluator is one request's: it goes by one control state for each vehicle.
 func (s *Server) evaluator() *delegation.Evaluator {
-	return &delegation.Evaluator{Resolver: s.resolver}
+	return &delegation.Evaluator{Resolver: s.resolver.witness()}
 }
 
 func forbidden(format string, args ...any) error {
