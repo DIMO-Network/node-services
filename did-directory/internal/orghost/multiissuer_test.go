@@ -2,9 +2,16 @@ package orghost
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -12,6 +19,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -351,4 +359,206 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, body, 1<<20)
 	})
+}
+
+// rsaJWK is a JWKS entry with the modulus and exponent given.
+func rsaJWK(kid string, n, e *big.Int) map[string]string {
+	b64 := base64.RawURLEncoding.EncodeToString
+	return map[string]string{"kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256", "n": b64(n.Bytes()), "e": b64(e.Bytes())}
+}
+
+func rsaSet(t *testing.T, keys ...map[string]string) []byte {
+	t.Helper()
+	out, err := json.Marshal(map[string]any{"keys": keys})
+	require.NoError(t, err)
+	return out
+}
+
+// issuerOf is an issuer whose key has bits bits.
+func issuerOf(t *testing.T, kid string, bits int) *issuer {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	require.NoError(t, err)
+	return &issuer{key: key, kid: kid, holder: newIssuer(t).holder}
+}
+
+// oddOf is an odd number of exactly bits bits.
+func oddOf(bits uint) *big.Int {
+	n := new(big.Int).Lsh(big.NewInt(1), bits-1)
+	return n.SetBit(n, 0, 1)
+}
+
+// A customer writes its own JWKS, so a key that would make every check slow is
+// not taken from one; the good keys beside it still are.
+func TestParseRemoteJWKS_KeyLimits(t *testing.T) {
+	e := big.NewInt(65537)
+	const maxE = 1<<31 - 1
+	for name, c := range map[string]struct {
+		n, e *big.Int
+		ok   bool
+	}{
+		"2048 bits":           {oddOf(2048), e, true},
+		"4096 bits":           {oddOf(4096), e, true},
+		"2047 bits":           {oddOf(2047), e, false},
+		"1024 bits":           {oddOf(1024), e, false},
+		"no modulus":          {new(big.Int), e, false},
+		"4097 bits":           {oddOf(4097), e, false},
+		"65536 bits":          {oddOf(65536), e, false},
+		"exponent 3":          {oddOf(2048), big.NewInt(3), true},
+		"exponent 2^31-1":     {oddOf(2048), big.NewInt(maxE), true},
+		"exponent 0":          {oddOf(2048), new(big.Int), false},
+		"exponent 1":          {oddOf(2048), big.NewInt(1), false},
+		"even exponent":       {oddOf(2048), big.NewInt(65536), false},
+		"exponent 2^31+1":     {oddOf(2048), big.NewInt(maxE + 2), false},
+		"exponent past int64": {oddOf(2048), new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 64), big.NewInt(3)), false},
+	} {
+		var buf lockedBuffer
+		keys, err := parseRemoteJWKS(rsaSet(t, rsaJWK("good", oddOf(2048), e), rsaJWK("k", c.n, c.e)), n1Issuer, zerolog.New(&buf))
+		require.NoError(t, err, name)
+		assert.Contains(t, keys, "good", name)
+		if c.ok {
+			require.Contains(t, keys, "k", name)
+			assert.Equal(t, c.e.Int64(), int64(keys["k"].E), name)
+			assert.Empty(t, buf.lines(t), name)
+			continue
+		}
+		assert.NotContains(t, keys, "k", name)
+		lines := buf.lines(t)
+		require.Len(t, lines, 1, name)
+		assert.Equal(t, n1Issuer, lines[0]["dauth_issuer"], name)
+		assert.Equal(t, float64(1), lines[0]["skipped"], name)
+
+		_, err = parseRemoteJWKS(rsaSet(t, rsaJWK("k", c.n, c.e)), n1Issuer, zerolog.Nop())
+		assert.Error(t, err, "%s: a set with no usable key is no set", name)
+	}
+
+	bad := rsaJWK("k", oddOf(2048), e)
+	bad["n"] = "not base64!"
+	keys, err := parseRemoteJWKS(rsaSet(t, bad, rsaJWK("good", oddOf(2048), e)), n1Issuer, zerolog.Nop())
+	require.NoError(t, err)
+	assert.Len(t, keys, 1)
+}
+
+func TestParseRemoteJWKS_KeyCount(t *testing.T) {
+	var set []map[string]string
+	for i := range maxRemoteKeys + 5 {
+		set = append(set, rsaJWK(fmt.Sprintf("k%02d", i), oddOf(2048), big.NewInt(65537)))
+	}
+	var buf lockedBuffer
+	keys, err := parseRemoteJWKS(rsaSet(t, set[:maxRemoteKeys]...), n1Issuer, zerolog.New(&buf))
+	require.NoError(t, err)
+	assert.Len(t, keys, maxRemoteKeys)
+	assert.Empty(t, buf.lines(t))
+
+	keys, err = parseRemoteJWKS(rsaSet(t, set...), n1Issuer, zerolog.New(&buf))
+	require.NoError(t, err)
+	assert.Len(t, keys, maxRemoteKeys)
+	assert.Contains(t, keys, "k15")
+	assert.NotContains(t, keys, "k16")
+	lines := buf.lines(t)
+	require.Len(t, lines, 1, "one line, however many keys")
+	assert.Equal(t, float64(5), lines[0]["skipped"])
+}
+
+// The limits hold where tokens are checked, and only for registered issuers.
+func TestMultiIssuer_KeySizes(t *testing.T) {
+	for _, bits := range []int{2048, 4096} {
+		f := newRegFixture(t)
+		node := issuerOf(t, "k1", bits)
+		f.remote.serve(n1Issuer+"/keys", node.jwks())
+		_, err := f.present(t, node, n1Issuer, din1DID)
+		assert.NoError(t, err, bits)
+	}
+	huge := issuerOf(t, "k1", 4104)
+	f := newRegFixture(t)
+	f.remote.serve(n1Issuer+"/keys", huge.jwks())
+	_, err := f.present(t, huge, n1Issuer, din1DID)
+	assert.ErrorIs(t, err, ErrUnauthenticated)
+	assert.ErrorContains(t, err, "unknown signing key")
+
+	// The home issuer is this host's own config: whatever dauth serves works.
+	home, err := NewJWKSAuthenticator(huge.jwks(), "https://auth.test", hostAudience)
+	require.NoError(t, err)
+	_, err = home.Authenticate(t.Context(), credFor(t, huge, "did:dimo:alice", "/me/roles"))
+	assert.NoError(t, err)
+}
+
+func TestMultiIssuer_SignatureLength(t *testing.T) {
+	f := newRegFixture(t)
+	for _, iss := range []struct {
+		signer *issuer
+		url    string
+	}{{f.node, n1Issuer}, {f.static, "https://auth.test"}} {
+		claims := iss.signer.claims(din1DID, "read")
+		claims["iss"] = iss.url
+		claims["cnf"] = map[string]string{"jkt": f.static.holder.Thumbprint()}
+		token := iss.signer.token(t, claims)
+		i := strings.LastIndex(token, ".") + 1
+		sig, err := base64.RawURLEncoding.DecodeString(token[i:])
+		require.NoError(t, err)
+		for name, bad := range map[string][]byte{
+			"empty": {}, "short": sig[1:], "long": append([]byte{0}, sig...), "huge": make([]byte, 1<<16),
+		} {
+			tampered := token[:i] + base64.RawURLEncoding.EncodeToString(bad)
+			proof, err := f.static.holder.Proof(http.MethodPost, hostAudience+"/authorize", tampered, time.Now())
+			require.NoError(t, err)
+			_, err = f.auth.Authenticate(t.Context(), Credentials{Authorization: "DPoP " + tampered, Proof: proof, Method: http.MethodPost, Path: "/authorize"})
+			assert.ErrorIs(t, err, ErrUnauthenticated, name)
+			assert.ErrorContains(t, err, "invalid signature", name)
+		}
+	}
+}
+
+// Random kids cost a registered issuer's host one fetch a minute, also when
+// every fetch succeeds.
+func TestMultiIssuer_UnknownKidRefetchIsBounded(t *testing.T) {
+	f := newRegFixture(t)
+	_, err := f.nodeToken(t, din1DID)
+	require.NoError(t, err)
+	for minute := range 3 {
+		for i := range 20 {
+			stranger := *f.node
+			stranger.kid = fmt.Sprintf("random-%d-%d", minute, i)
+			_, err := f.present(t, &stranger, n1Issuer, din1DID)
+			assert.ErrorIs(t, err, ErrUnauthenticated)
+		}
+		assert.Len(t, f.remote.fetched(), 1+minute, "minute %d", minute)
+		f.clock.advance(jwksRefreshInterval)
+		require.NoError(t, f.reg.Reload(t.Context()))
+	}
+}
+
+// One customer's dauth that hangs holds up its own tokens and nobody else's.
+func TestMultiIssuer_SlowIssuerBlocksOnlyItself(t *testing.T) {
+	f := newRegFixture(t)
+	n2 := newIssuer(t)
+	reg2 := nodeReg("n2", "did:dimo:din2")
+	f.remote.serve(reg2.JWKSURL, n2.jwks())
+	_, err := f.reg.Put(t.Context(), reg2)
+	require.NoError(t, err)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	f.auth.newRemoteFetch = func(url string) func(context.Context) ([]byte, error) {
+		fetch := f.remote.newFetch(url)
+		if url != n1Issuer+"/keys" {
+			return fetch
+		}
+		return func(ctx context.Context) ([]byte, error) {
+			close(started)
+			<-release
+			return fetch(ctx)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, err := f.nodeToken(t, din1DID)
+		assert.NoError(t, err, "served once its dauth answers")
+	})
+	<-started
+	_, err = f.present(t, n2, reg2.DauthIssuer, "did:dimo:din2")
+	assert.NoError(t, err)
+	_, err = f.staticToken(t, dauthDID)
+	assert.NoError(t, err)
+	close(release)
+	wg.Wait()
 }

@@ -123,6 +123,8 @@ type remoteCache struct {
 type jwksCache struct {
 	// fetch is how the set is fetched; nil means it never changes.
 	fetch func(ctx context.Context) ([]byte, error)
+	// parse reads a fetched set; nil means parseJWKS.
+	parse func(data []byte) (map[string]*rsa.PublicKey, error)
 	// now is the clock the refresh schedule runs on; nil means time.Now.
 	now func() time.Time
 
@@ -296,24 +298,107 @@ func publicAddressOnly(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-func parseJWKS(data []byte) (map[string]*rsa.PublicKey, error) {
+// jwk is an RSA signing key as a JWKS gives it.
+type jwk struct {
+	Kty string `json:"kty"`
+	Kid string `json:"kid"`
+	Use string `json:"use"`
+	N   string `json:"n"`
+	E   string `json:"e"`
+}
+
+// decodeJWKS returns the RSA signing keys a JWKS lists, unchecked.
+func decodeJWKS(data []byte) ([]jwk, error) {
 	var set struct {
-		Keys []struct {
-			Kty string `json:"kty"`
-			Kid string `json:"kid"`
-			Use string `json:"use"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
+		Keys []jwk `json:"keys"`
 	}
 	if err := json.Unmarshal(data, &set); err != nil {
 		return nil, fmt.Errorf("parse JWKS: %w", err)
 	}
+	return slices.DeleteFunc(set.Keys, func(k jwk) bool {
+		return k.Kty != "RSA" || (k.Use != "" && k.Use != "sig")
+	}), nil
+}
+
+// Limits on a registered issuer's key set. A customer writes it, and every
+// token from that customer is verified against it: a huge modulus or exponent
+// would make each check as expensive as they like. dauth signs with 2048-bit
+// keys or larger, and publishes one or two. The static issuer's set is this
+// host's own config and is not held to these.
+const (
+	minRemoteRSABits      = 2048
+	maxRemoteRSABits      = 4096
+	maxRemoteExponentBits = 31 // so it is at most 2^31-1, and fits an int
+	maxRemoteKeys         = 16
+)
+
+// remoteKey reads k within the limits.
+func remoteKey(k jwk) (*rsa.PublicKey, error) {
+	nb, err := base64.RawURLEncoding.DecodeString(k.N)
+	if err != nil {
+		return nil, fmt.Errorf("n: %w", err)
+	}
+	n := new(big.Int).SetBytes(nb)
+	if bits := n.BitLen(); bits < minRemoteRSABits || bits > maxRemoteRSABits {
+		return nil, fmt.Errorf("the modulus has %d bits, not %d to %d", bits, minRemoteRSABits, maxRemoteRSABits)
+	}
+	eb, err := base64.RawURLEncoding.DecodeString(k.E)
+	if err != nil {
+		return nil, fmt.Errorf("e: %w", err)
+	}
+	e := new(big.Int).SetBytes(eb)
+	if e.BitLen() > maxRemoteExponentBits || e.Bit(0) == 0 || e.Int64() < 3 {
+		return nil, errors.New("the exponent is not an odd number from 3 to 2^31-1")
+	}
+	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
+}
+
+// parseRemoteJWKS reads issuer's key set, skipping each key outside the limits
+// and every key past the first maxRemoteKeys usable ones. What it skips is one
+// log line however many there are, and a set is parsed only when it is
+// fetched, at most once a minute, so the issuer cannot flood the log.
+func parseRemoteJWKS(data []byte, issuer string, log zerolog.Logger) (map[string]*rsa.PublicKey, error) {
+	set, err := decodeJWKS(data)
+	if err != nil {
+		return nil, err
+	}
 	keys := map[string]*rsa.PublicKey{}
-	for _, k := range set.Keys {
-		if k.Kty != "RSA" || (k.Use != "" && k.Use != "sig") {
+	skipped, first := 0, error(nil)
+	for i, k := range set {
+		if len(keys) == maxRemoteKeys {
+			skipped += len(set) - i
+			if first == nil {
+				first = fmt.Errorf("more than %d keys", maxRemoteKeys)
+			}
+			break
+		}
+		pub, err := remoteKey(k)
+		if err != nil {
+			skipped++
+			if first == nil {
+				first = err
+			}
 			continue
 		}
+		keys[k.Kid] = pub
+	}
+	if skipped > 0 {
+		log.Warn().Str("dauth_issuer", issuer).Int("skipped", skipped).Int("kept", len(keys)).AnErr("first_reason", first).
+			Msg("skipped keys in a registered issuer's JWKS")
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("JWKS holds no usable RSA signing keys")
+	}
+	return keys, nil
+}
+
+func parseJWKS(data []byte) (map[string]*rsa.PublicKey, error) {
+	set, err := decodeJWKS(data)
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string]*rsa.PublicKey{}
+	for _, k := range set {
 		n, err := base64.RawURLEncoding.DecodeString(k.N)
 		if err != nil {
 			return nil, fmt.Errorf("JWKS key %q: n: %w", k.Kid, err)
@@ -387,7 +472,11 @@ func (c *jwksCache) refresh(done chan struct{}) {
 	body, err := c.fetch(ctx)
 	var keys map[string]*rsa.PublicKey
 	if err == nil {
-		keys, err = parseJWKS(body)
+		parse := c.parse
+		if parse == nil {
+			parse = parseJWKS
+		}
+		keys, err = parse(body)
 	}
 	c.mu.Lock()
 	if err == nil {
@@ -406,7 +495,11 @@ func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwksCache {
 	if rc, ok := a.remote[reg.DauthIssuer]; ok && rc.url == reg.JWKSURL {
 		return rc.jwksCache
 	}
-	rc := &remoteCache{url: reg.JWKSURL, jwksCache: &jwksCache{fetch: a.newRemoteFetch(reg.JWKSURL), now: a.clock}}
+	issuer, log := reg.DauthIssuer, a.registry.log
+	rc := &remoteCache{url: reg.JWKSURL, jwksCache: &jwksCache{
+		fetch: a.newRemoteFetch(reg.JWKSURL), now: a.clock,
+		parse: func(data []byte) (map[string]*rsa.PublicKey, error) { return parseRemoteJWKS(data, issuer, log) },
+	}}
 	a.remote[reg.DauthIssuer] = rc
 	return rc.jwksCache
 }
@@ -461,6 +554,11 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: malformed signature", ErrUnauthenticated)
+	}
+	// An RSA signature is exactly as long as its modulus; anything else is
+	// refused before any arithmetic.
+	if len(sig) != pub.Size() {
+		return Identity{}, fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
