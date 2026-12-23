@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 func probeAdmitter(t *testing.T, status int, body string, identity func(context.Context) (string, error)) *Admitter {
@@ -66,6 +68,8 @@ func TestProbe_HostUnreachable(t *testing.T) {
 // The probe takes one turn from the global pace and none from a relay's share.
 func TestProbe_PacedGlobally(t *testing.T) {
 	a := probeAdmitter(t, 403, `{"code":"not_covered"}`, nil)
+	never := rate.Every(time.Hour) // so a slow run does not refill what was taken
+	a.Upstream = NewPacer(never, 10, never, 10, 10)
 	before := a.Upstream.global.Tokens()
 	a.Probe(withSource(context.Background(), "did:dimo:relay"))
 	assert.Less(t, a.Upstream.global.Tokens(), before)
