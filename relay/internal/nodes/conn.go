@@ -30,6 +30,10 @@ type Conn struct {
 	Recheck time.Duration
 	Backoff func(attempt int) time.Duration
 
+	// Suspect is the least time between two reads of the directory that follow
+	// from din being out of reach, as when its root certificate changed.
+	Suspect time.Duration
+
 	mu    sync.Mutex
 	din   *deliver.Din
 	renew *relaycert.Renewer
@@ -40,7 +44,7 @@ var errConnecting = errors.New("connecting to the node")
 
 // NewConn is a Conn with production's guards and timings.
 func NewConn(host string, id relaycert.Identity, log *slog.Logger) *Conn {
-	return &Conn{Host: host, Identity: id, HTTP: publicdial.Client, Log: log, Recheck: time.Hour, Backoff: deliver.Backoff}
+	return &Conn{Host: host, Identity: id, HTTP: publicdial.Client, Log: log, Recheck: time.Hour, Suspect: time.Minute, Backoff: deliver.Backoff}
 }
 
 // Din is the node now, or a *deliver.Unavailable saying why not yet.
@@ -104,12 +108,25 @@ func (c *Conn) connected(ctx context.Context) bool {
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.DinRoots, GetClientCertificate: r.GetClientCertificate}
 	tr.MaxConnsPerHost = 4
 	defer tr.CloseIdleConnections()
-	c.set(&deliver.Din{URL: n.Din + "/", Client: hc}, r, nil)
+	unreachable := make(chan struct{}, 1)
+	c.set(&deliver.Din{URL: n.Din + "/", Client: hc, Unreachable: func() {
+		select {
+		case unreachable <- struct{}{}:
+		default:
+		}
+	}}, r, nil)
 	for {
+		read := time.Now()
 		select {
 		case <-ctx.Done():
 			return true
 		case <-time.After(c.Recheck):
+		case <-unreachable:
+			select {
+			case <-ctx.Done():
+				return true
+			case <-time.After(min(c.Suspect, c.Recheck) - time.Since(read)):
+			}
 		}
 		now, err := c.discover(ctx)
 		if err == nil && (now.Din != n.Din || now.Dauth != n.Dauth || now.CAE != n.CAE || now.DinRootPEM != n.DinRootPEM || !now.CAERoots.Equal(n.CAERoots)) {

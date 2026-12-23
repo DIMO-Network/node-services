@@ -3,30 +3,26 @@ package deliver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/ingest"
+
 	"github.com/DIMO-Network/node-services/relay/internal/clean"
 )
 
-// Refused is din's no to these events: the vehicle has no grant for the relay
-// (Grant), or din can't take the event as it is. Resending changes nothing.
-type Refused struct {
-	Status int
-	Grant  bool
-	Body   string
-}
-
-func (r *Refused) Error() string { return fmt.Sprintf("din refused: %d %s", r.Status, r.Body) }
-
-// Unavailable is anything worth retrying: 429, 5xx, TLS, the network, or the
-// node refusing the relay itself (Relay), which must cost no events.
+// Unavailable is an answer about the node or this relay, and not about the
+// events: 429, 5xx, TLS, the network, or the node refusing the relay itself
+// (Relay). The same events are sent again.
 type Unavailable struct {
+	// RetryAfter is what the node asked for, from 1 s to 60 s; 0 is nothing.
 	RetryAfter time.Duration
 	Relay      bool
 	Err        error
@@ -35,17 +31,40 @@ type Unavailable struct {
 func (u *Unavailable) Error() string { return "din unavailable: " + u.Err.Error() }
 func (u *Unavailable) Unwrap() error { return u.Err }
 
+// Unnamed is a refusal that doesn't say which events it is about.
+type Unnamed struct {
+	Status int
+	Body   string
+}
+
+func (u *Unnamed) Error() string {
+	return fmt.Sprintf("din refused, without saying what: %d %s", u.Status, u.Body)
+}
+
 // Din posts to one node.
 type Din struct {
 	URL    string
 	Client *http.Client
+	// Unreachable hears that the node could not be reached, or not be trusted, as
+	// when its root certificate changed. May be nil.
+	Unreachable func()
 }
 
-// maxDrain is how much of an answer is read past its message to keep the
-// connection; a node that sends more loses it.
-const maxDrain = 64 << 10
+const (
+	// maxText is how much of a plain answer is worth reading.
+	maxText = 4 << 10
+	// maxDrain is how much more is read to keep the connection; a node that sends
+	// more loses it.
+	maxDrain = 64 << 10
+)
 
-func (d *Din) post(ctx context.Context, events []Event) error {
+// The wait a node may ask for. Tests shorten them.
+var minRetryAfter, maxRetryAfter = time.Second, time.Minute
+
+// Post sends events in one request. din takes all of them, and then both results
+// are nil, or none. Then it is one of: the events that were refused and why, by
+// index; *Unnamed; or *Unavailable. An event that isn't listed was not judged.
+func (d *Din) Post(ctx context.Context, events []Event) ([]ingest.Refused, error) {
 	var b bytes.Buffer
 	b.WriteByte('[')
 	for i, e := range events {
@@ -57,100 +76,121 @@ func (d *Din) post(ctx context.Context, events []Event) error {
 	b.WriteByte(']')
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, &b)
 	if err != nil {
-		return &Unavailable{Err: clean.Error(err)}
+		return nil, &Unavailable{Err: clean.Error(err)}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", ingest.RefusalsType)
 	resp, err := d.Client.Do(req)
 	if err != nil {
-		return &Unavailable{Err: clean.Error(err)}
+		if d.Unreachable != nil && ctx.Err() == nil {
+			d.Unreachable()
+		}
+		return nil, &Unavailable{Err: clean.Error(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusOK {
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDrain)
+		return nil, nil
+	}
+	listed := ingest.IsRefusals(resp.Header.Get("Content-Type"))
+	limit := int64(maxText)
+	if listed {
+		limit = ingest.MaxAnswerBytes
+	}
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 	_, _ = io.CopyN(io.Discard, resp.Body, maxDrain)
-	body := clean.Text(strings.TrimSpace(string(msg)))
+	var refused []ingest.Refused
+	text := strings.TrimSpace(string(msg))
+	if listed {
+		refused, text = list(msg, events)
+	}
+	body := clean.Text(text)
+	refusal := resp.Header.Get("X-Dimo-Refusal")
+	wait := retryAfter(resp.Header.Get("Retry-After"))
+	grant := strings.HasPrefix(refusal, "grant:")
 	switch s := resp.StatusCode; {
-	case s == http.StatusOK:
-		return nil
-	case s == http.StatusForbidden && strings.HasPrefix(resp.Header.Get("X-Dimo-Refusal"), "grant:"):
-		return &Refused{Status: s, Grant: true, Body: body}
-	case s == http.StatusBadRequest || s == http.StatusRequestEntityTooLarge:
-		return &Refused{Status: s, Body: body}
-	case s == http.StatusForbidden:
-		// The relay itself, not one vehicle: its DID, key or place on the
-		// node's list. Dropping events for that would empty the backlog.
-		return &Unavailable{Relay: true, RetryAfter: time.Minute, Err: fmt.Errorf("the node refuses this relay: %s", body)}
+	case s == http.StatusForbidden && !grant:
+		// The relay itself, not one vehicle: its DID, key or place on the node's
+		// list. Dropping events for that would empty the backlog.
+		return nil, &Unavailable{Relay: true, RetryAfter: maxRetryAfter, Err: fmt.Errorf("the node refuses this relay: %s", body)}
+	case s == http.StatusForbidden, s == http.StatusBadRequest, s == http.StatusRequestEntityTooLarge:
+		if len(refused) == 0 {
+			refused = named(text, events, grant)
+		}
+		if len(refused) == 0 {
+			return nil, &Unnamed{Status: s, Body: body}
+		}
+		return refused, nil
+	case s == http.StatusServiceUnavailable && len(refused) > 0:
+		return refused, nil
 	default:
 		// Anything else, a redirect or another 2xx included, is not din taking
 		// the events.
-		n, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 16)
-		return &Unavailable{RetryAfter: time.Duration(n) * time.Second, Err: fmt.Errorf("status %d: %s", s, body)}
+		return nil, &Unavailable{RetryAfter: wait, Err: fmt.Errorf("status %d: %s", s, body)}
 	}
 }
 
-// Send delivers events, halving a refused batch until only the events din
-// refuses on their own are left; those are returned, by id, with their refusal.
-// Any *Unavailable stops it: the caller retries the whole batch, whose ids din
-// has seen.
-func (d *Din) Send(ctx context.Context, events []Event) (map[string]*Refused, error) {
-	refused := map[string]*Refused{}
-	return refused, d.send(ctx, events, refused)
+// list reads din's list of refused events. What doesn't fit the request is left
+// out: a node can't make the relay give up an event by naming another.
+func list(b []byte, events []Event) ([]ingest.Refused, string) {
+	var in ingest.Refusals
+	if err := json.Unmarshal(b, &in); err != nil {
+		return nil, "an unreadable list of refusals"
+	}
+	var out []ingest.Refused
+	seen := map[int]bool{}
+	for _, r := range in.Refused {
+		if r.Index >= 0 && r.Index < len(events) && ingest.SameID(r.ID, events[r.Index].ID) && !seen[r.Index] && r.Code != "" {
+			seen[r.Index] = true
+			out = append(out, r)
+		}
+	}
+	return out, in.Message
 }
 
-func (d *Din) send(ctx context.Context, events []Event, refused map[string]*Refused) error {
-	if len(events) == 0 {
+var firstRefused = regexp.MustCompile(`^event (\d{1,6}) \(([^()]*)\): `)
+
+// named reads a din that has no list yet: its text names the first event it
+// refused. A missing grant is then every event's of that vehicle.
+func named(text string, events []Event, grant bool) []ingest.Refused {
+	m := firstRefused.FindStringSubmatch(text)
+	if m == nil {
 		return nil
 	}
-	err := d.post(ctx, events)
-	var ref *Refused
-	if !errors.As(err, &ref) {
-		return err
-	}
-	if len(events) == 1 {
-		refused[events[0].ID] = ref
+	at, err := strconv.Atoi(m[1])
+	if err != nil || at >= len(events) || events[at].ID != m[2] {
 		return nil
 	}
-	mid := len(events) / 2
-	if err := d.send(ctx, events[:mid], refused); err != nil {
-		return err
+	if grant {
+		var out []ingest.Refused
+		for i, e := range events {
+			if e.Subject == events[at].Subject {
+				out = append(out, ingest.Refused{Index: i, ID: e.ID, Code: ingest.CodeNoGrant})
+			}
+		}
+		return out
 	}
-	return d.send(ctx, events[mid:], refused)
+	code := ingest.CodeMalformed
+	if strings.HasSuffix(text, "ahead of din's clock") {
+		code = ingest.CodeTimeAhead
+	} else if strings.Contains(text, ": time ") && strings.HasSuffix(text, " old") {
+		code = ingest.CodeTimeOld
+	}
+	return []ingest.Refused{{Index: at, ID: events[at].ID, Code: code}}
 }
 
-// confirm makes sure of the events of batch that din called malformed while it
-// took others. A node that broke or recovered part-way through the batch
-// would have good events look bad on their own, and they would be dropped. So
-// each is sent once more, and then one that was taken: only a node that still
-// takes that one is believed. Its repeat is dropped by its id. Events taken now
-// leave refused.
-func (d *Din) confirm(ctx context.Context, batch []Event, refused map[string]*Refused) error {
-	var good *Event
-	doubted := false
-	for i, e := range batch {
-		r := refused[e.ID]
-		if r == nil {
-			good = &batch[i]
-			continue
-		}
-		if r.Grant {
-			continue
-		}
-		doubted = true
-		again := map[string]*Refused{}
-		if err := d.send(ctx, batch[i:i+1], again); err != nil {
-			return err
-		}
-		if again[e.ID] == nil {
-			delete(refused, e.ID)
-		}
+// retryAfter is a Retry-After in seconds, held between a second and a minute; 0
+// for none.
+func retryAfter(v string) time.Duration {
+	if v == "" {
+		return 0
 	}
-	if !doubted || good == nil {
-		return nil
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return maxRetryAfter
+		}
+		return 0
 	}
-	var ref *Refused
-	if err := d.post(ctx, []Event{*good}); errors.As(err, &ref) && !ref.Grant {
-		return &Unavailable{RetryAfter: time.Minute, Err: fmt.Errorf("the node refuses what it took before: %w", ref)}
-	} else if err != nil && ref == nil {
-		return err
-	}
-	return nil
+	return max(minRetryAfter, min(maxRetryAfter, time.Duration(min(n, 3600))*time.Second))
 }

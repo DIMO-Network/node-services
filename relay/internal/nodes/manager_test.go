@@ -29,6 +29,7 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -50,21 +51,31 @@ const (
 type fakeNode struct {
 	host   string
 	srv    *httptest.Server
-	pool   *x509.CertPool
+	id     atomic.Pointer[pki]
 	refuse atomic.Bool // dauth: relay_not_allowed
 	enrols atomic.Int32
 	mu     sync.Mutex
 	got    []string
 	hits   atomic.Int32
+	din    atomic.Value // the name din is published under
+	dins   map[string]int
 }
 
-func newFakeNode(t *testing.T, host string) *fakeNode {
+// pki is a node's root, which here is its server's certificate too.
+type pki struct {
+	ca   *x509.Certificate
+	key  *ecdsa.PrivateKey
+	root string
+	pool *x509.CertPool
+}
+
+// newRoot gives the node a new root, as when its CA is made anew.
+func (n *fakeNode) newRoot(t *testing.T) {
 	t.Helper()
-	n := &fakeNode{host: host}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"}, DNSNames: []string{"*." + host},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"}, DNSNames: []string{"*." + n.host},
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 	}
@@ -72,14 +83,22 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 	require.NoError(t, err)
 	ca, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	root := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	n.pool = x509.NewCertPool()
-	n.pool.AddCert(ca)
+	id := &pki{ca: ca, key: key, root: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), pool: x509.NewCertPool()}
+	id.pool.AddCert(ca)
+	n.id.Store(id)
+}
+
+func newFakeNode(t *testing.T, host string) *fakeNode {
+	t.Helper()
+	n := &fakeNode{host: host, dins: map[string]int{}}
+	n.din.Store("din")
+	n.newRoot(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET storage-node."+host+"/.well-known/index.json", func(w http.ResponseWriter, _ *http.Request) {
+		root := n.id.Load().root
 		_ = json.NewEncoder(w).Encode(map[string]any{"services": []map[string]string{
-			{"name": "Din", "url": "https://din." + host, "rootCertificate": root},
+			{"name": "Din", "url": "https://" + n.din.Load().(string) + "." + host, "rootCertificate": root},
 			{"name": "Auth", "url": "https://dauth." + host + "/signin"},
 			{"name": "CAE", "url": "https://cae." + host, "rootCertificate": root},
 		}})
@@ -110,13 +129,14 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		id := n.id.Load()
 		leaf, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{
 			SerialNumber: big.NewInt(2), URIs: csr.URIs, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(168 * time.Hour),
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		}, ca, csr.PublicKey, key)
+		}, id.ca, csr.PublicKey, id.key)
 		_ = json.NewEncoder(w).Encode(map[string]any{"certChain": []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}))}})
 	})
-	mux.HandleFunc("POST din."+host+"/", func(w http.ResponseWriter, r *http.Request) {
+	takes := func(w http.ResponseWriter, r *http.Request) {
 		if len(r.TLS.PeerCertificates) == 0 || r.TLS.PeerCertificates[0].URIs[0].String() != relayDID {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
 			return
@@ -125,12 +145,18 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 		_ = json.NewDecoder(r.Body).Decode(&events)
 		n.mu.Lock()
 		defer n.mu.Unlock()
+		n.dins[strings.TrimSuffix(r.Host, "."+host)]++
 		for _, e := range events {
 			n.got = append(n.got, e.Subject)
 		}
-	})
+	}
+	mux.HandleFunc("POST din."+host+"/", takes)
+	mux.HandleFunc("POST din2."+host+"/", takes)
 	n.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.hits.Add(1); mux.ServeHTTP(w, r) }))
-	n.srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: n.pool}
+	n.srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		id := n.id.Load()
+		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{id.ca.Raw}, PrivateKey: id.key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: id.pool}, nil
+	}}
 	n.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, 0)
 	n.srv.StartTLS()
 	t.Cleanup(n.srv.Close)
@@ -143,7 +169,7 @@ func (n *fakeNode) taken() []string { n.mu.Lock(); defer n.mu.Unlock(); return s
 func (n *fakeNode) client(timeout time.Duration) *http.Client {
 	c := publicdial.Client(timeout)
 	tr := c.Transport.(*http.Transport)
-	tr.TLSClientConfig = &tls.Config{RootCAs: n.pool}
+	tr.TLSClientConfig = &tls.Config{RootCAs: n.id.Load().pool}
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return new(net.Dialer).DialContext(ctx, network, n.srv.Listener.Addr().String())
 	}
@@ -189,6 +215,8 @@ type rig struct {
 	prod   *kgo.Client
 	nodes  map[string]*fakeNode
 	tick   func() // one pass of Run's two loops
+
+	recheck, suspect time.Duration
 }
 
 func newRig(t *testing.T, nodes ...*fakeNode) *rig {
@@ -199,7 +227,7 @@ func newRig(t *testing.T, nodes ...*fakeNode) *rig {
 	p, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...))
 	require.NoError(t, err)
 	t.Cleanup(p.Close)
-	r := &rig{routes: &routes{}, list: &atomic.Value{}, prod: p, nodes: map[string]*fakeNode{}}
+	r := &rig{recheck: 50 * time.Millisecond, suspect: time.Hour, routes: &routes{}, list: &atomic.Value{}, prod: p, nodes: map[string]*fakeNode{}}
 	r.list.Store([]Info{})
 	for _, n := range nodes {
 		r.nodes[n.host] = n
@@ -225,12 +253,12 @@ func newRig(t *testing.T, nodes ...*fakeNode) *rig {
 				NodeID: node, RelayDID: relayDID, ChainID: 137, Contract: contract, Defs: defs, Routes: r.routes,
 				Signer:    provenance.Signer{Key: key, KID: relayDID + "#signing"},
 				Delivered: func(string) {}, Refused: func(string) {}, Backoff: fast, Limits: deliver.DefaultLimits,
-				GrantHold: time.Minute, MalformedHold: time.Hour, Now: time.Now, Log: quiet(),
+				GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now, Log: quiet(),
 			}
 		},
 		Conn: func(i Info) *Conn {
 			c := NewConn(i.Hostname, relaycert.Identity{DID: relayDID, Key: key}, quiet())
-			c.HTTP, c.Backoff, c.Recheck = r.nodes[i.Hostname].client, fast, 50*time.Millisecond
+			c.HTTP, c.Backoff, c.Recheck, c.Suspect = r.nodes[i.Hostname].client, fast, r.recheck, r.suspect
 			return c
 		},
 		Metrics: &metrics.Collector{}, Log: quiet(), Restart: fast,
@@ -268,6 +296,17 @@ func delivers(t *testing.T, n *fakeNode, count int) {
 	require.Eventually(t, func() bool { return len(n.taken()) == count }, 10*time.Second, 10*time.Millisecond, "%s: %v", n.host, count)
 }
 
+// commits waits until node's group has finished count records: a delivery that is
+// stopped before that sends them again, which these tests don't mean.
+func (r *rig) commits(t *testing.T, node string, count int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		offs, err := kadm.NewClient(r.prod).FetchOffsets(t.Context(), "node-relay."+node)
+		o, ok := offs.Lookup(topic, 0)
+		return err == nil && ok && o.At == count
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
 func TestManager_NodesComeAndGo(t *testing.T) {
 	a, b := newFakeNode(t, "a.example"), newFakeNode(t, "b.example")
 	r := newRig(t, a, b)
@@ -300,6 +339,7 @@ func TestManager_NodesComeAndGo(t *testing.T) {
 	assert.Same(t, conn, r.running["a"])
 	r.produce(t)
 	delivers(t, a, 2)
+	r.commits(t, "a", 2)
 
 	// Off the list, the node gets nothing more; back on it, its backlog.
 	r.list.Store([]Info{ib})
@@ -315,10 +355,71 @@ func TestManager_NodesComeAndGo(t *testing.T) {
 	r.settles(t)
 }
 
+// A node's new root is noticed in time, whether din could still be reached
+// (Recheck) or not (Suspect).
+func TestManager_NewRoot(t *testing.T) {
+	for name, set := range map[string]func(r *rig){
+		"by the clock":                 func(*rig) {},
+		"because din can't be reached": func(r *rig) { r.recheck, r.suspect = time.Hour, 20*time.Millisecond },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newFakeNode(t, "a.example")
+			r := newRig(t, a)
+			set(r)
+			r.list.Store([]Info{{"a", "a.example", "c"}})
+			r.routes.set("a", true)
+			r.settles(t, "a")
+			r.produce(t)
+			delivers(t, a, 1)
+			a.newRoot(t)
+			a.srv.CloseClientConnections()
+			r.produce(t)
+			delivers(t, a, 2)
+		})
+	}
+}
+
+// din moved to another address while the old one still answers.
+func TestManager_NewAddress(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	r := newRig(t, a)
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	delivers(t, a, 1)
+	a.din.Store("din2")
+	require.Eventually(t, func() bool {
+		r.produce(t)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.dins["din2"] > 0
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// The same node under a new hostname is another place: everything starts again
+// there, and the old one hears nothing more.
+func TestManager_NewHostname(t *testing.T) {
+	a, moved := newFakeNode(t, "a.example"), newFakeNode(t, "moved.example")
+	r := newRig(t, a, moved)
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	delivers(t, a, 1)
+	r.commits(t, "a", 1)
+	r.list.Store([]Info{{"a", "moved.example", "c"}})
+	require.Eventually(t, func() bool { r.tick(); return moved.enrols.Load() > 0 }, 10*time.Second, 10*time.Millisecond)
+	r.produce(t)
+	delivers(t, moved, 1)
+	assert.Len(t, a.taken(), 1)
+}
+
 // One node that hangs on every connection must not hold up another, the
 // manager's own pass, or the shutdown.
 func TestManager_HungNode(t *testing.T) {
 	a, hung := newFakeNode(t, "a.example"), &fakeNode{host: "hung.example"}
+	hung.newRoot(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0") // accepts and never speaks TLS
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })

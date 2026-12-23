@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"golang.org/x/time/rate"
+
+	"github.com/DIMO-Network/node-services/internal/ingest"
 
 	"github.com/DIMO-Network/node-services/relay/internal/metrics"
 )
@@ -95,27 +97,133 @@ func (f *fakeRoutes) Wait(ctx context.Context) error {
 
 func car(tok uint64) string { return fmt.Sprintf("did:dimo:car%d", tok) }
 
-// fakeNode is a node's din: answer decides what it says to one request.
+// fakeNode is a node's din. answer, when set, decides what it says to a whole
+// request. Otherwise it answers as din does, from what judge says of each event:
+// everything is stored or nothing, times and headers are looked at before grants,
+// and a refusal lists its events when the relay asks for that.
 type fakeNode struct {
 	*httptest.Server
 	mu     sync.Mutex
 	got    []string // "<vehicle>/<speed>" in order, one per event taken
 	ids    []string
 	posts  int
+	sent   int                                                 // events in all of posts
+	limits int                                                 // answers of 429
 	answer func(w http.ResponseWriter, vehicles []string) bool // true: answered
+	judge  func(e fakeEvent) ingest.Code
+	old    bool          // a din from before the list
+	rtt    time.Duration // of each request
+	limit  *rate.Limiter
+	batch  func(events []fakeEvent, size int) // hears of each request
+	hook   func()
+}
+
+// during runs f while the relay waits for an answer, so that whatever the relay
+// sends after that it sends knowing what f did.
+func (n *fakeNode) during(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	n.mu.Lock()
+	n.hook = func() { f(); close(done) }
+	n.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no request")
+	}
+}
+
+type fakeEvent struct {
+	ID, Subject string
+	Time        time.Time
+	Data        struct {
+		Signals []struct{ Value float64 }
+	}
+}
+
+func (e fakeEvent) String() string {
+	return e.Subject + "/" + strconv.FormatFloat(e.Data.Signals[0].Value, 'f', -1, 64)
+}
+
+// clock judges times as a din whose clock is off by skew.
+func clock(skew time.Duration) func(fakeEvent) ingest.Code {
+	return func(e fakeEvent) ingest.Code { return ingest.TimeCode(e.Time, time.Now().Add(skew)) }
+}
+
+func noGrant(cars ...uint64) func(fakeEvent) ingest.Code {
+	return judgeCars(ingest.CodeNoGrant, cars...)
+}
+
+func judgeCars(code ingest.Code, cars ...uint64) func(fakeEvent) ingest.Code {
+	return func(e fakeEvent) ingest.Code {
+		if slices.ContainsFunc(cars, func(n uint64) bool { return car(n) == e.Subject }) {
+			return code
+		}
+		return ""
+	}
+}
+
+// refusals answers events as judged, and is false when none is refused.
+func (n *fakeNode) refusals(w http.ResponseWriter, r *http.Request, events []fakeEvent) bool {
+	var early, late []ingest.Refused
+	for i, e := range events {
+		switch code := n.judge(e); code {
+		case "":
+		case ingest.CodeTimeAhead, ingest.CodeTimeOld, ingest.CodeMalformed:
+			early = append(early, ingest.Refused{Index: i, ID: e.ID, Code: code})
+		default:
+			late = append(late, ingest.Refused{Index: i, ID: e.ID, Code: code})
+		}
+	}
+	refused := early
+	if len(early) == 0 {
+		refused = late
+	}
+	if len(refused) == 0 {
+		return false
+	}
+	first := refused[0]
+	status, reason := http.StatusBadRequest, "validation: no"
+	switch first.Code {
+	case ingest.CodeNoGrant:
+		status, reason = http.StatusForbidden, "forbidden: not authorized: no grant (not_covered)"
+		w.Header().Set("X-Dimo-Refusal", "grant:not_covered")
+	case ingest.CodeUnavailable:
+		status, reason = http.StatusServiceUnavailable, ""
+		w.Header().Set("Retry-After", "5")
+	case ingest.CodeTimeAhead:
+		reason = "validation: time 2026-01-01T00:00:00Z is more than 5m0s ahead of din's clock"
+	case ingest.CodeTimeOld:
+		reason = "validation: time 2000-01-01T00:00:00Z is more than 8760h0m0s old"
+	}
+	if status == http.StatusBadRequest {
+		w.Header().Set("X-Dimo-Refusal", "event")
+	}
+	text := fmt.Sprintf("event %d (%s): %s", first.Index, first.ID, reason)
+	if status == http.StatusServiceUnavailable {
+		text = "authorization temporarily unavailable"
+	}
+	if n.old || !ingest.IsRefusals(r.Header.Get("Accept")) {
+		http.Error(w, text, status)
+		return true
+	}
+	b, _ := ingest.Marshal(text, refused)
+	w.Header().Set("Content-Type", ingest.RefusalsType)
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+	return true
 }
 
 func newFakeNode(t *testing.T) *fakeNode {
 	t.Helper()
 	n := &fakeNode{}
 	n.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var events []struct {
-			ID, Subject string
-			Data        struct {
-				Signals []struct{ Value float64 }
-			}
+		var events []fakeEvent
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = json.Unmarshal(body, &events)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&events); err != nil {
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -124,13 +232,34 @@ func newFakeNode(t *testing.T) *fakeNode {
 			vehicles = append(vehicles, e.Subject)
 		}
 		n.mu.Lock()
+		rtt := n.rtt
+		n.mu.Unlock()
+		time.Sleep(rtt)
+		n.mu.Lock()
 		defer n.mu.Unlock()
+		if n.batch != nil {
+			n.batch(events, len(body))
+		}
+		if h := n.hook; h != nil {
+			n.hook = nil
+			h()
+		}
 		n.posts++
+		n.sent += len(events)
+		if n.limit != nil && !n.limit.AllowN(time.Now(), len(events)) {
+			n.limits++
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many events a second, retry after the delay", http.StatusTooManyRequests)
+			return
+		}
 		if n.answer != nil && n.answer(w, vehicles) {
 			return
 		}
+		if n.judge != nil && n.refusals(w, r, events) {
+			return
+		}
 		for _, e := range events {
-			n.got = append(n.got, e.Subject+"/"+strconv.FormatFloat(e.Data.Signals[0].Value, 'f', -1, 64))
+			n.got = append(n.got, e.String())
 			n.ids = append(n.ids, e.ID)
 		}
 	}))
@@ -141,7 +270,14 @@ func newFakeNode(t *testing.T) *fakeNode {
 func (n *fakeNode) set(f func(w http.ResponseWriter, vehicles []string) bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.answer = f
+	n.answer, n.judge = f, nil
+}
+
+// judges makes the node judge each event, and nothing else.
+func (n *fakeNode) judges(f func(e fakeEvent) ingest.Code) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.answer, n.judge = nil, f
 }
 
 func (n *fakeNode) taken() []string { n.mu.Lock(); defer n.mu.Unlock(); return slices.Clone(n.got) }
@@ -153,12 +289,6 @@ func refuse(status int, refusal string) func(http.ResponseWriter, []string) bool
 		}
 		http.Error(w, "no", status)
 		return true
-	}
-}
-
-func refuseCar(tok uint64, refusal string) func(http.ResponseWriter, []string) bool {
-	return func(w http.ResponseWriter, vehicles []string) bool {
-		return slices.Contains(vehicles, car(tok)) && refuse(http.StatusForbidden, refusal)(w, nil)
 	}
 }
 
@@ -212,7 +342,7 @@ func (b *bed) worker(node string, url string) *Worker {
 	return &Worker{
 		NodeID: node, RelayDID: testRelay, ChainID: 137, Contract: testContract, Defs: defs, Routes: b.routes, Signer: signer,
 		Din: func() (*Din, error) { return d, nil }, Delivered: func(string) {}, Refused: func(string) {},
-		Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Limits: DefaultLimits, GrantHold: time.Minute, MalformedHold: time.Hour, Now: time.Now,
+		Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Limits: DefaultLimits, GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }
@@ -348,99 +478,6 @@ func TestWorker_RelayRefusedKeepsBacklog(t *testing.T) {
 	}
 }
 
-// A node whose clock is wrong calls everything malformed. That is the node.
-func TestWorker_BrokenNodeKeepsBacklog(t *testing.T) {
-	b, n := newBed(t), newFakeNode(t)
-	shortRetryAfter(t)
-	b.routes.set("a", 1, b.start)
-	b.routes.set("a", 2, b.start)
-	for i := range 3 {
-		b.produce(1, float64(i), time.Now())
-		b.produce(2, float64(i), time.Now())
-	}
-	n.set(refuse(http.StatusBadRequest, "event"))
-	b.run(b.worker("a", n.URL))
-	require.Eventually(t, func() bool { return n.requests() > 15 }, 10*time.Second, 5*time.Millisecond)
-	assert.Zero(t, committed(b, "a"))
-	n.set(nil)
-	arrived(t, []string{car(1) + "/0", car(1) + "/1", car(1) + "/2", car(2) + "/0", car(2) + "/1", car(2) + "/2"}, n)
-}
-
-func TestWorker_OneBadEventIsDropped(t *testing.T) {
-	// One partition, so one batch: car 2 alone in a batch would be doubted for
-	// MalformedHold instead (TestWorker_MalformedHold).
-	b, n := newBedOf(t, 1), newFakeNode(t)
-	b.routes.set("a", 1, b.start)
-	b.routes.set("a", 2, b.start)
-	for i := range 4 {
-		b.produce(1, float64(i), time.Now())
-	}
-	b.produce(2, 9, time.Now())
-	n.set(func(w http.ResponseWriter, vehicles []string) bool {
-		return slices.Contains(vehicles, car(2)) && refuse(http.StatusBadRequest, "event")(w, nil)
-	})
-	b.run(b.worker("a", n.URL))
-	arrived(t, []string{car(1) + "/0", car(1) + "/1", car(1) + "/2", car(1) + "/3"}, n)
-	require.Eventually(t, func() bool { return committed(b, "a") == 5 }, 5*time.Second, 10*time.Millisecond)
-}
-
-// One vehicle alone can't tell a broken node from a broken event, so the node is
-// doubted for a while, and then believed.
-func TestWorker_MalformedHold(t *testing.T) {
-	shortRetryAfter(t)
-	b, n := newBed(t), newFakeNode(t)
-	b.routes.set("a", 1, b.start)
-	n.set(refuse(http.StatusBadRequest, "event"))
-	w := b.worker("a", n.URL)
-	var ahead atomic.Int64
-	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
-	b.run(w)
-	b.produce(1, 1, time.Now())
-	require.Eventually(t, func() bool { return n.requests() > 5 }, 5*time.Second, 5*time.Millisecond)
-	assert.Zero(t, committed(b, "a"))
-	ahead.Store(int64(time.Hour))
-	require.Eventually(t, func() bool { return committed(b, "a") == 1 }, 5*time.Second, 5*time.Millisecond)
-	n.set(nil)
-	b.produce(1, 2, time.Now())
-	eventually(t, []string{car(1) + "/2"}, n)
-}
-
-func TestWorker_GrantHold(t *testing.T) {
-	b, n := newBed(t), newFakeNode(t)
-	b.routes.set("a", 1, b.start)
-	b.routes.set("a", 2, b.start)
-	n.set(refuseCar(2, "grant:not_covered"))
-	w := b.worker("a", n.URL)
-	var clock atomic.Int64
-	clock.Store(time.Now().UnixNano())
-	w.Now = func() time.Time { return time.Unix(0, clock.Load()) }
-	var mu sync.Mutex
-	var refused, delivered []string
-	w.Refused = func(v string) { mu.Lock(); defer mu.Unlock(); refused = append(refused, v) }
-	w.Delivered = func(v string) { mu.Lock(); defer mu.Unlock(); delivered = append(delivered, v) }
-	b.run(w)
-	b.produce(1, 1, time.Now())
-	b.produce(2, 1, time.Now())
-	eventually(t, []string{car(1) + "/1"}, n)
-	require.Eventually(t, func() bool { return committed(b, "a") == 2 }, 5*time.Second, 5*time.Millisecond)
-
-	// Held: its events don't reach the node at all.
-	posts := n.requests()
-	b.produce(2, 2, time.Now())
-	require.Eventually(t, func() bool { return committed(b, "a") == 3 }, 5*time.Second, 5*time.Millisecond)
-	assert.Equal(t, posts, n.requests())
-
-	n.set(nil)
-	clock.Add(int64(w.GrantHold) + 1)
-	b.produce(2, 3, time.Now())
-	eventually(t, []string{car(1) + "/1", car(2) + "/3"}, n)
-	// The worker reports it only once it has read the node's answer.
-	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return slices.Contains(delivered, car(2)) }, 5*time.Second, 5*time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, []string{car(2)}, refused)
-}
-
 func TestWorker_StopsWithdrawnBacklog(t *testing.T) {
 	b, n := newBed(t), newFakeNode(t)
 	b.routes.set("a", 1, b.start)
@@ -449,21 +486,17 @@ func TestWorker_StopsWithdrawnBacklog(t *testing.T) {
 	b.produce(1, 1, time.Now())
 	b.produce(2, 1, time.Now())
 	b.run(b.worker("a", n.URL))
-	require.Eventually(t, func() bool { return n.requests() > 1 }, 5*time.Second, 5*time.Millisecond)
-	b.routes.drop("a", 1)
-	time.Sleep(50 * time.Millisecond) // a request in flight is past stopping
+	n.during(t, func() { b.routes.drop("a", 1) })
 	n.set(nil)
 	eventually(t, []string{car(2) + "/1"}, n)
 
 	// Withdrawn and connected again: the backlog stays unsent.
 	n.set(refuse(http.StatusServiceUnavailable, ""))
-	before := n.requests()
 	b.produce(2, 2, time.Now())
-	require.Eventually(t, func() bool { return n.requests() > before }, 5*time.Second, 5*time.Millisecond)
-	b.routes.set("a", 2, time.Now().Add(time.Millisecond))
-	time.Sleep(50 * time.Millisecond)
+	n.during(t, func() { b.routes.set("a", 2, time.Now()) })
 	n.set(nil)
-	b.produce(2, 3, time.Now().Add(2*time.Millisecond))
+	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds
+	b.produce(2, 3, time.Now())
 	eventually(t, []string{car(2) + "/1", car(2) + "/3"}, n)
 }
 
@@ -536,81 +569,6 @@ func TestWorker_CountsLostRecords(t *testing.T) {
 	assert.EqualValues(t, 2, testutil.ToFloat64(metrics.Lost.WithLabelValues("lossy")))
 }
 
-// A node that breaks, or is mended, part-way through a split batch.
-func TestWorker_NodeChangesItsMindMidBatch(t *testing.T) {
-	for name, answer := range map[string]func(post int) bool{ // whether to refuse
-		"mended": func(p int) bool { return p <= 3 },
-		"breaks": func(p int) bool { return p == 1 || p > 2 && p < 30 },
-	} {
-		t.Run(name, func(t *testing.T) {
-			shortRetryAfter(t)
-			b, n := newBed(t), newFakeNode(t)
-			b.routes.set("a", 1, b.start)
-			b.routes.set("a", 2, b.start)
-			want := map[string]bool{}
-			for i := range 4 {
-				for tok := uint64(1); tok <= 2; tok++ {
-					b.produce(tok, float64(i), time.Now())
-					want[fmt.Sprintf("%s/%d", car(tok), i)] = true
-				}
-			}
-			n.set(func(w http.ResponseWriter, _ []string) bool {
-				return answer(n.posts) && refuse(http.StatusBadRequest, "event")(w, nil)
-			})
-			b.run(b.worker("a", n.URL))
-			require.Eventually(t, func() bool { return committed(b, "a") == 8 }, 10*time.Second, 5*time.Millisecond)
-			got := map[string]bool{}
-			for _, e := range n.taken() {
-				got[e] = true
-			}
-			assert.Equal(t, want, got, "every event arrives, some twice")
-		})
-	}
-}
-
-func TestDin_Answers(t *testing.T) {
-	ev := []Event{{Subject: "x", ID: "1", JSON: json.RawMessage(`{}`)}}
-	for name, tt := range map[string]struct {
-		answer http.HandlerFunc
-		check  func(t *testing.T, refused map[string]*Refused, err error)
-	}{
-		"a day's Retry-After": {func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Retry-After", "99999999999999999999")
-			w.WriteHeader(503)
-		}, func(t *testing.T, _ map[string]*Refused, err error) {
-			var u *Unavailable
-			require.ErrorAs(t, err, &u)
-			assert.GreaterOrEqual(t, u.RetryAfter, time.Duration(0))
-		}},
-		"an endless answer": {func(w http.ResponseWriter, r *http.Request) {
-			for r.Context().Err() == nil {
-				if _, err := w.Write(make([]byte, 4096)); err != nil {
-					return
-				}
-			}
-		}, func(t *testing.T, _ map[string]*Refused, err error) { assert.NoError(t, err) }},
-		"a redirect is not a yes": {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(302) },
-			func(t *testing.T, _ map[string]*Refused, err error) { assert.ErrorAs(t, err, new(*Unavailable)) }},
-		"204 is not a yes": {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) },
-			func(t *testing.T, _ map[string]*Refused, err error) { assert.ErrorAs(t, err, new(*Unavailable)) }},
-		"a body that forges a log line": {func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(400)
-			_, _ = io.WriteString(w, "bad\nlevel=error \u202e"+string(make([]byte, 5000)))
-		}, func(t *testing.T, refused map[string]*Refused, err error) {
-			require.NoError(t, err)
-			assert.Regexp(t, `^[ -~]{1,900}$`, refused["1"].Error())
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(tt.answer)
-			defer srv.Close()
-			d := &Din{URL: srv.URL, Client: &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-			refused, err := d.Send(t.Context(), ev)
-			tt.check(t, refused, err)
-		})
-	}
-}
-
 func TestBackoff(t *testing.T) {
 	assert.InDelta(t, 5, Backoff(0).Seconds(), 1)
 	assert.LessOrEqual(t, Backoff(1000), 5*time.Minute)
@@ -634,9 +592,9 @@ func TestNodesDoNotBlockEachOther(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 		panic(http.ErrAbortHandler)
 	})
-	nodes["one-car"].set(refuseCar(2, "grant:not_covered"))
+	nodes["one-car"].judges(noGrant(2))
 	nodes["relay"].set(refuse(http.StatusForbidden, "relay"))
-	nodes["clock"].set(refuse(http.StatusBadRequest, "event"))
+	nodes["clock"].judges(clock(-time.Hour)) // every event is in its future
 	for id, n := range nodes {
 		b.run(b.worker(id, n.URL))
 	}

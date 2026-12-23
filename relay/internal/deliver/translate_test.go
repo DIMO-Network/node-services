@@ -66,7 +66,7 @@ func TestEverySignalSurvivesDQsDecoder(t *testing.T) {
 	record, err := json.Marshal(vss.PackSignals(header("42", cloudevent.TypeSignals), in))
 	require.NoError(t, err)
 
-	h, data, err := Translate(defs, testRelay, "did:dimo:car", record)
+	h, data, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, record)
 	require.NoError(t, err)
 	assert.Equal(t, cloudevent.TypeStatus, h.Type, "dq decodes dimo.status, and never dimo.signals")
 	out, err := defaultmodule.SignalConvert(cloudevent.RawEvent{Data: data}, defs)
@@ -94,7 +94,7 @@ func TestTranslate(t *testing.T) {
 		return b
 	}
 	hdr := header("42", cloudevent.TypeSignals)
-	h, data, err := Translate(defs, testRelay, "did:dimo:car", signals(hdr, "speed", "notASignal"))
+	h, data, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(hdr, "speed", "notASignal"))
 	require.NoError(t, err)
 	assert.Equal(t, "did:dimo:car", h.Subject)
 	assert.Equal(t, testRelay, h.Source)
@@ -102,16 +102,16 @@ func TestTranslate(t *testing.T) {
 	assert.Equal(t, DataVersion, h.DataVersion)
 	assert.JSONEq(t, `{"signals":[{"name":"speed","timestamp":"2026-12-01T10:00:00.005Z","value":1}]}`, string(data))
 
-	again, _, err := Translate(defs, testRelay, "did:dimo:car", signals(hdr, "speed"))
+	again, _, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(hdr, "speed"))
 	require.NoError(t, err)
 	assert.Equal(t, h.ID, again.ID, "a resend has the same id")
 	other := hdr
 	other.Source = "0xAnotherConnection"
-	fromOther, _, err := Translate(defs, testRelay, "did:dimo:car", signals(other, "speed"))
+	fromOther, _, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(other, "speed"))
 	require.NoError(t, err)
 	assert.NotEqual(t, h.ID, fromOther.ID, "two connections may use one id")
 
-	_, _, err = Translate(defs, testRelay, "did:dimo:car", signals(hdr, "notASignal"))
+	_, _, _, err = Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(hdr, "notASignal"))
 	assert.ErrorIs(t, err, errNothing)
 
 	for _, p := range []string{"", "did:", "did:did:dimo:x", "imei"} {
@@ -121,7 +121,7 @@ func TestTranslate(t *testing.T) {
 	eh := header("42", cloudevent.TypeEvents)
 	record, err := json.Marshal(vss.PackEvents(eh, []vss.Event{{Data: vss.EventData{Name: "behavior.harshBraking", Timestamp: eh.Time, DurationNs: 3, Metadata: `{"a":1}`, Tags: []string{"x"}}}}))
 	require.NoError(t, err)
-	h, data, err = Translate(defs, testRelay, "did:dimo:car", record)
+	h, data, _, err = Translate(defs, testRelay, "did:dimo:car", time.Time{}, record)
 	require.NoError(t, err)
 	assert.Equal(t, cloudevent.TypeEvents, h.Type)
 	var ev defaultmodule.EventsData
@@ -129,7 +129,7 @@ func TestTranslate(t *testing.T) {
 	assert.Equal(t, []defaultmodule.Event{{Name: "behavior.harshBraking", Timestamp: eh.Time, DurationNs: 3, Metadata: `{"a":1}`, Tags: []string{"x"}}}, ev.Events)
 
 	for _, bad := range []string{`{`, `{"type":"dimo.fingerprint"}`, `[]`} {
-		_, _, err := Translate(defs, testRelay, "did:dimo:car", []byte(bad))
+		_, _, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, []byte(bad))
 		assert.Error(t, err, bad)
 	}
 }

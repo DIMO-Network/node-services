@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,10 +29,14 @@ type Event struct {
 	ID      string
 	JSON    json.RawMessage
 
-	// token and at are the record's vehicle and when it was produced: what the
-	// routes are asked again at every send.
-	token uint64
-	at    time.Time
+	// token is the vehicle, time the event's own, and oldest the earliest of its
+	// readings: what is looked at again at every send.
+	token        uint64
+	time, oldest time.Time
+	// seq orders events as they came, and part and offset say where from.
+	seq    uint64
+	part   partition
+	offset int64
 }
 
 // DataVersion names the default module's format, which dq decodes.
@@ -46,24 +51,49 @@ type signalOut struct {
 // Translate turns one record of topic.device.signals or topic.device.events
 // into the event a node stores and dq decodes: dimo.status or dimo.events in
 // the default format. A dimo.signals event would be stored and never decoded.
-func Translate(defs map[string]*schema.SignalInfo, relayDID, vehicleDID string, record []byte) (provenance.Header, []byte, error) {
+//
+// Only what was recorded at since or later is translated: a device may upload
+// long after a trip, and an earlier trip is not this route's to send. A time that
+// is missing doesn't show that, so what has none is left out too. oldest is the
+// earliest time of what was kept.
+func Translate(defs map[string]*schema.SignalInfo, relayDID, vehicleDID string, since time.Time, record []byte) (h provenance.Header, data []byte, oldest time.Time, err error) {
 	var hdr cloudevent.CloudEventHeader
-	if err := json.Unmarshal(record, &hdr); err != nil {
-		return provenance.Header{}, nil, err
+	if err = json.Unmarshal(record, &hdr); err != nil {
+		return h, nil, oldest, err
 	}
-	h := provenance.Header{
+	h = provenance.Header{
 		ID: eventID(hdr), Source: relayDID, Producer: producerLabel(hdr.Producer), Subject: vehicleDID,
 		Time: hdr.Time.UTC(), DataVersion: DataVersion, DataContentType: "application/json",
 	}
-	var data any
+	if hdr.Time.IsZero() {
+		return h, nil, oldest, errors.New("the event has no time")
+	}
+	if hdr.Time.Before(since) {
+		return h, nil, oldest, errBefore
+	}
+	oldest = hdr.Time
+	early := func(t time.Time) bool {
+		if t.IsZero() || t.Before(since) {
+			return true
+		}
+		if t.Before(oldest) {
+			oldest = t
+		}
+		return false
+	}
+	var out any
 	switch hdr.Type {
 	case cloudevent.TypeSignals:
 		var ce vss.SignalCloudEvent
 		if err := json.Unmarshal(record, &ce); err != nil {
-			return h, nil, err
+			return h, nil, oldest, err
 		}
-		out := make([]signalOut, 0, len(ce.Data.Signals))
+		signals, before := make([]signalOut, 0, len(ce.Data.Signals)), false
 		for _, s := range ce.Data.Signals {
+			if early(s.Timestamp) {
+				before = true
+				continue
+			}
 			def, ok := defs[s.Name]
 			if !ok {
 				continue
@@ -77,26 +107,36 @@ func Translate(defs map[string]*schema.SignalInfo, relayDID, vehicleDID string, 
 			default:
 				o.Value = s.ValueLocation
 			}
-			out = append(out, o)
+			signals = append(signals, o)
 		}
-		if len(out) == 0 {
-			return h, nil, errNothing
+		if len(signals) == 0 && before {
+			return h, nil, oldest, errBefore
 		}
-		h.Type, data = cloudevent.TypeStatus, map[string]any{"signals": out}
+		if len(signals) == 0 {
+			return h, nil, oldest, errNothing
+		}
+		h.Type, out = cloudevent.TypeStatus, map[string]any{"signals": signals}
 	case cloudevent.TypeEvents:
 		var ce vss.EventCloudEvent
 		if err := json.Unmarshal(record, &ce); err != nil {
-			return h, nil, err
+			return h, nil, oldest, err
 		}
-		h.Type, data = cloudevent.TypeEvents, map[string]any{"events": ce.Data.Events}
+		kept := slices.DeleteFunc(slices.Clone(ce.Data.Events), func(e vss.EventData) bool { return early(e.Timestamp) })
+		if len(kept) == 0 && len(ce.Data.Events) > 0 {
+			return h, nil, oldest, errBefore
+		}
+		h.Type, out = cloudevent.TypeEvents, map[string]any{"events": kept}
 	default:
-		return h, nil, fmt.Errorf("unexpected type %q", hdr.Type)
+		return h, nil, oldest, fmt.Errorf("unexpected type %q", hdr.Type)
 	}
-	b, err := json.Marshal(data)
-	return h, b, err
+	data, err = json.Marshal(out)
+	return h, data, oldest, err
 }
 
-var errNothing = errors.New("nothing to send")
+var (
+	errNothing = errors.New("nothing to send")
+	errBefore  = errors.New("recorded before the vehicle was connected")
+)
 
 // eventID is stable across retries and restarts, and unique across the
 // connections whose ids meet under the relay's one source DID.

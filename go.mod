@@ -57,6 +57,7 @@ require (
 	github.com/twmb/franz-go v1.22.5
 	github.com/twmb/franz-go/pkg/kadm v1.20.1
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
+	github.com/twmb/franz-go/pkg/kmsg v1.15.3
 	github.com/uber/h3-go/v4 v4.6.0
 	github.com/vektah/gqlparser/v2 v2.5.66
 	go.uber.org/mock v0.6.0
@@ -261,7 +262,6 @@ require (
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/tursodatabase/libsql-client-go v0.0.0-20260528064733-9d5d30a29a60 // indirect
-	github.com/twmb/franz-go/pkg/kmsg v1.15.3 // indirect
 	github.com/twpayne/go-geom v1.7.0 // indirect
 	github.com/urfave/cli/v2 v2.27.7 // indirect
 	github.com/urfave/cli/v3 v3.15.2 // indirect
