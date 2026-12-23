@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 
@@ -244,7 +245,8 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 
 // Run sets up the API routes and starts the HTTP server.
 // newFiberApp is the public API's Fiber app with its server limits, panic
-// recovery and request logger; CreateFiberApp adds the routes.
+// recovery, request logger and refusal of compressed bodies; CreateFiberApp
+// adds the routes.
 func newFiberApp() *fiber.App {
 	app := fiber.New(fiber.Config{
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
@@ -262,7 +264,18 @@ func newFiberApp() *fiber.App {
 	// would take down the process and every request in flight.
 	app.Use(recover.New())
 	app.Use(fibercommon.ContextLoggerMiddleware)
+	app.Use(refuseEncodedBody)
 	return app
+}
+
+// refuseEncodedBody answers 415 to a request whose body is compressed
+// (httpmw.EncodedBody): serverBodyLimit counts the bytes received, not what
+// they decode to.
+func refuseEncodedBody(c *fiber.Ctx) error {
+	if httpmw.EncodedBody(c.Request().Header.PeekAll(fiber.HeaderContentEncoding)) {
+		return fiber.NewError(fiber.StatusUnsupportedMediaType, "send the body uncompressed: Content-Encoding is not accepted")
+	}
+	return c.Next()
 }
 
 func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
