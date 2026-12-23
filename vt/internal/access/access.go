@@ -95,29 +95,33 @@ type Config struct {
 	// asking again, so an org host outage is not met with a request per
 	// evaluation. Negative disables it.
 	ErrorTTL time.Duration
-	// MaxWaiting is how many Checks may wait on slow questions at once; zero
-	// means DefaultMaxWaiting. Keep it under the number of messages handled at
-	// once (MAX_IN_FLIGHT), or a host that hangs on many vehicles stops
-	// delivery for every vehicle.
+	// MaxWaiting is how many Checks may wait on slow questions at once while
+	// the org host is hanging or limiting vt; zero means DefaultMaxWaiting. Keep
+	// it under the number of messages handled at once (MAX_IN_FLIGHT), or
+	// vehicles without an answer stop delivery for every vehicle.
 	MaxWaiting int
 }
 
 // maxAskWait is how long a Check waits for an answer, counted from when the
-// question was first asked, and askTimeout how long the question itself may
+// question was first asked, and askTimeout how long one request for it may
 // take. A host that hangs on one vehicle would otherwise hold a delivery slot
 // for each of that vehicle's messages, and with enough of them every slot.
 // Past maxAskWait a message goes back to be delivered again, and the answer,
 // when it comes, is remembered for it.
 //
 // That bounds one vehicle. For many, a Check waits past quickWait only while
-// fewer than Config.MaxWaiting others do, so most slots are never held longer
-// than quickWait, and at most maxAsks questions are open: one more gives up the
-// oldest, which nobody is waiting for any longer.
+// fewer than Config.MaxWaiting others do. That rule applies only when a wait is
+// likely to be for nothing: a question went unanswered for all of maxAskWait
+// within hungFor, or the host is limiting vt. A host that is merely slow is
+// waited for.
 const (
 	quickWait  = 100 * time.Millisecond
 	maxAskWait = 3 * time.Second
+	hungFor    = 30 * time.Second
 	askTimeout = 15 * time.Second
-	maxAsks    = 1000
+	// maxAsks bounds the requests open at once: one more gives up the oldest,
+	// which nobody is waiting for any longer.
+	maxAsks = 1000
 	// DefaultMaxWaiting is half the default MAX_IN_FLIGHT.
 	DefaultMaxWaiting = 25
 )
@@ -133,17 +137,27 @@ type Checker struct {
 	slow chan struct{}
 
 	mu   sync.Mutex
-	asks map[string]*ask
+	asks map[string]*ask // every question without an answer
+	open int             // requests in flight
+	// hungAt is when a question last went unanswered for all of maxWait.
+	hungAt time.Time
+	pace   pace
 }
 
 // ask is a question put to the Authorizer. cov and err are set before done is
 // closed.
 type ask struct {
+	key, owner, vehicle string
+	abilities           []string
+
 	started time.Time
-	cancel  context.CancelFunc
 	done    chan struct{}
 	cov     *delegation.Coverage
 	err     error
+
+	// cancel ends the request in flight; nil while there is none.
+	cancel context.CancelFunc
+	sentAt time.Time
 }
 
 // NewChecker builds a Checker over a. Zero TTLs take the defaults.
@@ -197,7 +211,7 @@ func (c *Checker) Check(ctx context.Context, owner, vehicle string, abilities []
 		if err := ctx.Err(); err != nil {
 			return Denied, transient(err)
 		}
-		a = c.ask(ctx, key, owner, vehicle, abilities)
+		a = c.ask(key, owner, vehicle, abilities)
 	}
 	if err := c.wait(ctx, a); err != nil {
 		return Denied, err
@@ -234,8 +248,10 @@ func (c *Checker) wait(ctx context.Context, a *ask) error {
 	case c.slow <- struct{}{}:
 		defer func() { <-c.slow }()
 	default:
-		countCache("error")
-		return transient(errors.New("org host: no answer yet, and too many checks are waiting for it"))
+		if c.waitIsVain() {
+			countCache("error")
+			return c.unanswered(errors.New("org host: no answer yet, and too many checks are waiting for it"))
+		}
 	}
 	full := time.NewTimer(c.maxWait - time.Since(a.started))
 	defer full.Stop()
@@ -246,14 +262,28 @@ func (c *Checker) wait(ctx context.Context, a *ask) error {
 		return transient(ctx.Err())
 	case <-full.C:
 		countCache("error")
-		return transient(fmt.Errorf("org host: no answer in %s", c.maxWait))
+		c.mu.Lock()
+		// Waiting for its turn is not the host hanging.
+		if !c.pace.on {
+			c.hungAt = time.Now()
+		}
+		c.mu.Unlock()
+		return c.unanswered(fmt.Errorf("org host: no answer in %s", c.maxWait))
 	}
+}
+
+// waitIsVain reports whether the host is hanging or limiting vt, so that most
+// waits would end without an answer.
+func (c *Checker) waitIsVain() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pace.on || time.Since(c.hungAt) < hungFor
 }
 
 // ask joins the question key when it is being asked, and asks it otherwise. The
 // question outlives the check that asked it, so its answer is remembered for
 // the next one. It returns nil when the answer came in meanwhile.
-func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities []string) *ask {
+func (c *Checker) ask(key, owner, vehicle string, abilities []string) *ask {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if a, ok := c.asks[key]; ok {
@@ -262,38 +292,71 @@ func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities
 	if _, ok := c.cache.Get(key); ok {
 		return nil
 	}
-	if len(c.asks) >= maxAsks {
-		c.giveUpOldestLocked()
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
-	a := &ask{started: time.Now(), cancel: cancel, done: make(chan struct{})}
+	a := &ask{key: key, owner: owner, vehicle: vehicle, abilities: abilities, started: time.Now(), done: make(chan struct{})}
 	c.asks[key] = a
-	go func() {
-		defer cancel()
-		a.cov, a.err = c.authorizer.Authorize(ctx, owner, vehicle, abilities)
-		c.remember(key, a)
-		c.mu.Lock()
-		if c.asks[key] == a {
-			delete(c.asks, key)
-		}
-		c.mu.Unlock()
-		close(a.done)
-	}()
+	if c.pace.on {
+		c.pace.queue = append(c.pace.queue, a)
+	} else {
+		c.sendLocked(a)
+	}
 	return a
 }
 
-// giveUpOldestLocked cancels the question that has been open longest. Its
+// sendLocked puts a to the org host.
+func (c *Checker) sendLocked(a *ask) {
+	if c.open >= maxAsks {
+		c.giveUpOldestLocked()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+	a.cancel, a.sentAt = cancel, time.Now()
+	c.open++
+	go func() {
+		defer cancel()
+		cov, err := c.authorizer.Authorize(ctx, a.owner, a.vehicle, a.abilities)
+		c.answered(a, cov, err)
+	}()
+}
+
+// answered takes what a's request came back with: the host limiting vt puts the
+// question back in line, and anything else ends it.
+func (c *Checker) answered(a *ask, cov *delegation.Coverage, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.asks[a.key] == a {
+		c.open--
+		a.cancel = nil
+		var busy *BusyError
+		if errors.As(err, &busy) {
+			c.limitedLocked(a, busy.RetryAfter)
+			return
+		}
+		delete(c.asks, a.key)
+	}
+	var refusal *Refusal
+	if err == nil || errors.As(err, &refusal) {
+		c.pace.ok++
+		c.pace.okAt = time.Now()
+	}
+	a.cov, a.err = cov, err
+	c.remember(a.key, a)
+	close(a.done)
+}
+
+// giveUpOldestLocked cancels the request that has been open longest. Its
 // failure is not remembered, so the vehicle's next message asks again.
 func (c *Checker) giveUpOldestLocked() {
-	var key string
 	var oldest *ask
-	for k, a := range c.asks {
-		if oldest == nil || a.started.Before(oldest.started) {
-			key, oldest = k, a
+	for _, a := range c.asks {
+		if a.cancel != nil && (oldest == nil || a.sentAt.Before(oldest.sentAt)) {
+			oldest = a
 		}
 	}
+	if oldest == nil {
+		return
+	}
 	oldest.cancel()
-	delete(c.asks, key)
+	c.open--
+	delete(c.asks, oldest.key)
 }
 
 // remember caches a's answer, or its failure.

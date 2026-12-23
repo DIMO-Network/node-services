@@ -191,8 +191,8 @@ func TestPullLoopOneVehicleCannotStallTheRest(t *testing.T) {
 			return false
 		}
 		consInfo, err := cons.Info(t.Context())
-		return err == nil && dlqInfo.State.Msgs+uint64(consInfo.NumAckPending) == bad && consInfo.NumAckPending == 100
-	}, 10*time.Second, 50*time.Millisecond, "each of its messages is waiting or in the DLQ")
+		return err == nil && dlqInfo.State.Msgs+uint64(consInfo.NumAckPending) == bad && consInfo.NumAckPending > 100 && consInfo.NumAckPending <= 150
+	}, 10*time.Second, 50*time.Millisecond, "each of its messages is waiting, in half of what may be pending, or in the DLQ")
 }
 
 // TestPullLoopRealErrorDLQs is the counter-assertion: a non-backpressure

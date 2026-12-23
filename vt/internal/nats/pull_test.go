@@ -126,17 +126,9 @@ func TestPullLoop_FailingMessageEndsInTheDLQ(t *testing.T) {
 	}
 }
 
-// The server stretches the delay by the consumer's ladder.
+// The server stretches the delay by the consumer's ladder: less AckWait, plus
+// the rung of the delivery.
 func TestPullLoop_RedeliveriesBackOff(t *testing.T) {
-	cfg, _ := consumerConfig(ConsumerSpec{})
-	var span time.Duration
-	for i, want := range []time.Duration{30 * time.Second, 75 * time.Second, 165 * time.Second, 345 * time.Second} {
-		got := redeliveredAfter(cfg, uint64(i+1), 30*time.Second)
-		assert.Equal(t, want, got)
-		span += got
-	}
-	assert.Equal(t, 10*time.Minute+15*time.Second, span)
-
 	setNakDelay(t, 100*time.Millisecond)
 	f := newPullFixture(t, 100)
 	f.makeDLQ(t)
@@ -149,11 +141,47 @@ func TestPullLoop_RedeliveriesBackOff(t *testing.T) {
 	f.run(t, func(context.Context, []byte) error { at <- time.Now(); return ErrUpstream })
 	f.publish(t, "did:dimo:v")
 	last := <-at
-	for n := uint64(1); n < 5; n++ {
+	for n, ms := range []int{100, 500, 1300, 2900} {
 		now := <-at
-		assert.InDelta(t, redeliveredAfter(cons.CachedInfo().Config, n, BackpressureNakDelay).Seconds(), now.Sub(last).Seconds(), 0.3, "after delivery %d", n)
+		assert.InDelta(t, float64(ms)/1000, now.Sub(last).Seconds(), 0.3, "after delivery %d", n+1)
 		last = now
 	}
+}
+
+// A message that only has to wait its turn is not dead-lettered when no more
+// may wait: it is held, and its handler told that it ran before.
+func TestPullLoop_LimitedMessagesAreHeldNotDeadLettered(t *testing.T) {
+	setNakDelay(t, time.Second)
+	f := newPullFixture(t, 40)
+	f.makeDLQ(t)
+	const n = 100
+	for range n {
+		f.publish(t, "did:dimo:v")
+	}
+	var served atomic.Int32
+	var again atomic.Bool
+	turns := make(chan struct{}, n)
+	go func() {
+		for range n {
+			time.Sleep(50 * time.Millisecond)
+			turns <- struct{}{}
+		}
+	}()
+	f.run(t, func(ctx context.Context, _ []byte) error {
+		if m, ok := MsgMetaFromContext(ctx); ok && m.NumDelivered > 1 {
+			again.Store(true)
+		}
+		select {
+		case <-turns:
+			served.Add(1)
+			return nil
+		default:
+			return ErrLimited
+		}
+	})
+	require.Eventually(t, func() bool { return served.Load() == n }, 60*time.Second, 20*time.Millisecond)
+	assert.Empty(t, f.dead(t))
+	assert.True(t, again.Load())
 }
 
 // When the dead letter can't be written, the message waits for one that can,

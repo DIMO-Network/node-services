@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 )
 
@@ -31,7 +32,7 @@ type OrgHost struct {
 	Identity func(ctx context.Context) (string, error)
 	// Key is the DPoP key that token is bound to.
 	Key *dpop.Key
-	// HTTP is the client to send with; nil means a 10s-timeout client.
+	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
 }
 
@@ -64,7 +65,18 @@ func NewOrgHost(cfg OrgHostConfig) (*OrgHost, error) {
 		Dauth: cfg.DauthURL, DID: cfg.DID, Key: priv,
 		Audience: []string{base}, Scope: "read",
 	}}
-	return &OrgHost{BaseURL: base, Identity: identity.Token, Key: key}, nil
+	return &OrgHost{BaseURL: base, Identity: identity.Token, Key: key, HTTP: orgHostClient}, nil
+}
+
+// orgHostClient keeps enough idle connections for the checks that run at once:
+// DefaultTransport keeps 2 a host, and each call past that would pay for a new
+// TLS connection.
+var orgHostClient = &http.Client{Timeout: 10 * time.Second, Transport: orgHostTransport()}
+
+func orgHostTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 50
+	return tr
 }
 
 type authorizeRequest struct {
@@ -98,7 +110,7 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	req.Header.Set(dpop.HeaderName, proof)
 	client := h.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = orgHostClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -116,6 +128,9 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 			return nil, transient(fmt.Errorf("org host answer: %w", err))
 		}
 		return &cov, nil
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &BusyError{RetryAfter: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	var refusal struct {
 		Error string `json:"error"`

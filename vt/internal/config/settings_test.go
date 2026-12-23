@@ -41,6 +41,17 @@ func TestSettingsValidate(t *testing.T) {
 		require.NoError(t, validBaseSettings().Validate())
 	})
 
+	t.Run("max ack pending leaves room to wait", func(t *testing.T) {
+		s := validBaseSettings()
+		s.NATS.Mode = "exclusive"
+		s.NATS.MaxAckPending = 1199
+		require.ErrorContains(t, s.Validate(), "NATS_MAX_ACK_PENDING=1199 must be >= 8*(NATS_FETCH_BATCH+MAX_IN_FLIGHT) (=1200)")
+		s.NATS.MaxAckPending = 1200
+		require.NoError(t, s.Validate())
+		s.NATS.MaxAckPending, s.NATS.FetchBatch, s.MaxInFlight = 160, 10, 10
+		require.NoError(t, s.Validate())
+	})
+
 	t.Run("happy path exclusive", func(t *testing.T) {
 		s := validBaseSettings()
 		s.NATS.Mode = "exclusive"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -305,9 +306,10 @@ func TestCheckHangHoldsOnlyItsVehicleBriefly(t *testing.T) {
 	assert.Equal(t, int32(1), auth.calls.Load())
 }
 
-// Beyond MaxWaiting, a check gives up soon instead of holding its slot for the
-// whole wait, whichever vehicle it is about; the answer still lands.
-func TestCheckFewWaitLongAtOnce(t *testing.T) {
+// Once a question went unanswered for the whole wait, only MaxWaiting checks at
+// a time wait that long; the others give up soon, whichever vehicle they are
+// about, and the answer still lands.
+func TestCheckFewWaitLongAtOnceWhileTheHostHangs(t *testing.T) {
 	t.Parallel()
 	auth := &slowAuthorizer{release: make(chan struct{})}
 	c := NewChecker(auth, Config{MaxWaiting: 2})
@@ -315,12 +317,17 @@ func TestCheckFewWaitLongAtOnce(t *testing.T) {
 		_, err := c.Check(context.Background(), owner, fmt.Sprintf("did:dimo:v%d", i), []string{"telemetry:read"}, time.Now())
 		return err
 	}
+	c.maxWait = 20 * time.Millisecond
+	require.Error(t, check(0), "the host hangs")
+	c.maxWait = maxAskWait
+
 	var gaveUp, answered atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
-			if err := check(i); err != nil {
+			if err := check(i + 1); err != nil {
 				assert.ErrorIs(t, err, vtnats.ErrUpstream)
+				assert.NotErrorIs(t, err, vtnats.ErrLimited)
 				gaveUp.Add(1)
 				return
 			}
@@ -332,14 +339,33 @@ func TestCheckFewWaitLongAtOnce(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int32(2), answered.Load())
 	require.Eventually(t, func() bool {
-		for i := range 20 {
+		for i := range 21 {
 			if check(i) != nil {
 				return false
 			}
 		}
 		return true
 	}, time.Second, 5*time.Millisecond)
-	assert.Equal(t, int32(20), auth.calls.Load(), "each asked once")
+	assert.Equal(t, int32(21), auth.calls.Load(), "each asked once")
+}
+
+// A host that takes its time is waited for, however many checks do.
+func TestCheckSlowHostIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	host := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(3 * quickWait)
+		_, _ = w.Write([]byte(`{"historical":{"telemetry:read":[[null,null]]}}`))
+	})
+	c := NewChecker(host, Config{MaxWaiting: 2})
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			got, err := c.Check(context.Background(), fmt.Sprintf("did:dimo:owner%d", i), vehicle, []string{"telemetry:read"}, time.Now())
+			assert.NoError(t, err)
+			assert.Equal(t, Allowed, got)
+		})
+	}
+	wg.Wait()
 }
 
 // slowAuthorizer answers when released, or fails when its context ends.
@@ -391,4 +417,28 @@ func TestCheckTimeoutIsRemembered(t *testing.T) {
 		require.ErrorIs(t, err, vtnats.ErrUpstream)
 	}
 	assert.Equal(t, 1, auth.calls)
+}
+
+// Waiting for a turn is told apart from an outage only while the line can be
+// expected to clear.
+func TestUnansweredWhileLimited(t *testing.T) {
+	t.Parallel()
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for name, tc := range map[string]struct {
+		pace    pace
+		limited bool
+	}{
+		"not limited":              {pace{since: ago(time.Second), okAt: ago(time.Second)}, false},
+		"just begun":               {pace{on: true, since: ago(time.Second)}, true},
+		"answering":                {pace{on: true, since: ago(time.Minute), okAt: ago(time.Second)}, true},
+		"answering nothing":        {pace{on: true, since: ago(time.Minute), okAt: ago(time.Minute)}, false},
+		"longer than a cold start": {pace{on: true, since: ago(catchUp + time.Second), okAt: ago(time.Second)}, false},
+	} {
+		c := NewChecker(&fakeAuthorizer{}, Config{})
+		c.pace = tc.pace
+		err := c.unanswered(errors.New("no answer yet"))
+		assert.ErrorIs(t, err, ErrUnavailable, name)
+		assert.ErrorIs(t, err, vtnats.ErrUpstream, name)
+		assert.Equal(t, tc.limited, errors.Is(err, vtnats.ErrLimited), name)
+	}
 }

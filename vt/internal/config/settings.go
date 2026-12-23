@@ -255,6 +255,15 @@ func (s Settings) Validate() error {
 	if s.MaxInFlight < 1 {
 		errs = append(errs, fmt.Sprintf("MAX_IN_FLIGHT=%d must be >= 1", s.MaxInFlight))
 	}
+	// Messages waiting for the org host may take half of what the consumer may
+	// have pending, and what each replica has fetched and is handling counts
+	// against the same half. Below this, two busy replicas leave less than half
+	// of it for messages to wait in, and failed ones would be dead-lettered
+	// without a retry.
+	if least := 8 * (s.NATS.FetchBatch + s.MaxInFlight); s.NATS.Enabled() && s.NATS.MaxAckPending < least {
+		errs = append(errs, fmt.Sprintf("NATS_MAX_ACK_PENDING=%d must be >= 8*(NATS_FETCH_BATCH+MAX_IN_FLIGHT) (=%d); raise it, or lower the other two",
+			s.NATS.MaxAckPending, least))
+	}
 
 	// Critical HTTP-serving dependencies. These are always required to serve
 	// the API (auth, identity lookups, permission checks) regardless of NATS
