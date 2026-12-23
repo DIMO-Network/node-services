@@ -585,7 +585,12 @@ func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle stri
 }
 
 func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error) {
-	tags, err := s.memberValues(ctx, "tag", at, `md5(m.record_json->>'vehicle') = md5($1::text) AND m.record_json->>'vehicle' = $1`, vehicle)
+	// Only the tags that some exclusive grant is over matter. Anybody may write a
+	// membership about any vehicle, so there can be very many others, and reading
+	// those would cost every /authorize for the vehicle.
+	tags, err := s.memberValues(ctx, "tag", at, `md5(m.record_json->>'vehicle') = md5($1::text) AND m.record_json->>'vehicle' = $1
+		AND m.record_json->>'tag' IN (SELECT x.record_json->'permission'->0->>'target' FROM commits x
+			WHERE x.collection = 'network.dimo.delegation' AND jsonb_typeof(x.record_json->'dimo:exclusive') = 'array')`, vehicle)
 	if err != nil {
 		return nil, err
 	}

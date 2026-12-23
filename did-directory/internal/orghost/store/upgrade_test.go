@@ -114,3 +114,43 @@ func TestStore_UncastableMembershipTimes(t *testing.T) {
 		})
 	}
 }
+
+// One foreign org puts the vehicle in 20,000 of its tags. Exclusives runs for
+// every /authorize about the vehicle, so it must not read them all, and must
+// still find the hold that is real.
+func TestPostgresStore_ManyForeignMemberships(t *testing.T) {
+	dbURL := os.Getenv(TestDatabaseURLEnv)
+	if dbURL == "" {
+		t.Skip("no " + TestDatabaseURLEnv)
+	}
+	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	owner, foreign := newOrg(t, s), newOrg(t, s)
+	car, at := owner+"-car", time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	tag := "at://" + owner + "/network.dimo.org.tag/t"
+	appendRecord(t, s, owner, repo.OpCreate, "network.dimo.org.tagMembership", "m", `{"tag":"`+tag+`","vehicle":"`+car+`","joinedAt":"2026-01-01T00:00:00Z"}`, "")
+	appendRecord(t, s, owner, repo.OpCreate, "network.dimo.delegation", "hold", `{"assignee":"did:dimo:x","permission":[{"target":"`+tag+`"}],"dimo:exclusive":["dimo:command.lock"]}`, "")
+	const n = 20_000
+	_, err = s.pool.Exec(t.Context(), `INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig)
+		SELECT $1, 1000 + i, 'c' || i, '', 'r' || i, 'create', 'network.dimo.org.tagMembership', 'm' || i,
+			json_build_object('tag', 'at://' || $1 || '/network.dimo.org.tag/' || i, 'vehicle', $2::text, 'joinedAt', '2026-01-01T00:00:00Z')::text, 'x', '{}', now(), ''
+		FROM generate_series(1, $3::int) i`, foreign, car, n)
+	require.NoError(t, err)
+	_, err = s.pool.Exec(t.Context(), `INSERT INTO heads (org, collection, rkey, record_seq)
+		SELECT $1, 'network.dimo.org.tagMembership', 'm' || i, 1000 + i FROM generate_series(1, $2::int) i`, foreign, n)
+	require.NoError(t, err)
+	for _, analyzed := range []bool{false, true} {
+		if analyzed {
+			_, err := s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
+			require.NoError(t, err)
+		}
+		start := time.Now()
+		holds, err := s.Exclusives(t.Context(), car, at)
+		took := time.Since(start)
+		require.NoError(t, err)
+		require.Len(t, holds, 1)
+		assert.Equal(t, "hold", holds[0].RKey)
+		t.Logf("analyzed %v: %s", analyzed, took)
+	}
+}
