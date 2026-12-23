@@ -96,7 +96,7 @@ func TestPostgres_MigratesAPreKMSOrgsTable(t *testing.T) {
 	assert.Equal(t, "YES", nullable)
 	var tables int
 	require.NoError(t, admin.QueryRow(ctx, `SELECT count(*) FROM information_schema.tables WHERE table_schema = $1`, schema).Scan(&tables))
-	assert.Equal(t, 6, tables, "orgs, commits, heads, parties, pending, dpop_proofs")
+	assert.Equal(t, 7, tables, "orgs, commits, heads, parties, pending, dpop_proofs, openings")
 	var checks int
 	require.NoError(t, admin.QueryRow(ctx, `SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
 		WHERE n.nspname = $1 AND c.conname = 'orgs_one_signing_key'`, schema).Scan(&checks))

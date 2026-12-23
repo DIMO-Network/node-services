@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -144,11 +145,25 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		-- that already has one, this statement and the start.
 		CREATE INDEX IF NOT EXISTS commits_assignee_vehicle_hash_idx ON commits (md5(record_json->>'assignee'), md5(` + grantedVehicleSQL(`record_json`) + `))
 			WHERE collection = 'network.dimo.delegation';
-		-- The tags of any org that a vehicle is in, for Exclusives.
-		CREATE INDEX IF NOT EXISTS commits_membership_vehicle_hash_idx ON commits (md5(record_json->>'vehicle'))
-			WHERE collection = 'network.dimo.org.tagMembership';
-		CREATE INDEX IF NOT EXISTS commits_exclusive_target_idx ON commits ((record_json->'permission'->0->>'target'))
+		-- What an authorization reads, by the org that wrote it first: an index
+		-- without the org is read through whatever strangers wrote.
+		CREATE INDEX IF NOT EXISTS commits_org_vehicle_hash_idx ON commits (org, md5(` + grantedVehicleSQL(`record_json`) + `))
+			WHERE collection = 'network.dimo.delegation';
+		CREATE INDEX IF NOT EXISTS commits_redelegable_idx ON commits (org, md5(` + grantedVehicleSQL(`record_json`) + `))
+			WHERE collection = 'network.dimo.delegation' AND record_json->'dimo:redelegate'->>'mode' <> 'none';
+		CREATE INDEX IF NOT EXISTS commits_org_exclusive_target_idx ON commits (org, md5(record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array';
+		DROP INDEX IF EXISTS commits_membership_vehicle_hash_idx, commits_exclusive_target_idx;
+		-- Every version of every vehicleControl record, by the commitment it opens.
+		CREATE TABLE IF NOT EXISTS openings (
+			org        TEXT NOT NULL,
+			seq        BIGINT NOT NULL,
+			vehicle    TEXT NOT NULL,
+			commitment TEXT NOT NULL,
+			PRIMARY KEY (org, seq),
+			FOREIGN KEY (org, seq) REFERENCES commits(org, seq)
+		);
+		CREATE INDEX IF NOT EXISTS openings_commitment_idx ON openings (vehicle, commitment);
 		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation';
 		CREATE INDEX IF NOT EXISTS commits_author_idx ON commits (org, committed_by, committed_at);
@@ -166,6 +181,9 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, query); err != nil {
+		return err
+	}
+	if err := addOpenings(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -382,6 +400,9 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 		); err != nil {
 			return fmt.Errorf("insert commit: %w", err)
 		}
+		if err := addOpening(ctx, tx, &c); err != nil {
+			return err
+		}
 
 		var upsert string
 		switch c.Op {
@@ -402,6 +423,44 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// addOpening makes the org of a vehicleControl record findable by the commitment
+// that this version of the record opens.
+func addOpening(ctx context.Context, tx pgx.Tx, c *repo.Committed) error {
+	commitment := openedCommitment(c)
+	if commitment == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO openings (org, seq, vehicle, commitment) VALUES ($1, $2, $3, $4)`, c.DID, c.Seq, c.RKey, commitment); err != nil {
+		return fmt.Errorf("insert opening: %w", err)
+	}
+	return nil
+}
+
+// addOpenings does so for the records written before there was a table for it.
+func addOpenings(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT c.org, c.seq, c.collection, c.rkey, c.record FROM commits c
+		WHERE c.collection = 'network.dimo.org.vehicleControl' AND c.record IS NOT NULL
+			AND NOT EXISTS (SELECT FROM openings o WHERE o.org = c.org AND o.seq = c.seq)`)
+	if err != nil {
+		return fmt.Errorf("query openings: %w", err)
+	}
+	missing, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (c repo.Committed, err error) {
+		var record string
+		err = row.Scan(&c.DID, &c.Seq, &c.Collection, &c.RKey, &record)
+		c.Record = json.RawMessage(record)
+		return c, err
+	})
+	if err != nil {
+		return fmt.Errorf("scan openings: %w", err)
+	}
+	for i := range missing {
+		if err := addOpening(ctx, tx, &missing[i]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -578,27 +637,66 @@ func grantedVehicleSQL(record string) string {
 	return `(CASE WHEN ` + target + ` LIKE 'did:%' THEN ` + target + ` ELSE '' END)`
 }
 
+// namesNoOtherVehicle holds for a delegation r that names vehicle $2, or none.
+var namesNoOtherVehicle = `md5(` + grantedVehicleSQL(`r.record_json`) + `) IN (md5($2::text), md5('')) AND ` + grantedVehicleSQL(`r.record_json`) + ` IN ($2, '')`
+
 func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
 	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' 
 		AND md5(r.record_json->>'assignee') = md5($1::text) AND r.record_json->>'assignee' = $1
-		AND md5(`+grantedVehicleSQL(`r.record_json`)+`) IN (md5($2::text), md5('')) AND `+grantedVehicleSQL(`r.record_json`)+` IN ($2, '')`, assignee, vehicle)
+		AND `+namesNoOtherVehicle, assignee, vehicle)
 }
 
-func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error) {
-	// Only the tags that some exclusive grant is over matter. Anybody may write a
-	// membership about any vehicle, so there can be very many others, and reading
-	// those would cost every /authorize for the vehicle.
-	tags, err := s.memberValues(ctx, "tag", at, `md5(m.record_json->>'vehicle') = md5($1::text) AND m.record_json->>'vehicle' = $1
-		AND m.record_json->>'tag' IN (SELECT x.record_json->'permission'->0->>'target' FROM commits x
-			WHERE x.collection = 'network.dimo.delegation' AND jsonb_typeof(x.record_json->'dimo:exclusive') = 'array')`, vehicle)
+func (s *PostgresStore) Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error) {
+	return s.strings(ctx, `SELECT DISTINCT org FROM openings WHERE vehicle = $1 AND commitment = ANY ($2::text[]) ORDER BY org`, vehicle, commitments)
+}
+
+func (s *PostgresStore) Parties(ctx context.Context, controllers []string, vehicle string) ([]string, error) {
+	return s.strings(ctx, `
+		WITH RECURSIVE party (did, depth) AS (
+			SELECT unnest($1::text[]), 0
+			UNION
+			SELECT r.record_json->>'assignee', p.depth + 1 FROM party p JOIN commits r ON r.org = p.did
+			WHERE p.depth < $3 AND r.collection = 'network.dimo.delegation' AND r.record_json->'dimo:redelegate'->>'mode' <> 'none'
+				AND `+namesNoOtherVehicle+`
+		) SELECT DISTINCT did FROM party WHERE did IS NOT NULL ORDER BY did`, controllers, vehicle, maxPartyDepth)
+}
+
+func (s *PostgresStore) ActingFor(ctx context.Context, member string, orgs []string) ([]string, error) {
+	return s.strings(ctx, `SELECT DISTINCT org FROM commits WHERE collection = 'network.dimo.org.role'
+		AND record_json->>'assignee' = $1 AND org = ANY ($2::text[]) ORDER BY org`, member, orgs)
+}
+
+func (s *PostgresStore) GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error) {
+	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.collection = 'network.dimo.delegation' AND r.org = ANY ($3::text[])
+		AND `+namesNoOtherVehicle+` AND (r.record_json->>'assignee' = $1 OR EXISTS (SELECT FROM commits a
+			WHERE a.collection = 'network.dimo.org.role' AND a.org = r.record_json->>'assignee' AND a.record_json->>'assignee' = $1))`, member, vehicle, orgs)
+}
+
+func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error) {
+	tags, err := s.memberValues(ctx, "tag", at, `m.org = ANY ($2::text[]) AND m.collection = 'network.dimo.org.tagMembership' AND m.record_json->>'vehicle' = $1`, vehicle, orgs)
 	if err != nil {
 		return nil, err
 	}
-	// The targets are one array, not an OR, so commits_exclusive_target_idx
+	// The targets are one array, not an OR, so commits_org_exclusive_target_idx
 	// finds the few exclusive grants over them: this runs for every /authorize.
-	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
+	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
+		AND r.org = ANY ($2::text[])
 		AND jsonb_typeof(r.record_json->'dimo:exclusive') = 'array' AND r.record_json->'dimo:exclusive' <> '[]'::jsonb
-		AND r.record_json->'permission'->0->>'target' = ANY ($1::text[])`, append(tags, vehicle))
+		AND md5(r.record_json->'permission'->0->>'target') = ANY (SELECT md5(t) FROM unnest($1::text[]) t)
+		AND r.record_json->'permission'->0->>'target' = ANY ($1::text[])`, append(tags, vehicle), orgs)
+}
+
+// strings runs a query of one text column.
+func (s *PostgresStore) strings(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+	out, err := pgx.AppendRows([]string{}, rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+	return out, nil
 }
 
 func (s *PostgresStore) DelegationsOver(ctx context.Context, org, target string) ([]Stored, error) {

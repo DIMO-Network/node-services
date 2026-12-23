@@ -11,8 +11,26 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
+
+// openedCommitment is the control commitment that a version of a vehicleControl
+// record opens for the org it belongs to, empty for any other commit.
+func openedCommitment(c *repo.Committed) string {
+	var o control.Opening
+	if c.Collection != "network.dimo.org.vehicleControl" || json.Unmarshal(c.Record, &o) != nil || o.Controller != c.DID {
+		return ""
+	}
+	commitment, err := control.Commit(o)
+	if err != nil {
+		return ""
+	}
+	return commitment
+}
+
+// maxPartyDepth is more hops than a delegation chain may have.
+const maxPartyDepth = 16
 
 // TestDatabaseURLEnv names the Postgres database the org host's tests run
 // against. Without it the Postgres cases are skipped and only the memory store
@@ -207,11 +225,30 @@ type Store interface {
 	// ingest relay holds one grant per car, and din asks about each car every
 	// minute, so evaluating every grant for every car grows with the square.
 	AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error)
-	// Exclusives returns the live delegation records, from every repository on
-	// this host, that claim exclusive abilities and cover vehicle: directly, or
-	// through a tag the vehicle has a membership in at time at. Validity is the
-	// caller's to check.
-	Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error)
+
+	// Anybody may write records about any vehicle into their own repository, so a
+	// lookup of a vehicle across all of them costs what strangers make it cost.
+	// Controllers and Parties say whose records can count, and the lookups after
+	// them, which an authorization makes, read no others.
+
+	// Controllers returns the orgs that opened one of commitments in a version of
+	// their vehicleControl record for vehicle.
+	Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error)
+	// Parties returns controllers and every DID that a delegation which may be
+	// passed on, and does not name another vehicle, leads to from them: whoever
+	// could write a delegation over vehicle that holds.
+	Parties(ctx context.Context, controllers []string, vehicle string) ([]string, error)
+	// ActingFor returns those of orgs that ever gave member a role.
+	ActingFor(ctx context.Context, member string, orgs []string) ([]string, error)
+	// GrantsOver returns the delegations by orgs, tombstoned ones included, that
+	// do not name another vehicle, to member or to an org that ever gave member a
+	// role.
+	GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error)
+	// Exclusives returns the live delegation records by orgs that claim exclusive
+	// abilities and cover vehicle: directly, or through a tag of one of orgs that
+	// the vehicle has a membership in at time at. Validity is the caller's to
+	// check.
+	Exclusives(ctx context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error)
 
 	// DelegationsOver returns org's live delegation records whose target is
 	// target, a tag or a vehicle. Over a tag, they are the records a membership

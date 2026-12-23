@@ -186,36 +186,29 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 // controls it (spec §7, the implicit root). The orgs it may act for are those
 // that gave it a role on this host; the evaluator checks each role.
 func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	orgs, err := s.actingFor(ctx, req.Caller)
+	writers, err := s.resolver.parties(ctx, req.Vehicle)
 	if err != nil {
 		return nil, err
+	}
+	return s.asController(ctx, ev, req, writers, at)
+}
+
+// asController is authorizeController given whose records count over the vehicle,
+// its controllers among them. A role from anybody else is not looked at: anybody
+// can give the caller one.
+func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, writers []string, at time.Time) (*delegation.Coverage, error) {
+	orgs, err := s.repo.Store.ActingFor(ctx, req.Caller, writers)
+	if err != nil {
+		return nil, resolveErr(err)
 	}
 	return ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
 }
 
-// actingFor returns the orgs that gave caller a role on this host.
-func (s *Server) actingFor(ctx context.Context, caller string) ([]string, error) {
-	roles, err := s.repo.Store.Assigned(ctx, delegation.CollectionRole, caller)
-	if err != nil {
-		return nil, resolveErr(err)
-	}
-	var orgs []string
-	for i := range roles {
-		org, _, _, err := delegation.ParseURI(roles[i].URI)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(orgs, org) {
-			orgs = append(orgs, org)
-		}
-	}
-	return orgs, nil
-}
-
 // authorizeAny answers an AnyGrant request: the controller root first, then
-// every delegation on this host to the caller or to an org it acts for that
-// doesn't name another vehicle, until one covers the vehicle with every ability asked for. The coverage's chain
-// says which one did.
+// every delegation to the caller or to an org it acts for, by somebody whose
+// delegations over the vehicle can hold (Resolver.parties), that doesn't name
+// another vehicle, until one covers the vehicle with every ability asked for.
+// The coverage's chain says which one did.
 //
 // When none does, the refusal is the one that says the most about the vehicle
 // rather than about any one grant: somebody holding it exclusively, then its
@@ -223,12 +216,12 @@ func (s *Server) actingFor(ctx context.Context, caller string) ([]string, error)
 // deleted era), and otherwise not_covered. A caller with many grants would
 // learn nothing from hearing that one of them, picked by order, was revoked.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	orgs, err := s.actingFor(ctx, req.Caller)
+	writers, err := s.resolver.parties(ctx, req.Vehicle)
 	if err != nil {
 		return nil, err
 	}
 	var hold, deleted error
-	cov, err := ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
+	cov, err := s.asController(ctx, ev, req, writers, at)
 	switch {
 	case err == nil:
 		return cov, nil
@@ -240,23 +233,21 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	case !errors.Is(err, delegation.ErrNotCovered):
 		return nil, err
 	}
-	for _, party := range append([]string{req.Caller}, orgs...) {
-		grants, err := s.repo.Store.AssignedOver(ctx, party, req.Vehicle)
-		if err != nil {
-			return nil, resolveErr(err)
-		}
-		for i := range grants {
-			cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-			switch {
-			case err == nil:
-				return cov, nil
-			case errors.Is(err, ErrResolve):
-				return nil, err
-			case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
-				hold = err
-			case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
-				deleted = err
-			}
+	grants, err := s.repo.Store.GrantsOver(ctx, req.Caller, req.Vehicle, writers)
+	if err != nil {
+		return nil, resolveErr(err)
+	}
+	for i := range grants {
+		cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
+		switch {
+		case err == nil:
+			return cov, nil
+		case errors.Is(err, ErrResolve):
+			return nil, err
+		case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
+			hold = err
+		case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
+			deleted = err
 		}
 	}
 	if hold != nil {

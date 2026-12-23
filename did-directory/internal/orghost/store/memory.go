@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -466,11 +467,11 @@ func (s *MemoryStore) Assigned(_ context.Context, collection, assignee string) (
 	return out, nil
 }
 
-func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, at time.Time) ([]Stored, error) {
+func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	tags := map[string]bool{}
-	for _, o := range s.orgs {
+	for _, o := range s.of(orgs) {
 		o.each("network.dimo.org.tagMembership", func(_ Stored, rec map[string]any) {
 			if field(rec, "vehicle") == vehicle && memberAt(rec, at) {
 				tags[field(rec, "tag")] = true
@@ -478,7 +479,7 @@ func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, at time.Time
 		})
 	}
 	out := []Stored{}
-	for _, o := range s.orgs {
+	for _, o := range s.of(orgs) {
 		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
 			if ex, _ := rec["dimo:exclusive"].([]any); len(ex) == 0 {
 				return
@@ -684,6 +685,100 @@ func cloneCommitted(c repo.Committed) repo.Committed {
 	c.Sig = strings.Clone(c.Sig)
 	c.CID = strings.Clone(c.CID)
 	return c
+}
+
+// of returns the orgs that are here, once each and in order. s.mu is held.
+func (s *MemoryStore) of(dids []string) []*memOrg {
+	var out []*memOrg
+	for _, d := range slices.Compact(slices.Sorted(slices.Values(dids))) {
+		if o, ok := s.orgs[d]; ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// Controllers implements Store.
+func (s *MemoryStore) Controllers(_ context.Context, vehicle string, commitments []string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []string{}
+	for did, o := range s.orgs {
+		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
+			return c.RKey == vehicle && slices.Contains(commitments, openedCommitment(&c))
+		}) {
+			out = append(out, did)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// Parties implements Store.
+func (s *MemoryStore) Parties(_ context.Context, controllers []string, vehicle string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := map[string]bool{}
+	next := controllers
+	for depth := 0; len(next) > 0 && depth <= maxPartyDepth; depth++ {
+		var found []string
+		for _, d := range next {
+			if seen[d] {
+				continue
+			}
+			seen[d] = true
+			for _, o := range s.of([]string{d}) {
+				o.each("network.dimo.delegation", func(_ Stored, rec map[string]any) {
+					re, _ := rec["dimo:redelegate"].(map[string]any)
+					if mode, _ := re["mode"].(string); mode == "" || mode == "none" {
+						return
+					}
+					if t := target(rec); t == vehicle || !strings.HasPrefix(t, "did:") {
+						found = append(found, field(rec, "assignee"))
+					}
+				})
+			}
+		}
+		next = found
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// ActingFor implements Store.
+func (s *MemoryStore) ActingFor(_ context.Context, member string, orgs []string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.actingFor(member, orgs), nil
+}
+
+// actingFor is ActingFor with s.mu held.
+func (s *MemoryStore) actingFor(member string, orgs []string) []string {
+	out := []string{}
+	for _, o := range s.of(orgs) {
+		if slices.ContainsFunc(o.commits, func(c repo.Committed) bool {
+			var rec map[string]any
+			return c.Collection == "network.dimo.org.role" && json.Unmarshal(c.Record, &rec) == nil && field(rec, "assignee") == member
+		}) {
+			out = append(out, o.org.DID)
+		}
+	}
+	return out
+}
+
+// GrantsOver implements Store.
+func (s *MemoryStore) GrantsOver(_ context.Context, member, vehicle string, orgs []string) ([]Stored, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []Stored{}
+	for _, o := range s.of(orgs) {
+		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
+			t, to := target(rec), field(rec, "assignee")
+			if (t == vehicle || !strings.HasPrefix(t, "did:")) && (to == member || len(s.actingFor(member, []string{to})) > 0) {
+				out = append(out, st)
+			}
+		})
+	}
+	return out, nil
 }
 
 // AssignedOver implements Store.
