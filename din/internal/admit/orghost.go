@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 var (
@@ -21,6 +23,8 @@ var (
 	// ErrNotIssuer is the org host refusing din itself (a 403 with no code):
 	// din's DID is not one of its issuers. It also wraps ErrUnavailable.
 	ErrNotIssuer = errors.New("org host does not list din as an issuer")
+	// ErrBusy is the org host limiting din (429). It also wraps ErrUnavailable.
+	ErrBusy = errors.New("org host is limiting din")
 )
 
 // Refusal is the org host declining: no grant lets the source write about
@@ -46,6 +50,10 @@ type OrgHost struct {
 	Key *dpop.Key
 	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
+	// Turn, when set, is taken before each retry, for the relay in ctx: the
+	// caller took one for the first try only, and retries count toward the same
+	// upstream limits.
+	Turn func(ctx context.Context) error
 }
 
 // orgHostClient is the one client every org host call shares, so concurrent
@@ -60,6 +68,22 @@ func orgHostTransport() *http.Transport {
 	return tr
 }
 
+// maxBusyRetries is how often one check waits out the org host's 429. A
+// customer node has a rate of its own there, under din's own pace, and a grant
+// is asked for one car at a time: failing the first 429 would fail the whole
+// batch, and a large cold one might never get all its cars' answers in.
+const maxBusyRetries = 3
+
+// busyError is the org host's 429: an outage that passes after wait.
+type busyError struct {
+	wait time.Duration
+	msg  string
+}
+
+func (e *busyError) Error() string { return fmt.Sprintf("%v: org host: %s", ErrUnavailable, e.msg) }
+
+func (e *busyError) Is(target error) bool { return target == ErrUnavailable || target == ErrBusy }
+
 type authorizeRequest struct {
 	AnyGrant  bool     `json:"anyGrant"`
 	Caller    string   `json:"caller"`
@@ -69,8 +93,41 @@ type authorizeRequest struct {
 
 // Authorize returns the URI of the grant that lets source exercise abilities
 // on vehicle now, a *Refusal when none does, or an error wrapping
-// ErrUnavailable when the host gave no answer.
+// ErrUnavailable when the host gave no answer. When the host is limiting din it
+// waits as long as the host says, within ctx, and asks again.
 func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
+	for try := 0; ; try++ {
+		grant, err := h.authorize(ctx, source, vehicle, abilities)
+		var busy *busyError
+		if !errors.As(err, &busy) || try == maxBusyRetries {
+			return grant, err
+		}
+		// Up to half as long again, so the checks refused together do not all
+		// come back together, but within the time there is.
+		spread := busy.wait / 2
+		if deadline, ok := ctx.Deadline(); ok {
+			left := time.Until(deadline) - busy.wait
+			if left <= 0 {
+				return "", err
+			}
+			spread = min(spread, left)
+		}
+		wait := busy.wait + rand.N(spread+1)
+		select {
+		case <-ctx.Done():
+			return "", err
+		case <-time.After(wait):
+		}
+		if h.Turn != nil {
+			if turnErr := h.Turn(ctx); turnErr != nil {
+				return "", turnErr
+			}
+		}
+	}
+}
+
+// authorize asks once.
+func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w: din's identity token: %w", ErrUnavailable, ErrIdentity, err)
@@ -117,6 +174,8 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 			return "", fmt.Errorf("%w: org host answered with no chain", ErrUnavailable)
 		}
 		return answer.Chain[0], nil
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return "", &busyError{wait: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
 	case resp.StatusCode == http.StatusForbidden:

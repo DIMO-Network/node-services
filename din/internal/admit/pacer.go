@@ -100,6 +100,18 @@ func (p *Pacer) takeGlobal(ctx context.Context) error {
 	return nil
 }
 
+// takeTurn takes both turns, for a retry: from the share of the relay whose
+// check it is, so a relay the org host keeps limiting spends its own share on
+// it and not the others' pace, then from the pace of all relays. An org host
+// check is only ever shared by callers of one relay (the flight key names it),
+// so the relay in ctx, the first caller's, is every caller's.
+func (p *Pacer) takeTurn(ctx context.Context) error {
+	if err := p.takeShare(ctx); err != nil {
+		return err
+	}
+	return p.takeGlobal(ctx)
+}
+
 type sourceKey struct{}
 
 // withSource records the relay a request's calls are paced for.

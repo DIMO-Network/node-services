@@ -116,6 +116,26 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   `dimo.dlq.<original-subject>` with headers `X-Original-Subject`,
   `X-Failure-Reason`, `X-Delivered-Count`, then terminated so it stops
   redelivering. Inspect/replay with `cmd/triggers-dlq`.
+- **Backpressure** (the dispatch queue is full, or the org host or dauth gives
+  no answer) is redelivered after 30s, then 75s, 165s and 345s with the default
+  `NATS_ACK_WAIT`, with the same limit and the same dead letter after it.
+  Messages waiting for an org host that fails are bounded to half of
+  `NATS_MAX_ACK_PENDING`; more are dead-lettered at once. While the org host
+  only limits vt (429), redeliveries are spread at random, the first within a
+  minute, and past that half vt holds messages for up to two minutes before it
+  dead-letters any.
+- **A redelivery runs only the webhooks that failed**, on the replica that
+  handled the message before. Another replica runs all of them again. A webhook
+  that already fired then sends the same `data.webhookId`, which receivers drop.
+  One whose condition compares with the previous value can fire falsely: if a
+  later reading was delivered in between, the older one looks like a change
+  back. Such a webhook carries the older reading's `timestamp`, so a receiver
+  that keeps the latest timestamp per vehicle and signal can tell. A webhook
+  that itself failed can fire late in the same way on any replica.
+- **The dead letter is not skipped.** If it cannot be written, or vt stops
+  during the last delivery, the message comes back up to 10 more times, only to
+  be dead-lettered. The consumer's own `MaxDeliver` is therefore
+  `NATS_MAX_DELIVER` + 10.
 - **Duplicates are possible** (at-least-once + redelivery). Webhook evaluation
   is idempotent w.r.t. cooldown: the `trigger_state` KV records the last fire
   per (trigger, vehicle), so a redelivered message inside the cooldown window

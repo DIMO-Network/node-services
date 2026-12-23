@@ -131,11 +131,13 @@ func newKeySet(t *testing.T) (*keyset.KeySet, *rsa.PublicKey) {
 // fakeHost is an org host that answers /authorize with a canned response and
 // records what it was asked.
 type fakeHost struct {
-	t        *testing.T
-	status   int
-	body     any
-	requests []AuthorizeRequest
-	auth     []string
+	t      *testing.T
+	status int
+	body   any
+	// retryAfter is the answer's Retry-After header, when set.
+	retryAfter string
+	requests   []AuthorizeRequest
+	auth       []string
 }
 
 func (f *fakeHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +147,9 @@ func (f *fakeHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, req)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
 	w.Header().Set("Content-Type", "application/json")
+	if f.retryAfter != "" {
+		w.Header().Set("Retry-After", f.retryAfter)
+	}
 	w.WriteHeader(f.status)
 	_ = json.NewEncoder(w).Encode(f.body)
 }
@@ -488,6 +493,21 @@ func TestExchangeRefusals(t *testing.T) {
 		defer func() { e.host.body = saved }()
 		status, body := e.exchange(t, identity, true, request)
 		assert.Equal(t, http.StatusBadGateway, status, body)
+	})
+
+	t.Run("host limits this dauth", func(t *testing.T) {
+		e.host.status, e.host.retryAfter = http.StatusTooManyRequests, "1000000000000"
+		saved := e.host.body
+		e.host.body = map[string]any{"error": "too many requests from this node", "code": "too_many_requests"}
+		defer func() { e.host.status, e.host.body, e.host.retryAfter = http.StatusOK, saved, "" }()
+		status, body := e.exchange(t, identity, true, request)
+		assert.Equal(t, http.StatusServiceUnavailable, status, "retryable, and not a refusal: %v", body)
+		assert.Equal(t, "server_error", body["error"])
+		_, err := e.handler.Host.Authorize(t.Context(), AuthorizeRequest{Vehicle: vehicleDID})
+		var busy *BusyError
+		require.ErrorAs(t, err, &busy)
+		assert.Equal(t, 60, busy.RetryAfter, "bounded")
+		assert.ErrorIs(t, err, ErrOrgHost)
 	})
 
 	t.Run("host down", func(t *testing.T) {

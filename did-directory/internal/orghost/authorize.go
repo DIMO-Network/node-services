@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +13,36 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
+	"github.com/rs/zerolog"
 )
+
+// Limits on what POST /authorize takes, from every caller. Customer nodes call
+// it, and what a request names is evaluated, logged, and asked of the
+// directory.
+const (
+	// maxAuthorizeAbilities is well over the abilities there are, about twenty;
+	// din asks for one at a time and vt for a signal's few.
+	maxAuthorizeAbilities = 64
+	maxAbilityLength      = 128
+	// maxDIDLength is generous for a DID that names a vehicle, which the
+	// directory holds. A caller or an app may also be a did:key, the longest
+	// DID there is.
+	maxDIDLength    = 2048
+	maxCallerLength = didkey.MaxLength
+	// maxURILength is a repository DID, a collection and a record key.
+	maxURILength = maxDIDLength + 1024
+	// maxAuthorizeBody holds a request at every limit above.
+	maxAuthorizeBody = 32 << 10
+)
+
+// vehicleDID is DID syntax. The vehicle goes into a directory URL, so it may
+// hold nothing that would change which URL that is, nor an encoded slash, which
+// a proxy on the way may decode (encodedSlash).
+var vehicleDID = regexp.MustCompile(`^did:[a-z0-9]+:(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+$`)
+
+var encodedSlash = regexp.MustCompile(`%(?:2[Ff]|5[Cc])`)
 
 // AuthorizeRequest is the body of POST /authorize (plan §3.3): the delegation
 // the caller is exercising, who they are, over which vehicle, for what. With
@@ -139,22 +168,43 @@ var refusalCodes = []struct {
 	{delegation.ErrDeleted, CodeDeleted},
 }
 
+// mayAuthorize reports whether the caller may call /authorize: one of the
+// configured issuer DIDs, signed in at this host's own issuer, or a DID of a
+// registered customer node, signed in at that node's own dauth. A node's DID
+// signed in at this host's issuer is refused: its key is the node's, so the
+// node could get such a token whenever it liked, and nothing in the token would
+// say which node to limit or to name in the log.
+func (s *Server) mayAuthorize(c *fiber.Ctx) bool {
+	if node := callerNode(c); node != "" {
+		return s.registry.NodeHolds(node, caller(c))
+	}
+	return s.issuers[caller(c)]
+}
+
 // authorize runs the evaluator for the issuer (plan §1 decision A). The caller
-// is dauth, authenticated as one of the configured issuer DIDs; the principal
-// being authorized is in the body, because dauth is the one that authenticated
-// them.
+// is dauth, din or vt (mayAuthorize); the principal being authorized is in the
+// body, because the caller is the one that authenticated them.
+//
+// So a customer node can ask about any principal, not only its own users. That
+// is accepted, and traceable: every answer to a registered node is logged with
+// its node id, the principal and the vehicle.
 func (s *Server) authorize(c *fiber.Ctx) error {
-	if !s.issuers[caller(c)] {
+	if !s.mayAuthorize(c) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "only a configured issuer may call /authorize"})
 	}
 	var req AuthorizeRequest
-	if err := c.BodyParser(&req); err != nil {
+	// The body as sent, which limitAuthorizeBody measured.
+	if err := json.Unmarshal(c.Request().Body(), &req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("invalid JSON: %v", err)})
 	}
 	if err := req.validate(); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.own()
+	log := s.log
+	if node := callerNode(c); node != "" {
+		log = log.With().Str("node", node).Logger()
+	}
 
 	at := s.repo.now()
 	witness := &controlWitness{Resolver: s.resolver, vehicle: req.Vehicle}
@@ -170,15 +220,18 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		cov, err = ev.Authorize(c.Context(), req.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
 	}
 	if err != nil {
-		return s.refuse(c, req.URI, err)
+		if callerNode(c) != "" {
+			log = log.With().Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Logger()
+		}
+		return s.refuse(c, log, req.URI, err)
 	}
-	log := s.log.Info().Str("uri", req.URI).Str("caller", req.Caller).Str("vehicle", req.Vehicle).Strs("abilities", req.Abilities)
+	line := log.Info().Str("uri", logName(req.URI)).Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Strs("abilities", logAbilities(req.Abilities))
 	if cov.RecoveryUsed {
 		// The one operation that overrides somebody's custody (§12.2); the issuer
 		// logs it too, but the host is where the record of it is kept.
-		log = log.Bool("recoveryUsed", true)
+		line = line.Bool("recoveryUsed", true)
 	}
-	log.Msg("authorized")
+	line.Msg("authorized")
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.state, at)})
 }
 
@@ -272,7 +325,38 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	return nil, delegation.ErrNotCovered
 }
 
+// limitAuthorizeBody refuses a body no valid request has. The server has read
+// it by then, up to maxBodyBytes: Fiber has one read limit for the whole app.
+func limitAuthorizeBody(c *fiber.Ctx) error {
+	if n := len(c.Request().Body()); n > maxAuthorizeBody {
+		return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
+			"error": fmt.Sprintf("the body has %d bytes, at most %d are allowed", n, maxAuthorizeBody), "code": "too_large",
+		})
+	}
+	return c.Next()
+}
+
 func (r *AuthorizeRequest) validate() error {
+	// Lengths first: the checks after them quote what they refuse.
+	for _, f := range []struct {
+		name, value string
+		max         int
+	}{
+		{"uri", r.URI, maxURILength}, {"caller", r.Caller, maxCallerLength},
+		{"clientId", r.ClientID, maxCallerLength}, {"vehicle", r.Vehicle, maxDIDLength},
+	} {
+		if len(f.value) > f.max {
+			return fmt.Errorf("%s has %d bytes, at most %d are allowed", f.name, len(f.value), f.max)
+		}
+	}
+	if len(r.Abilities) > maxAuthorizeAbilities {
+		return fmt.Errorf("abilities names %d, at most %d are allowed", len(r.Abilities), maxAuthorizeAbilities)
+	}
+	for i, a := range r.Abilities {
+		if len(a) > maxAbilityLength {
+			return fmt.Errorf("abilities[%d] has %d bytes, at most %d are allowed", i, len(a), maxAbilityLength)
+		}
+	}
 	// No uri asks for the vehicle as its controller; a client allowlist is a
 	// delegation's, so there is none to check.
 	if r.AnyGrant && r.URI != "" {
@@ -286,7 +370,7 @@ func (r *AuthorizeRequest) validate() error {
 	if !isDID(r.Caller) {
 		return errors.New("caller must be a DID")
 	}
-	if !isDID(r.Vehicle) {
+	if !vehicleDID.MatchString(r.Vehicle) || encodedSlash.MatchString(r.Vehicle) {
 		return errors.New("vehicle must be a DID")
 	}
 	if len(r.Abilities) == 0 {
@@ -322,31 +406,36 @@ func codeOf(err error) string {
 
 // refuse maps an evaluation error to a response: 404 for a record that is not
 // here, 500 when the host could not read what it needed, and otherwise 403
-// with a code the issuer can act on.
+// with a code the issuer can act on. It writes its lines to log. A 404 has one
+// only when a registered node asked: a node looking for grants that are not its
+// users' would mostly get these.
 //
 // A hard delete is answered with ErrDeleted's own text and nothing more. The
 // evaluator's error names the controller who deleted the vehicle, often a
 // person, and the issuer passes a refusal on to whoever asked; that detail is
 // the host's log line, never the refused party's to read.
-func (s *Server) refuse(c *fiber.Ctx, uri string, err error) error {
+func (s *Server) refuse(c *fiber.Ctx, log zerolog.Logger, uri string, err error) error {
 	switch {
 	case store.IsNotFound(err):
+		if callerNode(c) != "" {
+			log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path())).Str("code", "not_found").Msg("evaluation refused")
+		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error(), "code": "not_found"})
 	case errors.Is(err, ErrResolve):
-		s.log.Error().Err(err).Str("uri", uri).Msg("evaluation: resolver failed")
+		log.Error().Str("error", logErr(err)).Str("uri", logName(uri)).Msg("evaluation: resolver failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 	body := fiber.Map{"error": err.Error(), "code": codeOf(err)}
-	log := s.log.Info().Str("uri", uri).Str("path", c.Path())
+	line := log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path()))
 	if errors.Is(err, delegation.ErrDeleted) {
 		body["error"] = delegation.ErrDeleted.Error()
-		log = log.Str("detail", err.Error())
+		line = line.Str("detail", logErr(err))
 	}
 	var hold *delegation.ExclusiveHoldError
 	if errors.As(err, &hold) {
 		body["suspended"] = hold.Suspended
 	}
-	log.Str("code", body["code"].(string)).Msg("evaluation refused")
+	line.Str("code", body["code"].(string)).Msg("evaluation refused")
 	return c.Status(fiber.StatusForbidden).JSON(body)
 }
 

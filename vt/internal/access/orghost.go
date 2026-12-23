@@ -18,6 +18,8 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 )
 
 // OrgHost asks a did-directory org host what a webhook's owner may do with a
@@ -30,7 +32,7 @@ type OrgHost struct {
 	Identity func(ctx context.Context) (string, error)
 	// Key is the DPoP key that token is bound to.
 	Key *dpop.Key
-	// HTTP is the client to send with; nil means a 10s-timeout client.
+	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
 }
 
@@ -63,7 +65,18 @@ func NewOrgHost(cfg OrgHostConfig) (*OrgHost, error) {
 		Dauth: cfg.DauthURL, DID: cfg.DID, Key: priv,
 		Audience: []string{base}, Scope: "read",
 	}}
-	return &OrgHost{BaseURL: base, Identity: identity.Token, Key: key}, nil
+	return &OrgHost{BaseURL: base, Identity: identity.Token, Key: key, HTTP: orgHostClient}, nil
+}
+
+// orgHostClient keeps enough idle connections for the checks that run at once:
+// DefaultTransport keeps 2 a host, and each call past that would pay for a new
+// TLS connection.
+var orgHostClient = &http.Client{Timeout: 10 * time.Second, Transport: orgHostTransport()}
+
+func orgHostTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 50
+	return tr
 }
 
 type authorizeRequest struct {
@@ -77,7 +90,7 @@ type authorizeRequest struct {
 func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abilities []string) (*delegation.Coverage, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: vt's identity token: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("vt's identity token: %w", err))
 	}
 	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities})
 	if err != nil {
@@ -97,39 +110,82 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	req.Header.Set(dpop.HeaderName, proof)
 	client := h.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = orgHostClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: org host: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%w: org host: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 
 	if resp.StatusCode == http.StatusOK {
 		var cov delegation.Coverage
 		if err := json.Unmarshal(data, &cov); err != nil {
-			return nil, fmt.Errorf("%w: org host answer: %w", ErrUnavailable, err)
+			return nil, transient(fmt.Errorf("org host answer: %w", err))
 		}
 		return &cov, nil
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &BusyError{RetryAfter: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	var refusal struct {
 		Error string `json:"error"`
 		Code  string `json:"code"`
 	}
 	_ = json.Unmarshal(data, &refusal)
-	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" {
+	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" && !aboutVT[refusal.Code] {
 		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
 	}
-	// Includes a 403 with no code, which is the host refusing vt itself (not
-	// configured as an issuer): an outage, not the owner's lack of a grant.
-	return nil, fmt.Errorf("%w: org host: %s: %s", ErrUnavailable, resp.Status, strings.TrimSpace(string(data)))
+	// The start is enough to tell what answered: it may be a proxy's page, and
+	// the error is logged for each message and kept with its dead letter.
+	text := strings.TrimSpace(string(data[:min(len(data), maxErrorBody)]))
+	err = fmt.Errorf("org host: %s: %q", resp.Status, text)
+	if finalStatus(resp.StatusCode) {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return nil, transient(err)
 }
 
 var _ Authorizer = (*OrgHost)(nil)
+
+// maxErrorBody is how much of an answer that is no answer an error repeats.
+const maxErrorBody = 512
+
+// aboutVT are the codes of a 403 that refuses vt's own token, not the webhook's
+// owner. Taken for a refusal of the owner, one would unsubscribe the vehicle.
+var aboutVT = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
+
+// BusyError is the org host limiting vt (429).
+type BusyError struct{ RetryAfter time.Duration }
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("org host: too many requests, retry after %s", e.RetryAfter)
+}
+
+func (e *BusyError) Unwrap() []error { return []error{ErrUnavailable, vtnats.ErrLimited} }
+
+// transient marks err as a failure to get an answer that may pass: the message
+// that needed it is delivered again later.
+func transient(err error) error {
+	return fmt.Errorf("%w: %w: %w", ErrUnavailable, vtnats.ErrUpstream, err)
+}
+
+// finalStatus reports whether the same question would get the same answer
+// again: the host does not know the record, or cannot read the request.
+// Everything else may pass. That includes a 401, and a 403 with no code, which
+// is the host refusing vt itself: a host that has just learned of this node, or
+// has lost sight of its registry, answers those until it catches up.
+func finalStatus(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return status >= 400 && status < 500
+}
 
 // loadKey reads a PEM P-256 private key, SEC 1 or PKCS #8.
 func loadKey(path string) (*ecdsa.PrivateKey, error) {

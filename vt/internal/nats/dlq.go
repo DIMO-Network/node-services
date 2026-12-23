@@ -47,7 +47,7 @@ func (c *Client) publishDLQ(m jetstream.Msg, handlerErr error) error {
 		headers[k] = vs
 	}
 	headers.Set("X-Original-Subject", m.Subject())
-	headers.Set("X-Failure-Reason", handlerErr.Error())
+	headers.Set("X-Failure-Reason", shortReason(handlerErr))
 	headers.Set("X-Recorded-At", time.Now().UTC().Format(time.RFC3339Nano))
 	if name := sourceNameFromSubject(m.Subject()); name != "" {
 		headers.Set("X-Source-Name", name)
@@ -77,6 +77,19 @@ func (c *Client) publishDLQ(m jetstream.Msg, handlerErr error) error {
 	}
 	MetricsPublish(c.cfg.DLQStream, "ok")
 	return nil
+}
+
+// maxReasonBytes bounds X-Failure-Reason: an error may repeat what a service
+// answered, and headers that take the message past the server's size limit would
+// lose it.
+const maxReasonBytes = 1024
+
+func shortReason(err error) string {
+	s := err.Error()
+	if len(s) > maxReasonBytes {
+		s = s[:maxReasonBytes] + "..."
+	}
+	return strings.ToValidUTF8(s, "?")
 }
 
 // sourceNameFromSubject returns the trailing token after the dimo.signals.

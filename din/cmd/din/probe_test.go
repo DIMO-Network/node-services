@@ -41,7 +41,7 @@ func TestRecordAdmitReady(t *testing.T) {
 		t.Fatalf("failing reason must be the only 0: %v %v %v", readyGauge("dauth"), readyGauge("orghost_not_issuer"), readyGauge("orghost_down"))
 	}
 	recordAdmitReady(true, "")
-	for _, r := range []string{"dauth", "orghost_not_issuer", "orghost_down"} {
+	for _, r := range []string{"dauth", "orghost_not_issuer", "orghost_busy", "orghost_down"} {
 		if readyGauge(r) != 1 {
 			t.Fatalf("reason %s stale after recovery", r)
 		}

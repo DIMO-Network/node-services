@@ -21,11 +21,37 @@ DATABASE_URL=postgres://... MASTER_KEY=... IDENTITY_JWKS_URL=http://localhost:80
   go run ./cmd/org-host -settings /dev/null
 ```
 
-Every route but `/health` takes a `Bearer` identity token (RS256, `sub` = DID) verified against the configured JWKS: dauth's `/signin/keys`, which `dimocli signin --audience <host URL>` obtains a token from. The token must carry `IDENTITY_ISSUER` as `iss` and name `IDENTITY_AUDIENCE`, the host's own URL, in `aud`; a token a member signed in with for any other service is refused. `DIRECTORY_URL` names the DID directory the host reads control state from; `ISSUER_DIDS` lists who may call `/authorize` (dauth) and `ADMIN_DIDS` who may set party attributes (DIMO).
+Every route but `/ping` and `/health` takes a `Bearer` identity token (RS256, `sub` = DID) verified against the configured JWKS: dauth's `/signin/keys`, which `dimocli signin --audience <host URL>` obtains a token from. The token must carry `IDENTITY_ISSUER` as `iss` and name `IDENTITY_AUDIENCE`, the host's own URL, in `aud`; a token a member signed in with for any other service is refused. `DIRECTORY_URL` names the DID directory the host reads control state from; `ISSUER_DIDS` lists who may call `/authorize` (dauth) and `ADMIN_DIDS` who may set party attributes (DIMO).
 
 `IDENTITY_AUDIENCE` and `PUBLIC_URL` must be plain http(s) URLs in normal form (lower-case scheme and host, no default port) without a trailing `/`, userinfo, query or fragment, or the host refuses to start. The host URL, a token's `aud` and a DID's `#dimo_org_host` are compared after one normalisation (scheme and host lowercased, default port and trailing slash dropped). With a KMS client (`ORG_SIGNER=kms`, or any org whose key is in KMS) the host probes KMS once at startup and refuses to start if it does not answer. While no KMS org exists yet, that probe proves only that the credentials authenticate and KMS is reachable, not that the role may create keys, aliases or sign, nor that `KMS_REGION` is right; the first register is that check. Every accepted DPoP proof is remembered until it expires, in the `dpop_proofs` table when there is a database, so a proof one replica accepted is refused by the others; one caller DID may hold `DPOP_MAX_PROOFS_PER_SUBJECT` (10000) live proofs, past which it alone gets 429 (`ISSUER_DIDS` are not capped).
 
 The host fetches `IDENTITY_JWKS_URL` again every five minutes whatever the requests name, replacing its key set, so a key dauth removes stops verifying here within five minutes; a token naming a key id it does not hold triggers a fetch at most once a minute. Fetches are single-flight, give up after five seconds, and a failed one keeps the keys the host had. When rotating dauth's signing keys, add one more step after removing the old key: **restart or refresh every verifier** (each org host replica, accounts, anything else caching dauth's JWKS). That is the step that matters for a compromised key; waiting out the five minutes is enough only for a routine rotation.
+
+Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control) registers their dauth with `PUT /admin/issuers/:nodeId`; `GET /admin/issuers` lists them and `DELETE` removes one. A registered node's token is good for the DIDs registered for it and for `/authorize` only, and those DIDs may call it only with a token from that node's own dauth, not one signed in at this host's issuer. These settings limit how fast registered nodes may call it, on each replica; past them a node gets 429 with Retry-After. They cannot be turned off, and `ISSUER_DIDS` are not limited.
+
+| Setting | Default | Limits |
+|---|---|---|
+| `NODE_RATE_LIMIT_RPS` | 20 | requests a second from one node |
+| `NODE_RATE_LIMIT_BURST` | 40 | one node's burst |
+| `ALL_NODES_RATE_LIMIT_RPS` | 50 (bursts of 100) | requests a second from all registered nodes together, shared equally when they want more; keep it at half the directory's `RATE_LIMIT_RPS` (100) or less |
+
+**Capacity.** vt and din remember a grant for a minute, each replica for itself. With two vt replicas every active car is asked about twice a minute, so the default 20 a second is enough for about 600 active cars on one node. In simulation, 1,000 cars stayed 25% late at 20 a second and were fine at 40. Raise `NODE_RATE_LIMIT_RPS` once a node has more than about 700 active cars, to active cars / 25, and the settings after it in step:
+
+| Active cars on one node | `NODE_RATE_LIMIT_RPS` / `_BURST` | `ALL_NODES_RATE_LIMIT_RPS`, at least | Directory `RATE_LIMIT_RPS` / `_BURST` | `DPOP_MAX_PROOFS_PER_SUBJECT` |
+|---|---|---|---|---|
+| up to 600 | 20 / 40 | 50 | 100 / 200 | 10000 |
+| 1,000 | 40 / 80 | 50 | 100 / 200 | 15000 |
+| 2,500 | 100 / 200 | 100 | 200 / 400 | 36000 |
+| 5,000 | 200 / 400 | 200 | 400 / 800 | 72000 |
+
+- Only the first two rows were simulated; the others are the same arithmetic.
+- `ALL_NODES_RATE_LIMIT_RPS` is for this node alone: add what the other nodes use at the same time. The directory's limit is twice that, so this host's own issuers keep half.
+- `DPOP_MAX_PROOFS_PER_SUBJECT` counts one DID's proofs over six minutes, on all replicas together. At 10000 it stops vt's DID at about 28 requests a second, whatever `NODE_RATE_LIMIT_RPS` says.
+- A proxy in front of this host or the directory may have its own limit for each client address. dimo-node's Traefik allows 100 a second on each of its pods, which 5,000 cars may pass.
+- The figures are for vt alone, with a webhook condition met for every car. If din checks relays' events about the same cars, double them.
+- After a cold start every active car is asked about at once, so the first answers take about a minute even at the right rate. Meanwhile vt delivers readings late and din may answer relays 503.
+
+Request bodies must be uncompressed: any `Content-Encoding` but `identity` is 415.
 
 Under `/orgs` the org itself may write anything to its own repository, subject to the same approvals as anyone. Anyone else is a member only through a live `network.dimo.org.role` record, and each write takes the ability plan §3.2 names over the record's scope: `delegation:create` plus the abilities handed out for a delegation, `org:members` plus the abilities handed out for a role, `tag:write` for tags and memberships (plus, for a membership, the abilities of every delegation over the tag, spec §9.2), `org:admin` for control openings and `delegation:create` over the vehicle for custody. Delegations and roles pass `delegation.CheckCommit` under the policy the member's role names in `constraints.policy` (`default`, or `rental-booking` for a booking service); a write the policy wants a second approval for answers `202 {pending, uri, reasons}` and commits when somebody else approves it: the org, or a member holding `delegation:create` (`org:members` for a role, `tag:write` for a membership) over its scope. An org's first role therefore carries no live abilities, and its booking role waits for that admin. Reads take any live role; the openings and the commit log take `org:admin`.
 

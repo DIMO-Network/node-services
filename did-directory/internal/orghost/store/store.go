@@ -286,6 +286,8 @@ type Store interface {
 	// GetParty returns a DID's party attributes, or ErrNotFound.
 	GetParty(ctx context.Context, did string) (*Party, error)
 
+	// Ping checks that the store can be reached.
+	Ping(ctx context.Context) error
 	// Close closes the store.
 	Close() error
 }

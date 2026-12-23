@@ -12,8 +12,11 @@ const (
 	// ReasonOrgHostNotIssuer: the org host answered 403 with no code, so din's
 	// DID is not one of its issuers and every admission would 503.
 	ReasonOrgHostNotIssuer = "orghost_not_issuer"
+	// ReasonOrgHostBusy: the org host kept answering 429, so it is up but this
+	// node asks more than its rate there allows.
+	ReasonOrgHostBusy = "orghost_busy"
 	// ReasonOrgHostDown: the org host gave no answer (network error, timeout,
-	// 5xx, rate limit).
+	// 5xx).
 	ReasonOrgHostDown = "orghost_down"
 )
 
@@ -42,6 +45,8 @@ func (a *Admitter) Probe(ctx context.Context) (ok bool, reason string) {
 		return false, ReasonDauth
 	case errors.Is(err, ErrNotIssuer):
 		return false, ReasonOrgHostNotIssuer
+	case errors.Is(err, ErrBusy):
+		return false, ReasonOrgHostBusy
 	default:
 		return false, ReasonOrgHostDown
 	}
