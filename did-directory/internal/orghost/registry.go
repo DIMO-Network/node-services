@@ -204,6 +204,13 @@ func (r *IssuerRegistry) staleLocked() bool {
 	return r.loadedAt.IsZero() || r.now().Sub(r.loadedAt) > RegistryStaleAfter*r.every
 }
 
+// Len returns how many registrations the snapshot holds, stale or not.
+func (r *IssuerRegistry) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.byIssuer)
+}
+
 // Put stores reg and returns the registration it replaced, nil for a new node.
 // This replica trusts it at once, the others within a reload interval.
 func (r *IssuerRegistry) Put(ctx context.Context, reg store.IssuerRegistration) (*store.IssuerRegistration, error) {

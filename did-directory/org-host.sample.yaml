@@ -89,7 +89,8 @@ ORG_REGISTER_MAX_PER_DAY: 200
 # Every accepted DPoP proof is remembered until it expires (six minutes), in
 # the database when DATABASE_URL is set so a proof one replica accepted is
 # refused by the others. One caller DID may hold this many live proofs; past
-# it, that caller alone gets 429. ISSUER_DIDS are not bounded. 0 disables it.
+# it, that caller alone gets 429. ISSUER_DIDS are not bounded;
+# registered issuers' DIDs are, per node. 0 disables it.
 DPOP_MAX_PROOFS_PER_SUBJECT: 10000
 # The DID directory, for control state and for the org DIDs register checks.
 DIRECTORY_URL: "http://localhost:8082"
@@ -100,6 +101,14 @@ CONTROL_CACHE_TTL: ""
 # Comma-separated when given in the environment.
 ISSUER_DIDS: []
 ADMIN_DIDS: []
+# DIDs that may read and change the issuer registry (GET /admin/issuers,
+# PUT and DELETE /admin/issuers/{nodeId}): the customer nodes whose dauths this
+# host trusts for POST /authorize. This is node-control, and is not ADMIN_DIDS.
+# Empty means nobody may. Comma-separated when given in the environment.
+ISSUER_ADMIN_DIDS: []
+# Where Prometheus metrics are served (/metrics), such as 0.0.0.0:9090, on a
+# port other than PORT: they are never on the public one. Empty serves none.
+OPS_ADDRESS: ""
 PAGE_SIZE: 100
 
 # The commit feed (spec 2026-12-02 §5). With NATS_URL set, every commit is

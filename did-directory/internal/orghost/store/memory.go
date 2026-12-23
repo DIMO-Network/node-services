@@ -44,6 +44,9 @@ func NewMemoryStore() *MemoryStore {
 		issuers: map[string]IssuerRegistration{}}
 }
 
+// Ping implements Store; memory is always there.
+func (s *MemoryStore) Ping(context.Context) error { return nil }
+
 func (s *MemoryStore) CreateOrg(_ context.Context, org Org) error {
 	if err := org.checkKey(); err != nil {
 		return err

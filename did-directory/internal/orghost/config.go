@@ -68,7 +68,7 @@ type Settings struct {
 	// DPoPMaxProofsPerSubject bounds how many live DPoP proofs one caller DID
 	// may hold (a proof lives six minutes), so one signed-in DID cannot fill
 	// the proof store for everyone; past it that caller gets 429. ISSUER_DIDS
-	// are not bounded. 0 disables it.
+	// are not bounded; registered issuers' DIDs are, per node. 0 disables it.
 	DPoPMaxProofsPerSubject int `yaml:"DPOP_MAX_PROOFS_PER_SUBJECT"`
 	// DirectoryURL is the DID directory, for control state (plan §3.3).
 	DirectoryURL string `yaml:"DIRECTORY_URL"`
@@ -76,6 +76,14 @@ type Settings struct {
 	IssuerDIDs []string `yaml:"ISSUER_DIDS"`
 	// AdminDIDs are the DIDs that may set party attributes (decision E).
 	AdminDIDs []string `yaml:"ADMIN_DIDS"`
+	// IssuerAdminDIDs are the DIDs that may read and change the issuer
+	// registry, the customer nodes whose dauths this host trusts: node-control's.
+	// They are not AdminDIDs: neither list may do what the other may. Empty
+	// means nobody may; nodes already registered are still trusted.
+	IssuerAdminDIDs []string `yaml:"ISSUER_ADMIN_DIDS"`
+	// OpsAddress is where Prometheus metrics are served, host:port on a port
+	// other than Port; empty serves none.
+	OpsAddress string `yaml:"OPS_ADDRESS"`
 	// PageSize bounds list and log responses.
 	PageSize int `yaml:"PAGE_SIZE"`
 	// ControlCacheTTL is how long a vehicle's control state read from the
@@ -160,6 +168,7 @@ func LoadSettings(path string) (*Settings, error) {
 	env("IDENTITY_AUDIENCE", &s.IdentityAudience)
 	env("PUBLIC_URL", &s.PublicURL)
 	env("DIRECTORY_URL", &s.DirectoryURL)
+	env("OPS_ADDRESS", &s.OpsAddress)
 	env("CONTROL_CACHE_TTL", &s.ControlCacheTTL)
 	env("NATS_URL", &s.NATSURL)
 	env("NATS_CREDS", &s.NATSCreds)
@@ -182,6 +191,9 @@ func LoadSettings(path string) (*Settings, error) {
 	}
 	if v := os.Getenv("ADMIN_DIDS"); v != "" {
 		s.AdminDIDs = splitList(v)
+	}
+	if v := os.Getenv("ISSUER_ADMIN_DIDS"); v != "" {
+		s.IssuerAdminDIDs = splitList(v)
 	}
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
@@ -234,7 +246,8 @@ func splitList(v string) []string {
 // accounts publishes the host URL without one, so a slash here would refuse
 // every token or every register while looking right. Each must also already
 // be in its normal form (parseHostURL): the audience a client asks dauth for
-// is the URL as written, so there is only one way to write it.
+// is the URL as written, so there is only one way to write it. OPS_ADDRESS,
+// when set, must name a port of its own.
 func (s *Settings) Validate() error {
 	for _, u := range []struct{ name, value string }{
 		{"IDENTITY_AUDIENCE", s.IdentityAudience},
@@ -252,6 +265,19 @@ func (s *Settings) Validate() error {
 		}
 		if n != u.value {
 			return fmt.Errorf("%s must be written in its normal form %q (lower-case scheme and host, no default port): %q", u.name, n, u.value)
+		}
+	}
+	if s.OpsAddress != "" {
+		_, port, err := net.SplitHostPort(s.OpsAddress)
+		if err != nil {
+			return fmt.Errorf("OPS_ADDRESS must be host:port: %w", err)
+		}
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return fmt.Errorf("OPS_ADDRESS must name a port number: %q", s.OpsAddress)
+		}
+		if int(n) == s.Port {
+			return fmt.Errorf("OPS_ADDRESS must not use PORT %d, which is public: %q", s.Port, s.OpsAddress)
 		}
 	}
 	return nil

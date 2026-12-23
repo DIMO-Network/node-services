@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
@@ -176,9 +177,7 @@ func New(o Options) *fiber.App {
 	app.Use(requestid.New())
 	app.Use(cors.New())
 
-	app.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok"})
-	})
+	app.Get("/health", s.health())
 
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
@@ -219,6 +218,35 @@ func New(o Options) *fiber.App {
 	orgs.Get("/:org/:collection/:rkey", read, s.get)
 	orgs.Delete("/:org/:collection/:rkey", write, s.tombstone)
 	return app
+}
+
+// healthPingTimeout is how long the store has to answer a health check.
+const healthPingTimeout = 2 * time.Second
+
+// health answers whether the host can serve, which takes its store: 503 while
+// it cannot be reached. A saturated pool that is still working proves the
+// database answers, and a ping would only queue behind the load, so it is
+// skipped. It logs only when the answer changes.
+func (s *Server) health() fiber.Handler {
+	var ready atomic.Bool
+	ready.Store(true)
+	st := s.repo.Store
+	return func(c *fiber.Ctx) error {
+		if b, ok := st.(interface{ Busy() bool }); !ok || !b.Busy() {
+			ctx, cancel := context.WithTimeout(c.UserContext(), healthPingTimeout)
+			defer cancel()
+			if err := st.Ping(ctx); err != nil {
+				if ready.Swap(false) {
+					s.log.Warn().Err(err).Msg("health check: store unreachable, not ready")
+				}
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "store unavailable"})
+			}
+		}
+		if !ready.Swap(true) {
+			s.log.Info().Msg("health check: store reachable, ready")
+		}
+		return c.JSON(fiber.Map{"status": "ok"})
+	}
 }
 
 const callerKey = "caller"

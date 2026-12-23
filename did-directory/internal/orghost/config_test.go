@@ -29,6 +29,42 @@ func TestLoadSettings_SampleParses(t *testing.T) {
 	assert.Equal(t, 10, s.RegisterRateLimitPerMinute)
 	assert.Equal(t, "http://localhost:8081", s.HostURL())
 	assert.Equal(t, "local", s.Signer)
+	assert.Empty(t, s.IssuerAdminDIDs)
+	assert.Empty(t, s.OpsAddress)
+}
+
+func TestLoadSettings_IssuerAdminDIDs(t *testing.T) {
+	s, err := LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	assert.Nil(t, s.IssuerAdminDIDs)
+	t.Setenv("ISSUER_ADMIN_DIDS", " did:dimo:nc , did:dimo:nc2 ")
+	s, err = LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"did:dimo:nc", "did:dimo:nc2"}, s.IssuerAdminDIDs)
+	assert.Nil(t, s.AdminDIDs, "issuer admins are not party admins")
+}
+
+func TestLoadSettings_OpsAddress(t *testing.T) {
+	t.Setenv("OPS_ADDRESS", "0.0.0.0:9000")
+	s, err := LoadSettings("/nonexistent")
+	require.NoError(t, err)
+	assert.Equal(t, "0.0.0.0:9000", s.OpsAddress)
+
+	t.Setenv("PORT", "8080")
+	for addr, ok := range map[string]bool{
+		"0.0.0.0:8081": true, ":8081": true, "[::]:8081": true,
+		"0.0.0.0:8080": false, "127.0.0.1:8080": false, "nonsense": false, "0.0.0.0:": false, "0.0.0.0:http": false, "0.0.0.0:0": false, "0.0.0.0:70000": false,
+	} {
+		t.Setenv("OPS_ADDRESS", addr)
+		s, err = LoadSettings("/nonexistent")
+		require.NoError(t, err, addr)
+		if ok {
+			assert.NoError(t, s.Validate(), addr)
+		} else {
+			assert.ErrorContains(t, s.Validate(), "OPS_ADDRESS", addr)
+		}
+	}
+	assert.NoError(t, (&Settings{Port: 8080}).Validate(), "no ops listener")
 }
 
 func TestLoadSettings_RegisterBudgets(t *testing.T) {

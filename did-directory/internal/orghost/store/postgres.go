@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
@@ -17,6 +18,8 @@ import (
 type PostgresStore struct {
 	pool *pgxpool.Pool
 	log  zerolog.Logger
+	// lastAcquire is pool.Stat().AcquireCount() at the previous Busy probe.
+	lastAcquire atomic.Int64
 }
 
 // NewPostgresStore connects to connStr and ensures the schema exists.
@@ -868,6 +871,25 @@ func (s *PostgresStore) ListIssuers(ctx context.Context) ([]IssuerRegistration, 
 	}
 	return out, rows.Err()
 }
+
+// Busy reports whether the pool is saturated and still working: every
+// connection is acquired and AcquireCount has advanced since the previous
+// probe, which proves connections are cycling and so the database answers. A
+// saturated pool whose count is flat may be stuck on a dead database, so it is
+// not busy and the caller must Ping. Only the /health handler may call it: it
+// records the count.
+func (s *PostgresStore) Busy() bool {
+	st := s.pool.Stat()
+	return s.busy(st.AcquiredConns(), st.MaxConns(), st.AcquireCount())
+}
+
+func (s *PostgresStore) busy(acquired, maxConns int32, acquireCount int64) bool {
+	prev := s.lastAcquire.Swap(acquireCount)
+	return acquired >= maxConns && acquireCount > prev
+}
+
+// Ping checks the database connection.
+func (s *PostgresStore) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 func (s *PostgresStore) Close() error {
 	s.pool.Close()
