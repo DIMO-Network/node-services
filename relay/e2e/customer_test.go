@@ -229,7 +229,7 @@ func (c *cli) must(who, audience, method, path string, body any, headers map[str
 // them to the node.
 func (r *rig) connect(c *cli, person string, n int) []string {
 	r.t.Helper()
-	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet)}
+	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet, person)}
 	var cars []string
 	for i := range n {
 		r.w.SetOwner(uint64(token+i), wallet)

@@ -117,7 +117,7 @@ func (p *person) identityClaims() jwt.MapClaims {
 }
 
 func (p *person) sessionClaims() jwt.MapClaims {
-	return jwt.MapClaims{"iss": dexIss, "aud": "node-relay", "sub": "x", "exp": time.Now().Add(time.Hour).Unix(), "ethereum_address": p.wallet}
+	return jwt.MapClaims{"iss": dexIss, "aud": "node-relay", "sub": "x", "iat": time.Now().Unix(), "exp": time.Now().Add(336 * time.Hour).Unix(), "ethereum_address": p.wallet, "nonce": p.did}
 }
 
 // request is one by p with both credentials.
@@ -336,6 +336,44 @@ func TestPutVehicle_RefusesAnotherAppsSession(t *testing.T) {
 	assert.Equal(t, 200, status, got)
 }
 
+// A session lasts two weeks, but connects only for its first hour. Reading and
+// disconnecting take it as long as it lasts, and for whomever it was asked.
+func TestPutVehicle_OldSession(t *testing.T) {
+	r := newRig(t)
+	for name, tt := range map[string]struct {
+		iat    any
+		status int
+	}{
+		"59 minutes": {time.Now().Add(-59 * time.Minute).Unix(), 200},
+		"61 minutes": {time.Now().Add(-61 * time.Minute).Unix(), 401},
+		"no time":    {nil, 401},
+		"tomorrow":   {time.Now().Add(24 * time.Hour).Unix(), 401},
+	} {
+		claims := r.me.sessionClaims()
+		claims["iat"] = tt.iat
+		if tt.iat == nil {
+			delete(claims, "iat")
+		}
+		req := r.request(r.me, http.MethodPut, "/v1/vehicles/7", good)
+		req.Header.Set(SessionHeader, r.sign(claims))
+		status, got := r.do(req)
+		assert.Equal(t, tt.status, status, "%s: %v", name, got)
+	}
+	claims := r.me.sessionClaims()
+	claims["iat"] = time.Now().Add(-300 * time.Hour).Unix()
+	delete(claims, "nonce")
+	for _, tt := range []struct {
+		method, path string
+		status       int
+	}{{http.MethodGet, "/v1/vehicles", 200}, {http.MethodDelete, "/v1/vehicles/7", 204}} {
+		req := httptest.NewRequest(tt.method, baseURL+tt.path, nil)
+		req.Header.Set(SessionHeader, r.sign(claims))
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		assert.Equal(t, tt.status, rec.Code, tt.method)
+	}
+}
+
 func TestPutVehicle_IdentityToken(t *testing.T) {
 	r := newRig(t)
 	other := newPerson(t, "other", 1)
@@ -429,6 +467,26 @@ func TestStranger(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.h.ServeHTTP(rec, r.request(evil, http.MethodGet, "/v1/vehicles", ""))
 	assert.JSONEq(t, `[]`, rec.Body.String())
+
+	// The victim's session leaked. It names the victim's DID, or none, and the
+	// stranger brings all the rest: a DID, a vehicle with a grant, and a node. It
+	// connects nothing, neither the vehicle that sends nor one that doesn't yet.
+	r.w.SetOwner(8, r.me.wallet)
+	for name, change := range map[string]func(c jwt.MapClaims){
+		"as it is":      func(jwt.MapClaims) {},
+		"without a DID": func(c jwt.MapClaims) { delete(c, "nonce") },
+		"another nonce": func(c jwt.MapClaims) { c["nonce"] = "x" },
+	} {
+		for _, token := range []string{"7", "8"} {
+			claims := r.me.sessionClaims()
+			change(claims)
+			req := r.request(evil, http.MethodPut, "/v1/vehicles/"+token, body("b", "code-b", evilCar))
+			req.Header.Set(SessionHeader, r.sign(claims))
+			status, got = r.do(req)
+			r.refused(401, "sign-in-again", status, got)
+			assert.Equal(t, before, r.connected(), name)
+		}
+	}
 
 	// One credential of each: the victim's session with the stranger's DID, as if
 	// a session leaked, still doesn't get the victim's DID; and the stranger's
@@ -639,6 +697,27 @@ func TestPutVehicle_AddressChangesMeanwhile(t *testing.T) {
 	require.NoError(t, r.set.Reload(t.Context()))
 	_, ok = r.set.ByToken("acme", 7)
 	assert.False(t, ok)
+
+	// A vehicle that was sending goes on, also from before: its row was there, so
+	// the feed tells, and a second read would add nothing.
+	r.Address = address
+	status, got = r.put(r.me, "7", good)
+	require.Equal(t, 200, status, got)
+	route, ok := r.set.ByToken("acme", 7)
+	require.True(t, ok)
+	first = true
+	r.Address = func(ctx context.Context, v string) (string, error) {
+		if first {
+			first = false
+			return address(ctx, v)
+		}
+		return "", errors.New("down")
+	}
+	status, got = r.put(r.me, "7", good)
+	require.Equal(t, 200, status, got)
+	again, ok := r.set.ByToken("acme", 7)
+	require.True(t, ok)
+	assert.Equal(t, route, again)
 }
 
 func TestRefusesCompressedBodies(t *testing.T) {

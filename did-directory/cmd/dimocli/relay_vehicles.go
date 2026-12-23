@@ -59,8 +59,10 @@ type fleet struct {
 	HTTP       *http.Client
 	Out        io.Writer
 
-	// Session is the wallet's DIMO session; only connect needs one.
+	// Session is the wallet's DIMO session; only connect needs one. SignIn gets a
+	// new one, when there is a way to: the relay takes one for an hour.
 	Session string
+	SignIn  func(ctx context.Context) (string, error)
 
 	signer  *fileSigner
 	dpopKey *ecdsa.PrivateKey
@@ -533,9 +535,17 @@ func (f *fleet) connect(ctx context.Context, t *target, token string, now connec
 	}
 	put := map[string]string{"nodeId": t.NodeID, "code": t.code, "vehicleDid": car}
 	var got connected
+	signedIn := false
 	for try := 1; ; try++ {
 		err = f.ask(ctx, http.MethodPut, "/v1/vehicles/"+token, put, &got, true)
 		var no *refusal
+		if errors.As(err, &no) && no.Code == "sign-in-again" && f.SignIn != nil && !signedIn {
+			signedIn = true
+			if f.Session, err = f.SignIn(ctx); err != nil {
+				return "", err
+			}
+			continue
+		}
 		// The org host may not have seen the new DID yet.
 		if errors.As(err, &no) && no.Code == "no-grant" && try < maxTries {
 			if err := retryWait(ctx, 2*time.Second); err != nil {
@@ -732,6 +742,8 @@ func (f *fleet) status(ctx context.Context) error {
 	return nil
 }
 
+var idList = regexp.MustCompile(`^[0-9 ]+(,[0-9 ]+)+$`)
+
 // tokenIDs reads -token-ids: a file, or the ids themselves, comma-separated. A
 // file has one vehicle a line, its id in the first column; a first line that is
 // no number is a heading.
@@ -740,7 +752,9 @@ func tokenIDs(v string) ([]string, error) {
 		return nil, errors.New("-token-ids is required")
 	}
 	var fields []string
-	if b, err := os.ReadFile(v); err == nil {
+	if idList.MatchString(v) { // as a file name it could be too long to even ask for
+		fields = strings.Split(v, ",")
+	} else if b, err := os.ReadFile(v); err == nil {
 		r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(b, []byte("\ufeff"))))
 		r.FieldsPerRecord, r.Comment, r.TrimLeadingSpace = -1, '#', true
 		rows, err := r.ReadAll()
@@ -796,8 +810,9 @@ func walletAddress(pub *secp256k1.PublicKey) string {
 }
 
 // walletSession signs in to DIMO as the wallet whose key is in path, for the
-// relay's own client.
-func walletSession(ctx context.Context, hc *http.Client, auth, domain, path string) (string, error) {
+// relay's own client. The session names controller, so that the relay takes it
+// from that DID only: whoever steals it can connect nothing with it.
+func walletSession(ctx context.Context, hc *http.Client, auth, domain, path, controller string) (string, error) {
 	b, err := readSecretFile(path)
 	if err != nil {
 		return "", fmt.Errorf("-owner-key-file: %w", err)
@@ -829,7 +844,7 @@ func walletSession(ctx context.Context, hc *http.Client, auth, domain, path stri
 	}
 	address := walletAddress(key.PubKey())
 	var ch struct{ State, Challenge string }
-	if err := post("generate_challenge", url.Values{"client_id": {relaySessionApp}, "domain": {domain}, "scope": {"openid email"}, "response_type": {"code"}, "address": {address}}, &ch); err != nil {
+	if err := post("generate_challenge", url.Values{"client_id": {relaySessionApp}, "domain": {domain}, "scope": {"openid email"}, "response_type": {"code"}, "address": {address}, "nonce": {controller}}, &ch); err != nil {
 		return "", fmt.Errorf("sign in to DIMO: %w", err)
 	}
 	if ch.Challenge == "" || ch.State == "" {
@@ -873,7 +888,7 @@ func runRelayVehicles(cmd string, args []string) error {
 	if cmd == "connect" {
 		link = fs.String("connect-url", "", "the connect link from the node's page")
 		ownerKey = fs.String("owner-key-file", "", "file with the hex private key of the wallet that owns the vehicles' NFTs")
-		session = fs.String("session-file", "", "file with a DIMO session for the client node-relay, for an owner with a DIMO account, in place of -owner-key-file")
+		session = fs.String("session-file", "", "file with a DIMO session for the client node-relay, of the last hour and asked for with -controller as its nonce, for an owner with a DIMO account, in place of -owner-key-file")
 		auth = fs.String("auth", envOr("DIMO_AUTH_URL", "https://auth.dimo.zone"), "DIMO's sign-in, for -owner-key-file")
 		domain = fs.String("auth-domain", envOr("DIMO_AUTH_DOMAIN", "https://login.dimo.org"), "the registered address of the client node-relay, for -owner-key-file")
 		yes = fs.Bool("yes", false, "don't ask before making the connection public")
@@ -914,8 +929,13 @@ func runRelayVehicles(cmd string, args []string) error {
 			return fmt.Errorf("-session-file: %w", err)
 		}
 		f.Session = strings.TrimSpace(string(b))
-	} else if f.Session, err = walletSession(ctx, f.HTTP, *auth, *domain, *ownerKey); err != nil {
-		return err
+	} else {
+		f.SignIn = func(ctx context.Context) (string, error) {
+			return walletSession(ctx, f.HTTP, *auth, *domain, *ownerKey, f.Controller)
+		}
+		if f.Session, err = f.SignIn(ctx); err != nil {
+			return err
+		}
 	}
 	return f.connectAll(ctx, *link, ids, func(question string) bool {
 		if *yes {

@@ -87,17 +87,18 @@ type Worker struct {
 	Log    *slog.Logger
 
 	// Run's goroutine only.
-	held      map[string]held
-	wait      waiting
-	lastTaken *Event
-	seq       uint64
-	pace      *rate.Limiter
-	said      *rate.Limiter
+	held map[string]held
+	wait waiting
+	seq  uint64
+	pace *rate.Limiter
+	said *rate.Limiter
 
 	mu      sync.Mutex
 	parts   map[partition]*position // the partitions this member owns
 	oldest  time.Time
 	refuses bool
+	alone   int // cars that wait though the node takes others'
+	waiting int // events in memory for that
 }
 
 type partition struct {
@@ -112,6 +113,8 @@ type position struct {
 	// known, and committed what Kafka was last told.
 	done, committed int64
 	epoch           int32
+	// again is up to where goBack has the partition read a second time.
+	again int64
 	// gone is set when the topic had already lost records the group never read.
 	gone bool
 }
@@ -139,7 +142,7 @@ func (w *Worker) KafkaOpts(since time.Time, topics ...string) []kgo.Opt {
 	unset := kgo.NewOffset().AfterMilli(since.UnixMilli())
 	var client atomic.Pointer[kgo.Client]
 	return []kgo.Opt{
-		kgo.ConsumerGroup("node-relay." + w.NodeID),
+		kgo.ConsumerGroup(groupPrefix + w.NodeID),
 		kgo.ConsumeTopics(topics...),
 		kgo.ConsumeStartOffset(unset),
 		kgo.AdjustFetchOffsetsFn(func(ctx context.Context, m map[string]map[int32]kgo.Offset) (map[string]map[int32]kgo.Offset, error) {
@@ -266,6 +269,7 @@ func (w *Worker) lost(m map[string][]int32) {
 // every record before it is delivered, refused for good or not routed.
 func (w *Worker) Run(ctx context.Context) error {
 	defer w.setOldest(nil)
+	metrics.Started()
 	w.pace, w.said = rate.NewLimiter(paceEvents, paceBurst), rate.NewLimiter(rate.Every(12*time.Second), 5)
 	for {
 		if err := w.Routes.Wait(ctx); err != nil {
@@ -278,13 +282,7 @@ func (w *Worker) Run(ctx context.Context) error {
 			return err
 		}
 		w.setOldest(nil)
-		if w.full() {
-			// Nothing more can be set aside, so nothing more is read.
-			if err := sleep(ctx, w.wait.next.Sub(w.Now())); err != nil {
-				return err
-			}
-			continue
-		}
+		w.goBack()
 		fetches, err := w.poll(ctx)
 		if err != nil {
 			return err
@@ -413,6 +411,7 @@ func (w *Worker) count(fetches kgo.Fetches) {
 		if pos == nil || len(p.Records) == 0 {
 			return
 		}
+		metrics.LastRecord.SetToCurrentTime()
 		first, last := p.Records[0], p.Records[len(p.Records)-1]
 		if pos.gone && w.wasRouted(first.Timestamp) {
 			metrics.Lost.WithLabelValues(w.NodeID).Inc() // at least one; how many is not known
@@ -456,18 +455,6 @@ func (w *Worker) deliver(ctx context.Context, recs []*kgo.Record) error {
 		// A car that waits is tried again on time, however long the backlog is.
 		if err := w.retry(ctx); err != nil {
 			return err
-		}
-		for w.full() {
-			w.setOldest(recs)
-			if err := sleep(ctx, w.wait.next.Sub(w.Now())); err != nil {
-				return err
-			}
-			if err := w.Routes.Wait(ctx); err != nil {
-				return err
-			}
-			if err := w.retry(ctx); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -518,6 +505,16 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 			}
 			delete(w.held, rt.VehicleDID)
 		}
+		p := partition{r.Topic, r.Partition}
+		if w.dealtWith(rt.VehicleDID, p, r.Offset) {
+			used++
+			continue
+		}
+		if w.wait.left[rt.VehicleDID] != nil { // it would only be left too
+			used++
+			w.leave(rt.VehicleDID, p, r.Offset)
+			continue
+		}
 		h, data, oldest, err := Translate(w.Defs, w.RelayDID, rt.VehicleDID, rt.Since, r.Value)
 		// A record can't come from the future: if it seems to, this clock is behind.
 		now := w.Now()
@@ -560,13 +557,10 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 		}
 		used++
 		w.seq++
-		ev.token, ev.produced, ev.oldest, ev.seq, ev.part, ev.offset = tok, r.Timestamp, oldest, w.seq, partition{r.Topic, r.Partition}, r.Offset
+		ev.token, ev.produced, ev.oldest, ev.seq, ev.part, ev.offset = tok, r.Timestamp, oldest, w.seq, p, r.Offset
 		ids[h.ID] = true
 		if w.waits(ev.Subject) {
-			w.setAside(ev)
-			if w.full() {
-				break
-			}
+			w.setAside(ev, "")
 			continue
 		}
 		batch, size = append(batch, ev), size+len(ev.JSON)
@@ -574,6 +568,9 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 	}
 	return batch, used, nil
 }
+
+// unnamed is in the log for an event that the node refused without saying why.
+const unnamed ingest.Code = "refused without a reason"
 
 // send gets batch to the node, or each of its events dealt with: refused for
 // good, or set aside. What the node said about some events is never asked again
@@ -592,7 +589,7 @@ func (w *Worker) send(ctx context.Context, batch []Event) error {
 		part = slices.DeleteFunc(part, func(e Event) bool {
 			after := w.waitsBefore(e)
 			if after {
-				w.setAside(e)
+				w.setAside(e, "")
 			}
 			return after
 		})
@@ -604,13 +601,12 @@ func (w *Worker) send(ctx context.Context, batch []Event) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		var unnamed *Unnamed
 		switch {
-		case errors.As(err, &unnamed) && len(part) == 1:
+		case errors.As(err, new(*Unnamed)) && len(part) == 1:
 			// The node says no to this one alone, and not why.
-			w.setAside(part[0])
+			w.setAside(part[0], unnamed)
 			work = work[1:]
-		case errors.As(err, &unnamed):
+		case errors.As(err, new(*Unnamed)):
 			mid := len(part) / 2
 			work = append([][]Event{part[:mid], part[mid:]}, work[1:]...)
 		case err != nil:
@@ -667,8 +663,6 @@ func (w *Worker) taken(events []Event) {
 		cars[e.Subject] = true
 	}
 	metrics.Events.WithLabelValues(w.NodeID, metrics.Sent).Add(float64(len(events)))
-	last := events[len(events)-1]
-	w.lastTaken = &last
 	w.tookOthers(cars)
 	for car := range cars {
 		delete(w.held, car)
@@ -696,13 +690,13 @@ func (w *Worker) refused(events []Event, refused []ingest.Refused) []Event {
 		case codes[i] == ingest.CodeTimeOld:
 			w.drop(metrics.BadTime, e.Subject, 1)
 		case codes[i] != "":
-			w.setAside(e)
+			w.setAside(e, codes[i])
 		default:
 			rest = append(rest, e)
 		}
 	}
 	for car := range without {
-		if w.waits(car) {
+		if w.wait.cars[car] != nil {
 			w.drop(metrics.NoGrant, car, len(w.forget(car)))
 		}
 		w.hold(car)
@@ -775,14 +769,20 @@ func (w *Worker) setOldest(recs []*kgo.Record) {
 			t = r.Timestamp
 		}
 	}
+	alone := 0
 	for _, q := range w.wait.cars {
-		if len(q.events) > 0 && (t.IsZero() || q.events[0].produced.Before(t)) {
+		if q.alone() {
+			alone++
+		}
+		// What waits is behind only while the node takes nobody else's: then it may
+		// be the node, or what it asks, that is down.
+		if q.others.IsZero() && len(q.events) > 0 && (t.IsZero() || q.events[0].produced.Before(t)) {
 			t = q.events[0].produced
 		}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.oldest = t
+	w.oldest, w.alone, w.waiting = t, alone, w.wait.events
 }
 
 func (w *Worker) setRefuses(v bool) {
@@ -796,6 +796,13 @@ func (w *Worker) OldestUnsent() time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.oldest
+}
+
+// Waiting implements metrics.Source.
+func (w *Worker) Waiting() (vehicles, events int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.alone, w.waiting
 }
 
 // LagRecords implements metrics.Source: what the group has not finished, as of the

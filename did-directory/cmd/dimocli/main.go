@@ -100,7 +100,8 @@ Commands:
                (--kind) with the new custody key from a key file (--generate makes
                one); --commitment or --opening-file signs acceptance v2
   revoke-since Record a compromise window and rotate the custody key
-  pubkey       Print the did:key public key for a local DID (--org for its #dimo_org key)
+  pubkey       Print the did:key public key for a local DID (--org for its #dimo_org key),
+               or of a P-256 key in a file (--pem <file>, private or public)
   signin       Sign in to dauth as a local DID and print the identity token: --scope
                says what it may do, and it is bound to the DID's #signing key
   dpop         Print the DPoP proof one request presenting a signin token must carry

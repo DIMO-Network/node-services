@@ -65,15 +65,15 @@ func newDex(t *testing.T) *dex {
 	t.Helper()
 	d := &dex{key: must(rsa.GenerateKey(rand.Reader, 2048))}
 	b64 := base64.RawURLEncoding.EncodeToString
-	address := ""
+	address, nonce := "", ""
 	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/auth/web3/generate_challenge": // dimocli's own tests check what the wallet signs
-			address = r.FormValue("address")
+			address, nonce = r.FormValue("address"), r.FormValue("nonce")
 			_ = json.NewEncoder(w).Encode(map[string]string{"state": "s", "challenge": "sign in"})
 			return
 		case "/auth/web3/submit_challenge":
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": d.session(r.FormValue("client_id"), address)})
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": d.session(r.FormValue("client_id"), address, nonce)})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k",
@@ -83,8 +83,9 @@ func newDex(t *testing.T) *dex {
 	return d
 }
 
-func (d *dex) session(audience, wallet string) string {
-	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": d.URL, "aud": audience, "exp": time.Now().Add(time.Hour).Unix(), "ethereum_address": wallet})
+// session is wallet's for the client audience, asked for with nonce.
+func (d *dex) session(audience, wallet, nonce string) string {
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"iss": d.URL, "aud": audience, "nonce": nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(), "ethereum_address": wallet})
 	tok.Header["kid"] = "k"
 	return must(tok.SignedString(d.key))
 }
@@ -298,7 +299,7 @@ func TestConnectSendDisconnect(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, body)
 
 	path, put := fmt.Sprintf("/v1/vehicles/%d", token), map[string]string{"nodeId": "acme", "code": "code", "vehicleDid": car}
-	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet)}
+	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet, person)}
 	status, body = c.call(person, r.api, "write", http.MethodPut, path, put, session)
 	require.Equal(t, http.StatusConflict, status, body)
 	require.Contains(t, body, "no-grant")
@@ -363,7 +364,8 @@ func TestDimocli(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	produce(t, r.kafka, 1)
 	r.arrives(car[1], 1)
-	assert.Contains(t, c.run("relay", "status"), "last sent")
+	// The relay writes down what it sent every 5 s.
+	require.Eventually(t, func() bool { return strings.Contains(c.run("relay", "status"), "last sent") }, 30*time.Second, 200*time.Millisecond)
 
 	fleet = strconv.Itoa(token)
 	connect[5] = fleet
@@ -390,13 +392,14 @@ func TestWhoMayNot(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, body)
 	path := fmt.Sprintf("/v1/vehicles/%d", token)
 	put := map[string]string{"nodeId": "acme", "code": "code", "vehicleDid": car}
-	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet)}
+	session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet, person)}
 	grant := func(c *cli, from, to, ability string) {
 		status, body := c.call(from, r.orgHost, "write", http.MethodPut, "/orgs/"+from+"/network.dimo.delegation/g-"+strings.ReplaceAll(ability, ":", "-")+to[len(to)-4:], grantOf(t, from, to, car, ability), nil)
 		require.Equal(t, http.StatusCreated, status, body)
 	}
 	refused := func(c *cli, who, scope string, want int, code string) {
 		t.Helper()
+		session := map[string]string{"X-Dimo-Session": r.dex.session("node-relay", wallet, who)}
 		status, body := c.call(who, r.api, scope, http.MethodPut, path, put, session)
 		assert.Equal(t, want, status, body)
 		assert.Contains(t, body, code)
@@ -407,6 +410,10 @@ func TestWhoMayNot(t *testing.T) {
 	stranger := other.create("--org-host", r.orgHost)
 	grant(other, stranger, r.relay.DID, "telemetry:write")
 	refused(other, stranger, "write", http.StatusConflict, "no-grant")
+	// And with the session the owner got for their own DID.
+	status, body = other.call(stranger, r.api, "write", http.MethodPut, path, put, session)
+	assert.Equal(t, http.StatusUnauthorized, status, body)
+	assert.Contains(t, body, "sign-in-again")
 
 	// Somebody the controller lets read the car, with the owner's session.
 	grant(owner, person, stranger, "telemetry:read")

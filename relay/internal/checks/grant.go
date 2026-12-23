@@ -31,8 +31,8 @@ type Grants struct {
 }
 
 // maxGrants bounds what is read of the org host's answer, which is read one
-// record at a time. Anybody may write the relay a grant that names somebody
-// else's vehicle, so the answer can be long, but it must not cost memory.
+// record at a time. It is asked for controller's grants only: anybody may write
+// the relay any number of them that name somebody else's vehicle.
 const maxGrants = 32 << 20
 
 // inbound is what is needed of one entry of the org host's GET /me/delegations.
@@ -77,7 +77,7 @@ func (g *Grants) Given(ctx context.Context, controller, vehicle string) (bool, e
 		return false, fmt.Errorf("sign in for the org host: %w", err)
 	}
 	u := strings.TrimRight(g.OrgHost, "/") + "/me/delegations"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?vehicle="+url.QueryEscape(vehicle), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+url.Values{"vehicle": {vehicle}, "assigner": {controller}}.Encode(), nil)
 	if err != nil {
 		return false, err
 	}

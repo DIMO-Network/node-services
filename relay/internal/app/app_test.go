@@ -21,6 +21,7 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -52,6 +53,8 @@ type relayed struct {
 	a     *App
 	clock *clock
 	prod  *kgo.Client
+	kafka []kgo.Opt
+	stop  func() // ends the delivery
 	mu    sync.Mutex
 	got   []float64
 }
@@ -72,7 +75,7 @@ func newRelayed(t *testing.T) *relayed {
 	r.w.PublishAddress(did("car"), acme)
 	r.w.SetOwner(1, wallet(1))
 	require.NoError(t, r.a.directory.Follow(t.Context()))
-	_, err = store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+	_, _, err = store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
 	require.NoError(t, err)
 	require.NoError(t, r.a.set.Reload(t.Context()))
 	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds
@@ -113,7 +116,9 @@ func newRelayed(t *testing.T) *relayed {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); _ = worker.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done; worker.Kafka.Close() })
+	r.kafka = []kgo.Opt{kgo.SeedBrokers(kafka.ListenAddrs()...), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart())}
+	r.stop = sync.OnceFunc(func() { cancel(); <-done; worker.Kafka.Close() })
+	t.Cleanup(r.stop)
 	return r
 }
 
@@ -181,7 +186,16 @@ func TestGoneNodes(t *testing.T) {
 	r := newRelayed(t)
 	c := &clock{}
 	list := r.a.set.Nodes
-	g := &goneNodes{list: list, now: c.now}
+	groups := deliver.Groups{Kafka: r.kafka}
+	g := &goneNodes{list: list, now: c.now, groups: groups, log: r.a.log}
+	r.produce(1) // so that there is a group
+	r.arrives(1)
+	inKafka := func() []string {
+		got, err := groups.Nodes(t.Context())
+		require.NoError(t, err)
+		return got
+	}
+	require.Eventually(t, func() bool { return len(inKafka()) == 1 }, 5*time.Second, 5*time.Millisecond)
 	state := func() string {
 		require.NoError(t, g.stop(t.Context(), r.a.store))
 		all, err := r.a.store.All(t.Context())
@@ -207,6 +221,42 @@ func TestGoneNodes(t *testing.T) {
 	assert.Equal(t, "linked ", state())
 	list.Now = time.Now
 	assert.Equal(t, "linked ", state(), "and the day starts again")
+	assert.Equal(t, []string{"acme"}, inKafka())
 	c.ahead.Store(int64(125 * time.Hour))
+	// While somebody still reads, Kafka keeps the group; the link stops anyway.
+	assert.Error(t, g.stop(t.Context(), r.a.store))
+	assert.Equal(t, []string{"acme"}, inKafka())
+	r.stop()
 	assert.Equal(t, "stopped node-gone", state())
+	assert.Empty(t, inKafka())
+	assert.Equal(t, "stopped node-gone", state(), "and again there is nothing to do")
+
+	// Nobody was connected to it any more: its group goes too.
+	gone, err := kgo.NewClient(append(r.kafka, kgo.ConsumerGroup("node-relay.retired"), kgo.ConsumeTopics(topic))...)
+	require.NoError(t, err)
+	gone.PollFetches(t.Context())
+	require.NoError(t, gone.CommitUncommittedOffsets(t.Context()))
+	gone.Close()
+	other, err := kgo.NewClient(append(r.kafka, kgo.ConsumerGroup("vehicle-triggers"), kgo.ConsumeTopics(topic))...)
+	require.NoError(t, err)
+	other.PollFetches(t.Context())
+	require.NoError(t, other.CommitUncommittedOffsets(t.Context()))
+	other.Close()
+	state()
+	assert.Equal(t, []string{"retired"}, inKafka())
+	c.ahead.Store(int64(150 * time.Hour))
+	state()
+	assert.Empty(t, inKafka())
+	all, err := kadm.NewClient(r.prod).ListGroups(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"vehicle-triggers"}, all.Groups(), "nobody else's")
+}
+
+// A pod that node-control never answered says so: no delivery starts, and nothing
+// else would tell.
+func TestNodeListAge(t *testing.T) {
+	list := &nodes.List{Now: time.Now}
+	age, ok := ages{list: list, since: time.Now().Add(-time.Hour)}.NodeListAge()
+	assert.True(t, ok)
+	assert.InDelta(t, time.Hour, age, float64(time.Minute))
 }

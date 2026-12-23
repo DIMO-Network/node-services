@@ -6,8 +6,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kgo"
+
 	"github.com/DIMO-Network/node-services/internal/ingest"
 
+	"github.com/DIMO-Network/node-services/relay/internal/clean"
 	"github.com/DIMO-Network/node-services/relay/internal/metrics"
 )
 
@@ -21,6 +24,13 @@ type waiting struct {
 	cars   map[string]*queue
 	events int
 	bytes  int
+	// left is, for each car with events that the memory had no room for, the first
+	// of them in each partition. They stay in Kafka, and goBack reads them again.
+	left map[string]map[partition]int64
+	// back is what goBack is reading again, in the same form.
+	back map[string]map[partition]int64
+	// wentBack is when that was.
+	wentBack time.Time
 	// next is when to try again, and attempt how often that was in vain.
 	next    time.Time
 	attempt int
@@ -33,15 +43,26 @@ type queue struct {
 	// another car's event.
 	since, others time.Time
 	tried         time.Time
+	// code is what the node says of the first event, said what was logged of it,
+	// and dropped the last event that was given up.
+	code    ingest.Code
+	said    int
+	dropped uint64
 }
 
-// Bounds of what one node can have waiting in memory. At the bound nothing more
-// is read, and Kafka keeps it. So that a few cars can't do that to the others, one
-// car's share is a tenth, once the node is known to take others'.
+// Bounds of what one node can have waiting in memory. What is over them stays in
+// Kafka until there is room again, and nobody else's events wait for that. One
+// car's share is a tenth, once the node is known to take others'. Cars that wait
+// for longWait although it does share half: they may never be taken, and what is
+// left of theirs keeps the group's offset where it is.
 const (
 	maxWaiting      = 2000
 	maxWaitingBytes = 8 << 20
 	shares          = 10
+	longWait        = 6 * time.Hour
+	// lessRoom is how long after goBack one share free is enough to do it again:
+	// each time costs reading everybody's records since.
+	lessRoom = 10 * time.Minute
 	// maxWait is the longest between two tries.
 	maxWait = time.Minute
 	// proof is how long after a car began to wait another car's event must be
@@ -50,16 +71,30 @@ const (
 	proof = 2 * ingest.GrantMemory
 )
 
-func (w *Worker) waits(car string) bool { return w.wait.cars[car] != nil }
+// alone is whether q's trouble is its car's, as the node takes others'.
+func (q *queue) alone() bool { return q.others.Sub(q.since) >= proof }
+
+func (w *Worker) waits(car string) bool { return w.wait.cars[car] != nil || w.wait.left[car] != nil }
 
 // waitsBefore is whether an earlier event of e's car waits.
 func (w *Worker) waitsBefore(e Event) bool {
+	if e.waits.IsZero() && w.wait.left[e.Subject] != nil {
+		return true
+	}
 	q := w.wait.cars[e.Subject]
 	return q != nil && len(q.events) > 0 && q.events[0].seq < e.seq
 }
 
-// setAside lets ev wait, in its car's order.
-func (w *Worker) setAside(ev Event) {
+// setAside lets ev wait, in its car's order. code is what the node said of it, and
+// empty when it waits for an earlier one.
+func (w *Worker) setAside(ev Event, code ingest.Code) {
+	if ev.waits.IsZero() {
+		if w.full() || w.wait.left[ev.Subject] != nil {
+			w.leave(ev.Subject, ev.part, ev.offset)
+			return
+		}
+		ev.waits = w.Now()
+	}
 	if w.wait.cars == nil {
 		w.wait.cars = map[string]*queue{}
 	}
@@ -68,8 +103,8 @@ func (w *Worker) setAside(ev Event) {
 		q = &queue{since: w.Now()}
 		w.wait.cars[ev.Subject] = q
 	}
-	if ev.waits.IsZero() {
-		ev.waits = w.Now()
+	if code != "" {
+		q.code = code
 	}
 	at, _ := slices.BinarySearchFunc(q.events, ev, func(a, b Event) int { return cmp.Compare(a.seq, b.seq) })
 	q.events = slices.Insert(q.events, at, ev)
@@ -80,6 +115,88 @@ func (w *Worker) setAside(ev Event) {
 		w.wait.next = w.Now().Add(min(w.Backoff(0), maxWait))
 	}
 	w.giveUp(ev.Subject)
+}
+
+// leave notes that car's record at offset of p, and every later one, is to be read
+// again.
+func (w *Worker) leave(car string, p partition, offset int64) {
+	if w.wait.left == nil {
+		w.wait.left = map[string]map[partition]int64{}
+	}
+	if w.wait.left[car] == nil {
+		w.wait.left[car] = map[partition]int64{}
+	}
+	if first, ok := w.wait.left[car][p]; !ok || offset < first {
+		w.wait.left[car][p] = offset
+	}
+}
+
+// goBack reads again what was left in Kafka, once half of the memory is free, or
+// after a while one share. The records of other cars were dealt with, and batch
+// passes over them.
+func (w *Worker) goBack() {
+	parts := 2
+	if w.Now().Sub(w.wait.wentBack) >= lessRoom {
+		parts = shares
+	}
+	if len(w.wait.left) == 0 || w.wait.events > maxWaiting-maxWaiting/parts || w.wait.bytes > maxWaitingBytes-maxWaitingBytes/parts {
+		return
+	}
+	back, first := w.wait.left, map[partition]int64{}
+	for _, at := range back {
+		for p, offset := range at {
+			if f, ok := first[p]; !ok || offset < f {
+				first[p] = offset
+			}
+		}
+	}
+	offsets := map[string]map[int32]kgo.EpochOffset{}
+	w.mu.Lock()
+	// What the last time didn't get to yet.
+	for car, at := range w.wait.back {
+		for p, offset := range at {
+			pos := w.parts[p]
+			if _, ok := back[car][p]; ok || pos == nil || pos.done >= pos.again {
+				continue
+			}
+			if back[car] == nil {
+				back[car] = map[partition]int64{}
+			}
+			back[car][p] = max(offset, pos.done)
+		}
+	}
+	for p, at := range first {
+		pos := w.parts[p]
+		if pos == nil || at >= pos.done {
+			continue
+		}
+		pos.again, pos.done, pos.next = max(pos.again, pos.done), at, at
+		if offsets[p.topic] == nil {
+			offsets[p.topic] = map[int32]kgo.EpochOffset{}
+		}
+		offsets[p.topic][p.id] = kgo.EpochOffset{Epoch: -1, Offset: at}
+	}
+	w.mu.Unlock()
+	w.wait.back, w.wait.left, w.wait.wentBack = back, nil, w.Now()
+	if len(offsets) > 0 {
+		w.Kafka.SetOffsets(offsets)
+	}
+}
+
+// dealtWith is whether car's record at offset of p was dealt with before goBack.
+func (w *Worker) dealtWith(car string, p partition, offset int64) bool {
+	if len(w.wait.back) == 0 {
+		return false
+	}
+	w.mu.Lock()
+	pos := w.parts[p]
+	again := pos != nil && offset < pos.again
+	w.mu.Unlock()
+	if !again {
+		return false
+	}
+	first, ok := w.wait.back[car][p]
+	return !ok || offset < first
 }
 
 // take removes the first n events of car's queue.
@@ -100,7 +217,7 @@ func (w *Worker) forget(car string) []Event {
 	out := w.take(car, len(w.wait.cars[car].events))
 	delete(w.wait.cars, car)
 	if len(w.wait.cars) == 0 {
-		w.wait = waiting{}
+		w.wait.next, w.wait.attempt = time.Time{}, 0
 	}
 	return out
 }
@@ -129,7 +246,7 @@ func (w *Worker) retry(ctx context.Context) error {
 		} else if len(kept) < len(q.events) {
 			w.take(car, len(q.events))
 			for _, e := range kept {
-				w.setAside(e)
+				w.setAside(e, "")
 			}
 		}
 	}
@@ -150,16 +267,6 @@ func (w *Worker) retry(ctx context.Context) error {
 	if err := w.send(ctx, heads); err != nil {
 		return err
 	}
-	if w.full() && w.lastTaken != nil {
-		// Too much waits to go on, so no other car's event would show whether the
-		// node takes any. One it took before does; it drops the repeat by its id.
-		// Not if that car was withdrawn since.
-		if last := w.stillOurs([]Event{*w.lastTaken}); len(last) > 0 {
-			if refused, err := w.post(ctx, last); err == nil && len(refused) == 0 {
-				w.tookOthers(map[string]bool{last[0].Subject: true})
-			}
-		}
-	}
 	released := false
 	var free []Event
 	for i, car := range cars {
@@ -167,11 +274,12 @@ func (w *Worker) retry(ctx context.Context) error {
 		if q == nil { // its first was the last, or its grant is gone
 			continue
 		}
-		if len(q.events) == 0 || q.events[0].seq != heads[i].seq {
+		if len(q.events) > 0 && q.events[0].seq == heads[i].seq {
+			w.say(car, q)
+			w.giveUp(car)
+		} else if heads[i].seq > q.dropped { // taken, or refused for good
 			released = true
 			free = append(free, w.forget(car)...)
-		} else {
-			w.giveUp(car)
 		}
 	}
 	if released {
@@ -210,15 +318,19 @@ func (w *Worker) fits(events []Event) int {
 // it takes nobody's the trouble is the node's.
 func (w *Worker) giveUp(car string) {
 	q, n := w.wait.cars[car], 0
-	left, bytes := len(q.events), q.bytes
+	left, bytes, shares := len(q.events), q.bytes, shares
+	if w.Now().Sub(q.since) > longWait {
+		shares = max(shares, 2*len(w.wait.cars))
+	}
 	for n < len(q.events) {
-		over := left > 1 && (left*shares > maxWaiting || bytes*shares > maxWaitingBytes) && q.others.Sub(q.since) >= proof
+		over := left > 1 && (left*shares > maxWaiting || bytes*shares > maxWaitingBytes) && q.alone()
 		if !over && w.Now().Sub(q.events[n].waits) < w.GiveUp {
 			break
 		}
 		left, bytes, n = left-1, bytes-len(q.events[n].JSON), n+1
 	}
 	if n > 0 {
+		q.dropped = q.events[n-1].seq
 		w.take(car, n)
 		w.drop(metrics.Unchecked, car, n)
 	}
@@ -227,7 +339,30 @@ func (w *Worker) giveUp(car string) {
 	}
 }
 
-// firstWaiting is the lowest offset of p that is set aside.
+// say logs that car waits and why, once it has for long enough that it matters:
+// when the node takes others', and, if not too often, when it takes nobody's.
+func (w *Worker) say(car string, q *queue) {
+	others := q.alone()
+	switch {
+	case w.Now().Sub(q.since) < proof, q.said == saidAlone, q.said == saidAll && !others:
+		return
+	case others:
+		q.said = saidAlone
+	case !w.said.Allow():
+		return
+	default:
+		q.said = saidAll
+	}
+	w.Log.Warn("a vehicle's events wait", "node", w.NodeID, "vehicle", car, "why", clean.Text(string(q.code)), "since", q.since, "node_takes_others", others)
+}
+
+// What say said of a car.
+const (
+	saidAll   = 1
+	saidAlone = 2
+)
+
+// firstWaiting is the lowest offset of p that is set aside, or was left.
 func (w *Worker) firstWaiting(p partition) (int64, bool) {
 	first, ok := int64(0), false
 	for _, q := range w.wait.cars {
@@ -235,6 +370,11 @@ func (w *Worker) firstWaiting(p partition) (int64, bool) {
 			if e.part == p && (!ok || e.offset < first) {
 				first, ok = e.offset, true
 			}
+		}
+	}
+	for _, at := range w.wait.left {
+		if offset, has := at[p]; has && (!ok || offset < first) {
+			first, ok = offset, true
 		}
 	}
 	return first, ok

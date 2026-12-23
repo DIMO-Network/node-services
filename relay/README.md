@@ -20,13 +20,13 @@ Nothing recorded before both were true is ever sent, also when the device upload
 Two credentials:
 
 - `Authorization: DPoP <identity token>` with a `DPoP` proof: from DIMO's dauth, for this API's base URL. Its `sub` is the vehicle's controller.
-- `X-Dimo-Session`: a DIMO session issued to the dex client `node-relay` and to no other app. Its wallet owns the vehicle's NFT.
+- `X-Dimo-Session`: a DIMO session issued to the dex client `node-relay` and to no other app. Its wallet owns the vehicle's NFT. To connect, it has to be at most an hour old and to have been asked for with the identity token's DID as its `nonce` (dex copies that into the token). So a session that leaked connects nothing: it names its owner's DID, whose key the thief doesn't have. Without such a session `PUT` answers 401 `sign-in-again`. Reading and disconnecting take any session of this client.
 
 | Route | Credentials | Answers |
 |---|---|---|
 | `GET /v1/nodes/{id}?code=` | none | 200 `{nodeId, hostname, relayDid, address}`; 404 for a wrong code or no such node |
 | `GET /v1/vehicles` | either, scope `read` | 200, the caller's connections |
-| `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 503 when a check can't be made |
+| `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 401 `sign-in-again`; 503 when a check can't be made |
 | `DELETE /v1/vehicles/{tokenId}` | either, scope `write` | 204; 404 for a vehicle the caller hasn't connected |
 
 `PUT` needs a live `telemetry:write` grant to the relay's DID, written by the controller itself. A grant passed on by somebody else doesn't count, since it doesn't show who controls the vehicle.
@@ -44,14 +44,14 @@ One pod at a time, holding a lock in Postgres, does these for all:
 | The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
 | Every linked vehicle's document | 1 h | whatever the feed missed |
 | The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned |
-| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone` |
+| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted |
 
 If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
 
 ## What happens to an event
 
 - **At least once.** An offset is committed only once every event before it is dealt with. A resend has the same id.
-- **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. It waits for at most 72 hours, as long as Kafka keeps it, and while the node takes others' one car has at most a tenth of the memory for what waits (2,000 events or 8 MiB a node). When that memory is full the node's topics are not read on. What is dropped is counted in `node_relay_events_total` and logged with the reason. After a restart nothing shows whether the node takes others' until it took one: 2,000 events in a row that can't be checked then hold the node up until they can, or for 72 hours.
+- **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. What waits is in memory, up to 2,000 events or 8 MiB a node. What is over that stays in Kafka and is read again when there is room, so no number of cars that wait keeps another car's data back. (A car that can't be checked just when ten others hold all of that memory waits along with them, for 6 hours at most, and loses nothing.) It waits for at most 72 hours, as long as Kafka keeps it. While the node takes others', one car has at most a tenth of that memory, and cars that wait for over 6 hours share half of it: over that their oldest events are dropped. What is dropped is counted in `node_relay_events_total` and logged with the reason. A car that waits for 2 minutes while others' data is taken is in the log, with the node's code, and in `node_relay_waiting_vehicles`.
 - **A node that is down**, or that refuses the relay itself, only stops its own group.
 
 ## Settings
@@ -66,7 +66,7 @@ Port 8080 is the API. Port 8888 has `/live`, `/ready` (Postgres answers and the 
 
 Once for each environment, by hand:
 
-1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key and publish it: `dimocli update --did <relay DID> --signing-key <its did:key>`. Put the DID into `RELAY_DID`.
+1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key, `openssl ecparam -name prime256v1 -genkey -noout -out relay.pem`, and publish its public half: `dimocli update --did <relay DID> --signing-key "$(dimocli pubkey --pem relay.pem)"`. Put the DID into `RELAY_DID`.
 2. **The secret** `<namespace>/node-relay` in Secrets Manager, one JSON object:
 
    | Property | Value |
@@ -79,7 +79,9 @@ Once for each environment, by hand:
 
 After a new signing key, set `podAnnotations.node-relay/restore` to the time: the pods restart with a fresh copy of the secret.
 
-The topics keep 72 hours (dis, `charts/dis`). A node that is down for longer loses the oldest data.
+In prod the topics keep 72 hours (dis, `charts/dis`), in dev 2. A node that is down for longer loses the oldest data.
+
+The pods' memory limit is enough for about 12 nodes, at 40 MiB each: all of them wait at once when the org host is out. `NodeRelayMemory` says when to raise it.
 
 ## Tests
 

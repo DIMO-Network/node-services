@@ -31,16 +31,27 @@ var (
 	// PostSeconds times one request to a node's din.
 	PostSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{Name: "node_relay_post_seconds",
 		Help: "One request to a node's din.", Buckets: []float64{.05, .1, .25, .5, 1, 2.5, 5, 10, 30}}, []string{"node"})
+	// LastRecord is when a worker last got a record from Kafka.
+	LastRecord = promauto.NewGauge(prometheus.GaugeOpts{Name: "node_relay_last_record_timestamp_seconds",
+		Help: "When Kafka last gave this pod a record, for any node; when its first delivery began if it never did."})
 	// Links counts connections by state.
 	Links = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_links",
 		Help: "Connected vehicles by state."}, []string{"state"})
 )
 
+var started sync.Once
+
+// Started says that a delivery began, from when on Kafka has to give records.
+func Started() { started.Do(LastRecord.SetToCurrentTime) }
+
 // Source is one node's delivery, read at every scrape.
 type Source interface {
-	// OldestUnsent is when the oldest record in hand was produced; zero when
-	// nothing waits.
+	// OldestUnsent is when the oldest record was produced that the node could have
+	// taken by now; zero when there is none.
 	OldestUnsent() time.Time
+	// Waiting is how many vehicles' events the node doesn't take though it takes
+	// others', and how many events wait in memory in all.
+	Waiting() (vehicles, events int)
 	// LagRecords is how many records the group has not finished.
 	LagRecords() int64
 	// CertificateNotAfter is zero before the first certificate.
@@ -65,12 +76,14 @@ type Collector struct {
 }
 
 var (
-	oldestDesc  = prometheus.NewDesc("node_relay_oldest_unsent_seconds", "Age of the oldest record this pod holds for the node; 0 when nothing waits.", []string{"node"}, nil)
-	lagDesc     = prometheus.NewDesc("node_relay_lag_records", "Records the node's group has not finished, over this pod's partitions, as of its last fetch.", []string{"node"}, nil)
-	certDesc    = prometheus.NewDesc("node_relay_certificate_not_after_seconds", "When the relay's certificate for the node expires, as a Unix time.", []string{"node"}, nil)
-	refusesDesc = prometheus.NewDesc("node_relay_node_refuses_relay", "1 when the node refuses the relay itself: not on its list, or a bad DID or key.", []string{"node"}, nil)
-	checkDesc   = prometheus.NewDesc("node_relay_check_age_seconds", "Time since the last complete owner or address check.", []string{"check"}, nil)
-	listDesc    = prometheus.NewDesc("node_relay_node_list_age_seconds", "Time since node-control last answered with the node list.", nil, nil)
+	oldestDesc   = prometheus.NewDesc("node_relay_oldest_unsent_seconds", "Age of the oldest record this pod holds for the node; 0 when there is none. What waits for its vehicle only, while the node takes others', does not count.", []string{"node"}, nil)
+	vehiclesDesc = prometheus.NewDesc("node_relay_waiting_vehicles", "Vehicles whose events the node refuses for now though it takes others'.", []string{"node"}, nil)
+	eventsDesc   = prometheus.NewDesc("node_relay_waiting_events", "Events this pod holds that the node refused for now, and those behind them.", []string{"node"}, nil)
+	lagDesc      = prometheus.NewDesc("node_relay_lag_records", "Records the node's group has not finished, over this pod's partitions, as of its last fetch.", []string{"node"}, nil)
+	certDesc     = prometheus.NewDesc("node_relay_certificate_not_after_seconds", "When the relay's certificate for the node expires, as a Unix time.", []string{"node"}, nil)
+	refusesDesc  = prometheus.NewDesc("node_relay_node_refuses_relay", "1 when the node refuses the relay itself: not on its list, or a bad DID or key.", []string{"node"}, nil)
+	checkDesc    = prometheus.NewDesc("node_relay_check_age_seconds", "Time since the last complete owner or address check.", []string{"check"}, nil)
+	listDesc     = prometheus.NewDesc("node_relay_node_list_age_seconds", "Time since node-control last answered with the node list.", nil, nil)
 )
 
 // Track reports s under node until Untrack.
@@ -93,7 +106,7 @@ func (c *Collector) Untrack(node string) {
 
 // Describe implements prometheus.Collector.
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{oldestDesc, lagDesc, certDesc, refusesDesc, checkDesc, listDesc} {
+	for _, d := range []*prometheus.Desc{oldestDesc, vehiclesDesc, eventsDesc, lagDesc, certDesc, refusesDesc, checkDesc, listDesc} {
 		ch <- d
 	}
 }
@@ -111,6 +124,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			oldest = max(0, c.now().Sub(t).Seconds())
 		}
 		gauge(oldestDesc, oldest, node)
+		vehicles, events := s.Waiting()
+		gauge(vehiclesDesc, float64(vehicles), node)
+		gauge(eventsDesc, float64(events), node)
 		gauge(lagDesc, float64(s.LagRecords()), node)
 		if t := s.CertificateNotAfter(); !t.IsZero() {
 			gauge(certDesc, float64(t.Unix()), node)

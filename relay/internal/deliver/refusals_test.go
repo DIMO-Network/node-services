@@ -1,12 +1,15 @@
 package deliver
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -270,71 +273,289 @@ func TestWorker_GivesUpOnACarOnly(t *testing.T) {
 	assert.Equal(t, 1, result("gives-up", metrics.Unchecked))
 }
 
-// Two cars' events fill the memory for what waits, so nothing more is read. As
-// the node takes others', each keeps its share, and the healthy one goes on.
-func TestWorker_TooManyWaiting(t *testing.T) {
-	b, n := newBedOf(t, 1), newFakeNode(t) // so that the healthy event is behind the others
-	fresh("full")
-	b.route("full", 1, 2, 3)
-	n.judges(judgeCars(ingest.CodeUnavailable, 2, 3))
-	w := b.worker("full", n.URL)
-	var ahead atomic.Int64
-	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
-	b.run(w)
-	b.many(b.reading(1, 0, time.Now()))
-	within(t, 5*time.Second, []string{car(1) + "/0"}, n)
-	var recs []*kgo.Record
-	for i := range maxWaiting {
-		recs = append(recs, b.reading(uint64(2+i%2), float64(i), time.Now()))
+// Cars that can't be checked fill the memory for what waits, however many they
+// are. The rest of theirs stays in Kafka, and everybody else's goes on at once,
+// also right after a restart and before the node took anything. Nothing is lost,
+// and once they can be checked all of theirs arrives, in order.
+func TestWorker_FullReadsOn(t *testing.T) {
+	for name, cars := range map[string]int{"two": 2, "very many": 300} {
+		t.Run(name, func(t *testing.T) {
+			b, n := newBedOf(t, 12), newFakeNode(t)
+			fresh("on")
+			var bad []uint64
+			for c := range uint64(cars + 6) {
+				bad = append(bad, c+2)
+			}
+			b.route("on", append(bad, 1)...)
+			n.judges(judgeCars(ingest.CodeUnavailable, bad...))
+			var recs []*kgo.Record
+			var late, all []string
+			for i := range maxWaiting + 1000 {
+				c := bad[i%cars]
+				recs = append(recs, b.reading(c, float64(i), time.Now()))
+				late = append(late, fmt.Sprintf("%s/%d", car(c), i))
+			}
+			b.many(append(recs, b.reading(1, 0, time.Now()))...)
+			healthy := []string{car(1) + "/0"}
+			stop := b.run(b.worker("on", n.URL))
+			within(t, time.Minute, healthy, n)
+			for i := range 5 {
+				b.many(b.reading(1, float64(i+1), time.Now()))
+				healthy = append(healthy, fmt.Sprintf("%s/%d", car(1), i+1))
+				within(t, 30*time.Second, healthy, n)
+			}
+			// And for these there is no room at all.
+			recs = nil
+			for _, c := range bad[cars:] {
+				recs = append(recs, b.reading(c, 1, time.Now()))
+				late = append(late, car(c)+"/1")
+			}
+			b.many(append(recs, b.reading(1, 5, time.Now()))...) // a record sent twice, so that the healthy car is after them
+			b.many(b.reading(1, 5.5, time.Now()))
+			healthy = append(healthy, car(1)+"/5.5")
+			within(t, 30*time.Second, healthy, n)
+			before := committed(b, "on")
+
+			stop() // its successor finds the same
+			b.run(b.worker("on", n.URL))
+			b.many(b.reading(1, 6, time.Now()))
+			healthy = append(healthy, car(1)+"/6")
+			within(t, time.Minute, healthy, n)
+			assert.Equal(t, before, committed(b, "on"), "what waits keeps its place")
+
+			n.judges(nil)
+			all = append(healthy, late...)
+			within(t, time.Minute, all, n)
+			b.finished("on")
+			assert.Zero(t, result("on", metrics.Unchecked))
+			assert.Equal(t, 1, count(n.taken(), car(1)+"/6"), "what is read again is not sent again")
+			last := map[string]float64{}
+			seen := map[string]bool{}
+			for _, e := range n.taken() {
+				if seen[e] {
+					assert.Contains(t, healthy, e, "only a restart sends anything twice")
+					continue
+				}
+				seen[e] = true
+				var speed float64
+				c, v, _ := strings.Cut(e, "/")
+				_, err := fmt.Sscan(v, &speed)
+				require.NoError(t, err)
+				if was, ok := last[c]; ok {
+					assert.Greater(t, speed, was, "in order")
+				}
+				last[c] = speed
+			}
+		})
 	}
-	b.many(recs...)
-	b.many(b.reading(1, 1, time.Now()))
-	require.Eventually(t, func() bool { return n.requests() > 10 }, time.Minute, time.Millisecond) // signing 2,000 events takes its time
-	assert.NotContains(t, n.taken(), car(1)+"/1")
-	assert.Zero(t, result("full", metrics.Unchecked), "not in the first 2 minutes")
-	ahead.Store(int64(3 * time.Minute))
-	within(t, time.Minute, []string{car(1) + "/1"}, n)
-	assert.GreaterOrEqual(t, result("full", metrics.Unchecked), maxWaiting-2*maxWaiting/shares)
 }
 
-// Many cars' do, as when the org host answers now and then: each has less than its
-// share, so nothing is read and nothing is dropped, however long.
-func TestWorker_FullStopsReading(t *testing.T) {
-	b, n := newBedOf(t, 1), newFakeNode(t)
-	fresh("stops")
+func count(list []string, e string) (n int) {
+	for _, x := range list {
+		if x == e {
+			n++
+		}
+	}
+	return n
+}
+
+// A car has events in Kafka that there was no room for. There is room again, and
+// a later event of its comes along: it stays behind them, and in Kafka too.
+func TestWorker_LeftInOrder(t *testing.T) {
+	w := newBed(t).worker("a", "")
+	p := partition{signalsTopic, 0}
+	w.leave(car(1), p, 5)
+	later := Event{Subject: car(1), seq: 9, part: p, offset: 9, JSON: json.RawMessage(`{}`)}
+	assert.True(t, w.waits(car(1)))
+	assert.True(t, w.waitsBefore(later))
+	w.setAside(later, "")
+	assert.Zero(t, w.wait.events)
+	first, ok := w.firstWaiting(p)
+	assert.True(t, ok)
+	assert.Equal(t, int64(5), first, "the group's offset stays before it")
+	_, ok = w.firstWaiting(partition{signalsTopic, 1})
+	assert.False(t, ok)
+	// What waited in memory before is from before those, and may go.
+	later.waits = time.Now()
+	assert.False(t, w.waitsBefore(later))
+}
+
+// All of a car's events are still in Kafka when the node says it has no grant.
+func TestWorker_LeftWithoutAGrant(t *testing.T) {
+	b := newBed(t)
+	b.route("a", 1)
+	w := b.worker("a", "")
+	w.said = rate.NewLimiter(rate.Inf, 1)
+	w.leave(car(1), partition{signalsTopic, 0}, 5)
+	left := w.refused([]Event{{Subject: car(1), token: 1, seq: 1}}, []ingest.Refused{{Index: 0, Code: ingest.CodeNoGrant}})
+	assert.Empty(t, left)
+	assert.Contains(t, w.held, car(1))
+}
+
+// Going back again before the last time was finished loses nobody's place, and
+// repeats nobody's.
+func TestWorker_GoesBackTwice(t *testing.T) {
+	b := newBedOf(t, 1)
+	w := b.worker("a", "")
+	c, err := kgo.NewClient(append(w.KafkaOpts(b.start, signalsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...))...)
+	require.NoError(t, err)
+	defer c.Close()
+	w.Kafka = c
+	p, gone := partition{signalsTopic, 0}, partition{signalsTopic, 7}
+	w.mu.Lock()
+	w.parts = map[partition]*position{p: {done: 100}}
+	w.mu.Unlock()
+	w.leave("A", p, 50)
+	w.leave("A", p, 70)
+	w.leave("A", gone, 5)
+	w.goBack()
+	assert.Equal(t, int64(50), w.parts[p].done)
+	w.parts[p].done = 60 // so far
+	w.leave("B", p, 58)
+	w.goBack()
+	assert.Equal(t, int64(58), w.parts[p].done)
+	assert.Equal(t, int64(100), w.parts[p].again)
+	for car, want := range map[string]map[int64]bool{
+		"A": {58: true, 59: true, 60: false, 99: false, 100: false},
+		"B": {57: true, 58: false, 99: false},
+		"C": {58: true, 99: true, 100: false},
+	} {
+		for offset, dealt := range want {
+			assert.Equal(t, dealt, w.dealtWith(car, p, offset), "%s %d", car, offset)
+		}
+	}
+	assert.False(t, w.waits("A"))
+
+	// Half of the memory is not free, but a share is: that is enough only later.
+	w.leave("A", p, 40)
+	w.wait.events = maxWaiting - maxWaiting/shares
+	w.goBack()
+	assert.True(t, w.waits("A"))
+	w.Now = func() time.Time { return time.Now().Add(lessRoom) }
+	w.wait.events++
+	w.goBack()
+	assert.True(t, w.waits("A"))
+	w.wait.events--
+	w.goBack()
+	assert.False(t, w.waits("A"))
+}
+
+// Cars that can never be checked don't keep the group's offset where it is: after
+// a while they share half the memory, and lose their oldest. The healthy car's
+// data arrives at once in every hour.
+func TestWorker_NeverChecked(t *testing.T) {
+	b, n := newBedOf(t, 2), newFakeNode(t)
+	fresh("never")
 	var bad []uint64
-	for c := uint64(2); c < 22; c++ {
+	for c := uint64(2); c < 17; c++ {
 		bad = append(bad, c)
 	}
-	b.route("stops", append(bad, 1)...)
+	b.route("never", append(bad, 1)...)
 	n.judges(judgeCars(ingest.CodeUnavailable, bad...))
-	w := b.worker("stops", n.URL)
+	w := b.worker("never", n.URL)
 	var ahead atomic.Int64
 	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
 	b.run(w)
-	b.many(b.reading(1, 0, time.Now()))
-	want := []string{car(1) + "/0"}
-	within(t, 5*time.Second, want, n)
-	var recs []*kgo.Record
-	for i := range maxWaiting + 100 {
-		c := bad[i%len(bad)]
-		recs = append(recs, b.reading(c, float64(i), time.Now()))
-		want = append(want, fmt.Sprintf("%s/%d", car(c), i))
+	var healthy []string
+	places := []int64{}
+	const hours, each = 14, 400
+	for hour := range hours {
+		ahead.Store(int64(time.Duration(hour) * time.Hour))
+		var recs []*kgo.Record
+		for i := range each {
+			recs = append(recs, b.reading(bad[i%len(bad)], float64(hour*each+i), time.Now()))
+		}
+		b.many(append(recs, b.reading(1, float64(hour), time.Now()))...)
+		healthy = append(healthy, fmt.Sprintf("%s/%d", car(1), hour))
+		within(t, 10*time.Second, healthy, n)
+		places = append(places, committed(b, "never"))
 	}
-	b.many(append(recs, b.reading(1, 1, time.Now()))...)
-	want = append(want, car(1)+"/1")
-	require.Eventually(t, func() bool { return n.requests() > 10 }, time.Minute, time.Millisecond) // signing 2,000 events takes its time
-	for _, d := range []time.Duration{time.Hour, 24 * time.Hour, w.GiveUp - time.Hour} {
-		ahead.Store(int64(d))
-		before := n.requests()
-		require.Eventually(t, func() bool { return n.requests() > before+5 }, 10*time.Second, time.Millisecond)
-	}
-	assert.NotContains(t, n.taken(), car(1)+"/1")
-	assert.Zero(t, result("stops", metrics.Unchecked))
-	n.judges(nil)
-	within(t, time.Minute, want, n)
-	b.finished("stops")
+	t.Logf("the group's place, hour by hour: %v", places)
+	assert.Zero(t, places[5], "no reason yet to lose anything")
+	require.Eventually(t, func() bool { return committed(b, "never") > (hours*each)/2 }, 10*time.Second, 10*time.Millisecond)
+	assert.Positive(t, result("never", metrics.Unchecked))
 }
+
+// The first of a waiting car's events is given up while it is sent. That says
+// nothing about the next one: the car goes on waiting from when it began.
+func TestWorker_GivenUpIsNotTaken(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("a", 1, 2)
+	n.judges(judgeCars(ingest.CodeUnavailable, 2))
+	w := b.worker("a", n.URL)
+	w.pace, w.said = rate.NewLimiter(rate.Inf, 1), rate.NewLimiter(rate.Inf, 1)
+	w.assigned(map[string][]int32{signalsTopic: {0}})
+	for seq := range uint64(3) {
+		w.setAside(Event{Subject: car(2), token: 2, seq: seq + 1, ID: fmt.Sprint(seq), JSON: json.RawMessage(`{"id":"` + fmt.Sprint(seq) + `","subject":"` + car(2) + `","data":{"signals":[{"value":1}]}}`),
+			part: partition{signalsTopic, 0}, oldest: time.Now()}, ingest.CodeUnavailable)
+	}
+	since := w.wait.cars[car(2)].since
+	w.wait.cars[car(2)].events[0].waits = time.Now().Add(-w.GiveUp)
+	w.wait.next = time.Now()
+	require.NoError(t, w.retry(t.Context()))
+	assert.Equal(t, 1, n.requests(), "the rest of the queue is not sent")
+	require.Len(t, w.wait.cars[car(2)].events, 2)
+	assert.Equal(t, since, w.wait.cars[car(2)].since)
+}
+
+// One car can't be checked and the other is fine: the node is not behind, a gauge
+// counts the car, and the log names it and says why.
+func TestWorker_SaysWhoWaits(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("a", 1, 2)
+	n.judges(judgeCars(ingest.CodeUnavailable, 2))
+	w := b.worker("a", n.URL)
+	var ahead atomic.Int64
+	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	var logged lockedBuffer
+	w.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	b.run(w)
+	old := b.reading(2, 0, time.Now())
+	old.Timestamp = time.Now().Add(-49 * time.Minute)
+	b.many(old)
+	require.Eventually(t, func() bool { return n.requests() > 2 }, 5*time.Second, time.Millisecond)
+	assert.WithinDuration(t, time.Now().Add(-49*time.Minute), w.OldestUnsent(), time.Minute, "as far as anybody can tell the node is behind")
+	b.many(b.reading(1, 0, time.Now()))
+	within(t, 5*time.Second, []string{car(1) + "/0"}, n)
+	require.Eventually(t, func() bool { return w.OldestUnsent().IsZero() }, 5*time.Second, time.Millisecond)
+	vehicles, events := w.Waiting()
+	assert.Equal(t, 0, vehicles, "not yet")
+	assert.Equal(t, 1, events)
+	ahead.Store(int64(proof))
+	b.many(b.reading(1, 1, time.Now()))
+	require.Eventually(t, func() bool { vehicles, _ := w.Waiting(); return vehicles == 1 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return strings.Contains(logged.String(), "vehicle="+car(2)+" why=unavailable") }, 5*time.Second, time.Millisecond)
+	before := n.requests()
+	require.Eventually(t, func() bool { return n.requests() > before+5 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, 1, strings.Count(logged.String(), "node_takes_others=true"), "once")
+	assert.NotContains(t, logged.String(), "vehicle="+car(1))
+	n.judges(nil)
+	require.Eventually(t, func() bool { v, e := w.Waiting(); return v == 0 && e == 0 }, 5*time.Second, time.Millisecond)
+
+	// Nobody's are taken: that is said too, and counted as the node's.
+	n.judges(judgeCars("new", 1, 2))
+	b.many(b.reading(1, 2, time.Now()))
+	require.Eventually(t, func() bool { _, e := w.Waiting(); return e == 1 }, 5*time.Second, time.Millisecond)
+	assert.NotContains(t, logged.String(), "why=new")
+	ahead.Store(int64(2 * proof))
+	require.Eventually(t, func() bool { return strings.Contains(logged.String(), "vehicle="+car(1)+" why=new") }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, 1, strings.Count(logged.String(), "vehicle="+car(1)))
+	vehicles, _ = w.Waiting()
+	assert.Zero(t, vehicles)
+	assert.False(t, w.OldestUnsent().IsZero())
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 // One car whose events are always a little too early for a node with a slow clock,
 // and many: it keeps its share, and holds nobody up.
@@ -401,11 +622,11 @@ func TestWorker_OneLargeEventWaits(t *testing.T) {
 	large := func(seq uint64) Event {
 		return Event{Subject: car(1), seq: seq, JSON: make([]byte, maxWaitingBytes/shares+1)}
 	}
-	w.setAside(large(1))
+	w.setAside(large(1), ingest.CodeUnavailable)
 	w.wait.cars[car(1)].others = time.Now().Add(time.Hour)
 	w.giveUp(car(1))
 	assert.Equal(t, 1, w.wait.events)
-	w.setAside(large(2))
+	w.setAside(large(2), ingest.CodeUnavailable)
 	require.Len(t, w.wait.cars[car(1)].events, 1)
 	assert.Equal(t, uint64(2), w.wait.cars[car(1)].events[0].seq)
 	assert.Equal(t, 1, result("large", metrics.Unchecked))
