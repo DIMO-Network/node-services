@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -347,12 +348,19 @@ func TestStore_ResolverQueries(t *testing.T) {
 				}
 				return out
 			}
-			ex, err := s.Exclusives(ctx, car, at(12))
+			both := []string{org, other, org, "did:dimo:not-here"}
+			ex, err := s.Exclusives(ctx, car, both, at(12))
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{"g1", "g4", "g5"}, keys(ex))
-			ex, err = s.Exclusives(ctx, car, at(8))
+			ex, err = s.Exclusives(ctx, car, both, at(8))
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{"g1", "g5"}, keys(ex), "the car was out of the tag on day 8")
+			ex, err = s.Exclusives(ctx, car, []string{org}, at(12))
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"g1", "g4"}, keys(ex), "only of the orgs asked about")
+			ex, err = s.Exclusives(ctx, car, nil, at(12))
+			require.NoError(t, err)
+			assert.Empty(t, ex)
 
 			// Parties.
 			_, err = s.GetParty(ctx, org)
@@ -594,6 +602,98 @@ func TestStore_AssignedOver(t *testing.T) {
 			got, err = s.AssignedOver(ctx, relay+"-nobody", carA)
 			require.NoError(t, err)
 			assert.Empty(t, got)
+		})
+	}
+}
+
+func TestStore_WhoseRecordsCount(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			owner, stranger, partner := newOrg(t, s), newOrg(t, s), newOrg(t, s)
+			car, opens, coll, role := owner+"-car", "network.dimo.org.vehicleControl", "network.dimo.delegation", "network.dimo.org.role"
+
+			// Controllers: any version of an opening, by its own controller only.
+			open := func(org, op, vehicle, controller string, era uint64) string {
+				t.Helper()
+				salt, err := control.NewSalt()
+				require.NoError(t, err)
+				o := control.Opening{Controller: controller, Era: era, Salt: salt}
+				rec, err := json.Marshal(o)
+				require.NoError(t, err)
+				appendRecord(t, s, org, op, opens, vehicle, string(rec), "")
+				c, err := control.Commit(o)
+				require.NoError(t, err)
+				return c
+			}
+			first := open(owner, repo.OpCreate, car, owner, 1)
+			second := open(owner, repo.OpUpdate, car, owner, 3)
+			appendRecord(t, s, owner, repo.OpTombstone, opens, car, "", "")
+			own := open(stranger, repo.OpCreate, car, stranger, 2)
+			copied := open(partner, repo.OpCreate, car, owner, 2)
+			other := open(partner, repo.OpCreate, car+"2", partner, 1)
+			for _, tc := range []struct {
+				commitments, want []string
+			}{
+				{[]string{first}, []string{owner}},
+				{[]string{second, first}, []string{owner}},
+				{[]string{first, own}, []string{owner, stranger}},
+				{[]string{copied, other}, []string{}},
+				{nil, []string{}},
+			} {
+				got, err := s.Controllers(ctx, car, tc.commitments)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, tc.want, got)
+			}
+
+			add := func(from, coll, key, to, target, redelegate string) {
+				t.Helper()
+				appendRecord(t, s, from, repo.OpCreate, coll, key, `{"assignee":"`+to+`","permission":[{"target":"`+target+`"}]`+redelegate+`}`, "")
+			}
+			may, not := `,"dimo:redelegate":{"mode":"attenuated","maxDepth":2}`, `,"dimo:redelegate":{"mode":"none"}`
+			add(owner, coll, "a", partner, "at://"+owner+"/network.dimo.org.tag/t", may)
+			add(owner, coll, "b", "did:dimo:reader", car, not)
+			add(owner, coll, "c", "did:dimo:reader2", car, "")
+			add(owner, coll, "d", "did:dimo:other-car", car+"2", may)
+			add(partner, coll, "e", "did:dimo:sub", "dimo:inherit", may)
+			add(partner, coll, "f", owner, car, may) // a circle
+			add(stranger, coll, "g", "did:dimo:friend", car, may)
+			parties, err := s.Parties(ctx, []string{owner}, car)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{owner, partner, "did:dimo:sub"}, parties)
+			parties, err = s.Parties(ctx, []string{"did:dimo:not-here"}, car)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"did:dimo:not-here"}, parties)
+
+			// Roles and grants, by the orgs asked about only.
+			member := owner + "-member"
+			for _, org := range []string{owner, partner, stranger} {
+				add(org, role, "r", member, "dimo:inherit", "")
+			}
+			appendRecord(t, s, partner, repo.OpTombstone, role, "r", "", "")
+			got, err := s.ActingFor(ctx, member, []string{owner, partner, "did:dimo:not-here"})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{owner, partner}, got, "whether a role still counts is the evaluator's to judge")
+			got, err = s.ActingFor(ctx, member+"2", []string{owner, partner})
+			require.NoError(t, err)
+			assert.Empty(t, got)
+
+			add(owner, coll, "to-member", member, car, not)
+			add(owner, coll, "to-member-2", member, car+"2", not)
+			add(stranger, coll, "claim", member, car, not)
+			keys := func(orgs ...string) []string {
+				t.Helper()
+				sts, err := s.GrantsOver(ctx, member, car, orgs)
+				require.NoError(t, err)
+				out := []string{}
+				for _, st := range sts {
+					out = append(out, st.RKey)
+				}
+				return out
+			}
+			assert.ElementsMatch(t, []string{"a", "to-member"}, keys(owner))
+			assert.ElementsMatch(t, []string{"a", "to-member", "f"}, keys(owner, partner))
+			assert.Empty(t, keys())
 		})
 	}
 }

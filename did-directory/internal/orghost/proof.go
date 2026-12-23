@@ -151,9 +151,9 @@ func (r *recorder) Party(ctx context.Context, did string) (delegation.Party, err
 }
 
 func (r *recorder) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.Store.Exclusives(ctx, vehicle, at)
+	sts, err := r.exclusives(ctx, vehicle, at)
 	if err != nil {
-		return nil, resolveErr(err)
+		return nil, err
 	}
 	r.keep(sts...)
 	return holdsOf(sts, at)

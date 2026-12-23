@@ -261,11 +261,51 @@ func partyOf(p *store.Party) delegation.Party {
 // time when the validity is open at the front, as the evaluator's tie rule
 // expects.
 func (r *Resolver) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.Store.Exclusives(ctx, vehicle, at)
+	sts, err := r.exclusives(ctx, vehicle, at)
+	if err != nil {
+		return nil, err
+	}
+	return holdsOf(sts, at)
+}
+
+func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time) ([]store.Stored, error) {
+	orgs, err := r.parties(ctx, vehicle)
+	if err != nil || len(orgs) == 0 {
+		return nil, err
+	}
+	sts, err := r.Store.Exclusives(ctx, vehicle, orgs, at)
 	if err != nil {
 		return nil, resolveErr(err)
 	}
-	return holdsOf(sts, at)
+	return sts, nil
+}
+
+// parties returns whose delegations over vehicle can hold: those who controlled
+// it in some era, proven by an opening here, and whoever may pass a grant of
+// theirs on.
+// Everybody else's records are claims that the evaluator would refuse one by
+// one, and there is no limit to how many a stranger writes.
+func (r *Resolver) parties(ctx context.Context, vehicle string) ([]string, error) {
+	state, err := r.ControlState(ctx, vehicle)
+	if err != nil {
+		return nil, err
+	}
+	var commitments []string
+	for i := range state.Eras {
+		commitments = append(commitments, state.Eras[i].Commitment)
+	}
+	controllers, err := r.Store.Controllers(ctx, vehicle, commitments)
+	if err != nil {
+		return nil, resolveErr(err)
+	}
+	if len(controllers) == 0 {
+		return nil, nil
+	}
+	orgs, err := r.Store.Parties(ctx, controllers, vehicle)
+	if err != nil {
+		return nil, resolveErr(err)
+	}
+	return orgs, nil
 }
 
 // holdsOf converts the delegations the store found to the holds in force at
