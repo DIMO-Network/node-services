@@ -491,6 +491,11 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 		if !vehicles[rt.VehicleDID] && len(vehicles) >= w.Limits.MaxVehicles {
 			break
 		}
+		p := partition{r.Topic, r.Partition}
+		if w.dealtWith(rt.VehicleDID, p, r.Offset) { // and counted
+			used++
+			continue
+		}
 		if r.Timestamp.Before(rt.Since) {
 			used++
 			metrics.Events.WithLabelValues(w.NodeID, metrics.TooEarly).Inc()
@@ -504,11 +509,6 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 				continue
 			}
 			delete(w.held, rt.VehicleDID)
-		}
-		p := partition{r.Topic, r.Partition}
-		if w.dealtWith(rt.VehicleDID, p, r.Offset) {
-			used++
-			continue
 		}
 		if w.wait.left[rt.VehicleDID] != nil { // it would only be left too
 			used++

@@ -34,6 +34,8 @@ type waiting struct {
 	// next is when to try again, and attempt how often that was in vain.
 	next    time.Time
 	attempt int
+	// most is maxWaiting, but for tests.
+	most int
 }
 
 type queue struct {
@@ -69,6 +71,10 @@ const (
 	// taken to show that the trouble is the car's: longer than din remembers a
 	// grant, so that it was checked meanwhile.
 	proof = 2 * ingest.GrantMemory
+	// lately is how long ago the node may have taken another car's event for a
+	// car to lose any over its share. When it stopped taking them all, waiting is
+	// nobody's fault.
+	lately = 10 * time.Minute
 )
 
 // alone is whether q's trouble is its car's, as the node takes others'.
@@ -88,8 +94,11 @@ func (w *Worker) waitsBefore(e Event) bool {
 // setAside lets ev wait, in its car's order. code is what the node said of it, and
 // empty when it waits for an earlier one.
 func (w *Worker) setAside(ev Event, code ingest.Code) {
+	q := w.wait.cars[ev.Subject]
 	if ev.waits.IsZero() {
-		if w.full() || w.wait.left[ev.Subject] != nil {
+		// Full or not, the car's later events that are in memory don't overtake it.
+		overtaken := q != nil && len(q.events) > 0 && q.events[len(q.events)-1].seq > ev.seq
+		if !overtaken && (w.full() || w.wait.left[ev.Subject] != nil) {
 			w.leave(ev.Subject, ev.part, ev.offset)
 			return
 		}
@@ -98,7 +107,6 @@ func (w *Worker) setAside(ev Event, code ingest.Code) {
 	if w.wait.cars == nil {
 		w.wait.cars = map[string]*queue{}
 	}
-	q := w.wait.cars[ev.Subject]
 	if q == nil {
 		q = &queue{since: w.Now()}
 		w.wait.cars[ev.Subject] = q
@@ -134,12 +142,17 @@ func (w *Worker) leave(car string, p partition, offset int64) {
 // goBack reads again what was left in Kafka, once half of the memory is free, or
 // after a while one share. The records of other cars were dealt with, and batch
 // passes over them.
+//
+// The rule that everything here rests on: each record before a partition's done
+// was delivered, or dropped, or is in memory, or is one that left names, except
+// those that back still names.
 func (w *Worker) goBack() {
+	most := w.most()
 	parts := 2
 	if w.Now().Sub(w.wait.wentBack) >= lessRoom {
 		parts = shares
 	}
-	if len(w.wait.left) == 0 || w.wait.events > maxWaiting-maxWaiting/parts || w.wait.bytes > maxWaitingBytes-maxWaitingBytes/parts {
+	if len(w.wait.left) == 0 || w.wait.events > most-most/parts || w.wait.bytes > maxWaitingBytes-maxWaitingBytes/parts {
 		return
 	}
 	back, first := w.wait.left, map[partition]int64{}
@@ -222,8 +235,10 @@ func (w *Worker) forget(car string) []Event {
 	return out
 }
 
+func (w *Worker) most() int { return cmp.Or(w.wait.most, maxWaiting) }
+
 func (w *Worker) full() bool {
-	return w.wait.events >= maxWaiting || w.wait.bytes >= maxWaitingBytes
+	return w.wait.events >= w.most() || w.wait.bytes >= maxWaitingBytes
 }
 
 // tookOthers notes that the node took events of taken.
@@ -315,15 +330,16 @@ func (w *Worker) fits(events []Event) int {
 
 // giveUp drops the oldest events of car that waited for GiveUp, by when Kafka lets
 // go of them too, and what is over its share while the node takes others'. While
-// it takes nobody's the trouble is the node's.
+// it takes nobody's, or no longer does, the trouble is the node's.
 func (w *Worker) giveUp(car string) {
 	q, n := w.wait.cars[car], 0
 	left, bytes, shares := len(q.events), q.bytes, shares
 	if w.Now().Sub(q.since) > longWait {
 		shares = max(shares, 2*len(w.wait.cars))
 	}
+	alone := q.alone() && w.Now().Sub(q.others) < lately
 	for n < len(q.events) {
-		over := left > 1 && (left*shares > maxWaiting || bytes*shares > maxWaitingBytes) && q.alone()
+		over := left > 1 && (left*shares > w.most() || bytes*shares > maxWaitingBytes) && alone
 		if !over && w.Now().Sub(q.events[n].waits) < w.GiveUp {
 			break
 		}
