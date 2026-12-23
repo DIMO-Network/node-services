@@ -79,8 +79,8 @@ type Inbound struct {
 // every repository on this host, whose assignee is the caller. A delegation
 // gives something only over a vehicle, so without ?vehicle= the records are
 // listed as stored, tombstones included, since whether a tombstone counts is
-// the evaluator's call. With it, each is resolved over that vehicle as
-// /descendants does. A coverage proof (GET .../proof) is still how a grantee
+// the evaluator's call. With it, those naming another vehicle are left out and
+// each of the rest is resolved over that vehicle as /descendants does. A coverage proof (GET .../proof) is still how a grantee
 // shows a third party what it holds.
 func (s *Server) myDelegations(c *fiber.Ctx) error {
 	me := caller(c)
@@ -88,7 +88,13 @@ func (s *Server) myDelegations(c *fiber.Ctx) error {
 	if vehicle != "" && !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
-	assigned, err := s.repo.Store.Assigned(c.Context(), delegation.CollectionDelegation, me)
+	var assigned []store.Stored
+	var err error
+	if vehicle == "" {
+		assigned, err = s.repo.Store.Assigned(c.Context(), delegation.CollectionDelegation, me)
+	} else {
+		assigned, err = s.repo.Store.AssignedOver(c.Context(), me, vehicle)
+	}
 	if err != nil {
 		return s.fail(c, err)
 	}

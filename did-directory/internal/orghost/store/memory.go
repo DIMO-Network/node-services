@@ -681,3 +681,23 @@ func cloneCommitted(c repo.Committed) repo.Committed {
 	c.CID = strings.Clone(c.CID)
 	return c
 }
+
+// AssignedOver implements Store.
+func (s *MemoryStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
+	all, err := s.Assigned(ctx, "network.dimo.delegation", assignee)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(st Stored) bool {
+		var rec struct {
+			Permission []struct {
+				Target string `json:"target"`
+			} `json:"permission"`
+		}
+		if json.Unmarshal(st.Record, &rec) != nil || len(rec.Permission) == 0 {
+			return false
+		}
+		t := rec.Permission[0].Target
+		return strings.HasPrefix(t, "did:") && t != vehicle
+	}), nil
+}

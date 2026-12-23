@@ -89,7 +89,8 @@ func TestMyDelegations(t *testing.T) {
 			consent := put(owner, "consent", grant(owner, dealer, car))
 			// Anyone may write a record naming the dealer; this one is over a car
 			// its issuer does not control, so it gives nothing.
-			bogus := put(stranger, "bogus", grant(stranger, dealer, notTheirs))
+			bogus := put(stranger, "bogus", grant(stranger, dealer, car))
+			another := put(owner, "another", grant(owner, dealer, notTheirs))
 			put(owner, "elsewhere", grant(owner, stranger, car))
 
 			h.clock = day(2)
@@ -103,7 +104,7 @@ func TestMyDelegations(t *testing.T) {
 				assert.Nil(t, d["coverage"], "nothing is evaluated without a vehicle")
 				assert.Nil(t, d["refused"])
 			}
-			assert.ElementsMatch(t, []string{consent, bogus}, uris)
+			assert.ElementsMatch(t, []string{consent, bogus, another}, uris)
 			assert.Nil(t, body["vehicle"])
 
 			status, body = h.do(http.MethodGet, "/me/delegations?vehicle="+car, dealer, nil)
@@ -114,7 +115,8 @@ func TestMyDelegations(t *testing.T) {
 				d := d.(map[string]any)
 				byURI[d["uri"].(string)] = d
 			}
-			require.Len(t, byURI, 2)
+			require.Len(t, byURI, 2, "a grant naming another car is left out")
+			assert.NotContains(t, byURI, another)
 			assert.Nil(t, byURI[consent]["refused"])
 			assert.True(t, window(t, byURI[consent]["coverage"].(map[string]any), "telemetry:read").Contains(day(2)))
 			assert.Nil(t, byURI[bogus]["coverage"])

@@ -549,6 +549,55 @@ func TestStore_Assigned(t *testing.T) {
 	}
 }
 
+// AssignedOver leaves out only a delegation that names another vehicle: a tag,
+// an inherited scope or a tombstone is the evaluator's to judge.
+func TestStore_AssignedOver(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			a, b := newOrg(t, s), newOrg(t, s)
+			relay, carA, carB := a+"-relay", a+"-carA", a+"-carB"
+			coll := "network.dimo.delegation"
+			add := func(org, op, coll, rkey, record string) {
+				t.Helper()
+				head, err := s.Head(ctx, org)
+				require.NoError(t, err)
+				require.NoError(t, s.AppendAfter(ctx, head, commit(org, head, op, coll, rkey, record, "")))
+			}
+			grant := func(to, target string) string {
+				return `{"assignee":"` + to + `","permission":[{"target":"` + target + `"}]}`
+			}
+			add(a, repo.OpCreate, coll, "z-over-a", grant(relay, carA))
+			add(a, repo.OpCreate, coll, "over-b", grant(relay, carB))
+			add(a, repo.OpCreate, coll, "tag", grant(relay, "at://"+a+"/network.dimo.org.tag/fleet"))
+			add(a, repo.OpCreate, coll, "inherited", grant(relay, "dimo:inherit"))
+			add(a, repo.OpCreate, coll, "no-target", `{"assignee":"`+relay+`"}`)
+			add(a, repo.OpCreate, coll, "someone-else", grant(a+"-other", carA))
+			add(a, repo.OpCreate, "network.dimo.org.role", "role", grant(relay, carA))
+			// Only the current version of a record counts.
+			add(a, repo.OpCreate, coll, "moved-to-b", grant(relay, carA))
+			add(a, repo.OpUpdate, coll, "moved-to-b", grant(relay, carB))
+			add(a, repo.OpCreate, coll, "moved-to-a", grant(relay, carB))
+			add(a, repo.OpUpdate, coll, "moved-to-a", grant(relay, carA))
+			add(b, repo.OpCreate, coll, "revoked", grant(relay, carA))
+			add(b, repo.OpTombstone, coll, "revoked", "")
+
+			got, err := s.AssignedOver(ctx, relay, carA)
+			require.NoError(t, err)
+			var rkeys []string
+			for _, st := range got {
+				rkeys = append(rkeys, st.RKey)
+				assert.Equal(t, st.RKey == "revoked", !st.Live(), st.RKey)
+			}
+			assert.Equal(t, []string{"z-over-a", "tag", "inherited", "no-target", "moved-to-a", "revoked"}, rkeys, "in org and seq order")
+
+			got, err = s.AssignedOver(ctx, relay+"-nobody", carA)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	}
+}
+
 func TestStore_VehicleTags(t *testing.T) {
 	for name, s := range stores(t) {
 		t.Run(name, func(t *testing.T) {

@@ -138,6 +138,9 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		-- The same, host-wide, for a caller asking what it holds.
 		CREATE INDEX IF NOT EXISTS commits_assignee_idx ON commits ((record_json->>'assignee'), collection)
 			WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation');
+		-- And for one asking what it holds over one vehicle (grantedVehicleSQL).
+		CREATE INDEX IF NOT EXISTS commits_assignee_target_idx ON commits ((record_json->>'assignee'), ` + grantedVehicleSQL(`record_json`) + `)
+			WHERE collection = 'network.dimo.delegation';
 		CREATE INDEX IF NOT EXISTS commits_exclusive_target_idx ON commits ((record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array';
 		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
@@ -401,9 +404,13 @@ const storedColumns = `
 	r.org, r.seq, r.cid, r.rev, r.collection, r.rkey, r.record, r.committed_by, r.approved_by, r.committed_at,
 	t.seq, t.cid, t.committed_by, t.committed_at`
 
+// storedFrom is the current view of records. (org, seq) alone finds r, but a
+// record's commits all carry its collection and rkey, and saying so lets a query
+// that starts from an index on commits read each head by its primary key, instead
+// of scanning every head in the collection.
 const storedFrom = `
 	FROM heads h
-	JOIN commits r ON r.org = h.org AND r.seq = h.record_seq
+	JOIN commits r ON r.org = h.org AND r.seq = h.record_seq AND r.collection = h.collection AND r.rkey = h.rkey
 	LEFT JOIN commits t ON t.org = h.org AND t.seq = h.tombstone_seq`
 
 type rowScanner interface {
@@ -540,10 +547,27 @@ func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee strin
 	return s.queryStored(ctx, `h.collection = $1 AND r.record_json->>'assignee' = $2`, collection, assignee)
 }
 
+// grantedVehicleSQL is the SQL for the vehicle a delegation names, empty when it
+// names none: its target is a tag, or inherited. record is the record_json
+// column. commits_assignee_target_idx is over this exact expression.
+func grantedVehicleSQL(record string) string {
+	target := record + `->'permission'->0->>'target'`
+	return `(CASE WHEN ` + target + ` LIKE 'did:%' THEN ` + target + ` ELSE '' END)`
+}
+
+func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
+	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.record_json->>'assignee' = $1
+		AND `+grantedVehicleSQL(`r.record_json`)+` IN ($2, '')`, assignee, vehicle)
+}
+
 func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error) {
+	// The targets are one array, not an OR, so commits_exclusive_target_idx
+	// finds the few exclusive grants over them: this runs for every /authorize.
 	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
 		AND jsonb_typeof(r.record_json->'dimo:exclusive') = 'array' AND jsonb_array_length(r.record_json->'dimo:exclusive') > 0
-		AND (r.record_json->'permission'->0->>'target' = $1 OR r.record_json->'permission'->0->>'target' IN (
+		AND r.record_json->'permission'->0->>'target' = ANY (ARRAY(
+			SELECT $1::text
+			UNION ALL
 			SELECT m.record_json->>'tag'
 			FROM heads mh JOIN commits m ON m.org = mh.org AND m.seq = mh.record_seq
 			WHERE mh.collection = 'network.dimo.org.tagMembership' AND mh.tombstone_seq IS NULL

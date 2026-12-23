@@ -213,8 +213,8 @@ func (s *Server) actingFor(ctx context.Context, caller string) ([]string, error)
 }
 
 // authorizeAny answers an AnyGrant request: the controller root first, then
-// every delegation on this host to the caller or to an org it acts for, until
-// one covers the vehicle with every ability asked for. The coverage's chain
+// every delegation on this host to the caller or to an org it acts for that
+// doesn't name another vehicle, until one covers the vehicle with every ability asked for. The coverage's chain
 // says which one did.
 //
 // When none does, the refusal is the one that says the most about the vehicle
@@ -241,7 +241,7 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 		return nil, err
 	}
 	for _, party := range append([]string{req.Caller}, orgs...) {
-		grants, err := s.repo.Store.Assigned(ctx, delegation.CollectionDelegation, party)
+		grants, err := s.repo.Store.AssignedOver(ctx, party, req.Vehicle)
 		if err != nil {
 			return nil, resolveErr(err)
 		}

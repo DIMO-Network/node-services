@@ -202,6 +202,11 @@ type Store interface {
 	// org and seq. It is how a caller finds what it holds without knowing
 	// which orgs to ask.
 	Assigned(ctx context.Context, collection, assignee string) ([]Stored, error)
+	// AssignedOver is Assigned for delegations, less those that name another
+	// vehicle outright: what is left names vehicle, a tag, or inherits. An
+	// ingest relay holds one grant per car, and din asks about each car every
+	// minute, so evaluating every grant for every car grows with the square.
+	AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error)
 	// Exclusives returns the live delegation records, from every repository on
 	// this host, that claim exclusive abilities and cover vehicle: directly, or
 	// through a tag the vehicle has a membership in at time at. Validity is the
