@@ -38,9 +38,14 @@ func (s *tapped) GetParty(ctx context.Context, did string) (*store.Party, error)
 	return s.Store.GetParty(ctx, did)
 }
 
-func (s *tapped) Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error) {
+func (s *tapped) Controllers(ctx context.Context, vehicle string, commitments []string) (map[string]string, error) {
 	s.tap()
 	return s.Store.Controllers(ctx, vehicle, commitments)
+}
+
+func (s *tapped) GrantsUnder(ctx context.Context, q store.GrantQuery) ([]store.Stored, error) {
+	s.tap()
+	return s.Store.GrantsUnder(ctx, q)
 }
 
 func (s *tapped) Roles(ctx context.Context, org, member string) ([]store.Stored, error) {

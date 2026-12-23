@@ -158,7 +158,7 @@ func (r *recorder) Exclusives(ctx context.Context, vehicle string, at time.Time)
 	if err != nil {
 		return nil, err
 	}
-	sts, err := r.exclusives(ctx, state, vehicle)
+	sts, err := r.exclusives(ctx, state, vehicle, r.at)
 	if err != nil {
 		return nil, err
 	}

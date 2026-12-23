@@ -19,6 +19,11 @@ import (
 // targetInherit is the target of a delegation that covers what its basis does.
 const targetInherit = odrl.Prefix + "inherit"
 
+const (
+	collectionDelegation = "network.dimo.delegation"
+	collectionRole       = "network.dimo.org.role"
+)
+
 const collectionVehicleControl = "network.dimo.org.vehicleControl"
 
 // openedCommitment is the control commitment that record, a version of a
@@ -34,9 +39,6 @@ func openedCommitment(org string, record []byte) string {
 	}
 	return commitment
 }
-
-// maxPartyDepth is more hops than a delegation chain may have.
-const maxPartyDepth = 16
 
 // TestDatabaseURLEnv names the Postgres database the org host's tests run
 // against. Without it the Postgres cases are skipped and only the memory store
@@ -151,6 +153,28 @@ type Party struct {
 	SetAt    time.Time `json:"setAt"`
 }
 
+// Link is where a delegation hangs in a chain: it is in Org's repository and has
+// Basis among its bases, or none when Basis is empty.
+type Link struct{ Org, Basis string }
+
+// GrantQuery asks for the delegations at some links of the chains over a vehicle.
+// It gets those that may cover the vehicle: by its name, by a tag of their org
+// that any version of a live membership puts it in, or by inheriting. It does not
+// get what nothing can come of at At or after: a grant that a principal its
+// revocableBy names has tombstoned, or one that expired over a day before. All
+// else is the caller's to judge.
+type GrantQuery struct {
+	Vehicle string
+	At      time.Time
+	Links   []Link
+	// Member asks for the grants to it, or to an org that ever gave it a role, and
+	// for those that may be passed on. Without it, the query is for those that hold
+	// something exclusively, and those that let others.
+	Member string
+	// Limit is the most that are returned.
+	Limit int
+}
+
 // Store persists org repositories.
 type Store interface {
 	// CreateOrg registers an org on this host with its sealed signing key.
@@ -232,31 +256,22 @@ type Store interface {
 	// minute, so evaluating every grant for every car grows with the square.
 	AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error)
 
-	// Anybody may write records about any vehicle into their own repository, so a
-	// lookup of a vehicle across all of them costs what strangers make it cost.
-	// Controllers and Parties say whose records can count, and the lookups after
-	// them, which an authorization makes, read no others.
+	// AssignedBy returns the delegations by org to assignee that may cover vehicle,
+	// tombstoned ones included.
+	AssignedBy(ctx context.Context, assignee, vehicle, org string) ([]Stored, error)
 
-	// Controllers returns the orgs that opened one of commitments in a version of
-	// their vehicleControl record for vehicle, whichever code stored that version.
-	Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error)
-	// Parties returns controllers and every DID that a delegation which may be
-	// passed on, and does not name another vehicle, leads to from them: whoever
-	// could write a delegation over vehicle that holds.
-	Parties(ctx context.Context, controllers []string, vehicle string) ([]string, error)
+	// Anybody may write records about any vehicle into their own repository, so a
+	// lookup of a vehicle across all of them costs what strangers make it cost. An
+	// authorization starts from Controllers and follows GrantsUnder, and reads
+	// nobody else's.
+
+	// Controllers returns, by commitment, the org that opened it in a version of
+	// its vehicleControl record for vehicle, whichever code stored that version.
+	Controllers(ctx context.Context, vehicle string, commitments []string) (map[string]string, error)
 	// ActingFor returns those of orgs that ever gave member a role.
 	ActingFor(ctx context.Context, member string, orgs []string) ([]string, error)
-	// GrantsOver returns the delegations by orgs, tombstoned ones included, that
-	// do not name another vehicle, to member or to an org that ever gave member a
-	// role.
-	GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error)
-	// Exclusives returns the live delegation records by orgs that claim exclusive
-	// abilities and may cover vehicle: directly, through a tag of one of orgs that
-	// any version of a live membership puts the vehicle in, or by inheriting what
-	// their basis covers. Which version counts turns on its author's authority, so
-	// that, validity, and what an inherited cover comes to are the caller's to
-	// check.
-	Exclusives(ctx context.Context, vehicle string, orgs []string) ([]Stored, error)
+	// GrantsUnder returns the delegations that q asks for, by org and seq.
+	GrantsUnder(ctx context.Context, q GrantQuery) ([]Stored, error)
 
 	// DelegationsOver returns org's live delegation records whose target is
 	// target, a tag or a vehicle. Over a tag, they are the records a membership

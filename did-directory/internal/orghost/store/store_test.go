@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -328,36 +329,6 @@ func TestStore_ResolverQueries(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, rs)
 
-			// Exclusives: over the car directly, or over a tag the car is or was in;
-			// not a record without an exclusive claim, nor a tombstoned one.
-			grant := func(target, exclusive string) string {
-				return `{"@type":"Agreement","assigner":"` + org + `","assignee":"` + renter + `","permission":[{"target":"` + target + `","action":["dimo:command.unlock"]}]` + exclusive + `,"dcterms:issued":"` + day(1) + `"}`
-			}
-			appendRecord(t, s, org, repo.OpCreate, delegations, "g1", grant(car, `,"dimo:exclusive":["dimo:command.unlock"]`), "")
-			appendRecord(t, s, org, repo.OpCreate, delegations, "g2", grant(car, ``), "")
-			appendRecord(t, s, org, repo.OpCreate, delegations, "g3", grant(car, `,"dimo:exclusive":["dimo:command.unlock"]`), "")
-			appendRecord(t, s, org, repo.OpTombstone, delegations, "g3", "", "")
-			appendRecord(t, s, org, repo.OpCreate, delegations, "g4", grant(tag, `,"dimo:exclusive":["dimo:command.unlock"]`), "")
-			appendRecord(t, s, other, repo.OpCreate, delegations, "g5", grant(car, `,"dimo:exclusive":["dimo:command.unlock"]`), "")
-			appendRecord(t, s, org, repo.OpCreate, delegations, "g6", grant(van, `,"dimo:exclusive":["dimo:command.unlock"]`), "")
-			keys := func(sts []Stored) []string {
-				out := []string{}
-				for _, st := range sts {
-					out = append(out, st.RKey)
-				}
-				return out
-			}
-			both := []string{org, other, org, "did:dimo:not-here"}
-			ex, err := s.Exclusives(ctx, car, both)
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{"g1", "g4", "g5"}, keys(ex))
-			ex, err = s.Exclusives(ctx, car, []string{org})
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{"g1", "g4"}, keys(ex), "only of the orgs asked about")
-			ex, err = s.Exclusives(ctx, car, nil)
-			require.NoError(t, err)
-			assert.Empty(t, ex)
-
 			// Parties.
 			_, err = s.GetParty(ctx, org)
 			assert.True(t, IsNotFound(err))
@@ -607,7 +578,7 @@ func TestStore_WhoseRecordsCount(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			owner, stranger, partner := newOrg(t, s), newOrg(t, s), newOrg(t, s)
-			car, opens, coll, role := owner+"-car", "network.dimo.org.vehicleControl", "network.dimo.delegation", "network.dimo.org.role"
+			car, opens, role := owner+"-car", "network.dimo.org.vehicleControl", "network.dimo.org.role"
 
 			// Controllers: any version of an opening, by its own controller only.
 			open := func(org, op, vehicle, controller string, era uint64) string {
@@ -629,42 +600,24 @@ func TestStore_WhoseRecordsCount(t *testing.T) {
 			copied := open(partner, repo.OpCreate, car, owner, 2)
 			other := open(partner, repo.OpCreate, car+"2", partner, 1)
 			for _, tc := range []struct {
-				commitments, want []string
+				commitments []string
+				want        map[string]string
 			}{
-				{[]string{first}, []string{owner}},
-				{[]string{second, first}, []string{owner}},
-				{[]string{first, own}, []string{owner, stranger}},
-				{[]string{copied, other}, []string{}},
-				{nil, []string{}},
+				{[]string{first}, map[string]string{first: owner}},
+				{[]string{second, first}, map[string]string{first: owner, second: owner}},
+				{[]string{first, own}, map[string]string{first: owner, own: stranger}},
+				{[]string{copied, other}, map[string]string{}},
+				{nil, map[string]string{}},
 			} {
 				got, err := s.Controllers(ctx, car, tc.commitments)
 				require.NoError(t, err)
-				assert.ElementsMatch(t, tc.want, got)
+				assert.Equal(t, tc.want, got)
 			}
 
-			add := func(from, coll, key, to, target, redelegate string) {
-				t.Helper()
-				appendRecord(t, s, from, repo.OpCreate, coll, key, `{"assignee":"`+to+`","permission":[{"target":"`+target+`"}]`+redelegate+`}`, "")
-			}
-			may, not := `,"dimo:redelegate":{"mode":"attenuated","maxDepth":2}`, `,"dimo:redelegate":{"mode":"none"}`
-			add(owner, coll, "a", partner, "at://"+owner+"/network.dimo.org.tag/t", may)
-			add(owner, coll, "b", "did:dimo:reader", car, not)
-			add(owner, coll, "c", "did:dimo:reader2", car, "")
-			add(owner, coll, "d", "did:dimo:other-car", car+"2", may)
-			add(partner, coll, "e", "did:dimo:sub", "dimo:inherit", may)
-			add(partner, coll, "f", owner, car, may) // a circle
-			add(stranger, coll, "g", "did:dimo:friend", car, may)
-			parties, err := s.Parties(ctx, []string{owner}, car)
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{owner, partner, "did:dimo:sub"}, parties)
-			parties, err = s.Parties(ctx, []string{"did:dimo:not-here"}, car)
-			require.NoError(t, err)
-			assert.Equal(t, []string{"did:dimo:not-here"}, parties)
-
-			// Roles and grants, by the orgs asked about only.
+			// Roles, by the orgs asked about only.
 			member := owner + "-member"
 			for _, org := range []string{owner, partner, stranger} {
-				add(org, role, "r", member, "dimo:inherit", "")
+				appendRecord(t, s, org, repo.OpCreate, role, "r", `{"assignee":"`+member+`","permission":[{"target":"dimo:inherit"}]}`, "")
 			}
 			appendRecord(t, s, partner, repo.OpTombstone, role, "r", "", "")
 			got, err := s.ActingFor(ctx, member, []string{owner, partner, "did:dimo:not-here"})
@@ -673,23 +626,166 @@ func TestStore_WhoseRecordsCount(t *testing.T) {
 			got, err = s.ActingFor(ctx, member+"2", []string{owner, partner})
 			require.NoError(t, err)
 			assert.Empty(t, got)
+		})
+	}
+}
 
-			add(owner, coll, "to-member", member, car, not)
-			add(owner, coll, "to-member-2", member, car+"2", not)
-			add(stranger, coll, "claim", member, car, not)
-			keys := func(orgs ...string) []string {
-				t.Helper()
-				sts, err := s.GrantsOver(ctx, member, car, orgs)
-				require.NoError(t, err)
-				out := []string{}
-				for _, st := range sts {
-					out = append(out, st.RKey)
-				}
-				return out
+// Each delegation is found where it hangs, unless nothing can come of it, and none
+// that hangs elsewhere, whoever wrote it.
+func TestStore_GrantsUnder(t *testing.T) {
+	for name, s := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			org, other := newOrg(t, s), newOrg(t, s)
+			car, member := org+"-car", org+"-member"
+			const coll = "network.dimo.delegation"
+			uri := func(key string) string { return "at://" + org + "/" + coll + "/" + key }
+			tag := func(key string) string { return "at://" + org + "/network.dimo.org.tag/" + key }
+			at := time.Now().Add(time.Hour)
+			type grant struct {
+				by, to, target, extra string
+				until                 time.Time
+				tombstone             string // by
 			}
-			assert.ElementsMatch(t, []string{"a", "to-member"}, keys(owner))
-			assert.ElementsMatch(t, []string{"a", "to-member", "f"}, keys(owner, partner))
-			assert.Empty(t, keys())
+			add := func(key string, g grant) {
+				t.Helper()
+				if g.by == "" {
+					g.by = org
+				}
+				if g.to == "" {
+					g.to = member
+				}
+				if g.target == "" {
+					g.target = car
+				}
+				constraint := ""
+				if !g.until.IsZero() {
+					constraint = `,"constraint":[{"leftOperand":"dateTime","operator":"gteq","rightOperand":"2020-01-01T00:00:00Z"},{"leftOperand":"dateTime","operator":"lteq","rightOperand":"` + g.until.UTC().Format(time.RFC3339Nano) + `"}]`
+				}
+				appendRecord(t, s, g.by, repo.OpCreate, coll, key, `{"assigner":"`+g.by+`","assignee":"`+g.to+`","permission":[{"target":"`+g.target+`"`+constraint+`}]`+g.extra+`}`, "")
+				if g.tombstone != "" {
+					by := g.tombstone
+					if by == "itself" {
+						by = ""
+					}
+					appendRecord(t, s, g.by, repo.OpTombstone, coll, key, "", by)
+				}
+			}
+			under := func(member string, limit int, links ...Link) []string {
+				t.Helper()
+				sts, err := s.GrantsUnder(ctx, GrantQuery{Vehicle: car, At: at, Links: links, Member: member, Limit: limit})
+				require.NoError(t, err)
+				got := []string{}
+				for _, st := range sts {
+					got = append(got, st.RKey)
+				}
+				return got
+			}
+			basis := func(keys ...string) string {
+				for i := range keys {
+					keys[i] = `"` + uri(keys[i]) + `"`
+				}
+				return `,"dimo:basis":[` + strings.Join(keys, ",") + `]`
+			}
+			const passable, letsHold, holds = `,"dimo:redelegate":{"mode":"attenuated"}`, `,"dimo:redelegate":{"mode":"attenuated","exclusive":true}`, `,"dimo:exclusive":["dimo:command.lock"]`
+
+			// Tags: in, moved out by an edit, taken off, somebody else's.
+			for key, to := range map[string]string{"in": "", "edited": org + "-car2", "off": "-"} {
+				appendRecord(t, s, org, repo.OpCreate, "network.dimo.org.tagMembership", key, `{"tag":"`+tag(key)+`","vehicle":"`+car+`"}`, "")
+				if to == "-" {
+					appendRecord(t, s, org, repo.OpTombstone, "network.dimo.org.tagMembership", key, "", "")
+				} else if to != "" {
+					appendRecord(t, s, org, repo.OpUpdate, "network.dimo.org.tagMembership", key, `{"tag":"`+tag(key)+`","vehicle":"`+to+`"}`, "")
+				}
+			}
+			appendRecord(t, s, other, repo.OpCreate, "network.dimo.org.tagMembership", "m", `{"tag":"`+tag("claimed")+`","vehicle":"`+car+`"}`, "")
+
+			// Roots.
+			add("root", grant{})
+			add("another-car", grant{target: car + "2"})
+			add("inherits-nothing", grant{target: "dimo:inherit"})
+			add("others", grant{by: other})
+			for _, key := range []string{"in", "edited", "off", "claimed"} {
+				add("tag-"+key, grant{target: tag(key)})
+			}
+			root := Link{org, ""}
+			assert.Equal(t, []string{"root", "tag-in", "tag-edited"}, under(member, 100, root))
+			assert.ElementsMatch(t, []string{"root", "tag-in", "tag-edited", "others"}, under(member, 100, root, Link{other, ""}))
+			assert.Equal(t, []string{"root", "tag-in"}, under(member, 2, root))
+			assert.Empty(t, under(member, 100))
+			assert.Empty(t, under(member, 100, Link{"did:dimo:not-here", ""}))
+
+			// Under a basis, one or one of several, by the link's org only.
+			add("child", grant{extra: basis("root")})
+			add("child-inherits", grant{target: "dimo:inherit", extra: basis("root")})
+			add("child-of-two", grant{extra: basis("x", "root")})
+			add("child-of-two-turned", grant{extra: basis("root", "x")})
+			add("child-of-another", grant{extra: basis("x")})
+			add("child-of-another-car", grant{target: car + "2", extra: basis("root")})
+			add("child-others", grant{by: other, extra: basis("root")})
+			assert.Equal(t, []string{"child", "child-inherits", "child-of-two", "child-of-two-turned"}, under(member, 100, Link{org, uri("root")}))
+			assert.Equal(t, []string{"child-of-two", "child-of-two-turned", "child-of-another"}, under(member, 100, Link{org, uri("x")}))
+			assert.Equal(t, []string{"child-others"}, under(member, 100, Link{other, uri("root")}))
+			assert.Len(t, under(member, 100, root, Link{org, uri("root")}, Link{org, uri("x")}), 8, "each once")
+
+			// To whom, and what for.
+			under2 := func(member string) []string { t.Helper(); return under(member, 100, Link{org, uri("two")}) }
+			two := basis("two")
+			acts, never := org+"-acts", org+"-never"
+			for _, did := range []string{acts, never} {
+				require.NoError(t, s.CreateOrg(ctx, Org{DID: did, KeyEnc: []byte("sealed")}))
+			}
+			appendRecord(t, s, acts, repo.OpCreate, "network.dimo.org.role", "r", `{"assignee":"`+member+`"}`, "")
+			add("to-member", grant{extra: two})
+			add("to-acting", grant{to: acts, extra: two})
+			add("to-never", grant{to: never, extra: two})
+			add("passable", grant{to: never, extra: two + passable})
+			add("not-passable", grant{to: never, extra: two + `,"dimo:redelegate":{"mode":"none","exclusive":true}`})
+			add("lets-hold", grant{to: never, extra: two + letsHold})
+			add("holds", grant{to: never, extra: two + holds})
+			add("holds-nothing", grant{to: never, extra: two + `,"dimo:exclusive":[]`})
+			add("holds-oddly", grant{to: never, extra: two + `,"dimo:exclusive":"all"`})
+			assert.Equal(t, []string{"to-member", "to-acting", "passable", "lets-hold"}, under2(member))
+			assert.Equal(t, []string{"lets-hold", "holds"}, under2(""))
+
+			// What is over, and what only looks so.
+			three := basis("three")
+			for _, by := range []string{"itself", org, member, other} {
+				for _, may := range []string{"", "from", "to", "either"} {
+					extra := three
+					if may != "" {
+						extra += `,"dimo:revocableBy":"` + may + `"`
+					}
+					add("by "+strings.TrimPrefix(by, org)+" may "+may, grant{extra: extra, tombstone: by})
+				}
+			}
+			assert.Equal(t, []string{"by itself may to", "by  may to", "by -member may ", "by -member may from",
+				"by " + other + " may ", "by " + other + " may from", "by " + other + " may to", "by " + other + " may either"}, under(member, 100, Link{org, uri("three")}))
+			before, err := s.GrantsUnder(ctx, GrantQuery{Vehicle: car, At: time.Now().Add(-time.Hour), Links: []Link{{org, uri("three")}}, Member: member, Limit: 100})
+			require.NoError(t, err)
+			assert.Len(t, before, 16, "none was revoked yet")
+
+			four := basis("four")
+			add("long-over", grant{extra: four, until: at.Add(-25 * time.Hour)})
+			add("just-over", grant{extra: four, until: at.Add(-23 * time.Hour)})
+			add("not-over", grant{extra: four, until: at.Add(time.Hour)})
+			appendRecord(t, s, org, repo.OpCreate, coll, "odd-end", `{"assigner":"`+org+`","assignee":"`+member+`","permission":[{"target":"`+car+`","constraint":[{"leftOperand":"dateTime","operator":"lteq","rightOperand":7},"x"]}]`+four+`}`, "")
+			assert.Equal(t, []string{"just-over", "not-over", "odd-end"}, under(member, 100, Link{org, uri("four")}))
+
+			// Only as it is now.
+			add("moved", grant{extra: basis("five")})
+			appendRecord(t, s, org, repo.OpUpdate, coll, "moved", `{"assigner":"`+org+`","assignee":"`+member+`","permission":[{"target":"`+car+`"}]`+basis("six")+`}`, "")
+			assert.Empty(t, under(member, 100, Link{org, uri("five")}))
+			assert.Equal(t, []string{"moved"}, under(member, 100, Link{org, uri("six")}))
+
+			// By one org, whatever the basis.
+			sts, err := s.AssignedBy(ctx, member, car, other)
+			require.NoError(t, err)
+			assert.Len(t, sts, 2)
+			sts, err = s.AssignedBy(ctx, acts, car, org)
+			require.NoError(t, err)
+			require.Len(t, sts, 1)
+			assert.Equal(t, "to-acting", sts[0].RKey)
 		})
 	}
 }

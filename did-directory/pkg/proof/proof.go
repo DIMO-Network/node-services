@@ -538,7 +538,7 @@ func (b *bundle) Exclusives(_ context.Context, vehicle string, at time.Time) ([]
 	}
 	var holds []delegation.ExclusiveHold
 	for _, e := range b.entries {
-		if e.collection != delegation.CollectionDelegation || !e.live() {
+		if e.collection != delegation.CollectionDelegation {
 			continue
 		}
 		s, err := e.stored()
@@ -546,6 +546,9 @@ func (b *bundle) Exclusives(_ context.Context, vehicle string, at time.Time) ([]
 			return nil, err
 		}
 		rec := &s.Record
+		if t := s.Tombstone; t != nil && !at.Before(t.At) && slices.Contains(delegation.Revokers(rec), t.By) {
+			continue
+		}
 		if len(rec.Exclusive) == 0 || !rec.Validity.Set().Contains(at) {
 			continue
 		}

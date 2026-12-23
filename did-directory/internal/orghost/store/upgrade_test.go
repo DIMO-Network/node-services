@@ -60,7 +60,7 @@ func TestPostgres_StartsOnLongDIDs(t *testing.T) {
 	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
 	require.NoError(t, err)
 	// Back to the schema of af4ffb1.
-	_, err = admin.Exec(t.Context(), `DROP INDEX commits_assignee_vehicle_hash_idx, commits_org_vehicle_hash_idx, commits_redelegable_idx, commits_org_exclusive_target_idx`)
+	_, err = admin.Exec(t.Context(), `DROP INDEX commits_assignee_vehicle_hash_idx, commits_link_idx, commits_links_idx`)
 	require.NoError(t, err)
 	org := newOrg(t, s)
 	relay, car := longDID(2200), longDID(2200)
@@ -84,7 +84,7 @@ func TestPostgres_StartsOnLongDIDs(t *testing.T) {
 		require.NoError(t, err, "start %d", i)
 		controllers, err := s.Controllers(t.Context(), car, []string{commitment})
 		require.NoError(t, err)
-		assert.Equal(t, []string{org}, controllers, "an opening from before there was a column for it")
+		assert.Equal(t, map[string]string{commitment: org}, controllers, "an opening from before there was a column for it")
 		got, err := s.AssignedOver(t.Context(), relay, car)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -154,7 +154,7 @@ func TestPostgres_PostQuantumDIDs(t *testing.T) {
 		assert.Equal(t, "g", one(s.Assigned(t.Context(), delegations, machine)))
 		assert.Equal(t, "r", one(s.Assigned(t.Context(), roles, machine)))
 		assert.Equal(t, "g", one(s.AssignedOver(t.Context(), machine, car)))
-		assert.Equal(t, "g", one(s.GrantsOver(t.Context(), machine, car, []string{org})))
+		assert.Equal(t, "g", one(s.GrantsUnder(t.Context(), GrantQuery{Vehicle: car, At: time.Now(), Links: []Link{{org, ""}}, Member: machine, Limit: 5})))
 		assert.Equal(t, "r", one(s.Roles(t.Context(), org, machine)))
 		assert.Equal(t, "c", one(s.Custody(t.Context(), org, car, machine)))
 		acting, err := s.ActingFor(t.Context(), machine, []string{org})
@@ -222,7 +222,7 @@ func TestPostgres_FillsOpeningsAfterwards(t *testing.T) {
 	for _, i := range []int{n - 1, 0, n / 2} {
 		got, err := s.Controllers(t.Context(), fmt.Sprint("did:dimo:car", i), []string{commitments[i]})
 		require.NoError(t, err)
-		assert.Equal(t, []string{org}, got)
+		assert.Equal(t, map[string]string{commitments[i]: org}, got)
 	}
 	appendRecord(t, s, org, repo.OpCreate, "network.dimo.org.tag", "t", `{"name":"t"}`, "")
 	require.Eventually(t, func() bool { return left() <= 1 }, 20*time.Second, 5*time.Millisecond)
@@ -316,7 +316,7 @@ func TestStore_UncastableMembershipTimes(t *testing.T) {
 			for i, ex := range []string{`"all"`, `[]`, `{}`, `null`, `3`} { // not claims, and not errors
 				appendRecord(t, s, attacker, repo.OpCreate, delegations, fmt.Sprintf("odd%d", i), `{"assignee":"did:dimo:x","permission":[{"target":"`+car+`"}],"dimo:exclusive":`+ex+`}`, "")
 			}
-			holds, err := s.Exclusives(t.Context(), car, []string{attacker, victim})
+			holds, err := s.GrantsUnder(t.Context(), GrantQuery{Vehicle: car, At: at, Links: []Link{{attacker, ""}, {victim, ""}}, Limit: 100})
 			require.NoError(t, err)
 			require.Len(t, holds, 1)
 			assert.Equal(t, "hold", holds[0].RKey)
@@ -330,25 +330,33 @@ func TestStore_UncastableMembershipTimes(t *testing.T) {
 }
 
 // Anybody may write about any vehicle into a repository of their own, and give
-// anybody a role or a grant. These lookups run for every /authorize about the
-// vehicle, so none may read what strangers wrote, and the grant and the hold that
-// are real must still be found.
+// anybody a role or a grant. So may somebody the controller once let pass a grant
+// on. These lookups run for every /authorize about the vehicle, so none may read
+// what they wrote, and the grant and the hold that are real must still be found.
 func TestPostgresStore_StrangersRecords(t *testing.T) {
 	dbURL, _ := schemaOfItsOwn(t)
 	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
-	owner, foreign := newOrg(t, s), newOrg(t, s)
+	owner, partner, foreign := newOrg(t, s), newOrg(t, s), newOrg(t, s)
 	car, member := owner+"-car", owner+"-member"
 	tag := "at://" + owner + "/network.dimo.org.tag/t"
 	add := func(coll, rkey, record string) { appendRecord(t, s, owner, repo.OpCreate, coll, rkey, record, "") }
 	opening := control.Opening{Controller: owner, Era: 1, Salt: strings.Repeat("A", 43)}
 	commitment, err := control.Commit(opening)
 	require.NoError(t, err)
+	const delegations = "network.dimo.delegation"
 	add("network.dimo.org.vehicleControl", car, fmt.Sprintf(`{"controller":%q,"era":1,"salt":%q}`, owner, opening.Salt))
 	add("network.dimo.org.tagMembership", "m", `{"tag":"`+tag+`","vehicle":"`+car+`","joinedAt":"2026-01-01T00:00:00Z"}`)
-	add("network.dimo.delegation", "hold", `{"assignee":"`+member+`","permission":[{"target":"`+tag+`"}],"dimo:exclusive":["dimo:command.lock"]}`)
+	add(delegations, "hold", `{"assigner":"`+owner+`","assignee":"`+member+`","permission":[{"target":"`+tag+`"}],"dimo:exclusive":["dimo:command.lock"]}`)
 	add("network.dimo.org.role", "r", `{"assignee":"`+member+`","permission":[{"target":"dimo:inherit"}]}`)
+	// The partner may pass a grant over the car on, and one over the whole fleet,
+	// too. A third, which it passed on most of all, was revoked.
+	for _, key := range []string{"pass", "fleet", "over"} {
+		target := map[string]string{"pass": car, "fleet": tag, "over": car}[key]
+		add(delegations, key, `{"assigner":"`+owner+`","assignee":"`+partner+`","permission":[{"target":"`+target+`"}],"dimo:redelegate":{"mode":"attenuated","exclusive":true}}`)
+	}
+	appendRecord(t, s, owner, repo.OpTombstone, delegations, "over", "", "")
 
 	// fill writes n records of each kind: by foreign about car, or, without them,
 	// by an org and about a vehicle of their own each.
@@ -358,33 +366,51 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 			_, err := s.pool.Exec(t.Context(), `INSERT INTO orgs (did, signing_key_ref, created_at) SELECT 'did:dimo:ordinary-' || i, 'x', now() FROM generate_series(1, $1::int) i`, n)
 			require.NoError(t, err)
 		}
-		exclusive := `'dimo:exclusive', json_build_array('x'), 'dimo:redelegate', json_build_object('mode', 'attenuated'))`
-		for i, r := range []struct{ coll, record string }{
-			{"network.dimo.org.tagMembership", `json_build_object('tag', 'at://' || o || '/network.dimo.org.tag/' || i, 'vehicle', v, 'joinedAt', '2026-01-01T00:00:00Z')`},
-			{"network.dimo.delegation", `json_build_object('assignee', $3::text, 'permission', json_build_array(json_build_object('target', 'at://' || o || '/network.dimo.org.tag/' || i)), ` + exclusive},
-			{"network.dimo.delegation", `json_build_object('assignee', $3::text, 'permission', json_build_array(json_build_object('target', v)), ` + exclusive},
-			{"network.dimo.org.role", `json_build_object('assignee', $3::text, 'permission', json_build_array(json_build_object('target', 'dimo:inherit')))`},
-			{"network.dimo.org.vehicleControl", `json_build_object('controller', o, 'era', i)`},
+		exclusive := `'dimo:exclusive', json_build_array('x'), 'dimo:redelegate', json_build_object('mode', 'attenuated', 'exclusive', true))`
+		under := func(target, basis string) string {
+			return `json_build_object('assigner', o, 'assignee', $3::text, 'permission', json_build_array(json_build_object('target', ` + target + `)), 'dimo:basis', json_build_array('at://` + owner + `/` + delegations + `/` + basis + `'), ` + exclusive
+		}
+		for i, r := range []struct{ by, coll, record string }{
+			{foreign, "network.dimo.org.tagMembership", `json_build_object('tag', 'at://' || o || '/network.dimo.org.tag/' || i, 'vehicle', v, 'joinedAt', '2026-01-01T00:00:00Z')`},
+			{foreign, delegations, `json_build_object('assigner', o, 'assignee', $3::text, 'permission', json_build_array(json_build_object('target', 'at://' || o || '/network.dimo.org.tag/' || i)), ` + exclusive},
+			{foreign, delegations, `json_build_object('assigner', o, 'assignee', $3::text, 'permission', json_build_array(json_build_object('target', v)), ` + exclusive},
+			{foreign, delegations, under(`v`, "pass")},
+			{foreign, "network.dimo.org.role", `json_build_object('assignee', $3::text, 'permission', json_build_array(json_build_object('target', 'dimo:inherit')))`},
+			{foreign, "network.dimo.org.vehicleControl", `json_build_object('controller', o, 'era', i)`},
+			// By the partner: under what was revoked, and for other cars of the fleet.
+			{partner, delegations, under(`v`, "over")},
+			{partner, delegations, under(`'dimo:inherit'`, "over")},
+			{partner, delegations, under(`v || i`, "fleet")},
 		} {
+			if foreign == "" {
+				r.by = ""
+			}
 			_, err := s.pool.Exec(t.Context(), `
 				INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig, opens)
 				SELECT o, $4::int + i, 'c' || ($4::int + i), '', 'r' || i, 'create', $5::text,
 					CASE WHEN $5::text LIKE '%vehicleControl' THEN v ELSE $4::int || '-' || i END,
 					(CASE WHEN $3::text <> '' THEN `+r.record+` END)::text, 'x', '{}', now(), '', 'sha256:' || i
 				FROM (SELECT i, CASE $1::text WHEN '' THEN 'did:dimo:ordinary-' || i ELSE $1 END o, CASE $2::text WHEN '' THEN 'did:dimo:car-' || i ELSE $2 END v
-					FROM generate_series(1, $6::int) i) x`, foreign, car, member, (i+1)*1_000_000, r.coll, n)
+					FROM generate_series(1, $6::int) i) x`, r.by, car, member, (i+1)*1_000_000, r.coll, n)
 			require.NoError(t, err)
 		}
 		_, err := s.pool.Exec(t.Context(), `INSERT INTO heads (org, collection, rkey, record_seq) SELECT org, collection, rkey, max(seq) FROM commits GROUP BY 1, 2, 3 ON CONFLICT DO NOTHING`)
 		require.NoError(t, err)
 	}
-	// The database's statistics are from before the strangers came, and later from
-	// after.
+	// The database's statistics are from before they came, and later from after.
 	fill(2_000, "", "")
 	_, err = s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
 	require.NoError(t, err)
-	fill(50_000, foreign, car)
+	fill(20_000, foreign, car)
 
+	keys := func(sts []Stored, err error) (out []string) {
+		t.Helper()
+		require.NoError(t, err)
+		for _, st := range sts {
+			out = append(out, st.RKey)
+		}
+		return out
+	}
 	for _, analyzed := range []bool{false, true} {
 		if analyzed {
 			_, err := s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
@@ -397,20 +423,16 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 			start := time.Now()
 			controllers, err := s.Controllers(t.Context(), car, []string{commitment})
 			require.NoError(t, err)
-			require.Equal(t, []string{owner}, controllers)
-			orgs, err := s.Parties(t.Context(), controllers, car)
-			require.NoError(t, err)
-			require.Equal(t, []string{owner}, orgs)
-			acting, err := s.ActingFor(t.Context(), member, orgs)
+			require.Equal(t, map[string]string{commitment: owner}, controllers)
+			acting, err := s.ActingFor(t.Context(), member, []string{owner, partner})
 			require.NoError(t, err)
 			require.Equal(t, []string{owner}, acting)
-			grants, err := s.GrantsOver(t.Context(), member, car, orgs)
-			require.NoError(t, err)
-			require.Len(t, grants, 1)
-			holds, err := s.Exclusives(t.Context(), car, orgs)
-			require.NoError(t, err)
-			require.Len(t, holds, 1)
-			assert.Equal(t, "hold", holds[0].RKey)
+			for _, who := range []string{"", member} {
+				q := GrantQuery{Vehicle: car, At: time.Now(), Links: []Link{{owner, ""}}, Member: who, Limit: 1001}
+				require.Equal(t, []string{"hold", "pass", "fleet"}, keys(s.GrantsUnder(t.Context(), q)))
+				q.Links = []Link{{partner, "at://" + owner + "/" + delegations + "/pass"}, {partner, "at://" + owner + "/" + delegations + "/fleet"}}
+				require.Empty(t, keys(s.GrantsUnder(t.Context(), q)))
+			}
 			took = append(took, time.Since(start))
 		}
 		t.Logf("analyzed %v: %s", analyzed, took)
@@ -439,7 +461,7 @@ func TestPostgres_ControllersWithoutStoring(t *testing.T) {
 	for range 2 {
 		got, err := s.Controllers(t.Context(), "did:dimo:car", []string{commitment})
 		require.NoError(t, err)
-		assert.Equal(t, []string{org}, got)
+		assert.Equal(t, map[string]string{commitment: org}, got)
 		got, err = s.Controllers(t.Context(), "did:dimo:car", []string{"sha256:other"})
 		require.NoError(t, err)
 		assert.Empty(t, got)

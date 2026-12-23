@@ -2,7 +2,6 @@ package orghost
 
 import (
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
@@ -103,9 +102,7 @@ func (s *Server) myDelegations(c *fiber.Ctx) error {
 	case assigner == "":
 		assigned, err = s.repo.Store.AssignedOver(c.Context(), me, vehicle)
 	default:
-		// Those to an org the caller has a role in come too, and are not its own.
-		assigned, err = s.repo.Store.GrantsOver(c.Context(), me, vehicle, []string{assigner})
-		assigned = slices.DeleteFunc(assigned, func(st store.Stored) bool { return assignee(st) != me })
+		assigned, err = s.repo.Store.AssignedBy(c.Context(), me, vehicle, assigner)
 	}
 	if err != nil {
 		return s.fail(c, err)
