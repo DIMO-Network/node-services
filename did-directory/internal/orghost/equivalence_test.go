@@ -120,11 +120,14 @@ func said(cov *delegation.Coverage, err error) string {
 // random hosts, for everybody on them, as controller, by one grant, by any, and for
 // a proof.
 //
+// And with a limit that what is on the host is far beyond, an answer is that one or
+// an error. By any grant it may be another grant that covers, if one does.
+//
 // ORG_HOST_TEST_WORLDS=200 asks about that many hosts, new ones each time.
 func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
-			now, kinds := uint64(time.Now().UnixNano()), map[string]int{}
+			now, kinds, limited := uint64(time.Now().UnixNano()), map[string]int{}, map[string]int{}
 			seed, worlds := uint64(13), 1
 			if n, err := strconv.Atoi(os.Getenv("ORG_HOST_TEST_WORLDS")); err == nil {
 				seed, worlds = now, n
@@ -136,30 +139,43 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 				repo := &Repository{Store: st, Signer: noKeys{}, Now: func() time.Time { return at }}
 				s := &Server{repo: repo, resolver: &Resolver{Store: st, Control: w.States, Now: repo.now}, log: zerolog.Nop()}
 				all := newEverything(t, w, st)
-				same := func(question, want, got string) {
+				same := func(question, want string, ask func() string) {
 					t.Helper()
+					s.resolver.most = 0
+					got := ask()
 					k := strings.Fields(want)[:2]
 					if k[1] == "chain" {
 						k = strings.Fields(want)[:4]
 					}
 					kinds[strings.Join(k, " ")]++
 					require.Equal(t, want, got, "seed %d on %s: %s", seed+i, at.Format(time.DateOnly), question)
+					for _, most := range map[string][]int{"memory": {1, 2, 3, 4, 6, 9, 14}, "postgres": {2, 5}}[name] {
+						s.resolver.most = most
+						got := ask()
+						switch {
+						case got == want:
+							limited["whole"]++
+						case strings.HasPrefix(got, "failed "+ErrResolve.Error()+": "+store.ErrTooMany.Error()):
+							limited["too many"]++
+						case strings.Contains(question, "AnyGrant:true") && strings.HasPrefix(want, "200") && strings.HasPrefix(got, "200"):
+							limited["another grant"]++
+						case got == strings.Replace(want, `"recoveryUsed":true,`, "", 1):
+							// It overrode a hold of an ability that nobody asked for,
+							// which isn't looked at then.
+							limited["recovery not said"]++
+						default:
+							require.Equal(t, want, got, "seed %d on %s, at most %d: %s", seed+i, at.Format(time.DateOnly), most, question)
+						}
+					}
 				}
 				var reference func() *everything
 				ask := func(req AuthorizeRequest) {
 					t.Helper()
 					want := said(reference().authorize(t.Context(), req, at))
-					ev := s.evaluator()
-					var got string
-					switch {
-					case req.AnyGrant:
-						got = said(s.authorizeAny(t.Context(), ev, req, at))
-					case req.URI == "":
-						got = said(s.authorizeController(t.Context(), ev, req, at))
-					default:
-						got = said(ev.Authorize(t.Context(), req.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at))
-					}
-					same(fmt.Sprintf("%+v", req), want, got)
+					same(fmt.Sprintf("%+v", req), want, func() string {
+						cov, _, err := s.answer(t.Context(), req, at)
+						return said(cov, err)
+					})
 				}
 				for _, d := range map[string][]int{"memory": {9, 16, 23}, "postgres": {16}}[name] {
 					at = worldtest.Day(d).Add(12 * time.Hour)
@@ -178,12 +194,16 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 						}
 						for _, g := range w.Grants {
 							want := said((&delegation.Evaluator{Resolver: reference()}).Coverage(t.Context(), g.URI, car, at))
-							same("proof of "+g.URI, want, said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(t.Context(), g.URI, car, at)))
+							same("proof of "+g.URI, want, func() string {
+								return said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(t.Context(), g.URI, car, at))
+							})
 						}
 					}
 				}
 			}
-			t.Logf("answers: %v", kinds)
+			t.Logf("answers: %v, and with a limit: %v", kinds, limited)
+			assert.Positive(t, limited["whole"])
+			assert.Positive(t, limited["too many"])
 			assert.Positive(t, kinds["200 chain of 1"])
 			assert.Positive(t, kinds["200 chain of 3"])
 			assert.Positive(t, kinds["403 "+CodeExclusiveHold])
