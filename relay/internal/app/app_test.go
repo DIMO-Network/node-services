@@ -72,7 +72,7 @@ func newRelayed(t *testing.T) *relayed {
 	r.w.PublishAddress(did("car"), acme)
 	r.w.SetOwner(1, wallet(1))
 	require.NoError(t, r.a.directory.Follow(t.Context()))
-	_, err = store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+	_, _, err = store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
 	require.NoError(t, err)
 	require.NoError(t, r.a.set.Reload(t.Context()))
 	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds

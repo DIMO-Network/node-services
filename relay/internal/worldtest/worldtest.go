@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,7 +50,8 @@ type World struct {
 	onRead  func(did string)
 	Asked   []string // the queries identity-api got
 	reads   int
-	headers http.Header // of the org host's last request
+	headers http.Header
+	asked   url.Values // of the org host's last request
 }
 
 type line struct {
@@ -233,10 +235,13 @@ func (w *World) SetGrants(vehicle string, entries ...map[string]any) {
 func (w *World) orgHost(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.headers = r.Header.Clone()
+	w.headers, w.asked = r.Header.Clone(), r.URL.Query()
 	v := r.URL.Query().Get("vehicle")
 	_ = json.NewEncoder(rw).Encode(map[string]any{"at": "2026-01-01T00:00:00Z", "delegations": append([]map[string]any{}, w.grants[v]...), "vehicle": v})
 }
+
+// OrgHostAsked is the org host's last query.
+func (w *World) OrgHostAsked() url.Values { w.mu.Lock(); defer w.mu.Unlock(); return w.asked }
 
 // OrgHostHeaders are the headers of the org host's last request.
 func (w *World) OrgHostHeaders() http.Header { w.mu.Lock(); defer w.mu.Unlock(); return w.headers }

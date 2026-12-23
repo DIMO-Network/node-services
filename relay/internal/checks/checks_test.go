@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func newStore(t *testing.T) *links.Store {
 
 func connect(t *testing.T, s *links.Store, token uint64, owner string) links.Link {
 	t.Helper()
-	l, err := s.Connect(t.Context(), links.Link{TokenID: token, VehicleDID: did("car" + letters(token)), NodeID: "a", Controller: did("fleet"), Owner: owner})
+	l, _, err := s.Connect(t.Context(), links.Link{TokenID: token, VehicleDID: did("car" + letters(token)), NodeID: "a", Controller: did("fleet"), Owner: owner})
 	require.NoError(t, err)
 	return l
 }
@@ -139,6 +140,7 @@ func TestGiven(t *testing.T) {
 	assert.False(t, given(), "no grant")
 	w.SetGrants(car, worldtest.Grant(me, car))
 	assert.True(t, given())
+	assert.Equal(t, url.Values{"vehicle": {car}, "assigner": {me}}, w.OrgHostAsked(), "strangers' are not asked for")
 
 	// The request proves the relay, for this host and this path.
 	r := httptest.NewRequest(http.MethodGet, "/", nil)

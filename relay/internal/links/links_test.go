@@ -88,7 +88,7 @@ func link(token uint64, node string) Link {
 
 func connect(t *testing.T, s *Store, l Link) Link {
 	t.Helper()
-	out, err := s.Connect(t.Context(), l)
+	out, _, err := s.Connect(t.Context(), l)
 	require.NoError(t, err)
 	return out
 }
@@ -135,7 +135,7 @@ func TestStore_ConnectConflicts(t *testing.T) {
 	connect(t, s, link(1, "a"))
 	same := link(2, "a")
 	same.VehicleDID = link(1, "a").VehicleDID
-	_, err := s.Connect(t.Context(), same)
+	_, _, err := s.Connect(t.Context(), same)
 	assert.ErrorIs(t, err, ErrDIDTaken)
 
 	// The DID has a new controller, who is not locked out by the row the earlier
@@ -157,11 +157,11 @@ func TestStore_Limits(t *testing.T) {
 	s := open(t, pgtest.URL(t), Limits{PerNode: 2, Total: 3})
 	connect(t, s, link(1, "a"))
 	connect(t, s, link(2, "a"))
-	_, err := s.Connect(t.Context(), link(3, "a"))
+	_, _, err := s.Connect(t.Context(), link(3, "a"))
 	assert.ErrorIs(t, err, ErrNodeFull)
 	connect(t, s, link(2, "a")) // its own place
 	connect(t, s, link(3, "b"))
-	_, err = s.Connect(t.Context(), link(4, "b"))
+	_, _, err = s.Connect(t.Context(), link(4, "b"))
 	assert.ErrorIs(t, err, ErrRelayFull)
 }
 

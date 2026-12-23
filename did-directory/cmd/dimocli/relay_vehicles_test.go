@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/hex"
 	"encoding/json"
@@ -50,6 +51,7 @@ type relayWorld struct {
 	links   map[string]string   // token: DID
 	refuse  map[string]*refusal // "PUT /v1/vehicles/3": the relay's answer
 	fail    map[string]bool     // "org DELETE", "relay DELETE"
+	session string              // the one the relay takes
 }
 
 func (w *relayWorld) note(format string, args ...any) {
@@ -153,7 +155,10 @@ func newRelayWorld(t *testing.T) *relayWorld {
 		case r.Method == http.MethodPut:
 			var in struct{ NodeID, Code, VehicleDID string }
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			assert.Equal(t, "session", r.Header.Get("X-Dimo-Session"))
+			if s := r.Header.Get("X-Dimo-Session"); s != w.session {
+				answer(rw, http.StatusUnauthorized, map[string]string{"error": "sign-in-again", "message": "sign in"})
+				return
+			}
 			if key := "network.dimo.delegation/" + grantKey(testRelayDID, in.VehicleDID); w.records[key] == nil || w.revoked[key] {
 				answer(rw, http.StatusConflict, map[string]string{"error": "no-grant", "message": "grant first"})
 				return
@@ -175,7 +180,7 @@ func newRelayWorld(t *testing.T) *relayWorld {
 	dauth := newAudienceDauth(t, pub)
 	w.f, err = newFleet(t.Context(), dir.BaseURL(), dauth.url, w.apiURL, w.orgURL, "", w.out)
 	require.NoError(t, err)
-	w.f.Session = "session"
+	w.f.Session, w.session = "session", "session"
 	return w
 }
 
@@ -252,6 +257,28 @@ func TestRelayConnect(t *testing.T) {
 	assert.Equal(t, 2, w.ops("1"))
 	assert.Equal(t, first, w.f.book["1"].DID)
 	assert.NotContains(t, w.out.String(), "custody key")
+}
+
+// A long run outlives the hour a session is good for. The owner's key signs in
+// again; a session from a file can't, and the vehicle fails with nothing published.
+func TestRelayConnect_SignsInAgain(t *testing.T) {
+	w := newRelayWorld(t)
+	require.NoError(t, w.connect("1"))
+	w.mu.Lock()
+	w.session = "session 2"
+	w.mu.Unlock()
+	err := w.connect("2")
+	assert.Error(t, err)
+	assert.Contains(t, w.out.String(), "sign-in-again")
+	assert.Empty(t, w.address("2"))
+	signed := 0
+	w.f.SignIn = func(context.Context) (string, error) { signed++; return "session 2", nil }
+	require.NoError(t, w.connect("2", "3"))
+	assert.Equal(t, 1, signed)
+	w.f.SignIn = func(context.Context) (string, error) { signed++; return "never right", nil }
+	w.f.Session = "old"
+	assert.Error(t, w.connect("4"))
+	assert.Equal(t, 2, signed, "once a vehicle")
 }
 
 // Nothing is public, and nothing happens at all, before the person says yes.
@@ -391,9 +418,14 @@ func TestTokenIDs(t *testing.T) {
 		require.NoError(t, os.WriteFile(p, []byte(s), 0o600))
 		return p
 	}
+	many := "100000"
+	for i := 100001; i < 100300; i++ {
+		many += "," + strconv.Itoa(i)
+	}
 	for in, want := range map[string][]string{
 		"1,2, 3":            {"1", "2", "3"},
 		"7":                 {"7"},
+		many:                strings.Split(many, ","),
 		file("1\n2\n\n2\n"): {"1", "2"},
 		file("token_id,plate\n5,AB\n6,\"C,D\"\n"): {"5", "6"},
 		file("\ufeff8\r\n9\r\n"):                  {"8", "9"},
@@ -441,6 +473,7 @@ func TestWalletSession(t *testing.T) {
 		case "/auth/web3/generate_challenge":
 			assert.Equal(t, address, r.Form.Get("address"))
 			assert.Equal(t, "openid email", r.Form.Get("scope"))
+			assert.Equal(t, testRelayDID, r.Form.Get("nonce"))
 			_ = json.NewEncoder(w).Encode(map[string]string{"state": "st", "challenge": challenge})
 		case "/auth/web3/submit_challenge":
 			assert.Equal(t, "st", r.Form.Get("state"))
@@ -459,16 +492,16 @@ func TestWalletSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owner.key")
 	require.NoError(t, os.WriteFile(path, []byte(key+"\n"), 0o600))
 	hc := &http.Client{Timeout: 5 * time.Second}
-	got, err := walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path)
+	got, err := walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path, testRelayDID)
 	require.NoError(t, err)
 	assert.Equal(t, "tok", got)
 
 	require.NoError(t, os.Chmod(path, 0o644))
-	_, err = walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path)
+	_, err = walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path, testRelayDID)
 	assert.Error(t, err, "a key others may read")
 	require.NoError(t, os.WriteFile(path, []byte("hunter2"), 0o600))
 	require.NoError(t, os.Chmod(path, 0o600))
-	_, err = walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path)
+	_, err = walletSession(t.Context(), hc, dex.URL, "https://login.dimo.org", path, testRelayDID)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "hunter2")
 }

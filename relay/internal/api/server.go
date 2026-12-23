@@ -185,6 +185,10 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "unauthorized", "connecting needs an identity token and a DIMO session")
 		return
 	}
+	if !c.connects(time.Now()) {
+		fail(w, http.StatusUnauthorized, "sign-in-again", "connecting needs a DIMO session of the last hour, asked for with the identity token's DID as its nonce")
+		return
+	}
 	var in putVehicle
 	if !read(w, r, &in) {
 		return
@@ -226,7 +230,7 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, "read the vehicle's document", err)
 		return
 	}
-	l, err := s.Store.Connect(ctx, links.Link{TokenID: token, VehicleDID: in.VehicleDID, NodeID: node.ID, Address: address, Controller: c.DID, Owner: c.Wallet})
+	l, known, err := s.Store.Connect(ctx, links.Link{TokenID: token, VehicleDID: in.VehicleDID, NodeID: node.ID, Address: address, Controller: c.DID, Owner: c.Wallet})
 	switch {
 	case errors.Is(err, links.ErrDIDTaken):
 		fail(w, http.StatusConflict, "did-taken", "the vehicle DID is connected under another token")
@@ -238,8 +242,12 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, "write the link", err)
 		return
 	}
-	// The feed passed over the vehicle until the line above, so the address may
-	// have changed since it was read. From here on the feed tells.
+	// The feed passed over a vehicle that had no row until the line above, so the
+	// address may have changed since it was read. From here on the feed tells.
+	if known {
+		s.connected(w, r, l, node)
+		return
+	}
 	if address, err = s.Address(ctx, in.VehicleDID); err != nil {
 		// Not known means not published: nothing goes out on a guess.
 		if err2 := s.Store.SetAddress(context.WithoutCancel(ctx), l, ""); err2 != nil {
@@ -255,6 +263,10 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		}
 		l.Address = address
 	}
+	s.connected(w, r, l, node)
+}
+
+func (s *Server) connected(w http.ResponseWriter, r *http.Request, l links.Link, node nodes.Info) {
 	s.reload(r)
 	out := s.vehicle(l)
 	out.Address = node.Address()

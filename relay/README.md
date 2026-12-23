@@ -20,13 +20,13 @@ Nothing recorded before both were true is ever sent, also when the device upload
 Two credentials:
 
 - `Authorization: DPoP <identity token>` with a `DPoP` proof: from DIMO's dauth, for this API's base URL. Its `sub` is the vehicle's controller.
-- `X-Dimo-Session`: a DIMO session issued to the dex client `node-relay` and to no other app. Its wallet owns the vehicle's NFT.
+- `X-Dimo-Session`: a DIMO session issued to the dex client `node-relay` and to no other app. Its wallet owns the vehicle's NFT. To connect, it has to be at most an hour old and to have been asked for with the identity token's DID as its `nonce` (dex copies that into the token). So a session that leaked connects nothing: it names its owner's DID, whose key the thief doesn't have. Without such a session `PUT` answers 401 `sign-in-again`. Reading and disconnecting take any session of this client.
 
 | Route | Credentials | Answers |
 |---|---|---|
 | `GET /v1/nodes/{id}?code=` | none | 200 `{nodeId, hostname, relayDid, address}`; 404 for a wrong code or no such node |
 | `GET /v1/vehicles` | either, scope `read` | 200, the caller's connections |
-| `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 503 when a check can't be made |
+| `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 401 `sign-in-again`; 503 when a check can't be made |
 | `DELETE /v1/vehicles/{tokenId}` | either, scope `write` | 204; 404 for a vehicle the caller hasn't connected |
 
 `PUT` needs a live `telemetry:write` grant to the relay's DID, written by the controller itself. A grant passed on by somebody else doesn't count, since it doesn't show who controls the vehicle.
@@ -66,7 +66,7 @@ Port 8080 is the API. Port 8888 has `/live`, `/ready` (Postgres answers and the 
 
 Once for each environment, by hand:
 
-1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key and publish it: `dimocli update --did <relay DID> --signing-key <its did:key>`. Put the DID into `RELAY_DID`.
+1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key, `openssl ecparam -name prime256v1 -genkey -noout -out relay.pem`, and publish its public half: `dimocli update --did <relay DID> --signing-key "$(dimocli pubkey --pem relay.pem)"`. Put the DID into `RELAY_DID`.
 2. **The secret** `<namespace>/node-relay` in Secrets Manager, one JSON object:
 
    | Property | Value |

@@ -46,6 +46,20 @@ type Auth struct {
 type caller struct {
 	DID    string // proven by a token with the scope asked for and a fresh proof
 	Wallet string // lower case
+	// Signed is when the wallet's session was issued, and For the DID it names.
+	Signed time.Time
+	For    string
+}
+
+// connects is whether c's session lets c's DID connect the wallet's vehicles.
+//
+// A session lasts two weeks and is worth its wallet to whoever holds it, so one
+// that leaked must not be enough to send the owner's data to a thief's node.
+// Whoever signs in for connecting asks for the session with their DID as its
+// nonce, which dex copies into it. The wallet signs in anew for that, and only
+// the key of that DID can use the session here.
+func (c caller) connects(now time.Time) bool {
+	return c.DID != "" && c.For == c.DID && now.Sub(c.Signed) <= sessionAge
 }
 
 var (
@@ -56,6 +70,8 @@ var (
 const (
 	leeway   = 30 * time.Second
 	proofAge = 2 * time.Minute
+	// sessionAge is how old a session may be to connect a vehicle.
+	sessionAge = time.Hour
 	// maxToken bounds a credential before it is parsed.
 	maxToken = 8 << 10
 )
@@ -69,6 +85,7 @@ type identityClaims struct {
 type sessionClaims struct {
 	jwt.RegisteredClaims
 	Address string `json:"ethereum_address"`
+	Nonce   string `json:"nonce"`
 }
 
 // caller reads the request's credentials. One that is there and not good is an
@@ -82,7 +99,7 @@ func (a *Auth) caller(r *http.Request, scope string) (caller, error) {
 		}
 	}
 	if r.Header.Get(SessionHeader) != "" {
-		if c.Wallet, err = a.wallet(r); err != nil {
+		if err = a.wallet(r, &c); err != nil {
 			return caller{}, err
 		}
 	}
@@ -92,25 +109,29 @@ func (a *Auth) caller(r *http.Request, scope string) (caller, error) {
 	return c, nil
 }
 
-func (a *Auth) wallet(r *http.Request) (string, error) {
+func (a *Auth) wallet(r *http.Request, c *caller) error {
 	raw, err := single(r, SessionHeader)
 	if err != nil {
-		return "", err
+		return err
 	}
 	var claims sessionClaims
-	_, err = jwt.NewParser(jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(a.SessionIssuer), jwt.WithExpirationRequired(), jwt.WithLeeway(leeway)).
+	_, err = jwt.NewParser(jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(a.SessionIssuer), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(leeway)).
 		ParseWithClaims(raw, &claims, a.SessionKeys)
 	if err != nil {
-		return "", fmt.Errorf("%w: session: %w", errUnauthorized, err)
+		return fmt.Errorf("%w: session: %w", errUnauthorized, err)
 	}
 	if !slices.Equal(claims.Audience, jwt.ClaimStrings{a.SessionClient}) {
-		return "", fmt.Errorf("%w: the session is for another app", errUnauthorized)
+		return fmt.Errorf("%w: the session is for another app", errUnauthorized)
 	}
 	address := checks.Address(claims.Address)
 	if address == "" {
-		return "", fmt.Errorf("%w: the session has no wallet", errUnauthorized)
+		return fmt.Errorf("%w: the session has no wallet", errUnauthorized)
 	}
-	return address, nil
+	c.Wallet, c.For = address, claims.Nonce
+	if claims.IssuedAt != nil {
+		c.Signed = claims.IssuedAt.Time
+	}
+	return nil
 }
 
 func (a *Auth) did(r *http.Request, scope string) (string, error) {

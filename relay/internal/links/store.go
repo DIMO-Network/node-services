@@ -95,12 +95,16 @@ func (s *Store) Of(ctx context.Context, controller, owner string) ([]Link, error
 // Connect writes l's choice: its token, DID, node, controller, owner and the
 // address its document publishes now. A row the same person already had for the
 // same node goes on where it is, so calling again loses nothing; any other
-// change starts from now.
-func (s *Store) Connect(ctx context.Context, l Link) (Link, error) {
-	var out Link
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+// change starts from now. known is whether the DID had a row with this address
+// already, which the feed then kept.
+func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// One at a time, so the counts below hold.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('node_relay_connect'))`); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM links WHERE token_id = $1 AND vehicle_did = $2 AND address = $3)`,
+			int64(l.TokenID), l.VehicleDID, l.Address).Scan(&known); err != nil {
 			return err
 		}
 		var onNode, total int
@@ -141,9 +145,9 @@ func (s *Store) Connect(ctx context.Context, l Link) (Link, error) {
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "links_vehicle_did_key" {
-		return Link{}, ErrDIDTaken
+		return Link{}, false, ErrDIDTaken
 	}
-	return out, err
+	return out, known, err
 }
 
 // Delete removes token's row when controller or owner is its own, and reports
