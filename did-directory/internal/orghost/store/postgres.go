@@ -18,6 +18,9 @@ import (
 type PostgresStore struct {
 	pool *pgxpool.Pool
 	log  zerolog.Logger
+	// stop ends the backfill, and filled is closed when it is over.
+	stop   context.CancelFunc
+	filled chan struct{}
 }
 
 // NewPostgresStore connects to connStr and ensures the schema exists.
@@ -33,6 +36,14 @@ func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (
 	if err := s.ensureSchema(ctx); err != nil {
 		return nil, fmt.Errorf("ensure schema: %w", err)
 	}
+	fillCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	s.stop, s.filled = stop, make(chan struct{})
+	go func() {
+		defer close(s.filled)
+		if n, err := s.fillOpenings(fillCtx); err != nil && fillCtx.Err() == nil {
+			s.log.Warn().Err(err).Int("done", n).Msg("working out the openings of earlier records; the lookups go on doing it")
+		}
+	}()
 	return s, nil
 }
 
@@ -48,18 +59,27 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			signing_key_ref TEXT,
 			created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
-		ALTER TABLE orgs ADD COLUMN IF NOT EXISTS signing_key_ref TEXT;
-		-- How far each org's log is on the commit feed (spec 2026-12-02 §5).
-		ALTER TABLE orgs ADD COLUMN IF NOT EXISTS published_seq BIGINT NOT NULL DEFAULT 0;
-		ALTER TABLE orgs ALTER COLUMN signing_key_enc DROP NOT NULL;
 		-- The register daily cap counts the orgs created in the last day.
 		CREATE INDEX IF NOT EXISTS orgs_created_at_idx ON orgs (created_at);
-		-- Exactly one of the sealed key and the KMS key (R4-F11). Postgres has no
-		-- ADD CONSTRAINT IF NOT EXISTS, so it is added once to a table that
-		-- predates it; a start over rows that break it fails, naming it.
+		-- Each change of the table only when it is due: the statements take the
+		-- strongest lock also when there is nothing to do, and every write of a
+		-- commit is in their way.
 		DO $$
 		BEGIN
-			IF NOT EXISTS (SELECT 1 FROM pg_constraint
+			IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'signing_key_ref') THEN
+				ALTER TABLE orgs ADD COLUMN signing_key_ref TEXT;
+			END IF;
+			-- How far each org's log is on the commit feed (spec 2026-12-02 §5).
+			IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'published_seq') THEN
+				ALTER TABLE orgs ADD COLUMN published_seq BIGINT NOT NULL DEFAULT 0;
+			END IF;
+			IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'signing_key_enc' AND attnotnull) THEN
+				ALTER TABLE orgs ALTER COLUMN signing_key_enc DROP NOT NULL;
+			END IF;
+			-- Exactly one of the sealed key and the KMS key (R4-F11). Postgres has no
+			-- ADD CONSTRAINT IF NOT EXISTS, so it is added once to a table that
+			-- predates it; a start over rows that break it fails, naming it.
+			IF NOT EXISTS (SELECT FROM pg_constraint
 					WHERE conname = 'orgs_one_signing_key' AND conrelid = 'orgs'::regclass) THEN
 				ALTER TABLE orgs ADD CONSTRAINT orgs_one_signing_key
 					CHECK ((signing_key_enc IS NULL) <> (signing_key_ref IS NULL));
@@ -109,8 +129,6 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			expires_at TIMESTAMPTZ NOT NULL,
 			PRIMARY KEY (jkt, jti)
 		);
-		CREATE INDEX IF NOT EXISTS dpop_proofs_subject_idx ON dpop_proofs (md5(subject), expires_at);
-		CREATE INDEX IF NOT EXISTS dpop_proofs_expires_idx ON dpop_proofs (expires_at);
 		CREATE TABLE IF NOT EXISTS pending (
 			org          TEXT NOT NULL REFERENCES orgs(did),
 			id           TEXT NOT NULL,
@@ -122,99 +140,118 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			created_at   TIMESTAMPTZ NOT NULL,
 			PRIMARY KEY (org, id)
 		);
-
-		-- The resolver's lookups (plan §3.3), as partial expression indexes over
-		-- the derived jsonb. They index every version of a record; the join to
-		-- heads is what picks the current one.
-		CREATE INDEX IF NOT EXISTS commits_membership_idx ON commits (org, (record_json->>'tag'), (record_json->>'vehicle'))
-			WHERE collection = 'network.dimo.org.tagMembership';
-		CREATE INDEX IF NOT EXISTS commits_membership_vehicle_idx ON commits (org, (record_json->>'vehicle'))
-			WHERE collection = 'network.dimo.org.tagMembership';
-		-- A btree row holds 2,704 bytes at most, and a post-quantum did:key is
-		-- longer. So wherever a DID may be one, the index is of its hash, and the
-		-- lookup compares the DID as well (rehash).
-		CREATE INDEX IF NOT EXISTS commits_custody_idx ON commits (md5(record_json->>'vehicle'), md5(record_json->>'holder'))
-			WHERE collection = 'network.dimo.org.custody';
-		-- Delegations and roles are ODRL policies: to is the assignee, covers is
-		-- the one permission's target, basis and exclusive are profile terms.
-		CREATE INDEX IF NOT EXISTS commits_role_assignee_idx ON commits (org, md5(record_json->>'assignee'))
-			WHERE collection = 'network.dimo.org.role';
-		-- The same, host-wide, for a caller asking what it holds. One hash of both,
-		-- so that no lookup of one org's roles can use it: it is as long as strangers
-		-- make it.
-		CREATE INDEX IF NOT EXISTS commits_assignee_idx ON commits (md5(collection || ' ' || (record_json->>'assignee')))
-			WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation');
-		-- And for one asking what it holds over one vehicle (grantedVehicleSQL).
-		CREATE INDEX IF NOT EXISTS commits_assignee_vehicle_hash_idx ON commits (md5(record_json->>'assignee'), md5(` + grantedVehicleSQL(`record_json`) + `))
-			WHERE collection = 'network.dimo.delegation';
-		-- What an authorization reads, by the org that wrote it first: an index
-		-- without the org is read through whatever strangers wrote.
-		CREATE INDEX IF NOT EXISTS commits_org_vehicle_hash_idx ON commits (org, md5(` + grantedVehicleSQL(`record_json`) + `))
-			WHERE collection = 'network.dimo.delegation';
-		CREATE INDEX IF NOT EXISTS commits_redelegable_idx ON commits (org, md5(` + grantedVehicleSQL(`record_json`) + `))
-			WHERE collection = 'network.dimo.delegation' AND record_json->'dimo:redelegate'->>'mode' <> 'none';
-		CREATE INDEX IF NOT EXISTS commits_org_exclusive_target_idx ON commits (org, md5(record_json->'permission'->0->>'target'))
-			WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array';
-		DROP INDEX IF EXISTS commits_membership_vehicle_hash_idx, commits_exclusive_target_idx;
-		-- The control commitment that a version of a vehicleControl record opens, ''
-		-- when it opens none, and NULL when nobody worked it out yet: code from
-		-- before the column wrote it, perhaps just now, during a rolling update.
-		-- Controllers reads those itself, so the second index is of what is left to
-		-- work out, which strangers can't make large.
-		ALTER TABLE commits ADD COLUMN IF NOT EXISTS opens TEXT;
-		CREATE INDEX IF NOT EXISTS commits_opens_idx ON commits (opens, rkey)
-			WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NOT NULL;
-		CREATE INDEX IF NOT EXISTS commits_unopened_idx ON commits (rkey)
-			WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL;
-		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
-			WHERE collection = 'network.dimo.delegation';
-		CREATE INDEX IF NOT EXISTS commits_author_idx ON commits (org, md5(committed_by), committed_at);
-		CREATE INDEX IF NOT EXISTS commits_dimo_basis_idx ON commits USING GIN ((record_json->'dimo:basis'))
-			WHERE collection = 'network.dimo.delegation';
 	`
-	// Two instances starting at once would race to create the same tables,
-	// which Postgres reports as a duplicate type rather than tolerating.
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
+	if err := s.step(ctx, query); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('org_host_schema'))`); err != nil {
-		return err
+	var steps []string
+	// Not IF NOT EXISTS: that takes the strongest lock also when there is nothing
+	// to do, and every start would hold up whoever reads or writes.
+	var opens bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('commits') AND attname = 'opens' AND NOT attisdropped)`).Scan(&opens); err != nil {
+		return fmt.Errorf("query columns: %w", err)
 	}
-	if err := rehash(ctx, tx); err != nil {
-		return err
+	if !opens {
+		steps = append(steps, `ALTER TABLE commits ADD COLUMN IF NOT EXISTS opens TEXT`)
 	}
-	if _, err := tx.Exec(ctx, query); err != nil {
-		return err
-	}
-	if _, err := workOutOpenings(ctx, tx, ""); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// rehash drops the indexes that earlier versions made over whole DIDs, for the
-// schema to make again over their hashes. They can't stay for old replicas'
-// sake, as the others do: it is these that a long DID can't be written into. An
-// old replica reads without them until it is replaced, which is slower. The names
-// stay the same, so one that starts again does not try to make its own.
-func rehash(ctx context.Context, tx pgx.Tx) error {
-	rows, err := tx.Query(ctx, `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexdef NOT LIKE '%md5(%'
-		AND indexname IN ('dpop_proofs_subject_idx', 'commits_custody_idx', 'commits_role_assignee_idx', 'commits_assignee_idx', 'commits_author_idx')`)
+	rows, err := s.pool.Query(ctx, `SELECT indexname, indexdef LIKE '%md5(%' FROM pg_indexes WHERE schemaname = current_schema()`)
 	if err != nil {
 		return fmt.Errorf("query indexes: %w", err)
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	hashed := map[string]bool{}
+	var name string
+	var md5 bool
+	if _, err := pgx.ForEachRow(rows, []any{&name, &md5}, func() error { hashed[name] = md5; return nil }); err != nil {
 		return fmt.Errorf("scan indexes: %w", err)
 	}
-	for _, name := range names {
-		if _, err := tx.Exec(ctx, `DROP INDEX `+pgx.Identifier{name}.Sanitize()); err != nil {
-			return fmt.Errorf("drop index: %w", err)
+	for _, ix := range indexes {
+		h, ok := hashed[ix.name]
+		switch {
+		case !ok:
+			steps = append(steps, `CREATE INDEX IF NOT EXISTS `+ix.name+` ON `+ix.on)
+		case !h && ix.rehash:
+			steps = append(steps, `DROP INDEX IF EXISTS `+ix.name+`; CREATE INDEX `+ix.name+` ON `+ix.on)
+		}
+	}
+	for _, step := range steps {
+		if err := s.step(ctx, step); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// step is one transaction of a start. Each takes its locks, does what is quick,
+// and lets go: with two in one, a start and a writer could wait for each other.
+func (s *PostgresStore) step(ctx context.Context, sql string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Two instances starting at once would race to create the same tables,
+		// which Postgres reports as a duplicate type rather than tolerating.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('org_host_schema'))`); err != nil {
+			return err
+		}
+		// Whoever comes after a waiting ALTER waits too. So rather than behind a
+		// long transaction, this waits for the next start.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '10s'`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, sql)
+		return err
+	})
+}
+
+// index is one the lookups need, over an expression of theirs.
+type index struct {
+	name, on string
+	// rehash says that an index of this name over whole DIDs, from an earlier
+	// version, is made again. It can't stay for old replicas' sake, as others do:
+	// it is what a long DID can't be written into. An old replica reads without it
+	// until it is replaced, which is slower. The name stays the same, so one that
+	// starts again does not try to make its own.
+	rehash bool
+}
+
+// The resolver's lookups (plan §3.3), as partial expression indexes over the
+// derived jsonb. They index every version of a record; the join to heads is what
+// picks the current one. Delegations and roles are ODRL policies: to is the
+// assignee, covers is the one permission's target, basis and exclusive are profile
+// terms.
+//
+// A btree row holds 2,704 bytes at most, and a post-quantum did:key is longer. So
+// wherever a DID may be one, the index is of its hash, and the lookup compares the
+// DID as well.
+var indexes = []index{
+	{name: "dpop_proofs_subject_idx", on: `dpop_proofs (md5(subject), expires_at)`, rehash: true},
+	{name: "dpop_proofs_expires_idx", on: `dpop_proofs (expires_at)`},
+	{name: "commits_membership_idx", on: `commits (org, (record_json->>'tag'), (record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
+	{name: "commits_membership_vehicle_idx", on: `commits (org, (record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
+	{name: "commits_custody_idx", on: `commits (md5(record_json->>'vehicle'), md5(record_json->>'holder')) WHERE collection = 'network.dimo.org.custody'`, rehash: true},
+	{name: "commits_role_assignee_idx", on: `commits (org, md5(record_json->>'assignee')) WHERE collection = 'network.dimo.org.role'`, rehash: true},
+	// The same, host-wide, for a caller asking what it holds. One hash of both, so
+	// that no lookup of one org's roles can use it: it is as long as strangers make
+	// it.
+	{name: "commits_assignee_idx", on: `commits (md5(collection || ' ' || (record_json->>'assignee'))) WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation')`, rehash: true},
+	// And for one asking what it holds over one vehicle (grantedVehicleSQL).
+	{name: "commits_assignee_vehicle_hash_idx", on: `commits (md5(record_json->>'assignee'), md5(` + grantedVehicleSQL(`record_json`) + `)) WHERE collection = 'network.dimo.delegation'`},
+	// What an authorization reads, by the org that wrote it first: an index without
+	// the org is read through whatever strangers wrote.
+	{name: "commits_org_vehicle_hash_idx", on: `commits (org, md5(` + grantedVehicleSQL(`record_json`) + `)) WHERE collection = 'network.dimo.delegation'`},
+	{name: "commits_redelegable_idx", on: `commits (org, md5(` + grantedVehicleSQL(`record_json`) + `)) WHERE collection = 'network.dimo.delegation' AND record_json->'dimo:redelegate'->>'mode' <> 'none'`},
+	{name: "commits_org_exclusive_target_idx", on: `commits (org, md5(record_json->'permission'->0->>'target')) WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array'`},
+	// For replicas of the version before these, during an update and after a
+	// rollback. Nothing here uses them: drop them in the release after.
+	{name: "commits_membership_vehicle_hash_idx", on: `commits (md5(record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
+	{name: "commits_exclusive_target_idx", on: `commits ((record_json->'permission'->0->>'target')) WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array'`},
+	// commits.opens is the control commitment that a version of a vehicleControl
+	// record opens, empty when it opens none, and NULL when nobody worked it out
+	// yet: code from before the column wrote it, perhaps just now, during a rolling
+	// update. Controllers works those out itself, so the second index is of what is
+	// left, which strangers can't make large.
+	{name: "commits_opens_idx", on: `commits (opens, rkey) WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NOT NULL`},
+	{name: "commits_unopened_idx", on: `commits (rkey) WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL`},
+	{name: "commits_target_idx", on: `commits (org, (record_json->'permission'->0->>'target')) WHERE collection = 'network.dimo.delegation'`},
+	{name: "commits_author_idx", on: `commits (org, md5(committed_by), committed_at)`, rehash: true},
+	{name: "commits_dimo_basis_idx", on: `commits USING GIN ((record_json->'dimo:basis')) WHERE collection = 'network.dimo.delegation'`},
 }
 
 func (s *PostgresStore) CreateOrg(ctx context.Context, org Org) error {
@@ -457,12 +494,6 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 	return nil
 }
 
-// execer is a pool or a transaction.
-type execer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
 // opening is one version of a vehicleControl record: whose, and what it opens.
 type opening struct {
 	org   string
@@ -470,34 +501,78 @@ type opening struct {
 	opens string
 }
 
-// workOutOpenings returns the openings of vehicle, or of every vehicle when that
-// is empty, that were stored without their commitment, and stores it. What it
-// returns is right also when storing fails.
-func workOutOpenings(ctx context.Context, q execer, vehicle string) ([]opening, error) {
-	query, args := `SELECT org, seq, record FROM commits
-		WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL`, []any{}
-	if vehicle != "" {
-		query, args = query+` AND rkey = $1`, []any{vehicle}
+const unopened = `collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL`
+
+func scanOpening(row pgx.CollectableRow) (o opening, err error) {
+	var record string
+	err = row.Scan(&o.org, &o.seq, &record)
+	o.opens = openedCommitment(o.org, []byte(record))
+	return o, err
+}
+
+// storeOpenings stores what list opens, but for rows that somebody else is at.
+func storeOpenings(ctx context.Context, tx pgx.Tx, list []opening) error {
+	orgs, seqs, opens := make([]string, len(list)), make([]int64, len(list)), make([]string, len(list))
+	for i, o := range list {
+		orgs[i], seqs[i], opens[i] = o.org, o.seq, o.opens
 	}
-	rows, err := q.Query(ctx, query, args...)
+	if _, err := tx.Exec(ctx, `UPDATE commits c SET opens = o.opens FROM unnest($1::text[], $2::bigint[], $3::text[]) AS o (org, seq, opens),
+		LATERAL (SELECT FROM commits l WHERE l.org = o.org AND l.seq = o.seq AND l.opens IS NULL FOR NO KEY UPDATE SKIP LOCKED) l
+		WHERE c.org = o.org AND c.seq = o.seq`, orgs, seqs, opens); err != nil {
+		return fmt.Errorf("store openings: %w", err)
+	}
+	return nil
+}
+
+// workOutOpenings returns the openings of vehicle that were stored without their
+// commitment, and stores it. What it returns is right also when storing fails.
+func (s *PostgresStore) workOutOpenings(ctx context.Context, vehicle string) ([]opening, error) {
+	rows, err := s.pool.Query(ctx, `SELECT org, seq, record FROM commits WHERE `+unopened+` AND rkey = $1`, vehicle)
 	if err != nil {
 		return nil, fmt.Errorf("query openings: %w", err)
 	}
-	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (o opening, err error) {
-		var record string
-		err = row.Scan(&o.org, &o.seq, &record)
-		o.opens = openedCommitment(o.org, []byte(record))
-		return o, err
-	})
+	out, err := pgx.CollectRows(rows, scanOpening)
 	if err != nil {
 		return nil, fmt.Errorf("scan openings: %w", err)
 	}
-	for _, o := range out {
-		if _, err := q.Exec(ctx, `UPDATE commits SET opens = $3 WHERE org = $1 AND seq = $2`, o.org, o.seq, o.opens); err != nil {
-			return out, fmt.Errorf("store openings: %w", err)
+	if len(out) > 0 {
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return storeOpenings(ctx, tx, out) }); err != nil {
+			s.log.Warn().Err(err).Str("vehicle", vehicle).Msg("openings read, but not stored")
 		}
 	}
 	return out, nil
+}
+
+// fillBatch is how many openings fillOpenings does in one transaction.
+const fillBatch = 500
+
+// fillOpenings works out the openings that earlier versions stored without their
+// commitment, a few at a time. Nobody waits for it: it takes no lock but on the
+// rows of a batch, which nobody else writes, and a lookup that comes to one first
+// works it out itself.
+func (s *PostgresStore) fillOpenings(ctx context.Context) (done int, err error) {
+	for {
+		var list []opening
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `SELECT org, seq, record FROM commits WHERE `+unopened+` LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`, fillBatch)
+			if err != nil {
+				return fmt.Errorf("query openings: %w", err)
+			}
+			if list, err = pgx.CollectRows(rows, scanOpening); err != nil {
+				return fmt.Errorf("scan openings: %w", err)
+			}
+			return storeOpenings(ctx, tx, list)
+		})
+		if err != nil || len(list) == 0 {
+			return done, err
+		}
+		done += len(list)
+		select {
+		case <-ctx.Done():
+			return done, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 const storedColumns = `
@@ -687,12 +762,9 @@ func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle stri
 func (s *PostgresStore) Controllers(ctx context.Context, vehicle string, commitments []string) ([]string, error) {
 	// First what nobody worked out yet. The other way around, a commit that is
 	// worked out between the two would be in neither.
-	left, err := workOutOpenings(ctx, s.pool, vehicle)
-	if err != nil && left == nil {
-		return nil, err
-	}
+	left, err := s.workOutOpenings(ctx, vehicle)
 	if err != nil {
-		s.log.Warn().Err(err).Str("vehicle", vehicle).Msg("openings read, but not stored")
+		return nil, err
 	}
 	out, err := s.strings(ctx, `SELECT DISTINCT org FROM commits WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NOT NULL
 		AND rkey = $1 AND opens = ANY ($2::text[])`, vehicle, commitments)
@@ -986,6 +1058,8 @@ func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...
 }
 
 func (s *PostgresStore) Close() error {
+	s.stop()
+	<-s.filled
 	s.pool.Close()
 	return nil
 }

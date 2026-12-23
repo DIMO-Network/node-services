@@ -171,6 +171,131 @@ func TestPostgres_PostQuantumDIDs(t *testing.T) {
 	}
 }
 
+// beforeOpens takes the schema back to where a commit had no column for what it
+// opens, with n openings of cars car0 and so on by org, and returns their
+// commitments.
+func beforeOpens(t *testing.T, admin *pgxpool.Pool, org string, n int) []string {
+	t.Helper()
+	_, err := admin.Exec(t.Context(), `ALTER TABLE commits DROP COLUMN opens`)
+	require.NoError(t, err)
+	cars, records, commitments := make([]string, n), make([]string, n), make([]string, n)
+	for i := range n {
+		salt, err := control.NewSalt()
+		require.NoError(t, err)
+		o := control.Opening{Controller: org, Era: 1, Salt: salt}
+		commitments[i], err = control.Commit(o)
+		require.NoError(t, err)
+		cars[i], records[i] = fmt.Sprint("did:dimo:car", i), fmt.Sprintf(`{"controller":%q,"era":1,"salt":%q}`, org, salt)
+	}
+	_, err = admin.Exec(t.Context(), `INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig)
+		SELECT $1, 1000 + i, 'c' || i, '', 'r' || i, 'create', 'network.dimo.org.vehicleControl', car, record, '', '{}', now(), ''
+		FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS x (car, record, i)`, org, cars, records)
+	require.NoError(t, err)
+	return commitments
+}
+
+// Starting on a database from before the openings were worked out takes no longer
+// for there being many, and nobody waits for them: they are worked out after, a few
+// at a time, and a lookup is right from the first.
+func TestPostgres_FillsOpeningsAfterwards(t *testing.T) {
+	dbURL, admin := schemaOfItsOwn(t)
+	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	org := newOrg(t, s)
+	require.NoError(t, s.Close())
+	const n = 5 * fillBatch
+	commitments := beforeOpens(t, admin, org, n)
+	left := func() (n int) {
+		require.NoError(t, admin.QueryRow(t.Context(), `SELECT count(*) FROM commits WHERE opens IS NULL AND collection = 'network.dimo.org.vehicleControl'`).Scan(&n))
+		return n
+	}
+
+	// Somebody is in the middle of a write to one of them, and stays there.
+	busy, err := admin.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = busy.Rollback(context.Background()) }()
+	s, err = NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	assert.Positive(t, left(), "the start did not wait for all")
+	_, err = busy.Exec(t.Context(), `SELECT FROM commits WHERE seq = 1000 + $1 FOR UPDATE`, n)
+	require.NoError(t, err)
+	for _, i := range []int{n - 1, 0, n / 2} {
+		got, err := s.Controllers(t.Context(), fmt.Sprint("did:dimo:car", i), []string{commitments[i]})
+		require.NoError(t, err)
+		assert.Equal(t, []string{org}, got)
+	}
+	appendRecord(t, s, org, repo.OpCreate, "network.dimo.org.tag", "t", `{"name":"t"}`, "")
+	require.Eventually(t, func() bool { return left() <= 1 }, 20*time.Second, 5*time.Millisecond)
+	require.NoError(t, busy.Rollback(t.Context()))
+
+	// Closed in the middle, the rest is the next one's.
+	_, err = admin.Exec(t.Context(), `UPDATE commits SET opens = NULL WHERE collection = 'network.dimo.org.vehicleControl'`)
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	for range 2 {
+		s, err = NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+		require.NoError(t, err)
+		require.NoError(t, s.Close())
+	}
+	a, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	defer func() { _ = a.Close() }()
+	b, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	require.Eventually(t, func() bool { return left() == 0 }, 20*time.Second, 5*time.Millisecond)
+	var wrong int
+	require.NoError(t, admin.QueryRow(t.Context(), `SELECT count(*) FROM unnest($1::text[]) WITH ORDINALITY AS x (c, i) JOIN commits ON seq = 1000 + i WHERE opens <> c`, commitments).Scan(&wrong))
+	assert.Zero(t, wrong)
+}
+
+// A write is under way while another replica starts: they don't wait for each
+// other. Nor does a start wait for any write when it has nothing to change.
+func TestPostgres_StartsBesideAWriter(t *testing.T) {
+	dbURL, admin := schemaOfItsOwn(t)
+	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+	require.NoError(t, err)
+	org := newOrg(t, s)
+	require.NoError(t, s.Close())
+	start := func() chan error {
+		done := make(chan error, 1)
+		go func() {
+			s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+			if err == nil {
+				err = s.Close()
+			}
+			done <- err
+		}()
+		return done
+	}
+	insert := `INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig)
+		VALUES ($1, $2, 'c' || $2::bigint, '', 'r' || $2::bigint, 'create', 'network.dimo.org.tag', 't', '{}', '', '{}', now(), '')`
+	for i, undo := range []string{``, `ALTER TABLE commits DROP COLUMN opens`, `DROP INDEX commits_author_idx, commits_assignee_idx`} {
+		_, err := admin.Exec(t.Context(), undo)
+		require.NoError(t, err)
+		w, err := admin.Begin(t.Context())
+		require.NoError(t, err)
+		_, err = w.Exec(t.Context(), `SELECT max(seq) FROM commits WHERE org = $1`, org)
+		require.NoError(t, err)
+		done := start()
+		if undo != "" {
+			require.Eventually(t, func() bool {
+				var waits bool
+				return admin.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND relation = 'commits'::regclass)`).Scan(&waits) == nil && waits || i == 2
+			}, 5*time.Second, time.Millisecond, "the start waits for the reader")
+		}
+		_, err = w.Exec(t.Context(), insert, org, 10+i)
+		require.NoError(t, err, "step %d: the writer is not in the way of anything the start holds", i)
+		if undo == "" {
+			require.NoError(t, <-done, "with the write still open")
+		}
+		require.NoError(t, w.Commit(t.Context()))
+		if undo != "" {
+			require.NoError(t, <-done)
+		}
+	}
+}
+
 // A membership is any org's to write, about any vehicle. One whose times
 // Postgres can't cast must not fail the question about that vehicle.
 func TestStore_UncastableMembershipTimes(t *testing.T) {
