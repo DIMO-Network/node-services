@@ -13,6 +13,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -58,7 +59,7 @@ func TestPostgres_StartsOnLongDIDs(t *testing.T) {
 	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
 	require.NoError(t, err)
 	// Back to the schema of af4ffb1.
-	_, err = admin.Exec(t.Context(), `DROP INDEX commits_assignee_vehicle_hash_idx, commits_org_vehicle_hash_idx, commits_redelegable_idx, commits_org_exclusive_target_idx`)
+	_, err = admin.Exec(t.Context(), `DROP INDEX IF EXISTS commits_assignee_vehicle_hash_idx, commits_org_vehicle_hash_idx, commits_redelegable_idx, commits_org_exclusive_target_idx`)
 	require.NoError(t, err)
 	org := newOrg(t, s)
 	relay, car := longDID(2200), longDID(2200)
@@ -243,5 +244,96 @@ func TestPostgres_ControllersWithoutStoring(t *testing.T) {
 		got, err = s.Controllers(t.Context(), "did:dimo:car", []string{"sha256:other"})
 		require.NoError(t, err)
 		assert.Empty(t, got)
+	}
+}
+
+// catalog is what the schema the connection is in holds, one line a column, an
+// index or a constraint, without the schema's own name.
+func catalog(t *testing.T, db *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := db.Query(t.Context(), `SELECT replace(line, current_schema() || '.', '') FROM (
+		SELECT 'column ' || c.relname || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull || ' ' || a.attgenerated::text || ' ' || COALESCE(pg_get_expr(d.adbin, d.adrelid), '') AS line
+			FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+			WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
+		UNION ALL SELECT 'index ' || indexdef FROM pg_indexes WHERE schemaname = current_schema()
+		UNION ALL SELECT 'constraint ' || conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
+	) x ORDER BY 1`)
+	require.NoError(t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return out
+}
+
+// Whatever an earlier version left, a start ends in the schema a new database
+// gets, and the next start changes nothing. The earlier versions are af4ffb1, the
+// one with the issuer registry, the one with the lookup by party, and any mix of
+// them, as a hand or a restore could leave: a start's own statements are one
+// transaction. What was stored before is still found.
+func TestPostgres_UpgradesFromEveryEarlierSchema(t *testing.T) {
+	const oldIndex = `CREATE INDEX commits_exclusive_target_idx ON commits ((record_json->'permission'->0->>'target'))
+		WHERE collection = 'network.dimo.delegation' AND jsonb_typeof(record_json->'dimo:exclusive') = 'array'`
+	registry := []string{`DROP TABLE issuer_registrations`}
+	lookup := []string{
+		`DROP INDEX IF EXISTS commits_assignee_vehicle_hash_idx`, `DROP INDEX IF EXISTS commits_org_vehicle_hash_idx`, `DROP INDEX IF EXISTS commits_redelegable_idx`,
+		`DROP INDEX IF EXISTS commits_org_exclusive_target_idx`, `DROP INDEX IF EXISTS commits_opens_idx`, `DROP INDEX IF EXISTS commits_unopened_idx`,
+		`ALTER TABLE commits DROP COLUMN opens`, oldIndex, // dropping the column takes the two indexes over it
+	}
+	all := slices.Concat(lookup, registry)
+	from := map[string][]string{"nothing to do": nil, "af4ffb1": all, "the registry": lookup, "the lookup": registry}
+	for i, undo := range all {
+		from[fmt.Sprintf("without step %d", i)] = []string{undo}
+		from[fmt.Sprintf("up to step %d", i)] = all[i:]
+		from[fmt.Sprintf("from step %d", i)] = all[:i+1]
+	}
+	freshURL, fresh := schemaOfItsOwn(t)
+	s, err := NewPostgresStore(t.Context(), freshURL, zerolog.Nop())
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	want := catalog(t, fresh)
+
+	for name, undo := range from {
+		t.Run(name, func(t *testing.T) {
+			dbURL, admin := schemaOfItsOwn(t)
+			s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+			require.NoError(t, err)
+			org := newOrg(t, s)
+			opening := control.Opening{Controller: org, Era: 1, Salt: strings.Repeat("A", 43)}
+			commitment, err := control.Commit(opening)
+			require.NoError(t, err)
+			appendRecord(t, s, org, repo.OpCreate, "network.dimo.org.vehicleControl", "did:dimo:car", fmt.Sprintf(`{"controller":%q,"era":1,"salt":%q}`, org, opening.Salt), "")
+			appendRecord(t, s, org, repo.OpCreate, "network.dimo.delegation", "hold", `{"assignee":"did:dimo:x","permission":[{"target":"did:dimo:car"}],"dimo:exclusive":["dimo:command.lock"]}`, "")
+			reg := IssuerRegistration{NodeID: "n1", DauthIssuer: "https://dauth.n1.example/signin", JWKSURL: "https://dauth.n1.example/signin/keys", IssuerDIDs: []string{SharedIssuerDID, "did:dimo:din1"}, UpdatedBy: "did:dimo:nc"}
+			_, err = s.PutIssuer(t.Context(), reg)
+			require.NoError(t, err)
+			require.NoError(t, s.Close())
+			registered := !slices.Contains(undo, registry[0])
+			for _, q := range undo {
+				_, err := admin.Exec(t.Context(), q)
+				require.NoError(t, err, q)
+			}
+			if len(undo) > 0 {
+				require.NotEqual(t, want, catalog(t, admin), "this is the new schema already")
+			}
+			for start := range 2 {
+				s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+				require.NoError(t, err, "start %d", start)
+				assert.Equal(t, want, catalog(t, admin), "start %d", start)
+				got, err := s.Controllers(t.Context(), "did:dimo:car", []string{commitment})
+				require.NoError(t, err)
+				assert.Equal(t, []string{org}, got)
+				holds, err := s.Exclusives(t.Context(), "did:dimo:car", got, time.Now())
+				require.NoError(t, err)
+				assert.Len(t, holds, 1)
+				regs, err := s.ListIssuers(t.Context())
+				require.NoError(t, err)
+				if registered {
+					require.Len(t, regs, 1)
+					assert.Equal(t, reg.IssuerDIDs, regs[0].IssuerDIDs)
+				} else {
+					assert.Empty(t, regs)
+				}
+				require.NoError(t, s.Close())
+			}
+		})
 	}
 }
