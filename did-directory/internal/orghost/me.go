@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
@@ -75,25 +76,36 @@ type Inbound struct {
 	Refused  string               `json:"refused,omitempty"`
 }
 
-// myDelegations serves GET /me/delegations[?vehicle=]: the delegations, from
+// myDelegations serves GET /me/delegations[?vehicle=[&assigner=]]: the delegations, from
 // every repository on this host, whose assignee is the caller. A delegation
 // gives something only over a vehicle, so without ?vehicle= the records are
 // listed as stored, tombstones included, since whether a tombstone counts is
 // the evaluator's call. With it, those naming another vehicle are left out and
-// each of the rest is resolved over that vehicle as /descendants does. A coverage proof (GET .../proof) is still how a grantee
-// shows a third party what it holds.
+// each of the rest is resolved over that vehicle as /descendants does. With
+// ?assigner= as well, only that party's are read, so whoever asks whether one
+// party let them doesn't pay for what strangers wrote to them. A coverage proof
+// (GET .../proof) is still how a grantee shows a third party what it holds.
 func (s *Server) myDelegations(c *fiber.Ctx) error {
 	me := caller(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
 	if vehicle != "" && !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
+	assigner := strings.Clone(c.Query("assigner"))
+	if assigner != "" && (vehicle == "" || !isDID(assigner)) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "assigner must be a DID, and needs a vehicle"})
+	}
 	var assigned []store.Stored
 	var err error
-	if vehicle == "" {
+	switch {
+	case vehicle == "":
 		assigned, err = s.repo.Store.Assigned(c.Context(), delegation.CollectionDelegation, me)
-	} else {
+	case assigner == "":
 		assigned, err = s.repo.Store.AssignedOver(c.Context(), me, vehicle)
+	default:
+		// Those to an org the caller has a role in come too, and are not its own.
+		assigned, err = s.repo.Store.GrantsOver(c.Context(), me, vehicle, []string{assigner})
+		assigned = slices.DeleteFunc(assigned, func(st store.Stored) bool { return assignee(st) != me })
 	}
 	if err != nil {
 		return s.fail(c, err)
