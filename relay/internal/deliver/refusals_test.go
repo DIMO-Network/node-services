@@ -408,11 +408,11 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 	w.leave("A", p, 50)
 	w.leave("A", p, 70)
 	w.leave("A", gone, 5)
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.Equal(t, int64(50), w.parts[p].done)
 	w.parts[p].done = 60 // so far
 	w.leave("B", p, 58)
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.Equal(t, int64(58), w.parts[p].done)
 	assert.Equal(t, int64(100), w.parts[p].again)
 	for car, want := range map[string]map[int64]bool{
@@ -429,14 +429,14 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 	// Half of the memory is not free, but a share is: that is enough only later.
 	w.leave("A", p, 40)
 	w.wait.events = maxWaiting - maxWaiting/shares
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.True(t, w.waits("A"))
 	w.Now = func() time.Time { return time.Now().Add(lessRoom) }
 	w.wait.events++
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.True(t, w.waits("A"))
 	w.wait.events--
-	w.goBack()
+	require.NoError(t, w.goBack())
 	assert.False(t, w.waits("A"))
 }
 
@@ -537,6 +537,41 @@ func TestWorker_EarlierOfTwoWaitsToo(t *testing.T) {
 	b.run(w)
 	b.finished("two")
 	assert.Equal(t, []string{car(2) + "/1", car(2) + "/2"}, n.taken())
+}
+
+// A partition goes to another pod and comes back while records of it are in hand.
+// It goes on from the commit then: what waited of it was let go, and is not behind
+// the records in hand.
+func TestWorker_PartitionGoneAndBack(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("back", 1)
+	w := b.worker("back", n.URL)
+	p, theirs := partition{signalsTopic, 0}, map[string][]int32{signalsTopic: {0}}
+	first, second := b.reading(1, 1, time.Now()), b.reading(1, 2, time.Now())
+	first.Topic, first.Offset, second.Topic, second.Offset = p.topic, 0, p.topic, 1
+	read := func(recs ...*kgo.Record) {
+		w.count(kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: p.topic, Partitions: []kgo.FetchPartition{{Partition: p.id, Records: recs}}}}}})
+	}
+	w.assigned(theirs)
+	w.goesOn(p, 0)
+	read(first)
+	batch, _, err := w.batch([]*kgo.Record{first})
+	require.NoError(t, err)
+	w.setAside(batch[0], ingest.CodeUnavailable)
+	w.finish([]*kgo.Record{first})
+	require.EqualValues(t, 1, w.parts[p].done)
+
+	read(second)
+	w.lost(theirs)
+	require.NoError(t, w.retry(t.Context()))
+	require.Empty(t, w.wait.cars, "the other pod's now")
+	w.assigned(theirs)
+	w.goesOn(p, 0)
+	w.finish([]*kgo.Record{second})
+	assert.EqualValues(t, 0, w.parts[p].done)
+	read(first, second)
+	w.finish([]*kgo.Record{first, second})
+	assert.EqualValues(t, 2, w.parts[p].done)
 }
 
 // Going back in Kafka for one car's events counts nothing of the others' again.

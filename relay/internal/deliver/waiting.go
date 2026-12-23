@@ -3,6 +3,7 @@ package deliver
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -146,14 +147,14 @@ func (w *Worker) leave(car string, p partition, offset int64) {
 // The rule that everything here rests on: each record before a partition's done
 // was delivered, or dropped, or is in memory, or is one that left names, except
 // those that back still names.
-func (w *Worker) goBack() {
+func (w *Worker) goBack() error {
 	most := w.most()
 	parts := 2
 	if w.Now().Sub(w.wait.wentBack) >= lessRoom {
 		parts = shares
 	}
 	if len(w.wait.left) == 0 || w.wait.events > most-most/parts || w.wait.bytes > maxWaitingBytes-maxWaitingBytes/parts {
-		return
+		return nil
 	}
 	back, first := w.wait.left, map[partition]int64{}
 	for _, at := range back {
@@ -163,7 +164,7 @@ func (w *Worker) goBack() {
 			}
 		}
 	}
-	offsets := map[string]map[int32]kgo.EpochOffset{}
+	offsets, moved := map[string]map[int32]kgo.EpochOffset{}, map[partition]*position{}
 	w.mu.Lock()
 	// What the last time didn't get to yet.
 	for car, at := range w.wait.back {
@@ -184,6 +185,7 @@ func (w *Worker) goBack() {
 			continue
 		}
 		pos.again, pos.done, pos.next = max(pos.again, pos.done), at, at
+		moved[p] = pos
 		if offsets[p.topic] == nil {
 			offsets[p.topic] = map[int32]kgo.EpochOffset{}
 		}
@@ -191,10 +193,23 @@ func (w *Worker) goBack() {
 	}
 	w.mu.Unlock()
 	w.wait.back, w.wait.left, w.wait.wentBack = back, nil, w.Now()
-	if len(offsets) > 0 {
-		w.Kafka.SetOffsets(offsets)
+	if len(offsets) == 0 {
+		return nil
 	}
+	w.Kafka.SetOffsets(offsets)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for p, pos := range moved {
+		if now := w.parts[p]; now != nil && now != pos {
+			return errMoved
+		}
+	}
+	return nil
 }
+
+// errMoved has the delivery start again, from the commits: a partition went and
+// came back just when goBack moved it, so it may be past what was let go.
+var errMoved = errors.New("a partition was given back while it was read again")
 
 // dealtWith is whether car's record at offset of p was dealt with before goBack.
 func (w *Worker) dealtWith(car string, p partition, offset int64) bool {
