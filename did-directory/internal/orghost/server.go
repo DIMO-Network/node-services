@@ -61,6 +61,8 @@ type Server struct {
 	// staticIssuer is the host's own IDENTITY_ISSUER.
 	registry     *IssuerRegistry
 	issuerAdmins map[string]bool
+	// reserved are the DIDs no registered node may assert: every operator's.
+	reserved     map[string]bool
 	staticIssuer string
 	pageSize     int
 	log          zerolog.Logger
@@ -153,7 +155,8 @@ func New(o Options) *fiber.App {
 		maxPerDay: o.RegisterMaxPerDay,
 		policies:  policies,
 		issuers:   set(o.Issuers), admins: set(o.Admins), feedReaders: set(o.FeedReaders),
-		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins), staticIssuer: o.StaticIssuer,
+		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins),
+		reserved: set(slices.Concat(o.IssuerAdmins, o.Admins, o.FeedReaders)), staticIssuer: o.StaticIssuer,
 		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
@@ -185,6 +188,13 @@ func New(o Options) *fiber.App {
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)
+
+	if s.registry != nil {
+		admin := app.Group("/admin", s.authenticate)
+		admin.Get("/issuers", read, s.listIssuers)
+		admin.Put("/issuers/:nodeId", write, s.putIssuer)
+		admin.Delete("/issuers/:nodeId", write, s.deleteIssuer)
+	}
 
 	me := app.Group("/me", s.authenticate)
 	me.Get("/roles", read, s.myRoles)
@@ -659,7 +669,13 @@ func (s *Server) limit(c *fiber.Ctx) int {
 	return n
 }
 
-// fail maps a repository error to a response.
+// The codes of a registration refused because another holds what it claims.
+const (
+	codeIssuerTaken = "issuer_taken"
+	codeDIDTaken    = "did_taken"
+)
+
+// fail maps a repository or registry error to a response.
 func (s *Server) fail(c *fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, ErrInvalid):
@@ -670,6 +686,10 @@ func (s *Server) fail(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 	case errors.Is(err, ErrNotLive):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "record is already tombstoned"})
+	case errors.Is(err, store.ErrIssuerTaken):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": codeIssuerTaken})
+	case errors.Is(err, store.ErrDIDTaken):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": codeDIDTaken})
 	case errors.Is(err, ErrContended):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error()})
 	default:
