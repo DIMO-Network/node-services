@@ -210,9 +210,9 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 		r.cache = map[string]cachedControl{}
 	}
 	defer r.mu.Unlock()
-	// Answers don't arrive in the order they were asked for, and one that was asked
-	// for before the one that is here may be from before a sale.
-	if c, ok := r.cache[vehicle]; ok && now.Before(c.fetched) {
+	// Answers don't arrive in the order they were asked for, and one that was not
+	// asked for after the one that is here may be from before a sale.
+	if c, ok := r.cache[vehicle]; ok && !now.After(c.fetched) {
 		return c.state, nil
 	}
 	r.cache[vehicle] = cachedControl{state: state, fetched: now}

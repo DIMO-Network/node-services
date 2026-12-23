@@ -167,23 +167,25 @@ func TestOneRequestOneState(t *testing.T) {
 // Of two answers of the directory the one that was asked for last stays, in
 // whichever order they arrive.
 func TestControlCache_LateAnswer(t *testing.T) {
-	older, newer := &control.State{DID: "car"}, &control.State{DID: "car", Eras: []control.Era{{Number: 0}}}
-	at := day(1)
-	r := &Resolver{Now: func() time.Time { return at }}
-	r.Control = controlFunc(func() *control.State { // the slow one
-		r.Control = controlFunc(func() *control.State { return newer })
-		at = at.Add(time.Second)
+	for _, later := range []time.Duration{0, time.Second} {
+		older, newer := &control.State{DID: "car"}, &control.State{DID: "car", Eras: []control.Era{{Number: 0}}}
+		at := day(1)
+		r := &Resolver{Now: func() time.Time { return at }}
+		r.Control = controlFunc(func() *control.State { // the slow one
+			r.Control = controlFunc(func() *control.State { return newer })
+			at = at.Add(later)
+			got, err := r.ControlState(t.Context(), "car")
+			require.NoError(t, err)
+			require.Same(t, newer, got)
+			return older
+		})
 		got, err := r.ControlState(t.Context(), "car")
 		require.NoError(t, err)
-		require.Same(t, newer, got)
-		return older
-	})
-	got, err := r.ControlState(t.Context(), "car")
-	require.NoError(t, err)
-	assert.Same(t, newer, got, "for the slow request too")
-	got, err = r.ControlState(t.Context(), "car")
-	require.NoError(t, err)
-	assert.Same(t, newer, got)
+		assert.Same(t, newer, got, "for the slow request too")
+		got, err = r.ControlState(t.Context(), "car")
+		require.NoError(t, err)
+		assert.Same(t, newer, got)
+	}
 }
 
 type controlFunc func() *control.State
