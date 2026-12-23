@@ -72,18 +72,18 @@ func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 	assert.NoError(t, err, "a per-webhook eval failure must be swallowed, not NAK the whole message")
 }
 
-// The org host limiting vt fails the evaluation, not the webhook: the message
+// The org host not answering fails the evaluation, not the webhook: the message
 // must come back, or the fire is lost. This is the error as the evaluator
 // returns it.
-func TestFanoutAndFire_PropagatesOrgHostRateLimit(t *testing.T) {
+func TestFanoutAndFire_PropagatesOrgHostOutage(t *testing.T) {
 	m := &MetricListener{dispatcher: &fakeDispatcher{}, maxFailureCount: 100}
 	limited := func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 		return nil, richerrors.Error{
-			Err:         fmt.Errorf("%w: org host: 429: %w", access.ErrUnavailable, vtnats.ErrBackpressure),
+			Err:         fmt.Errorf("%w: %w: org host: 503", access.ErrUnavailable, vtnats.ErrUpstream),
 			ExternalMsg: "failed to check permissions for signal trigger",
 		}
 	}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
 		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, limited, okBuild, false, nil)
-	assert.ErrorIs(t, err, vtnats.ErrBackpressure)
+	assert.ErrorIs(t, err, vtnats.ErrUpstream)
 }

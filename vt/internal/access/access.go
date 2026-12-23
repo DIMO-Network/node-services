@@ -12,8 +12,10 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
@@ -95,11 +97,36 @@ type Config struct {
 	ErrorTTL time.Duration
 }
 
-// Checker asks an Authorizer and remembers its answers.
+// maxAskWait is how long a Check waits for an answer, counted from when the
+// question was first asked, and askTimeout how long the question itself may
+// take. A host that hangs on one vehicle would otherwise hold a delivery slot
+// for each of that vehicle's messages, and with enough of them every slot.
+// Past maxAskWait a message goes back to be delivered again, and the answer,
+// when it comes, is remembered for it.
+const (
+	maxAskWait = 3 * time.Second
+	askTimeout = 15 * time.Second
+)
+
+// Checker asks an Authorizer and remembers its answers. Concurrent checks of
+// one question ask it once.
 type Checker struct {
 	authorizer Authorizer
 	cfg        Config
 	cache      *cache.Cache
+	maxWait    time.Duration
+
+	mu   sync.Mutex
+	asks map[string]*ask
+}
+
+// ask is a question put to the Authorizer. cov and err are set before done is
+// closed.
+type ask struct {
+	started time.Time
+	done    chan struct{}
+	cov     *delegation.Coverage
+	err     error
 }
 
 // NewChecker builds a Checker over a. Zero TTLs take the defaults.
@@ -117,6 +144,8 @@ func NewChecker(a Authorizer, cfg Config) *Checker {
 		authorizer: a,
 		cfg:        cfg,
 		cache:      cache.New(cfg.GrantTTL, max(cfg.GrantTTL, time.Minute)),
+		maxWait:    maxAskWait,
+		asks:       map[string]*ask{},
 	}
 }
 
@@ -129,41 +158,91 @@ type failure struct{ err error }
 // it is never a denial.
 func (c *Checker) Check(ctx context.Context, owner, vehicle string, abilities []string, at time.Time) (Decision, error) {
 	key := cacheKey(owner, vehicle, abilities)
-	if v, ok := c.cache.Get(key); ok {
-		switch v := v.(type) {
-		case failure:
-			countCache("negative_hit")
-			return Denied, v.err
-		case *Refusal:
-			countCache("hit")
-			return refused(v), nil
-		case *delegation.Coverage:
-			countCache("hit")
-			return decide(v, abilities, at), nil
+	var a *ask
+	for a == nil {
+		if v, ok := c.cache.Get(key); ok {
+			switch v := v.(type) {
+			case failure:
+				countCache("negative_hit")
+				return Denied, v.err
+			case *Refusal:
+				countCache("hit")
+				return refused(v), nil
+			case *delegation.Coverage:
+				countCache("hit")
+				return decide(v, abilities, at), nil
+			}
 		}
+		if err := ctx.Err(); err != nil {
+			return Denied, transient(err)
+		}
+		a = c.ask(ctx, key, owner, vehicle, abilities)
 	}
-
-	cov, err := c.authorizer.Authorize(ctx, owner, vehicle, abilities)
+	// Not even a moment's wait once the question is maxWait old.
+	wait := time.NewTimer(c.maxWait - time.Since(a.started))
+	defer wait.Stop()
+	select {
+	case <-a.done:
+	case <-ctx.Done():
+		return Denied, transient(ctx.Err())
+	case <-wait.C:
+		countCache("error")
+		return Denied, transient(fmt.Errorf("org host: no answer in %s", c.maxWait))
+	}
 	var refusal *Refusal
 	switch {
-	case err == nil:
-		c.cache.Set(key, cov, c.cfg.GrantTTL)
-		countCache("miss")
-		return decide(cov, abilities, at), nil
-	case errors.As(err, &refusal):
-		c.cache.Set(key, refusal, c.cfg.RefusalTTL)
-		countCache("miss")
+	case a.err == nil:
+		return decide(a.cov, abilities, at), nil
+	case errors.As(a.err, &refusal):
 		return refused(refusal), nil
 	}
-	// A cancelled request says nothing about the org host, so it is not
-	// remembered.
-	if c.cfg.ErrorTTL > 0 && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		c.cache.Set(key, failure{err: err}, c.cfg.ErrorTTL)
+	return Denied, a.err
+}
+
+// ask joins the question key when it is being asked, and asks it otherwise. The
+// question outlives the check that asked it, so its answer is remembered for
+// the next one. It returns nil when the answer came in meanwhile.
+func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities []string) *ask {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if a, ok := c.asks[key]; ok {
+		return a
+	}
+	if _, ok := c.cache.Get(key); ok {
+		return nil
+	}
+	a := &ask{started: time.Now(), done: make(chan struct{})}
+	c.asks[key] = a
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+	go func() {
+		defer cancel()
+		a.cov, a.err = c.authorizer.Authorize(ctx, owner, vehicle, abilities)
+		c.remember(key, a)
+		c.mu.Lock()
+		delete(c.asks, key)
+		c.mu.Unlock()
+		close(a.done)
+	}()
+	return a
+}
+
+// remember caches a's answer, or its failure.
+func (c *Checker) remember(key string, a *ask) {
+	var refusal *Refusal
+	switch {
+	case a.err == nil:
+		c.cache.Set(key, a.cov, c.cfg.GrantTTL)
+		countCache("miss")
+	case errors.As(a.err, &refusal):
+		c.cache.Set(key, refusal, c.cfg.RefusalTTL)
+		countCache("miss")
+	case c.cfg.ErrorTTL > 0 && !errors.Is(a.err, context.Canceled):
+		c.cache.Set(key, failure{err: a.err}, c.cfg.ErrorTTL)
 		countCache("negative_set")
-	} else {
+	default:
+		// A cancelled request says nothing about the org host.
 		countCache("error")
 	}
-	return Denied, err
 }
 
 func refused(r *Refusal) Decision {

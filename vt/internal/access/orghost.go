@@ -78,7 +78,7 @@ type authorizeRequest struct {
 func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abilities []string) (*delegation.Coverage, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: vt's identity token: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("vt's identity token: %w", err))
 	}
 	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities})
 	if err != nil {
@@ -102,18 +102,18 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: org host: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, fmt.Errorf("%w: org host: %w", ErrUnavailable, err)
+		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 
 	if resp.StatusCode == http.StatusOK {
 		var cov delegation.Coverage
 		if err := json.Unmarshal(data, &cov); err != nil {
-			return nil, fmt.Errorf("%w: org host answer: %w", ErrUnavailable, err)
+			return nil, transient(fmt.Errorf("org host answer: %w", err))
 		}
 		return &cov, nil
 	}
@@ -125,17 +125,33 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" {
 		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		// The host asks vt to slow down. As backpressure, the message is
-		// delivered again later; any other failure drops the webhook's fire.
-		return nil, fmt.Errorf("%w: org host: %s: %w", ErrUnavailable, resp.Status, vtnats.ErrBackpressure)
+	err = fmt.Errorf("org host: %s: %s", resp.Status, strings.TrimSpace(string(data)))
+	if finalStatus(resp.StatusCode) {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	// Includes a 403 with no code, which is the host refusing vt itself (not
-	// configured as an issuer): an outage, not the owner's lack of a grant.
-	return nil, fmt.Errorf("%w: org host: %s: %s", ErrUnavailable, resp.Status, strings.TrimSpace(string(data)))
+	return nil, transient(err)
 }
 
 var _ Authorizer = (*OrgHost)(nil)
+
+// transient marks err as a failure to get an answer that may pass: the message
+// that needed it is delivered again later.
+func transient(err error) error {
+	return fmt.Errorf("%w: %w: %w", ErrUnavailable, vtnats.ErrUpstream, err)
+}
+
+// finalStatus reports whether the same question would get the same answer
+// again: the host does not know the record, or cannot read the request.
+// Everything else may pass. That includes a 401, and a 403 with no code, which
+// is the host refusing vt itself: a host that has just learned of this node, or
+// has lost sight of its registry, answers those until it catches up.
+func finalStatus(status int) bool {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return status >= 400 && status < 500
+}
 
 // loadKey reads a PEM P-256 private key, SEC 1 or PKCS #8.
 func loadKey(path string) (*ecdsa.PrivateKey, error) {

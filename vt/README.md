@@ -75,7 +75,7 @@ What a webhook is sent is decided by the org host (`ORG_HOST_URL`), the same aut
 - **Subscribing** a vehicle needs a grant that covers the webhook's data now; otherwise the request is refused with 403.
 - **Each delivery** needs a grant that covers the reading's own timestamp. A reading from outside the grant's window is skipped. If the owner has no grant over the vehicle at all (never had one, or it was revoked), the vehicle is unsubscribed from the webhook.
 - An answer from the org host is reused for `GRANT_CACHE_TTL` (default 1m), so a revoked grant can keep delivering for that long.
-- If the org host or dauth cannot be reached, nothing is delivered and nothing is unsubscribed; the reading is retried.
+- If the org host or dauth cannot be reached, nothing is delivered and nothing is unsubscribed; the reading is retried every 30 seconds, `NATS_MAX_DELIVER` deliveries in all (default 5), and then kept in the dead-letter stream. The same goes for a 5xx, a 429 or a timeout. At most 100 readings of one vehicle wait like this at a time; more go to the dead-letter stream at once, so a vehicle that always fails cannot hold up the others.
 
 Vehicles are named by DID, exactly as the telemetry names them in the CloudEvent `subject`.
 

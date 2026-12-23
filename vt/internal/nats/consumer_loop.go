@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -75,6 +77,56 @@ type PayloadHandler func(ctx context.Context, payload []byte) error
 // so the PullLoop classifier picks it up.
 var ErrBackpressure = errors.New("nats: handler backpressure")
 
+// ErrUpstream is backpressure from a service the message's own vehicle was
+// asked about, such as the org host not answering. It is redelivered as
+// ErrBackpressure is, but one vehicle may have only maxParkedPerVehicle such
+// messages waiting; past that its messages go to the DLQ at once. Waiting
+// messages count against the consumer's MaxAckPending, and a vehicle that
+// always fails must not fill it and stop delivery for the rest.
+var ErrUpstream = fmt.Errorf("upstream unavailable: %w", ErrBackpressure)
+
+// maxParkedPerVehicle is far more than a vehicle sends in BackpressureNakDelay
+// in normal use, and far less than the default MaxAckPending of 5000.
+const maxParkedPerVehicle = 100
+
+// parkedMessages counts, per vehicle, the messages this process nak'd with a
+// delay that has not passed.
+type parkedMessages struct {
+	mu        sync.Mutex
+	until     map[string][]time.Time
+	sweepNext time.Time
+}
+
+// park records one more message of vehicle's waiting for delay from now, or
+// reports false when it has maxParkedPerVehicle already.
+func (p *parkedMessages) park(vehicle string, now time.Time, delay time.Duration) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	live := func(ts []time.Time) []time.Time {
+		return slices.DeleteFunc(ts, func(t time.Time) bool { return !now.Before(t) })
+	}
+	if !now.Before(p.sweepNext) {
+		for v, ts := range p.until {
+			if ts = live(ts); len(ts) == 0 {
+				delete(p.until, v)
+			} else {
+				p.until[v] = ts
+			}
+		}
+		p.sweepNext = now.Add(delay)
+	}
+	ts := live(p.until[vehicle])
+	if len(ts) >= maxParkedPerVehicle {
+		p.until[vehicle] = ts
+		return false
+	}
+	if p.until == nil {
+		p.until = map[string][]time.Time{}
+	}
+	p.until[vehicle] = append(ts, now.Add(delay))
+	return true
+}
+
 // BackpressureNakDelay is how long PullLoop holds a backpressure-flagged
 // message before redelivery. Default 30s - long enough that we don't churn
 // the queue, short enough that a brief spike clears within MaxDeliver
@@ -114,6 +166,7 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 		iter.Stop()
 	}()
 
+	parked := &parkedMessages{}
 	for {
 		msg, err := iter.Next()
 		if err != nil {
@@ -157,8 +210,12 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 				// through MaxDeliver while the queue drains. We still count
 				// these against MaxDeliver (JetStream doesn't let us not),
 				// but the long delay gives a default 5x30s = 2.5min window
-				// before DLQ, which is plenty for a transient spike.
-				if errors.Is(err, ErrBackpressure) {
+				// before DLQ, which is plenty for a transient spike. The last
+				// attempt falls through to the DLQ below: JetStream would not
+				// deliver it again, and it would be lost.
+				last := c.cfg.MaxDeliver > 0 && numDelivered >= uint64(c.cfg.MaxDeliver)
+				full := errors.Is(err, ErrUpstream) && !last && !parked.park(extractAssetDID(payload), time.Now(), BackpressureNakDelay)
+				if errors.Is(err, ErrBackpressure) && !last && !full {
 					log.Warn().Err(err).Str("subject", m.Subject()).Uint64("attempt", numDelivered).Msg("backpressure; nak with delay")
 					_ = m.NakWithDelay(BackpressureNakDelay)
 					MetricsConsume(stream, "nak_backpressure")
@@ -167,8 +224,9 @@ func (c *Client) PullLoop(ctx context.Context, cons jetstream.Consumer, maxInFli
 				}
 				// Last attempt? Park it in the DLQ and terminally fail so the
 				// stream doesn't keep redelivering forever or silently drop
-				// after MaxDeliver expires.
-				if c.cfg.MaxDeliver > 0 && numDelivered >= uint64(c.cfg.MaxDeliver) {
+				// after MaxDeliver expires. A vehicle with too many messages
+				// waiting is parked there early.
+				if last || full {
 					if dlqErr := c.publishDLQ(m, err); dlqErr != nil {
 						log.Error().Err(dlqErr).Str("subject", m.Subject()).Msg("dlq publish failed; falling back to nak")
 						_ = m.NakWithDelay(0)

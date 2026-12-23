@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,13 +20,9 @@ import (
 // TestPullLoopBackpressureDoesNotDLQ verifies the D fix end-to-end: a
 // handler that returns ErrBackpressure on every delivery gets long nak
 // delays instead of burning through MaxDeliver and DLQing. Without the fix,
-// MaxDeliver=3 attempts would land the message in the DLQ within seconds.
-// With the fix, the message stays in the original stream undergoing slow
-// retries until either the handler relents or operator scales out.
-//
-// We assert: the DLQ stream remains empty for at least 1s while the handler
-// keeps returning ErrBackpressure, and consume metrics show
-// nak_backpressure rather than dlq.
+// MaxDeliver=3 attempts would land the message in the DLQ at once. With it,
+// the attempts are spread out, and only the last one parks the message in the
+// DLQ: JetStream would not deliver it again, so anything else loses it.
 func TestPullLoopBackpressureDoesNotDLQ(t *testing.T) {
 	t.Parallel()
 	server := setupMockNATSServer(t)
@@ -122,7 +119,80 @@ func TestPullLoopBackpressureDoesNotDLQ(t *testing.T) {
 	require.NoError(t, err)
 	info, err := dlqStream.Info(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, uint64(0), info.State.Msgs, "DLQ must be empty for backpressure-only failures")
+	require.Equal(t, uint64(0), info.State.Msgs, "DLQ must be empty while attempts are left")
+
+	require.Eventually(t, func() bool {
+		info, err := dlqStream.Info(t.Context())
+		return err == nil && info.State.Msgs == 1
+	}, 10*time.Second, 50*time.Millisecond, "the last attempt parks the message instead of losing it")
+	require.Equal(t, uint64(3), deliveries.Load(), "after MaxDeliver attempts, no fewer and no more")
+}
+
+// TestPullLoopOneVehicleCannotStallTheRest: every message of one vehicle fails
+// for want of the org host, more of them than the consumer may have pending.
+// Another vehicle's message still gets through, and none is lost.
+//
+// Not parallel: it needs BackpressureNakDelay at its default.
+func TestPullLoopOneVehicleCannotStallTheRest(t *testing.T) {
+	server := setupMockNATSServer(t)
+	t.Cleanup(func() { _ = server.Close() })
+	conn, err := nc.Connect(server.URL())
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	for name, subject := range map[string]string{"STALL_SIG": "stall.signals.>", "STALL_DLQ": "stall.dlq.>"} {
+		_, err = js.CreateOrUpdateStream(t.Context(), jetstream.StreamConfig{Name: name, Subjects: []string{subject}, MaxAge: time.Minute})
+		require.NoError(t, err)
+	}
+	client, err := vtnats.Connect(t.Context(), config.NATSSettings{
+		Mode: "exclusive", URL: server.URL(), Name: "vt-stall",
+		SignalsStream: "STALL_SIG", SignalsSubject: "stall.signals.>", DLQStream: "STALL_DLQ", DLQSubject: "stall.dlq.>",
+		MaxDeliver: 5, MaxAckPending: 150, AckWait: 45 * time.Second, FetchBatch: 10,
+	}, zerolog.Nop())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	cons, err := client.EnsureConsumer(t.Context(), vtnats.ConsumerSpec{
+		Stream: "STALL_SIG", Durable: "stall-cons", FilterSubjects: []string{"stall.signals.>"},
+		DeliverPolicy: jetstream.DeliverAllPolicy, MaxDeliver: 5, AckWait: 45 * time.Second, MaxAckPending: 150,
+	})
+	require.NoError(t, err)
+
+	const bad = 200
+	for range bad {
+		_, err = client.Publish(t.Context(), "stall.signals.speed", []byte(`{"subject":"did:dimo:bad"}`))
+		require.NoError(t, err)
+	}
+	_, err = client.Publish(t.Context(), "stall.signals.speed", []byte(`{"subject":"did:dimo:good"}`))
+	require.NoError(t, err)
+
+	good := make(chan struct{})
+	pullCtx, pullCancel := context.WithCancel(t.Context())
+	t.Cleanup(pullCancel)
+	go func() {
+		_ = client.PullLoop(pullCtx, cons, 4, func(_ context.Context, payload []byte) error {
+			if bytes.Contains(payload, []byte("good")) {
+				close(good)
+				return nil
+			}
+			return fmt.Errorf("org host: 503: %w", vtnats.ErrUpstream)
+		})
+	}()
+	select {
+	case <-good:
+	case <-time.After(15 * time.Second):
+		t.Fatal("one vehicle's failing messages hold up another's")
+	}
+	dlq, err := js.Stream(t.Context(), "STALL_DLQ")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		dlqInfo, err := dlq.Info(t.Context())
+		if err != nil {
+			return false
+		}
+		consInfo, err := cons.Info(t.Context())
+		return err == nil && dlqInfo.State.Msgs+uint64(consInfo.NumAckPending) == bad && consInfo.NumAckPending == 100
+	}, 10*time.Second, 50*time.Millisecond, "each of its messages is waiting or in the DLQ")
 }
 
 // TestPullLoopRealErrorDLQs is the counter-assertion: a non-backpressure

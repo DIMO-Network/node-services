@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -209,10 +212,16 @@ func TestCheckCancelledRequestIsNotRemembered(t *testing.T) {
 	auth := &fakeAuthorizer{err: fmt.Errorf("%w: org host: %w", ErrUnavailable, context.Canceled)}
 	c := NewChecker(auth, Config{ErrorTTL: time.Hour})
 
+	_, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+	require.Error(t, err)
+
+	// A check that is over before it starts asks nothing, and its message is
+	// delivered again.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := c.Check(ctx, owner, vehicle, []string{"telemetry:read"}, time.Now())
-	require.Error(t, err)
+	_, err = c.Check(ctx, owner, vehicle, []string{"telemetry:read"}, time.Now())
+	require.ErrorIs(t, err, vtnats.ErrUpstream)
+	assert.Equal(t, 1, auth.calls)
 
 	// The next request asks again and gets the real answer.
 	auth.err = nil
@@ -247,4 +256,63 @@ func TestRefusalIsAnError(t *testing.T) {
 	require.True(t, errors.As(err, &r))
 	assert.Contains(t, err.Error(), "not_covered")
 	assert.False(t, errors.Is(err, ErrUnavailable))
+}
+
+// hangingAuthorizer hangs on one vehicle until released, and answers the rest.
+type hangingAuthorizer struct {
+	hangOn  string
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (h *hangingAuthorizer) Authorize(_ context.Context, _, veh string, _ []string) (*delegation.Coverage, error) {
+	if veh == h.hangOn {
+		h.calls.Add(1)
+		<-h.release
+	}
+	return &delegation.Coverage{Historical: map[string]delegation.Set{"telemetry:read": delegation.All()}}, nil
+}
+
+// The org host hanging on one vehicle holds that vehicle's messages only
+// briefly, and nobody else's, however many of them there are.
+func TestCheckHangHoldsOnlyItsVehicleBriefly(t *testing.T) {
+	t.Parallel()
+	auth := &hangingAuthorizer{hangOn: vehicle, release: make(chan struct{})}
+	c := NewChecker(auth, Config{})
+	c.maxWait = 20 * time.Millisecond
+	abilities := []string{"telemetry:read"}
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() {
+			_, err := c.Check(context.Background(), owner, vehicle, abilities, time.Now())
+			assert.ErrorIs(t, err, ErrUnavailable)
+			assert.ErrorIs(t, err, vtnats.ErrUpstream)
+		})
+	}
+	got, err := c.Check(context.Background(), owner, "did:dimo:other", abilities, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, Allowed, got)
+	wg.Wait()
+	assert.Equal(t, int32(1), auth.calls.Load(), "asked once, not once a message")
+
+	// Its answer, when it comes, is there for the redelivery.
+	close(auth.release)
+	require.Eventually(t, func() bool {
+		got, err := c.Check(context.Background(), owner, vehicle, abilities, time.Now())
+		return err == nil && got == Allowed
+	}, 5*time.Second, time.Millisecond)
+	assert.Equal(t, int32(1), auth.calls.Load())
+}
+
+// A host that times out is remembered like any other failure.
+func TestCheckTimeoutIsRemembered(t *testing.T) {
+	t.Parallel()
+	auth := &fakeAuthorizer{err: transient(context.DeadlineExceeded)}
+	c := NewChecker(auth, Config{ErrorTTL: time.Hour})
+	for range 2 {
+		_, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		require.ErrorIs(t, err, vtnats.ErrUpstream)
+	}
+	assert.Equal(t, 1, auth.calls)
 }

@@ -190,7 +190,7 @@ func TestOrgHostAuthorizeRateLimited(t *testing.T) {
 	for range 2 {
 		_, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
 		require.ErrorIs(t, err, ErrUnavailable)
-		require.ErrorIs(t, err, vtnats.ErrBackpressure)
+		require.ErrorIs(t, err, vtnats.ErrUpstream)
 		var refusal *Refusal
 		assert.False(t, errors.As(err, &refusal))
 	}
@@ -199,4 +199,57 @@ func TestOrgHostAuthorizeRateLimited(t *testing.T) {
 		d, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
 		return err == nil && d == Allowed
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// What may pass brings the message back; what would be answered the same again
+// does not. Only the host's own refusal is held against the owner.
+func TestOrgHostAuthorizeWhatIsRetried(t *testing.T) {
+	t.Parallel()
+	ask := func(h *OrgHost) error {
+		_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
+		require.Error(t, err)
+		return err
+	}
+	const coded = `{"error":"no","code":"not_covered"}`
+	for _, tc := range []struct {
+		status         int
+		body           string
+		retry, refusal bool
+	}{
+		{http.StatusForbidden, coded, false, true},
+		{http.StatusForbidden, `{"error":"only a configured issuer may call /authorize"}`, true, false},
+		{http.StatusNotFound, `{"error":"not found","code":"not_found"}`, false, false},
+		{http.StatusBadRequest, `{"error":"vehicle must be a DID"}`, false, false},
+		{http.StatusRequestEntityTooLarge, ``, false, false},
+		{http.StatusUnauthorized, ``, true, false},
+		{http.StatusRequestTimeout, ``, true, false},
+		{http.StatusTooManyRequests, coded, true, false},
+		{http.StatusInternalServerError, ``, true, false},
+		{http.StatusBadGateway, ``, true, false},
+		{http.StatusServiceUnavailable, coded, true, false},
+		{http.StatusOK, `not json`, true, false},
+	} {
+		err := ask(newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		var refusal *Refusal
+		assert.Equal(t, tc.retry, errors.Is(err, vtnats.ErrUpstream), "%d %s", tc.status, tc.body)
+		assert.Equal(t, tc.refusal, errors.As(err, &refusal), "%d %s", tc.status, tc.body)
+		assert.Equal(t, !tc.refusal, errors.Is(err, ErrUnavailable), "%d %s", tc.status, tc.body)
+	}
+
+	gone := newOrgHost(t, func(http.ResponseWriter, *http.Request) {})
+	gone.BaseURL = "http://127.0.0.1:1"
+	assert.ErrorIs(t, ask(gone), vtnats.ErrUpstream, "connection refused")
+
+	hang := make(chan struct{})
+	slow := newOrgHost(t, func(http.ResponseWriter, *http.Request) { <-hang })
+	slow.HTTP = &http.Client{Timeout: 50 * time.Millisecond}
+	assert.ErrorIs(t, ask(slow), vtnats.ErrUpstream, "timeout")
+	close(hang)
+
+	signedOut := newOrgHost(t, func(http.ResponseWriter, *http.Request) {})
+	signedOut.Identity = func(context.Context) (string, error) { return "", errors.New("dauth is down") }
+	assert.ErrorIs(t, ask(signedOut), vtnats.ErrUpstream, "dauth down")
 }
