@@ -35,6 +35,10 @@ type Set struct {
 	load, stored uint64
 }
 
+// unlisted counts, in the metrics, the links whose node is not on node-control's
+// list. After a day they are stopped for good, and an alert says so before.
+const unlisted = "node-unlisted"
+
 var _ deliver.Routes = (*Set)(nil)
 
 func (s *Set) now() time.Time {
@@ -61,7 +65,7 @@ func (s *Set) Reload(ctx context.Context) error {
 		return err
 	}
 	byToken, byNode := make(map[uint64]Link, len(all)), map[string][]Link{}
-	states := map[string]int{"sending": 0, "waiting-address": 0, "elsewhere": 0, "stopped": 0}
+	states := map[string]int{"sending": 0, "waiting-address": 0, "elsewhere": 0, "stopped": 0, unlisted: 0}
 	for _, l := range all {
 		byToken[l.TokenID] = l
 		if l.State == Linked {
@@ -69,6 +73,9 @@ func (s *Set) Reload(ctx context.Context) error {
 		}
 		node, known := s.Nodes.Get(l.NodeID)
 		state, _ := Shown(l, node, known)
+		if l.State == Linked && !known {
+			state = unlisted
+		}
 		states[state]++
 	}
 	s.mu.Lock()

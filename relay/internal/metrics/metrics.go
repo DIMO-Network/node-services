@@ -36,7 +36,7 @@ var (
 		Help: "When Kafka last gave this pod a record, for any node; when its first delivery began if it never did."})
 	// Links counts connections by state.
 	Links = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_links",
-		Help: "Connected vehicles by state."}, []string{"state"})
+		Help: "Connected vehicles by state. The node of a node-unlisted one is not on node-control's list: nothing is sent, and after a day it is stopped."}, []string{"state"})
 )
 
 var started sync.Once
