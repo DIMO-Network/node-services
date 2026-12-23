@@ -488,18 +488,28 @@ func catalog(t *testing.T, db *pgxpool.Pool) []string {
 
 // Whatever an earlier version left, a start ends in the schema a new database
 // gets, and the next start changes nothing. The earlier versions are af4ffb1, the
-// one with the issuer registry, the one with the lookup by party, and any mix of
-// them, as a hand or a restore could leave: a start's own statements are one
-// transaction. What was stored before is still found.
+// one with the issuer registry, and any mix of them with this one: a start is
+// several steps, and may be stopped after any. What was stored before is still
+// found.
 func TestPostgres_UpgradesFromEveryEarlierSchema(t *testing.T) {
 	registry := []string{`DROP TABLE issuer_registrations`}
 	var lookup []string
-	for _, index := range []string{"commits_assignee_vehicle_hash_idx", "commits_link_idx", "commits_links_idx", "commits_opens_idx", "commits_unopened_idx"} {
+	for _, index := range []string{"commits_assignee_vehicle_hash_idx", "commits_membership_vehicle_hash_idx", "commits_link_idx", "commits_links_idx", "commits_opens_idx", "commits_unopened_idx"} {
 		lookup = append(lookup, `DROP INDEX IF EXISTS `+index)
+	}
+	// These had the same names, over whole DIDs.
+	for index, on := range map[string]string{
+		"dpop_proofs_subject_idx":   `dpop_proofs (subject, expires_at)`,
+		"commits_custody_idx":       `commits ((record_json->>'vehicle'), (record_json->>'holder')) WHERE collection = 'network.dimo.org.custody'`,
+		"commits_role_assignee_idx": `commits (org, (record_json->>'assignee')) WHERE collection = 'network.dimo.org.role'`,
+		"commits_assignee_idx":      `commits ((record_json->>'assignee'), collection) WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation')`,
+		"commits_author_idx":        `commits (org, committed_by, committed_at)`,
+	} {
+		lookup = append(lookup, `DROP INDEX `+index+`; CREATE INDEX `+index+` ON `+on)
 	}
 	lookup = append(lookup, `ALTER TABLE commits DROP COLUMN opens`) // and with it the two indexes over it
 	all := slices.Concat(lookup, registry)
-	from := map[string][]string{"nothing to do": nil, "af4ffb1": all, "the registry": lookup, "the lookup": registry}
+	from := map[string][]string{"nothing to do": nil, "af4ffb1": all, "the registry": lookup, "without the registry": registry}
 	for i, undo := range all {
 		from[fmt.Sprintf("without step %d", i)] = []string{undo}
 		from[fmt.Sprintf("up to step %d", i)] = all[i:]
