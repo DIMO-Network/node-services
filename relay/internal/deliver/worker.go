@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/schema"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/DIMO-Network/node-services/relay/internal/clean"
@@ -108,18 +111,77 @@ var maxRetryAfter = 5 * time.Minute
 // to the node, so that nothing is missed while the node can't be reached yet.
 // A group whose offset fell off the topic goes on at the oldest record left.
 func (w *Worker) KafkaOpts(since time.Time, topics ...string) []kgo.Opt {
+	// What the client starts a partition without a commit at, before startAt.
+	unset := kgo.NewOffset().AfterMilli(since.UnixMilli())
+	var client atomic.Pointer[kgo.Client]
 	return []kgo.Opt{
 		kgo.ConsumerGroup("node-relay." + w.NodeID),
 		kgo.ConsumeTopics(topics...),
-		kgo.ConsumeStartOffset(kgo.NewOffset().AfterMilli(since.UnixMilli())),
+		kgo.ConsumeStartOffset(unset),
+		kgo.AdjustFetchOffsetsFn(func(ctx context.Context, m map[string]map[int32]kgo.Offset) (map[string]map[int32]kgo.Offset, error) {
+			return startAt(ctx, client.Load(), m, unset, since)
+		}),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
 		kgo.FetchMaxBytes(1 << 20),
 		kgo.FetchMaxPartitionBytes(256 << 10),
-		kgo.OnPartitionsAssigned(func(_ context.Context, _ *kgo.Client, m map[string][]int32) { w.assigned(m) }),
+		kgo.OnPartitionsAssigned(func(_ context.Context, c *kgo.Client, m map[string][]int32) {
+			client.Store(c) // always before AdjustFetchOffsetsFn is called
+			w.assigned(m)
+		}),
 		kgo.OnPartitionsRevoked(func(_ context.Context, _ *kgo.Client, m map[string][]int32) { w.lost(m) }),
 		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, m map[string][]int32) { w.lost(m) }),
 	}
+}
+
+// startAt gives every partition of m that has no commit, so that it is unset, the
+// offset of its first record from since on, or else its end.
+//
+// The client can do this itself, but it asks for the end of a partition after
+// asking for the first record from since on. A record produced between the two
+// would be after that end, and skipped for good. Here the ends are read first, so
+// such a record is at that end or after it.
+func startAt(ctx context.Context, c *kgo.Client, m map[string]map[int32]kgo.Offset, unset kgo.Offset, since time.Time) (map[string]map[int32]kgo.Offset, error) {
+	var topics []string
+	for t, ps := range m {
+		for _, o := range ps {
+			if o == unset {
+				topics = append(topics, t)
+				break
+			}
+		}
+	}
+	if len(topics) == 0 {
+		return m, nil
+	}
+	if c == nil {
+		return nil, errors.New("where to start: no client")
+	}
+	adm := kadm.NewClient(c)
+	ends, err := adm.ListEndOffsets(ctx, topics...)
+	if err != nil {
+		return nil, fmt.Errorf("where to start: %w", err)
+	}
+	from, err := adm.ListOffsetsAfterMilli(ctx, since.UnixMilli(), topics...)
+	if err != nil {
+		return nil, fmt.Errorf("where to start: %w", err)
+	}
+	out := make(map[string]map[int32]kgo.Offset, len(m))
+	for t, ps := range m {
+		out[t] = make(map[int32]kgo.Offset, len(ps))
+		for p, o := range ps {
+			if o == unset {
+				end, ok := ends.Lookup(t, p)
+				first, ok2 := from.Lookup(t, p)
+				if !ok || !ok2 || end.Err != nil || first.Err != nil {
+					return nil, fmt.Errorf("where to start %s/%d: %w", t, p, cmp.Or(end.Err, first.Err, errors.New("no answer")))
+				}
+				o = kgo.NewOffset().At(min(end.Offset, first.Offset))
+			}
+			out[t][p] = o
+		}
+	}
+	return out, nil
 }
 
 func (w *Worker) assigned(m map[string][]int32) {

@@ -170,9 +170,11 @@ type bed struct {
 	start  time.Time
 }
 
-func newBed(t *testing.T) *bed {
+func newBed(t *testing.T) *bed { t.Helper(); return newBedOf(t, 2) }
+
+func newBedOf(t *testing.T, partitions int32) *bed {
 	t.Helper()
-	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(2, signalsTopic, eventsTopic))
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(partitions, signalsTopic, eventsTopic))
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 	p, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...))
@@ -365,7 +367,9 @@ func TestWorker_BrokenNodeKeepsBacklog(t *testing.T) {
 }
 
 func TestWorker_OneBadEventIsDropped(t *testing.T) {
-	b, n := newBed(t), newFakeNode(t)
+	// One partition, so one batch: car 2 alone in a batch would be doubted for
+	// MalformedHold instead (TestWorker_MalformedHold).
+	b, n := newBedOf(t, 1), newFakeNode(t)
 	b.routes.set("a", 1, b.start)
 	b.routes.set("a", 2, b.start)
 	for i := range 4 {
@@ -430,10 +434,11 @@ func TestWorker_GrantHold(t *testing.T) {
 	clock.Add(int64(w.GrantHold) + 1)
 	b.produce(2, 3, time.Now())
 	eventually(t, []string{car(1) + "/1", car(2) + "/3"}, n)
+	// The worker reports it only once it has read the node's answer.
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return slices.Contains(delivered, car(2)) }, 5*time.Second, 5*time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, []string{car(2)}, refused)
-	assert.Contains(t, delivered, car(2))
 }
 
 func TestWorker_StopsWithdrawnBacklog(t *testing.T) {
@@ -468,8 +473,8 @@ func TestWorker_CommitsOnlyAfter200(t *testing.T) {
 	b, n := newBed(t), newFakeNode(t)
 	b.routes.set("a", 1, b.start)
 	w := b.worker("a", n.URL)
-	delivered := make(chan struct{})
-	w.Delivered = func(string) { delivered <- struct{}{} } // after the 200, before the commit
+	delivered, killed := make(chan struct{}), make(chan struct{})
+	w.Delivered = func(string) { delivered <- struct{}{}; <-killed } // after the 200, before the commit
 	since, _ := b.routes.Earliest("a")
 	c, err := kgo.NewClient(append(w.KafkaOpts(since, signalsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...))...)
 	require.NoError(t, err)
@@ -478,10 +483,14 @@ func TestWorker_CommitsOnlyAfter200(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
 	b.produce(1, 1, time.Now())
-	require.Eventually(t, func() bool { return len(n.taken()) == 1 }, 10*time.Second, 5*time.Millisecond)
+	select {
+	case <-delivered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing delivered")
+	}
 	assert.Zero(t, committed(b, "a"))
 	cancel()
-	<-delivered
+	close(killed)
 	<-done //nolint:errcheck // Run returns the cancellation
 	c.Close()
 	assert.Zero(t, committed(b, "a"))

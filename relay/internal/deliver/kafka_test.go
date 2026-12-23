@@ -1,11 +1,13 @@
 package deliver
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
 // shortRetryAfter makes a minute's Retry-After pass quickly.
@@ -45,4 +47,41 @@ func deleteBefore(b *bed, key string, offset int64) {
 		_, err := adm.DeleteRecords(b.t.Context(), to)
 		require.NoError(b.t, err)
 	})
+}
+
+// A record produced while the group finds out where to start is not skipped,
+// before whichever of those requests Kafka gets it.
+func TestWorker_StartSkipsNothing(t *testing.T) {
+	for i := range 10 {
+		b, n := newBed(t), newFakeNode(t)
+		b.routes.set("a", 1, b.start)
+		var asked atomic.Int32
+		b.kafka.ControlKey(int16(kmsg.ListOffsets), func(kmsg.Request) (kmsg.Response, error, bool) {
+			b.kafka.KeepControl()
+			if int(asked.Add(1)) == i+1 {
+				b.kafka.SleepControl(func() { b.produce(1, 1, time.Now()) })
+			}
+			return nil, nil, false
+		})
+		stop := b.run(b.worker("a", n.URL))
+		quiet := func() bool { // no request for a while: it knows where to start
+			before := asked.Load()
+			time.Sleep(100 * time.Millisecond)
+			return before > 0 && asked.Load() == before
+		}
+		require.Eventually(t, quiet, 10*time.Second, time.Millisecond)
+		fired := int(asked.Load()) > i
+		b.produce(1, 2, time.Now())
+		want := []string{car(1) + "/2"}
+		if fired {
+			want = []string{car(1) + "/1", car(1) + "/2"}
+		}
+		eventually(t, want, n)
+		stop()
+		if !fired {
+			require.Greater(t, i, 1, "the group asks at least twice")
+			return
+		}
+	}
+	t.Fatal("the group never stopped asking")
 }
