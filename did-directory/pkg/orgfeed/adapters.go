@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/proof"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/publicdial"
 )
 
 // Defaults for DirectoryKeys.
@@ -141,54 +139,14 @@ type HostSource struct {
 	client *http.Client
 }
 
-// nonPublic are the ranges, beyond what net.IP classifies, that are not the
-// public internet: shared address space (carrier NAT, many clusters),
-// "this network", IETF protocol assignments, benchmarking and documentation.
-var nonPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("2001:db8::/32"),
-}
-
-func publicAddr(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
-		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return false
-	}
-	for _, p := range nonPublic {
-		if p.Contains(addr) {
-			return false
-		}
-	}
-	return true
-}
-
 func (h *HostSource) httpClient() *http.Client {
 	if h.HTTP != nil {
 		return h.HTTP
 	}
 	h.once.Do(func() {
-		dialer := &net.Dialer{Timeout: 10 * time.Second}
-		if !h.AllowPrivate {
-			dialer.Control = func(_, address string, _ syscall.RawConn) error {
-				host, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return err
-				}
-				addr, err := netip.ParseAddr(host)
-				if err != nil || !publicAddr(addr) {
-					return fmt.Errorf("%s is not a public address", host)
-				}
-				return nil
-			}
+		dialer := publicdial.Dialer()
+		if h.AllowPrivate {
+			dialer.Control = nil
 		}
 		h.client = &http.Client{
 			Timeout:   30 * time.Second,

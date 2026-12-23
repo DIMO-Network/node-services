@@ -136,6 +136,7 @@ func Enrol(ctx context.Context, hc *http.Client, id Identity, n Node) (*tls.Cert
 	}
 	ca := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.CAERoots}}}
+	ca.CheckRedirect = hc.CheckRedirect
 	if t, ok := hc.Transport.(*http.Transport); ok && t.DialContext != nil {
 		ca.Transport.(*http.Transport).DialContext = t.DialContext // the caller's public-address guard
 	}

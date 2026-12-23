@@ -1,0 +1,372 @@
+package nodes
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/model-garage/pkg/defaultmodule"
+	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kgo"
+
+	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/relaycert"
+	"github.com/DIMO-Network/node-services/internal/publicdial"
+	"github.com/DIMO-Network/node-services/relay/internal/deliver"
+	"github.com/DIMO-Network/node-services/relay/internal/metrics"
+)
+
+const (
+	relayDID = "did:dimo:abcdefghijklmnopqrstuvwx"
+	contract = "0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF"
+	topic    = "topic.device.signals"
+)
+
+// fakeNode is a whole node on one TLS server: service directory, dauth, CAE and
+// din, reached by their real names through client.
+type fakeNode struct {
+	host   string
+	srv    *httptest.Server
+	pool   *x509.CertPool
+	refuse atomic.Bool // dauth: relay_not_allowed
+	enrols atomic.Int32
+	mu     sync.Mutex
+	got    []string
+	hits   atomic.Int32
+}
+
+func newFakeNode(t *testing.T, host string) *fakeNode {
+	t.Helper()
+	n := &fakeNode{host: host}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"}, DNSNames: []string{"*." + host},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	root := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	n.pool = x509.NewCertPool()
+	n.pool.AddCert(ca)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET storage-node."+host+"/.well-known/index.json", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"services": []map[string]string{
+			{"name": "Din", "url": "https://din." + host, "rootCertificate": root},
+			{"name": "Auth", "url": "https://dauth." + host + "/signin"},
+			{"name": "CAE", "url": "https://cae." + host, "rootCertificate": root},
+		}})
+	})
+	mux.HandleFunc("POST dauth."+host+"/signin/challenge", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DID, Scope, JKT string
+			Audience        []string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if n.refuse.Load() {
+			http.Error(w, `{"error":"relay_not_allowed"}`, http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"nonce": "n1", "challenge": fmt.Sprintf(
+			"dauth wants you to sign in as\n%s\n\nFor: %s\nScope: %s\nKey: %s\n\nNonce: n1", req.DID, strings.Join(req.Audience, ", "), req.Scope, req.JKT)})
+	})
+	mux.HandleFunc("POST dauth."+host+"/signin/token", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "expires_in": 600})
+	})
+	mux.HandleFunc("POST cae."+host+"/1.0/sign", func(w http.ResponseWriter, r *http.Request) {
+		n.enrols.Add(1)
+		var req struct{ CSR string }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		b, _ := pem.Decode([]byte(req.CSR))
+		csr, err := x509.ParseCertificateRequest(b.Bytes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		leaf, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+			SerialNumber: big.NewInt(2), URIs: csr.URIs, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(168 * time.Hour),
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}, ca, csr.PublicKey, key)
+		_ = json.NewEncoder(w).Encode(map[string]any{"certChain": []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}))}})
+	})
+	mux.HandleFunc("POST din."+host+"/", func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) == 0 || r.TLS.PeerCertificates[0].URIs[0].String() != relayDID {
+			http.Error(w, "client certificate required", http.StatusUnauthorized)
+			return
+		}
+		var events []struct{ Subject string }
+		_ = json.NewDecoder(r.Body).Decode(&events)
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for _, e := range events {
+			n.got = append(n.got, e.Subject)
+		}
+	})
+	n.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.hits.Add(1); mux.ServeHTTP(w, r) }))
+	n.srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: n.pool}
+	n.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, 0)
+	n.srv.StartTLS()
+	t.Cleanup(n.srv.Close)
+	return n
+}
+
+func (n *fakeNode) taken() []string { n.mu.Lock(); defer n.mu.Unlock(); return slices.Clone(n.got) }
+
+// client reaches the node by its names, as production's reaches a real one.
+func (n *fakeNode) client(timeout time.Duration) *http.Client {
+	c := publicdial.Client(timeout)
+	tr := c.Transport.(*http.Transport)
+	tr.TLSClientConfig = &tls.Config{RootCAs: n.pool}
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, n.srv.Listener.Addr().String())
+	}
+	return c
+}
+
+type routes struct {
+	mu sync.Mutex
+	m  map[string]time.Time // node: since, for token 1
+}
+
+func (r *routes) set(node string, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string]time.Time{}
+	}
+	if on {
+		r.m[node] = time.Now().Add(-time.Hour)
+	} else {
+		delete(r.m, node)
+	}
+}
+func (r *routes) ByToken(node string, tok uint64) (deliver.Route, bool) {
+	since, ok := r.Earliest(node)
+	return deliver.Route{VehicleDID: fmt.Sprintf("did:dimo:car%d", tok), Since: since}, ok && tok == 1
+}
+func (r *routes) Earliest(node string) (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.m[node]
+	return t, ok
+}
+func (r *routes) Wait(ctx context.Context) error { return ctx.Err() }
+
+func quiet() *slog.Logger    { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func fast(int) time.Duration { return 20 * time.Millisecond }
+
+type rig struct {
+	*Manager
+	routes *routes
+	list   *atomic.Value // []Info, or nil for a 500
+	prod   *kgo.Client
+	nodes  map[string]*fakeNode
+	tick   func() // one pass of Run's two loops
+}
+
+func newRig(t *testing.T, nodes ...*fakeNode) *rig {
+	t.Helper()
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, topic))
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	p, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...))
+	require.NoError(t, err)
+	t.Cleanup(p.Close)
+	r := &rig{routes: &routes{}, list: &atomic.Value{}, prod: p, nodes: map[string]*fakeNode{}}
+	r.list.Store([]Info{})
+	for _, n := range nodes {
+		r.nodes[n.host] = n
+	}
+	nc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		l := r.list.Load().([]Info)
+		if l == nil {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(l)
+	}))
+	t.Cleanup(nc.Close)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	defs, _, err := defaultmodule.LoadSignalAndEventNameMap()
+	require.NoError(t, err)
+	r.Manager = &Manager{
+		Nodes: &List{URL: nc.URL, HTTP: nc.Client(), Now: time.Now}, Routes: r.routes,
+		Kafka: []kgo.Opt{kgo.SeedBrokers(c.ListenAddrs()...), kgo.FetchMaxWait(50 * time.Millisecond)}, Topics: []string{topic},
+		Worker: func(node string) *deliver.Worker {
+			return &deliver.Worker{
+				NodeID: node, RelayDID: relayDID, ChainID: 137, Contract: contract, Defs: defs, Routes: r.routes,
+				Signer:    provenance.Signer{Key: key, KID: relayDID + "#signing"},
+				Delivered: func(string) {}, Refused: func(string) {}, Backoff: fast, Limits: deliver.DefaultLimits,
+				GrantHold: time.Minute, MalformedHold: time.Hour, Now: time.Now, Log: quiet(),
+			}
+		},
+		Conn: func(i Info) *Conn {
+			c := NewConn(i.Hostname, relaycert.Identity{DID: relayDID, Key: key}, quiet())
+			c.HTTP, c.Backoff, c.Recheck = r.nodes[i.Hostname].client, fast, 50*time.Millisecond
+			return c
+		},
+		Metrics: &metrics.Collector{}, Log: quiet(), Restart: fast,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); r.stopAll() })
+	r.tick = func() {
+		_ = r.Nodes.Refresh(ctx)
+		r.Match(ctx)
+	}
+	return r
+}
+
+func (r *rig) produce(t *testing.T) {
+	t.Helper()
+	key := "did:erc721:137:" + contract + ":1"
+	h := cloudevent.CloudEventHeader{SpecVersion: "1.0", ID: rand.Text(), Source: "s", Producer: "p", Subject: key, Time: time.Now(), Type: cloudevent.TypeSignals}
+	v, err := json.Marshal(vss.PackSignals(h, []vss.Signal{{Data: vss.SignalData{Timestamp: h.Time, Name: "speed", ValueNumber: 1}}}))
+	require.NoError(t, err)
+	require.NoError(t, r.prod.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Key: []byte(key), Value: v}).FirstErr())
+}
+
+func (r *rig) settles(t *testing.T, want ...string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		r.tick()
+		got := r.Running()
+		slices.Sort(got)
+		return slices.Equal(got, want)
+	}, 10*time.Second, 10*time.Millisecond, "running: want %v", want)
+}
+
+func delivers(t *testing.T, n *fakeNode, count int) {
+	t.Helper()
+	require.Eventually(t, func() bool { return len(n.taken()) == count }, 10*time.Second, 10*time.Millisecond, "%s: %v", n.host, count)
+}
+
+func TestManager_NodesComeAndGo(t *testing.T) {
+	a, b := newFakeNode(t, "a.example"), newFakeNode(t, "b.example")
+	r := newRig(t, a, b)
+	ia, ib := Info{"a", "a.example", "c1"}, Info{"b", "b.example", "c2"}
+
+	r.list.Store([]Info{ia, ib})
+	r.settles(t)
+	assert.Zero(t, a.hits.Load(), "a node nobody uses hears nothing")
+
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	delivers(t, a, 1)
+	assert.Zero(t, b.hits.Load())
+	conn := r.running["a"]
+
+	// A new connect code is the owner's matter: nothing restarts.
+	ia.ConnectCode = "c9"
+	r.list.Store([]Info{ia, ib})
+	r.settles(t, "a")
+	assert.Same(t, conn, r.running["a"])
+	n, _ := r.Nodes.Get("a")
+	assert.Equal(t, "c9", n.ConnectCode)
+
+	// node-control down for an hour changes nothing.
+	r.list.Store([]Info(nil))
+	for range 120 {
+		r.tick()
+	}
+	assert.Same(t, conn, r.running["a"])
+	r.produce(t)
+	delivers(t, a, 2)
+
+	// Off the list, the node gets nothing more; back on it, its backlog.
+	r.list.Store([]Info{ib})
+	r.settles(t)
+	r.produce(t)
+	time.Sleep(100 * time.Millisecond)
+	assert.Len(t, a.taken(), 2)
+	r.list.Store([]Info{ia, ib})
+	r.settles(t, "a")
+	delivers(t, a, 3)
+
+	r.routes.set("a", false)
+	r.settles(t)
+}
+
+// One node that hangs on every connection must not hold up another, the
+// manager's own pass, or the shutdown.
+func TestManager_HungNode(t *testing.T) {
+	a, hung := newFakeNode(t, "a.example"), &fakeNode{host: "hung.example"}
+	l, err := net.Listen("tcp", "127.0.0.1:0") // accepts and never speaks TLS
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	hung.srv = &httptest.Server{Listener: l}
+	r := newRig(t, a, hung)
+	r.list.Store([]Info{{"a", "a.example", "c"}, {"hung", "hung.example", "c"}})
+	r.routes.set("a", true)
+	r.routes.set("hung", true)
+	start := time.Now()
+	r.tick()
+	assert.Less(t, time.Since(start), 2*time.Second)
+	r.produce(t)
+	delivers(t, a, 1)
+	start = time.Now()
+	r.stopAll()
+	assert.Less(t, time.Since(start), 3*time.Second)
+}
+
+func TestConn_NotAcceptedIsTheRelaysRefusal(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	a.refuse.Store(true)
+	r := newRig(t, a)
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	conn := r.Conn(Info{"a", "a.example", "c"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go conn.Run(ctx)
+	var u *deliver.Unavailable
+	require.Eventually(t, func() bool { _, err := conn.Din(); return assert.ErrorAs(t, err, &u) && u.Relay }, 5*time.Second, 10*time.Millisecond)
+	a.refuse.Store(false)
+	delivers(t, a, 1)
+	require.Eventually(t, func() bool { return !conn.CertificateNotAfter().IsZero() }, 5*time.Second, 10*time.Millisecond)
+}
+
+// Production's client: a node whose names resolve into DIMO's cluster is never
+// dialed.
+func TestDial_RefusesPrivate(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	c := NewConn("a.example", relaycert.Identity{}, quiet())
+	for _, u := range []string{srv.URL, "http://169.254.169.254/latest/meta-data/", "http://[::1]:1/", "http://[::ffff:10.0.0.1]/", "http://[64:ff9b::a00:1]/"} {
+		//nolint:bodyclose // no response
+		_, err := c.HTTP(time.Second).Get(u)
+		assert.ErrorIs(t, err, publicdial.ErrNotPublic, u)
+	}
+	assert.Zero(t, hits.Load())
+}
