@@ -6,13 +6,17 @@ import (
 	"slices"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/ingest"
+
 	"github.com/DIMO-Network/node-services/relay/internal/metrics"
 )
 
-// A car whose events the node can't take yet, and can't refuse for good either,
-// waits by itself: its grant could not be checked, or the node's clock is behind
-// the car's. Its events are set aside here, in order, and the other cars' go on.
-// The group's offset stays before the first of them, so a restart loses none.
+// What a node says of an event it refused has one of three outcomes. An event that
+// is too old is dropped: it only gets older. So is one of a vehicle without a
+// grant. Anything else may pass, as when the grant could not be checked, the
+// node's clock is behind, or the node or this relay has a bad build: the event
+// waits, and its car's later ones behind it, while the other cars' go on. The
+// group's offset stays before the first that waits, so a restart loses none.
 type waiting struct {
 	cars   map[string]*queue
 	events int
@@ -24,27 +28,26 @@ type waiting struct {
 
 type queue struct {
 	events []Event
+	bytes  int
 	// since is when the car began to wait, and others when the node last took
 	// another car's event.
 	since, others time.Time
 	tried         time.Time
-	// clock is set while what is wrong is the node's clock. That passes, and the
-	// events are good.
-	clock bool
 }
 
-// Bounds of what one node can have waiting in memory.
+// Bounds of what one node can have waiting in memory. At the bound nothing more
+// is read, and Kafka keeps it. So that a few cars can't do that to the others, one
+// car's share is a tenth, once the node is known to take others'.
 const (
 	maxWaiting      = 2000
 	maxWaitingBytes = 8 << 20
-	// maxWaitingCar is one car's share once the node is known to take others'.
-	maxWaitingCar = 200
+	shares          = 10
+	// maxWait is the longest between two tries.
+	maxWait = time.Minute
 	// proof is how long after a car began to wait another car's event must be
 	// taken to show that the trouble is the car's: longer than din remembers a
 	// grant, so that it was checked meanwhile.
-	proof = 2 * time.Minute
-	// maxWait is the longest between two tries.
-	maxWait = time.Minute
+	proof = 2 * ingest.GrantMemory
 )
 
 func (w *Worker) waits(car string) bool { return w.wait.cars[car] != nil }
@@ -56,7 +59,7 @@ func (w *Worker) waitsBefore(e Event) bool {
 }
 
 // setAside lets ev wait, in its car's order.
-func (w *Worker) setAside(ev Event, clock bool) {
+func (w *Worker) setAside(ev Event) {
 	if w.wait.cars == nil {
 		w.wait.cars = map[string]*queue{}
 	}
@@ -65,16 +68,18 @@ func (w *Worker) setAside(ev Event, clock bool) {
 		q = &queue{since: w.Now()}
 		w.wait.cars[ev.Subject] = q
 	}
+	if ev.waits.IsZero() {
+		ev.waits = w.Now()
+	}
 	at, _ := slices.BinarySearchFunc(q.events, ev, func(a, b Event) int { return cmp.Compare(a.seq, b.seq) })
 	q.events = slices.Insert(q.events, at, ev)
-	if at == 0 {
-		q.clock = clock
-	}
+	q.bytes += len(ev.JSON)
 	w.wait.events++
 	w.wait.bytes += len(ev.JSON)
 	if w.wait.next.IsZero() {
 		w.wait.next = w.Now().Add(min(w.Backoff(0), maxWait))
 	}
+	w.giveUp(ev.Subject)
 }
 
 // take removes the first n events of car's queue.
@@ -84,6 +89,7 @@ func (w *Worker) take(car string, n int) []Event {
 	q.events = q.events[n:]
 	w.wait.events -= n
 	for _, e := range out {
+		q.bytes -= len(e.JSON)
 		w.wait.bytes -= len(e.JSON)
 	}
 	return out
@@ -118,15 +124,13 @@ func (w *Worker) retry(ctx context.Context) error {
 	// What was withdrawn, or is another member's now, doesn't wait here.
 	for car, q := range w.wait.cars {
 		kept := w.stillOurs(q.events)
-		if len(kept) == len(q.events) {
-			continue
-		}
-		since, others, clock := q.since, q.others, q.clock
-		w.forget(car)
-		for _, e := range kept {
-			w.setAside(e, clock)
-			q := w.wait.cars[car]
-			q.since, q.others = since, others
+		if len(kept) == 0 {
+			w.forget(car)
+		} else if len(kept) < len(q.events) {
+			w.take(car, len(q.events))
+			for _, e := range kept {
+				w.setAside(e)
+			}
 		}
 	}
 	if len(w.wait.cars) == 0 || w.Now().Before(w.wait.next) {
@@ -166,10 +170,10 @@ func (w *Worker) retry(ctx context.Context) error {
 		if len(q.events) == 0 || q.events[0].seq != heads[i].seq {
 			released = true
 			free = append(free, w.forget(car)...)
-			continue
+		} else {
+			w.giveUp(car)
 		}
 	}
-	w.giveUp()
 	if released {
 		w.wait.attempt = 0
 	} else {
@@ -201,25 +205,25 @@ func (w *Worker) fits(events []Event) int {
 	return len(events)
 }
 
-// giveUp drops the events of cars that the node will not take while it does take
-// others', once they waited for GiveUp or fill their share, or everybody's. While
-// the node takes nobody's the trouble is the node's, and nothing is dropped.
-func (w *Worker) giveUp() {
-	for {
-		most, car := 0, ""
-		for c, q := range w.wait.cars {
-			if q.clock || q.others.Sub(q.since) < proof || len(q.events) <= most {
-				continue
-			}
-			if w.full() || len(q.events) >= maxWaitingCar || w.Now().Sub(q.since) >= w.GiveUp {
-				most, car = len(q.events), c
-			}
+// giveUp drops the oldest events of car that waited for GiveUp, by when Kafka lets
+// go of them too, and what is over its share while the node takes others'. While
+// it takes nobody's the trouble is the node's.
+func (w *Worker) giveUp(car string) {
+	q, n := w.wait.cars[car], 0
+	left, bytes := len(q.events), q.bytes
+	for n < len(q.events) {
+		over := left > 1 && (left*shares > maxWaiting || bytes*shares > maxWaitingBytes) && q.others.Sub(q.since) >= proof
+		if !over && w.Now().Sub(q.events[n].waits) < w.GiveUp {
+			break
 		}
-		if car == "" {
-			return
-		}
-		w.drop(metrics.Unchecked, car, len(w.forget(car)))
-		w.hold(car)
+		left, bytes, n = left-1, bytes-len(q.events[n].JSON), n+1
+	}
+	if n > 0 {
+		w.take(car, n)
+		w.drop(metrics.Unchecked, car, n)
+	}
+	if left == 0 {
+		w.forget(car)
 	}
 }
 

@@ -175,42 +175,6 @@ func TestWorker_ManyCarsWithoutAGrant(t *testing.T) {
 	}
 }
 
-// The same at a din that names only the first event it refuses: slower, but it
-// gets there, inside the node's own limit and without starting over.
-func TestWorker_OldDin(t *testing.T) {
-	b, n := newBedOf(t, 1), newFakeNode(t)
-	n.old, n.limit = true, rate.NewLimiter(ingest.RelayEventsPerSecond, ingest.RelayEventsBurst)
-	n.judges(noGrant(5, 10, 15, 20))
-	var recs []*kgo.Record
-	var want []string
-	for i := range 20 {
-		for c := uint64(1); c <= 20; c++ {
-			b.route("a", c)
-			recs = append(recs, b.reading(c, float64(i), time.Now()))
-			if c%5 != 0 {
-				want = append(want, fmt.Sprintf("%s/%d", car(c), i))
-			}
-		}
-	}
-	b.many(recs...)
-	w := b.worker("a", n.URL)
-	w.Backoff = Backoff
-	b.run(w)
-	require.Eventually(t, func() bool { return n.requests() > 0 }, time.Minute, time.Millisecond)
-	took := within(t, 10*time.Second, want, n)
-	t.Logf("320 healthy events in %s, %d requests with %d events, %d answers of 429", took, n.requests(), n.sent, n.limits)
-	assert.Len(t, n.taken(), len(want))
-	assert.Zero(t, n.limits)
-
-	// Times too: it says so in words.
-	n.judges(clock(-10 * time.Minute))
-	b.many(b.reading(1, 1000, time.Now()))
-	before := n.requests()
-	require.Eventually(t, func() bool { return n.requests() > before }, 5*time.Second, time.Millisecond)
-	time.Sleep(50 * time.Millisecond)
-	assert.Less(t, committed(b, "a"), int64(401), "it waits for the node's clock")
-}
-
 // A node whose clock is 10 minutes behind takes what is old enough and calls the
 // rest a time in the future. The rest waits, and arrives.
 func TestWorker_NodeClockBehind(t *testing.T) {
@@ -282,7 +246,7 @@ func TestWorker_UncheckedCarWaitsAlone(t *testing.T) {
 	require.Eventually(t, func() bool { return committed(b, "a") == 40 }, 5*time.Second, 5*time.Millisecond)
 }
 
-// It doesn't wait for ever, but only while the node takes others' is it given up.
+// It doesn't wait for ever.
 func TestWorker_GivesUpOnACarOnly(t *testing.T) {
 	b, n := newBed(t), newFakeNode(t)
 	fresh("gives-up")
@@ -294,19 +258,20 @@ func TestWorker_GivesUpOnACarOnly(t *testing.T) {
 	b.run(w)
 	b.many(b.reading(2, 1, time.Now()))
 	require.Eventually(t, func() bool { return n.requests() > 3 }, 5*time.Second, time.Millisecond)
-	ahead.Store(int64(3 * time.Hour))
-	time.Sleep(100 * time.Millisecond)
-	assert.Zero(t, committed(b, "gives-up"), "the node takes nobody's")
-
+	ahead.Store(int64(w.GiveUp - time.Minute))
 	n.judges(judgeCars(ingest.CodeUnavailable, 2))
-	b.many(b.reading(1, 1, time.Now().Add(3*time.Hour))) // by the relay's clock, now
+	b.many(b.reading(1, 1, time.Now().Add(w.GiveUp-time.Minute))) // by the relay's clock, now
+	eventually(t, []string{car(1) + "/1"}, n)
+	time.Sleep(50 * time.Millisecond)
+	assert.Zero(t, result("gives-up", metrics.Unchecked), "not before Kafka does")
+	ahead.Store(int64(w.GiveUp + time.Second))
 	require.Eventually(t, func() bool { return committed(b, "gives-up") == 2 }, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, []string{car(1) + "/1"}, n.taken())
 	assert.Equal(t, 1, result("gives-up", metrics.Unchecked))
 }
 
-// So many wait that nothing more can be read. The node still takes others', so
-// the cars that are in the way are given up, and the healthy one goes on.
+// Two cars' events fill the memory for what waits, so nothing more is read. As
+// the node takes others', each keeps its share, and the healthy one goes on.
 func TestWorker_TooManyWaiting(t *testing.T) {
 	b, n := newBedOf(t, 1), newFakeNode(t) // so that the healthy event is behind the others
 	fresh("full")
@@ -329,7 +294,73 @@ func TestWorker_TooManyWaiting(t *testing.T) {
 	assert.Zero(t, result("full", metrics.Unchecked), "not in the first 2 minutes")
 	ahead.Store(int64(3 * time.Minute))
 	within(t, time.Minute, []string{car(1) + "/1"}, n)
-	assert.Positive(t, result("full", metrics.Unchecked))
+	assert.GreaterOrEqual(t, result("full", metrics.Unchecked), maxWaiting-2*maxWaiting/shares)
+}
+
+// Many cars' do, as when the org host answers now and then: each has less than its
+// share, so nothing is read and nothing is dropped, however long.
+func TestWorker_FullStopsReading(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	fresh("stops")
+	var bad []uint64
+	for c := uint64(2); c < 22; c++ {
+		bad = append(bad, c)
+	}
+	b.route("stops", append(bad, 1)...)
+	n.judges(judgeCars(ingest.CodeUnavailable, bad...))
+	w := b.worker("stops", n.URL)
+	var ahead atomic.Int64
+	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	b.run(w)
+	b.many(b.reading(1, 0, time.Now()))
+	want := []string{car(1) + "/0"}
+	within(t, 5*time.Second, want, n)
+	var recs []*kgo.Record
+	for i := range maxWaiting + 100 {
+		c := bad[i%len(bad)]
+		recs = append(recs, b.reading(c, float64(i), time.Now()))
+		want = append(want, fmt.Sprintf("%s/%d", car(c), i))
+	}
+	b.many(append(recs, b.reading(1, 1, time.Now()))...)
+	want = append(want, car(1)+"/1")
+	require.Eventually(t, func() bool { return n.requests() > 10 }, time.Minute, time.Millisecond) // signing 2,000 events takes its time
+	for _, d := range []time.Duration{time.Hour, 24 * time.Hour, w.GiveUp - time.Hour} {
+		ahead.Store(int64(d))
+		before := n.requests()
+		require.Eventually(t, func() bool { return n.requests() > before+5 }, 10*time.Second, time.Millisecond)
+	}
+	assert.NotContains(t, n.taken(), car(1)+"/1")
+	assert.Zero(t, result("stops", metrics.Unchecked))
+	n.judges(nil)
+	within(t, time.Minute, want, n)
+	b.finished("stops")
+}
+
+// One car whose events are always a little too early for a node with a slow clock,
+// and many: it keeps its share, and holds nobody up.
+func TestWorker_AheadOfTheNode(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("a", 1, 2)
+	n.judges(judgeCars(ingest.CodeTimeAhead, 2))
+	w := b.worker("a", n.URL)
+	var ahead atomic.Int64
+	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	b.run(w)
+	b.many(b.reading(2, -1, time.Now()))
+	require.Eventually(t, func() bool { return n.requests() > 1 }, 5*time.Second, time.Millisecond)
+	ahead.Store(int64(proof))
+	b.many(b.reading(1, 0, time.Now()))
+	want := []string{car(1) + "/0"}
+	within(t, 5*time.Second, want, n)
+	for i := range 10 {
+		var recs []*kgo.Record
+		for j := range maxWaiting / 4 {
+			recs = append(recs, b.reading(2, float64(1000*i+j), time.Now()))
+		}
+		b.many(append(recs, b.reading(1, float64(i+1), time.Now()))...)
+		want = append(want, fmt.Sprintf("%s/%d", car(1), i+1))
+	}
+	within(t, time.Minute, want, n)
 }
 
 // What shows then that the node takes others' is an event it already has, but
@@ -405,19 +436,74 @@ func TestWorker_DuplicatesAreSentOnce(t *testing.T) {
 	assert.Equal(t, 1, result("twice", metrics.Duplicate))
 }
 
-func TestWorker_MalformedIsDropped(t *testing.T) {
+// The node calls one event malformed, for good. It waits like any other, and its
+// car's later ones behind it, until its time is up: then it is dropped alone.
+func TestWorker_MalformedWaits(t *testing.T) {
 	b, n := newBedOf(t, 1), newFakeNode(t)
-	b.route("a", 1, 2)
+	fresh("malformed")
+	b.route("malformed", 1, 2)
 	n.judges(func(e fakeEvent) ingest.Code {
 		if e.String() == car(1)+"/1" {
 			return ingest.CodeMalformed
 		}
 		return ""
 	})
-	b.many(b.reading(1, 0, time.Now()), b.reading(1, 1, time.Now()), b.reading(1, 2, time.Now()), b.reading(2, 1, time.Now()))
-	b.run(b.worker("a", n.URL))
-	eventually(t, []string{car(1) + "/0", car(1) + "/2", car(2) + "/1"}, n)
-	require.Eventually(t, func() bool { return committed(b, "a") == 4 }, 5*time.Second, 5*time.Millisecond)
+	b.many(b.reading(1, 0, time.Now()), b.reading(1, 1, time.Now()), b.reading(2, 1, time.Now()))
+	w := b.worker("malformed", n.URL)
+	var ahead atomic.Int64
+	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	b.run(w)
+	eventually(t, []string{car(1) + "/0", car(2) + "/1"}, n)
+	ahead.Store(int64(w.GiveUp - time.Minute))
+	b.many(b.reading(1, 2, time.Now()), b.reading(1, 3, time.Now()))
+	time.Sleep(50 * time.Millisecond)
+	assert.Len(t, n.taken(), 2)
+	ahead.Store(int64(w.GiveUp))
+	eventually(t, []string{car(1) + "/0", car(2) + "/1", car(1) + "/2", car(1) + "/3"}, n)
+	b.finished("malformed")
+	assert.Equal(t, 1, result("malformed", metrics.Unchecked))
+}
+
+// A bad build calls everything malformed, or something no relay knows. Nothing is
+// lost, and all of it arrives once that is mended.
+func TestWorker_BadBuildKeepsBacklog(t *testing.T) {
+	for _, code := range []ingest.Code{ingest.CodeMalformed, "new-in-2028"} {
+		b, n := newBed(t), newFakeNode(t)
+		fresh("bad-build")
+		b.route("bad-build", 1, 2, 3, 4)
+		n.judges(judgeCars(code, 1, 2, 3, 4))
+		var recs []*kgo.Record
+		var want []string
+		for i := range 20 {
+			recs = append(recs, b.reading(uint64(1+i%4), float64(i), time.Now()))
+			want = append(want, fmt.Sprintf("%s/%d", car(uint64(1+i%4)), i))
+		}
+		b.many(recs...)
+		b.run(b.worker("bad-build", n.URL))
+		require.Eventually(t, func() bool { return n.requests() > 5 }, 5*time.Second, time.Millisecond)
+		assert.Zero(t, committed(b, "bad-build"))
+		n.judges(nil)
+		eventually(t, want, n)
+		b.finished("bad-build")
+		assert.Zero(t, result("bad-build", metrics.Unchecked))
+	}
+}
+
+// The node takes only what is younger than a day. Waiting makes nothing younger,
+// so an event it calls too old is dropped, and its car's others go on.
+func TestWorker_TooOldForTheNode(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	fresh("a-day")
+	b.start = time.Now().AddDate(0, 0, -30)
+	b.route("a-day", 1, 2)
+	n.judges(func(e fakeEvent) ingest.Code {
+		return ingest.TimeCodeWithin(e.Time, time.Now(), 24*time.Hour, ingest.TimeSkew)
+	})
+	b.many(b.reading(1, 0, time.Now().Add(-48*time.Hour)), b.reading(1, 1, time.Now()), b.reading(2, 1, time.Now()))
+	b.run(b.worker("a-day", n.URL))
+	eventually(t, []string{car(1) + "/1", car(2) + "/1"}, n)
+	b.finished("a-day")
+	assert.Equal(t, 1, result("a-day", metrics.BadTime))
 	assert.Equal(t, 2, n.requests())
 }
 
@@ -425,7 +511,6 @@ func TestWorker_MalformedIsDropped(t *testing.T) {
 func TestWorker_RateLimitedMidBatch(t *testing.T) {
 	b, n := newBedOf(t, 1), newFakeNode(t)
 	b.route("a", 1, 2, 3)
-	n.old = true
 	n.judges(noGrant(2))
 	n.limit = rate.NewLimiter(3, 3)
 	b.many(b.reading(1, 1, time.Now()), b.reading(2, 1, time.Now()), b.reading(3, 1, time.Now()))
@@ -755,18 +840,17 @@ func TestDin_Answers(t *testing.T) {
 		"a list": {listed(403, "grant:not_covered", `{"message":"m","refused":[{"index":0,"id":"1","code":"no-grant"},{"index":1,"id":"2","code":"unavailable"}]}`),
 			refuses(ingest.Refused{Index: 0, ID: "1", Code: ingest.CodeNoGrant}, ingest.Refused{Index: 1, ID: "2", Code: ingest.CodeUnavailable})},
 		"a list with a 503":      {listed(503, "", `{"refused":[{"index":1,"id":"2","code":"unavailable"}]}`), refuses(ingest.Refused{Index: 1, ID: "2", Code: ingest.CodeUnavailable})},
+		"a list with a 500":      {listed(500, "", `{"refused":[{"index":0,"id":"1","code":"new"}]}`), refuses(ingest.Refused{Index: 0, ID: "1", Code: "new"})},
+		"a list with a yes":      {listed(200, "", `{"refused":[{"index":0,"id":"1","code":"malformed"}]}`), refuses()},
+		"a list with a 202":      {listed(202, "", `{"refused":[{"index":0,"id":"1","code":"malformed"}]}`), unavailable(false)},
 		"a list that isn't ours": {listed(400, "event", `{"refused":[{"index":0,"id":"2","code":"malformed"},{"index":9,"id":"1","code":"malformed"},{"index":-1,"id":"1","code":"malformed"},{"index":2,"id":"3","code":""}]}`), unnamed},
 		"one event twice in it": {listed(400, "event", `{"refused":[{"index":0,"id":"1","code":"malformed"},{"index":0,"id":"1","code":"no-grant"}]}`),
 			refuses(ingest.Refused{Index: 0, ID: "1", Code: ingest.CodeMalformed})},
-		"a broken list":             {listed(400, "event", `{"refused":[{"ind`), unnamed},
-		"an endless list":           {listed(400, "event", `{"message":"`+string(make([]byte, ingest.MaxAnswerBytes))), unnamed},
-		"by name: malformed":        {text(400, "event", "event 1 (2): validation: unsupported type"), refuses(ingest.Refused{Index: 1, ID: "2", Code: ingest.CodeMalformed})},
-		"by name: ahead":            {text(400, "event", "event 1 (2): validation: time 2026-01-01T00:00:00Z is more than 5m0s ahead of din's clock"), refuses(ingest.Refused{Index: 1, ID: "2", Code: ingest.CodeTimeAhead})},
-		"by name: old":              {text(400, "event", "event 1 (2): validation: time 2026-01-01T00:00:00Z is more than 8760h0m0s old"), refuses(ingest.Refused{Index: 1, ID: "2", Code: ingest.CodeTimeOld})},
-		"by name: a grant":          {text(403, "grant:not_covered", "event 0 (1): forbidden"), refuses(ingest.Refused{Index: 0, ID: "1", Code: ingest.CodeNoGrant}, ingest.Refused{Index: 2, ID: "3", Code: ingest.CodeNoGrant})},
-		"by a name that isn't ours": {text(400, "event", "event 1 (1): x"), unnamed},
-		"nameless":                  {text(400, "event", "no"), unnamed},
-		"too large":                 {text(413, "", "payload too large"), unnamed},
+		"a broken list":       {listed(400, "event", `{"refused":[{"ind`), unnamed},
+		"an endless list":     {listed(400, "event", `{"message":"`+string(make([]byte, ingest.MaxAnswerBytes))), unnamed},
+		"no list, but a name": {text(400, "event", "event 1 (2): validation: unsupported type"), unnamed},
+		"nameless":            {text(400, "event", "no"), unnamed},
+		"too large":           {text(413, "", "payload too large"), unnamed},
 		"a body that forges a log line": {text(400, "event", "bad\nlevel=error \u202e"+string(make([]byte, 5000))), func(t *testing.T, _ []ingest.Refused, err error) {
 			assert.Regexp(t, `^[ -~]{1,900}$`, err.Error())
 		}},

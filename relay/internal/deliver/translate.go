@@ -29,10 +29,13 @@ type Event struct {
 	ID      string
 	JSON    json.RawMessage
 
-	// token is the vehicle, time the event's own, and oldest the earliest of its
-	// readings: what is looked at again at every send.
-	token        uint64
-	time, oldest time.Time
+	// token is the vehicle, and oldest the time of the earliest of its readings:
+	// what is looked at again at every send.
+	token  uint64
+	oldest time.Time
+	// produced is when its record reached Kafka, and waits when it was first set
+	// aside, if it was.
+	produced, waits time.Time
 	// seq orders events as they came, and part and offset say where from.
 	seq    uint64
 	part   partition

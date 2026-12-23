@@ -103,7 +103,7 @@ func newRelayed(t *testing.T) *relayed {
 	worker := &deliver.Worker{NodeID: "acme", RelayDID: did("relay"), ChainID: 137, Contract: contract, Defs: defs, Routes: r.a.set,
 		Signer: provenance.Signer{Key: key, KID: did("relay") + "#signing"}, Din: func() (*deliver.Din, error) { return d, nil },
 		Delivered: func(string) {}, Refused: func(string) {}, Backoff: func(int) time.Duration { return time.Millisecond },
-		Limits: deliver.DefaultLimits, GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now, Log: log}
+		Limits: deliver.DefaultLimits, GrantHold: time.Minute, GiveUp: 72 * time.Hour, Now: time.Now, Log: log}
 	since, ok := r.a.set.Earliest("acme")
 	if !ok { // no owner pass or address check has to have run for that
 		t.Fatal("the vehicle isn't routed")

@@ -461,7 +461,7 @@ func Load() (Settings, error) {
 		}
 	}
 
-	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", "1m")); err != nil || s.SourcesGrantTTL <= 0 {
+	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", ingest.GrantMemory.String())); err != nil || s.SourcesGrantTTL <= 0 {
 		return s, fmt.Errorf("SOURCES_GRANT_TTL must be a positive duration: %q", os.Getenv("SOURCES_GRANT_TTL"))
 	}
 	if s.SourcesKeyTTL, err = time.ParseDuration(env("SOURCES_KEY_TTL", "1m")); err != nil || s.SourcesKeyTTL <= 0 {

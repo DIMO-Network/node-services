@@ -233,7 +233,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "Events not sent, by reason",
-      "description": "no_grant: the vehicle's controller took the grant back. bad_time: its clock is wrong. before_connection: recorded before it was connected. unchecked: the node could not check it for an hour.",
+      "description": "no_grant: the vehicle's controller took the grant back. bad_time: its clock is wrong. before_connection: recorded before it was connected. unchecked: the node took others' events but not this vehicle's, for 72 hours or for more events than one vehicle may have waiting.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

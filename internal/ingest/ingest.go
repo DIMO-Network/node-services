@@ -24,6 +24,13 @@ const (
 	RelayEventsBurst     = 2000
 )
 
+// How long din remembers that a relay has a grant for a vehicle, and that it has
+// none, give or take a tenth. The first is the default of SOURCES_GRANT_TTL.
+const (
+	GrantMemory   = time.Minute
+	RefusalMemory = 10 * time.Second
+)
+
 // TimeCode is CodeTimeAhead or CodeTimeOld when an event timed at can't be
 // taken at now, and "" when it can.
 func TimeCode(at, now time.Time) Code { return TimeCodeWithin(at, now, MaxEventAge, TimeSkew) }
@@ -46,7 +53,7 @@ type Code string
 // The codes. The first three are about the event as it is; the next is about
 // the vehicle; the next two are about the relay that sent it.
 const (
-	CodeMalformed Code = "malformed"  // never accepted: its header, subject or type
+	CodeMalformed Code = "malformed"  // its header, subject or type
 	CodeTimeAhead Code = "time-ahead" // later than din's clock allows
 	CodeTimeOld   Code = "time-old"   // older than din takes
 	CodeNoGrant   Code = "no-grant"   // no grant lets the relay write about the vehicle

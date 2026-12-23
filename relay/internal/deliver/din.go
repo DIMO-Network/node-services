@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -107,22 +106,15 @@ func (d *Din) Post(ctx context.Context, events []Event) ([]ingest.Refused, error
 	body := clean.Text(text)
 	refusal := resp.Header.Get("X-Dimo-Refusal")
 	wait := retryAfter(resp.Header.Get("Retry-After"))
-	grant := strings.HasPrefix(refusal, "grant:")
 	switch s := resp.StatusCode; {
-	case s == http.StatusForbidden && !grant:
+	case s == http.StatusForbidden && !strings.HasPrefix(refusal, "grant:"):
 		// The relay itself, not one vehicle: its DID, key or place on the node's
 		// list. Dropping events for that would empty the backlog.
 		return nil, &Unavailable{Relay: true, RetryAfter: maxRetryAfter, Err: fmt.Errorf("the node refuses this relay: %s", body)}
+	case s >= http.StatusBadRequest && len(refused) > 0:
+		return refused, nil
 	case s == http.StatusForbidden, s == http.StatusBadRequest, s == http.StatusRequestEntityTooLarge:
-		if len(refused) == 0 {
-			refused = named(text, events, grant)
-		}
-		if len(refused) == 0 {
-			return nil, &Unnamed{Status: s, Body: body}
-		}
-		return refused, nil
-	case s == http.StatusServiceUnavailable && len(refused) > 0:
-		return refused, nil
+		return nil, &Unnamed{Status: s, Body: body}
 	default:
 		// Anything else, a redirect or another 2xx included, is not din taking
 		// the events.
@@ -146,37 +138,6 @@ func list(b []byte, events []Event) ([]ingest.Refused, string) {
 		}
 	}
 	return out, in.Message
-}
-
-var firstRefused = regexp.MustCompile(`^event (\d{1,6}) \(([^()]*)\): `)
-
-// named reads a din that has no list yet: its text names the first event it
-// refused. A missing grant is then every event's of that vehicle.
-func named(text string, events []Event, grant bool) []ingest.Refused {
-	m := firstRefused.FindStringSubmatch(text)
-	if m == nil {
-		return nil
-	}
-	at, err := strconv.Atoi(m[1])
-	if err != nil || at >= len(events) || events[at].ID != m[2] {
-		return nil
-	}
-	if grant {
-		var out []ingest.Refused
-		for i, e := range events {
-			if e.Subject == events[at].Subject {
-				out = append(out, ingest.Refused{Index: i, ID: e.ID, Code: ingest.CodeNoGrant})
-			}
-		}
-		return out
-	}
-	code := ingest.CodeMalformed
-	if strings.HasSuffix(text, "ahead of din's clock") {
-		code = ingest.CodeTimeAhead
-	} else if strings.Contains(text, ": time ") && strings.HasSuffix(text, " old") {
-		code = ingest.CodeTimeOld
-	}
-	return []ingest.Refused{{Index: at, ID: events[at].ID, Code: code}}
 }
 
 // retryAfter is a Retry-After in seconds, held between a second and a minute; 0

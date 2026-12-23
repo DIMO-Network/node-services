@@ -80,8 +80,8 @@ type Worker struct {
 	// GrantHold is how long a vehicle din refused for want of a grant is left
 	// out, so that it costs the node nothing.
 	GrantHold time.Duration
-	// GiveUp is how long a car's events wait at a node that can't take them but
-	// takes other cars'. After that they are dropped.
+	// GiveUp is how long an event waits at a node that can't take it. After that
+	// it is dropped.
 	GiveUp time.Duration
 	Now    func() time.Time
 	Log    *slog.Logger
@@ -262,17 +262,6 @@ func (w *Worker) lost(m map[string][]int32) {
 	}
 }
 
-// owned keeps the records of partitions this member still holds. The rest are
-// another member's now, which reads them from the last commit.
-func (w *Worker) owned(recs []*kgo.Record) []*kgo.Record {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return slices.DeleteFunc(slices.Clone(recs), func(r *kgo.Record) bool {
-		_, ok := w.parts[partition{r.Topic, r.Partition}]
-		return !ok
-	})
-}
-
 // Run delivers until ctx is done or Kafka fails. An offset is committed only once
 // every record before it is delivered, refused for good or not routed.
 func (w *Worker) Run(ctx context.Context) error {
@@ -447,7 +436,7 @@ func (w *Worker) wasRouted(at time.Time) bool {
 }
 
 func (w *Worker) deliver(ctx context.Context, recs []*kgo.Record) error {
-	for recs = w.owned(recs); len(recs) > 0; recs = w.owned(recs) {
+	for len(recs) > 0 {
 		w.setOldest(recs)
 		if err := w.Routes.Wait(ctx); err != nil {
 			return err
@@ -571,10 +560,10 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 		}
 		used++
 		w.seq++
-		ev.token, ev.time, ev.oldest, ev.seq, ev.part, ev.offset = tok, h.Time, oldest, w.seq, partition{r.Topic, r.Partition}, r.Offset
+		ev.token, ev.produced, ev.oldest, ev.seq, ev.part, ev.offset = tok, r.Timestamp, oldest, w.seq, partition{r.Topic, r.Partition}, r.Offset
 		ids[h.ID] = true
 		if w.waits(ev.Subject) {
-			w.setAside(ev, w.wait.cars[ev.Subject].clock)
+			w.setAside(ev)
 			if w.full() {
 				break
 			}
@@ -597,8 +586,16 @@ func (w *Worker) send(ctx context.Context, batch []Event) error {
 			return err
 		}
 		// Asked again before every request, so that a vehicle withdrawn during an
-		// outage, or while a batch is sorted out, does not go out with it.
+		// outage, or while a batch is sorted out, does not go out with it. Nor does
+		// what an earlier request let wait overtake it.
 		part := w.stillOurs(work[0])
+		part = slices.DeleteFunc(part, func(e Event) bool {
+			after := w.waitsBefore(e)
+			if after {
+				w.setAside(e)
+			}
+			return after
+		})
 		if len(part) == 0 {
 			work = work[1:]
 			continue
@@ -611,7 +608,7 @@ func (w *Worker) send(ctx context.Context, batch []Event) error {
 		switch {
 		case errors.As(err, &unnamed) && len(part) == 1:
 			// The node says no to this one alone, and not why.
-			w.setAside(part[0], false)
+			w.setAside(part[0])
 			work = work[1:]
 		case errors.As(err, &unnamed):
 			mid := len(part) / 2
@@ -693,29 +690,13 @@ func (w *Worker) refused(events []Event, refused []ingest.Refused) []Event {
 	}
 	rest := make([]Event, 0, len(events))
 	for i, e := range events {
-		code, clock := codes[i], false
-		switch code {
-		case ingest.CodeTimeAhead, ingest.CodeTimeOld:
-			// batch found the time good, so it is the node's clock that is off,
-			// unless the event got too old on the way.
-			clock = ingest.TimeCode(e.time, w.Now()) != ingest.CodeTimeOld
-			if !clock {
-				w.drop(metrics.BadTime, e.Subject, 1)
-				continue
-			}
-		case ingest.CodeMalformed:
-			w.drop(metrics.Malformed, e.Subject, 1)
-			continue
-		}
 		switch {
 		case without[e.Subject]:
 			w.drop(metrics.NoGrant, e.Subject, 1)
-		case code != "":
-			// It could not be checked, or by this relay's clock it is the node's
-			// that is wrong. Neither is a reason to lose it.
-			w.setAside(e, clock)
-		case w.waitsBefore(e):
-			w.setAside(e, false)
+		case codes[i] == ingest.CodeTimeOld:
+			w.drop(metrics.BadTime, e.Subject, 1)
+		case codes[i] != "":
+			w.setAside(e)
 		default:
 			rest = append(rest, e)
 		}
@@ -731,8 +712,8 @@ func (w *Worker) refused(events []Event, refused []ingest.Refused) []Event {
 }
 
 // settling is how long after a vehicle was connected a node may still answer from
-// memory that it has no grant: din remembers that for up to 11 s.
-const settling = 30 * time.Second
+// memory that it has no grant.
+const settling = 3 * ingest.RefusalMemory
 
 func (w *Worker) justConnected(e Event) bool {
 	rt, ok := w.Routes.ByToken(w.NodeID, e.token)
@@ -795,8 +776,8 @@ func (w *Worker) setOldest(recs []*kgo.Record) {
 		}
 	}
 	for _, q := range w.wait.cars {
-		if len(q.events) > 0 && (t.IsZero() || q.events[0].time.Before(t)) {
-			t = q.events[0].time
+		if len(q.events) > 0 && (t.IsZero() || q.events[0].produced.Before(t)) {
+			t = q.events[0].produced
 		}
 	}
 	w.mu.Lock()

@@ -185,7 +185,7 @@ type Admitter struct {
 	// Authorizer is the org host.
 	Authorizer Authorizer
 	// GrantTTL is how long an answer is reused for one (source, vehicle,
-	// ability); RefusalTTL the same for a refusal. Defaults 1m and 10s.
+	// ability); RefusalTTL the same for a refusal. Their defaults are ingest's.
 	GrantTTL, RefusalTTL time.Duration
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
@@ -595,9 +595,9 @@ func (a *Admitter) ask(ctx context.Context, key cacheKey) (cached, error) {
 	default:
 		return cached{}, err
 	}
-	ttl := cmp.Or(a.GrantTTL, time.Minute)
+	ttl := cmp.Or(a.GrantTTL, ingest.GrantMemory)
 	if refusal != nil {
-		ttl = cmp.Or(a.RefusalTTL, 10*time.Second)
+		ttl = cmp.Or(a.RefusalTTL, ingest.RefusalMemory)
 	}
 	// Jittered, so the answers one batch fills do not all expire together.
 	c := cached{grant: grant, refusal: refusal, until: now.Add(jittered(ttl))}

@@ -253,7 +253,7 @@ func newRig(t *testing.T, nodes ...*fakeNode) *rig {
 				NodeID: node, RelayDID: relayDID, ChainID: 137, Contract: contract, Defs: defs, Routes: r.routes,
 				Signer:    provenance.Signer{Key: key, KID: relayDID + "#signing"},
 				Delivered: func(string) {}, Refused: func(string) {}, Backoff: fast, Limits: deliver.DefaultLimits,
-				GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now, Log: quiet(),
+				GrantHold: time.Minute, GiveUp: 72 * time.Hour, Now: time.Now, Log: quiet(),
 			}
 		},
 		Conn: func(i Info) *Conn {

@@ -51,7 +51,7 @@ If no owner pass, or no address check, has completed for 60 minutes, or a pod co
 ## What happens to an event
 
 - **At least once.** An offset is committed only once every event before it is dealt with. A resend has the same id.
-- **Refusals.** din says which events of a request it refused (`internal/ingest`). What can never be taken is dropped and counted in `node_relay_events_total`. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. A car that can't be checked waits by itself. The others go on.
+- **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. It waits for at most 72 hours, as long as Kafka keeps it, and while the node takes others' one car has at most a tenth of the memory for what waits (2,000 events or 8 MiB a node). When that memory is full the node's topics are not read on. What is dropped is counted in `node_relay_events_total` and logged with the reason. After a restart nothing shows whether the node takes others' until it took one: 2,000 events in a row that can't be checked then hold the node up until they can, or for 72 hours.
 - **A node that is down**, or that refuses the relay itself, only stops its own group.
 
 ## Settings

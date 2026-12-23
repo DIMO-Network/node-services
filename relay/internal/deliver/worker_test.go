@@ -111,7 +111,6 @@ type fakeNode struct {
 	limits int                                                 // answers of 429
 	answer func(w http.ResponseWriter, vehicles []string) bool // true: answered
 	judge  func(e fakeEvent) ingest.Code
-	old    bool          // a din from before the list
 	rtt    time.Duration // of each request
 	limit  *rate.Limiter
 	batch  func(events []fakeEvent, size int) // hears of each request
@@ -203,7 +202,7 @@ func (n *fakeNode) refusals(w http.ResponseWriter, r *http.Request, events []fak
 	if status == http.StatusServiceUnavailable {
 		text = "authorization temporarily unavailable"
 	}
-	if n.old || !ingest.IsRefusals(r.Header.Get("Accept")) {
+	if !ingest.IsRefusals(r.Header.Get("Accept")) {
 		http.Error(w, text, status)
 		return true
 	}
@@ -342,7 +341,7 @@ func (b *bed) worker(node string, url string) *Worker {
 	return &Worker{
 		NodeID: node, RelayDID: testRelay, ChainID: 137, Contract: testContract, Defs: defs, Routes: b.routes, Signer: signer,
 		Din: func() (*Din, error) { return d, nil }, Delivered: func(string) {}, Refused: func(string) {},
-		Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Limits: DefaultLimits, GrantHold: time.Minute, GiveUp: time.Hour, Now: time.Now,
+		Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Limits: DefaultLimits, GrantHold: time.Minute, GiveUp: 72 * time.Hour, Now: time.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 }

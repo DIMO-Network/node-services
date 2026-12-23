@@ -80,6 +80,7 @@ ports:
     protocol: TCP
 resources:
   limits:
+    # Allow 40 MiB for each connected node: that is what one that is down can hold.
     memory: 512Mi
   requests:
     cpu: 100m

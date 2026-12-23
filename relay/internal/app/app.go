@@ -118,7 +118,7 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 					Signer:    provenance.Signer{Key: key, KID: s.RelayDID + "#signing"},
 					Delivered: func(did string) { recorder.Delivered(node, did) },
 					Refused:   func(did string) { recorder.Refused(node, did) },
-					Backoff:   deliver.Backoff, Limits: deliver.DefaultLimits, GrantHold: 5 * time.Minute, GiveUp: time.Hour,
+					Backoff:   deliver.Backoff, Limits: deliver.DefaultLimits, GrantHold: 5 * time.Minute, GiveUp: 72 * time.Hour,
 					Now: time.Now, Log: log,
 				}
 			},

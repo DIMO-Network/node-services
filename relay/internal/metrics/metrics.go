@@ -24,7 +24,7 @@ const (
 var (
 	// Events counts events by how they ended.
 	Events = promauto.NewCounterVec(prometheus.CounterOpts{Name: "node_relay_events_total",
-		Help: "Events by outcome: sent, no_grant (the vehicle has no grant for the relay), malformed (the relay or the node can't use the event), bad_time (its time is one no node takes), duplicate, before_connection (recorded before the vehicle was connected), unchecked (the node could not check the vehicle for too long, while it took others')."}, []string{"node", "result"})
+		Help: "Events by outcome: sent, no_grant (the vehicle has no grant for the relay), malformed (the relay can't use the event), bad_time (its time is one no node takes), duplicate, before_connection (recorded before the vehicle was connected), unchecked (the node would not take the vehicle's events for 72 hours, or while more waited than one vehicle's share)."}, []string{"node", "result"})
 	// Lost counts records Kafka deleted before the relay read them.
 	Lost = promauto.NewCounterVec(prometheus.CounterOpts{Name: "node_relay_lost_records_total",
 		Help: "Records that left the topic before this node's group read them."}, []string{"node"})
