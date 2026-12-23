@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -64,7 +65,17 @@ func newDex(t *testing.T) *dex {
 	t.Helper()
 	d := &dex{key: must(rsa.GenerateKey(rand.Reader, 2048))}
 	b64 := base64.RawURLEncoding.EncodeToString
-	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	address := ""
+	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/web3/generate_challenge": // dimocli's own tests check what the wallet signs
+			address = r.FormValue("address")
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": "s", "challenge": "sign in"})
+			return
+		case "/auth/web3/submit_challenge":
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": d.session(r.FormValue("client_id"), address)})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k",
 			"n": b64(d.key.N.Bytes()), "e": b64(big.NewInt(int64(d.key.E)).Bytes())}}})
 	}))
@@ -83,6 +94,7 @@ type cli struct {
 	t    *testing.T
 	d    *dimo
 	home string
+	env  []string
 }
 
 func (c *cli) run(args ...string) string {
@@ -94,7 +106,7 @@ func (c *cli) run(args ...string) string {
 
 func (c *cli) try(args ...string) (string, error) {
 	cmd := exec.Command(filepath.Join(bin, "dimocli"), args...)
-	cmd.Env = []string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH"), "DIRECTORY_URL=" + c.d.directory, "DAUTH_URL=" + c.d.dauth}
+	cmd.Env = append([]string{"HOME=" + c.home, "PATH=" + os.Getenv("PATH"), "DIRECTORY_URL=" + c.d.directory, "DAUTH_URL=" + c.d.dauth}, c.env...)
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
@@ -308,6 +320,47 @@ func TestConnectSendDisconnect(t *testing.T) {
 	produce(t, r.kafka, 7)
 	time.Sleep(3 * time.Second)
 	assert.Equal(t, []float64{3, 4, 6}, r.speeds(car))
+}
+
+// A fleet's way: one command connects its vehicles, and one stops them.
+func TestDimocli(t *testing.T) {
+	r := newRig(t)
+	c := &cli{t: t, d: r.dimo, home: t.TempDir(), env: []string{"NODE_RELAY_URL=" + r.api, "DIMO_AUTH_URL=" + r.dex.URL}}
+	c.create("--org-host", r.orgHost)
+	key := file(t, "owner.key", []byte("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")) // Hardhat's first test key
+	r.w.SetOwner(token, "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266")
+	fleet := file(t, "fleet.csv", []byte(fmt.Sprintf("token_id,name\n%d,van\n99,not ours\n", token)))
+	connect := []string{"relay", "connect", "-connect-url", "https://login.dimo.org/connect-node?node=acme&code=code", "-token-ids", fleet, "-owner-key-file", key}
+
+	out, err := c.try(connect...) // and nobody answers the question
+	require.Error(t, err)
+	assert.Contains(t, out, "nothing was changed")
+	assert.NotContains(t, out, "custody")
+
+	out, err = c.try(append(connect, "-yes")...)
+	require.Error(t, err)
+	assert.Contains(t, out, "1 of 2 vehicles failed")
+	assert.Contains(t, out, "not-owner")
+	car := regexp.MustCompile(strconv.Itoa(token) + ` +connected to ` + regexp.QuoteMeta(hostname) + ` as (did:dimo:[a-z2-7]{24})`).FindStringSubmatch(out)
+	require.NotNil(t, car, out)
+	require.Eventually(t, func() bool { return strings.Contains(c.run("relay", "status"), "sending") }, 30*time.Second, 200*time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
+	produce(t, r.kafka, 1)
+	r.arrives(car[1], 1)
+	assert.Contains(t, c.run("relay", "status"), "last sent")
+
+	fleet = strconv.Itoa(token)
+	connect[5] = fleet
+	assert.Contains(t, c.run(append(connect, "-yes")...), car[1], "the same DID again")
+	c.run("relay", "disconnect", "-token-ids", fleet)
+	assert.Contains(t, c.run("relay", "status"), "No vehicles")
+	assert.NotContains(t, c.run("resolve", car[1]), address)
+	produce(t, r.kafka, 2)
+	time.Sleep(3 * time.Second)
+	assert.Equal(t, []float64{1}, r.speeds(car[1]))
+	c.run("relay", "disconnect", "-token-ids", fleet) // nothing is left to do
+	c.run(append(connect, "-yes")...)
+	assert.Contains(t, c.run("relay", "status"), hostname)
 }
 
 // The real org host and dauth, and somebody who may not do this.

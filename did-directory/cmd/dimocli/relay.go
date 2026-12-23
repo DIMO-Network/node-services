@@ -19,11 +19,19 @@ import (
 
 const relayUsage = "usage: dimocli relay cert --node <host> --did <did> --out <dir>"
 
-// runRelay is the relay's side of a node, for a relay not written in Go: one
-// that is uses pkg/relaycert, which also renews.
+// runRelay is dimocli relay. cert is the relay's side of a node, for a relay not
+// written in Go: one that is uses pkg/relaycert, which also renews. connect,
+// status and disconnect are a fleet's side of DIMO's own relay
+// (relay_vehicles.go).
 func runRelay(args []string) {
+	if len(args) > 0 && (args[0] == "connect" || args[0] == "status" || args[0] == "disconnect") {
+		if err := runRelayVehicles(args[0], args[1:]); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	if len(args) == 0 || args[0] != "cert" {
-		fmt.Fprintln(os.Stderr, relayUsage)
+		fmt.Fprintln(os.Stderr, relayUsage+"\n"+relayVehiclesUsage)
 		os.Exit(1)
 	}
 	fs := flag.NewFlagSet("relay cert", flag.ExitOnError)

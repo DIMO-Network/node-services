@@ -114,11 +114,16 @@ Commands:
                --machine-key), ready to send to din
   relay        relay cert --node <host> --did <did> --out <dir>: get the relay's client
                certificate for a DIMO node that lists it (relay.crt, relay.key and
-               din-ca.crt); it lasts 7 days, so run it every 2 days from cron
+               din-ca.crt); it lasts 7 days, so run it every 2 days from cron.
+               relay connect -connect-url <link> -token-ids <file|csv> -owner-key-file <f>:
+               send your vehicles' data to a DIMO node through DIMO's relay; this makes
+               public which node they use. relay status lists them, and
+               relay disconnect -token-ids <file|csv> stops them
 
 Environment:
   DIRECTORY_URL  Directory server URL (default: http://localhost:8080)
   DAUTH_URL      dauth base URL for signin (default: http://localhost:8080)
   DQ_URL         dq base URL for query (default: http://localhost:3000)
+  NODE_RELAY_URL DIMO's relay for relay connect (default: https://node-relay.dimo.xyz)
 `)
 }
