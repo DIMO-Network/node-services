@@ -50,8 +50,9 @@ type OrgHost struct {
 	Key *dpop.Key
 	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
-	// Turn, when set, is taken before each retry: the caller took one for the
-	// first try only, and retries count toward the same upstream limit.
+	// Turn, when set, is taken before each retry, for the relay in ctx: the
+	// caller took one for the first try only, and retries count toward the same
+	// upstream limits.
 	Turn func(ctx context.Context) error
 }
 
@@ -83,6 +84,24 @@ func (e *busyError) Error() string { return fmt.Sprintf("%v: org host: %s", ErrU
 
 func (e *busyError) Is(target error) bool { return target == ErrUnavailable || target == ErrBusy }
 
+// maxRetryAfter is the longest wait taken from a Retry-After; it is already past
+// what any check has.
+const maxRetryAfter = time.Minute
+
+// retryAfter reads a Retry-After in seconds, from 1 to maxRetryAfter. Anything
+// else, an HTTP date included, is a second.
+func retryAfter(header string) time.Duration {
+	seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64)
+	switch {
+	case errors.Is(err, strconv.ErrRange) && seconds > 0:
+		return maxRetryAfter
+	case err != nil:
+		return time.Second
+	}
+	// Bounded as a number first: as a duration it could overflow.
+	return time.Duration(min(max(1, seconds), int64(maxRetryAfter/time.Second))) * time.Second
+}
+
 type authorizeRequest struct {
 	AnyGrant  bool     `json:"anyGrant"`
 	Caller    string   `json:"caller"`
@@ -102,15 +121,16 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 			return grant, err
 		}
 		// Up to half as long again, so the checks refused together do not all
-		// come back together.
-		wait := busy.wait + rand.N(busy.wait/2+1)
+		// come back together, but within the time there is.
+		spread := busy.wait / 2
 		if deadline, ok := ctx.Deadline(); ok {
-			left := time.Until(deadline)
-			if left <= busy.wait {
+			left := time.Until(deadline) - busy.wait
+			if left <= 0 {
 				return "", err
 			}
-			wait = min(wait, left)
+			spread = min(spread, left)
 		}
+		wait := busy.wait + rand.N(spread+1)
 		select {
 		case <-ctx.Done():
 			return "", err
@@ -173,8 +193,7 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 		}
 		return answer.Chain[0], nil
 	case resp.StatusCode == http.StatusTooManyRequests:
-		after, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return "", &busyError{wait: time.Duration(max(1, after)) * time.Second, msg: resp.Status + ": " + strings.TrimSpace(string(data))}
+		return "", &busyError{wait: retryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
 	case resp.StatusCode == http.StatusForbidden:
