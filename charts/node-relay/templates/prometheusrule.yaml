@@ -40,6 +40,15 @@ spec:
           annotations:
             summary: 'Node {{ "{{" }} $labels.node {{ "}}" }} has not taken data for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. After 72 hours it is lost.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearloss
+        # The node is up: it takes other vehicles' data.
+        - alert: NodeRelayVehiclesWaiting
+          expr: sum by (namespace, node) (node_relay_waiting_vehicles{namespace="{{ $ns }}"}) > 0
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Node {{ "{{" }} $labels.node {{ "}}" }} takes data, but not that of {{ "{{" }} $value {{ "}}" }} vehicles. The relay''s log names them.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting
         # increase() never sees the first count of a series, so a new one counts by itself.
         - alert: NodeRelayDataLost
           expr: |
@@ -85,3 +94,32 @@ spec:
           annotations:
             summary: 'No complete check of the vehicles'' {{ "{{" }} $labels.check {{ "}}" }} for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. After an hour the relay stops sending.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+        # A node that is down holds the only delivery there is, and Kafka is not asked meanwhile: then the oldest unsent event is as old.
+        - alert: NodeRelayNoKafka
+          expr: |
+            (time() - max by (namespace) (node_relay_last_record_timestamp_seconds{namespace="{{ $ns }}"}) > 900)
+              and on (namespace) max by (namespace) (node_relay_oldest_unsent_seconds{namespace="{{ $ns }}"}) < 900
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Kafka has given the relay no record for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. No customer node gets data from DIMO.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynokafka
+        - alert: NodeRelayNoNodeList
+          expr: max by (namespace) (node_relay_node_list_age_seconds{namespace="{{ $ns }}"}) > 1800
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'node-control has not given the relay its node list for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. A pod that starts now sends nothing.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
+        - alert: NodeRelayMemory
+          expr: |
+            max by (namespace, pod) (container_memory_working_set_bytes{namespace="{{ $ns }}",container="node-relay",pod=~"{{ $name }}-.*"})
+              > 0.8 * max by (namespace, pod) (kube_pod_container_resource_limits{namespace="{{ $ns }}",container="node-relay",resource="memory"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has little memory left. Each node takes up to 40 MiB: raise the limit in the chart.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory

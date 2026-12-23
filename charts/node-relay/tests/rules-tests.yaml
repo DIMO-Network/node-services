@@ -137,3 +137,98 @@ tests:
             exp_annotations:
               summary: No node-relay pod is available. No customer node gets data from DIMO; Kafka keeps 72 hours of it.
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydown
+  # One vehicle can't be checked: the node is not down, and nobody is told that it is.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",pod="a"}'
+        values: '0x10 1x4000'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",pod="b"}'
+        values: '0x4010'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="busy",pod="a"}'
+        values: '1x20 0x10 1x20 0x4000'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '3x4010'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: NodeRelayVehiclesWaiting
+      - eval_time: 80m
+        alertname: NodeRelayVehiclesWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme takes data, but not that of 1 vehicles. The relay's log names them.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting
+      - eval_time: 60h
+        alertname: NodeRelayNodeBehind
+      - eval_time: 60h
+        alertname: NodeRelayNearLoss
+  # Kafka gives nothing from minute 10 on.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0+60x10 600x60'
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="b"}'
+        values: '0+60x5 300x65'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 26m
+        alertname: NodeRelayNoKafka
+      - eval_time: 40m
+        alertname: NodeRelayNoKafka
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: Kafka has given the relay no record for 30m 0s. No customer node gets data from DIMO.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynokafka
+  # The only node there is went down at minute 10: that is not Kafka.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0+60x10 600x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0x9 0+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeRelayNoKafka
+  # No vehicle is connected, so nothing is read.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0x60'
+      - series: 'node_relay_node_list_age_seconds{namespace="prod",pod="a"}'
+        values: '20x60'
+      - series: 'node_relay_node_list_age_seconds{namespace="prod",pod="b"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeRelayNoKafka
+      - eval_time: 30m
+        alertname: NodeRelayNoNodeList
+      - eval_time: 40m
+        alertname: NodeRelayNoNodeList
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: node-control has not given the relay its node list for 40m 0s. A pod that starts now sends nothing.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-1",container="node-relay"}'
+        values: '450x40'
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-2",container="node-relay"}'
+        values: '400x40'
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-1",container="linkerd-proxy"}'
+        values: '5000x40'
+      - series: 'kube_pod_container_resource_limits{namespace="prod",pod="node-relay-prod-1",container="node-relay",resource="memory"}'
+        values: '512x40'
+      - series: 'kube_pod_container_resource_limits{namespace="prod",pod="node-relay-prod-2",container="node-relay",resource="memory"}'
+        values: '512x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayMemory
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, pod: node-relay-prod-1}
+            exp_annotations:
+              summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 40 MiB: raise the limit in the chart."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory

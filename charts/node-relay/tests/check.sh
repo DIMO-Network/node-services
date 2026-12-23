@@ -94,7 +94,7 @@ for env in dev prod; do
 done
 cp tests/rules-tests.yaml "$WORK/"
 check "the alerts fire when they should" promtool test rules "$WORK/rules-tests.yaml"
-for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind; do
+for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory; do
   check "alert NodeRelay$a, once" test "$(grep -c "alert: NodeRelay$a\$" "$WORK/prod")" = 1
 done
 check "every alert has a runbook" test "$(grep -c 'runbook_url: .*/docs/runbooks/node-relay\.md#' "$WORK/prod")" = "$(grep -c -- '- alert: ' "$WORK/prod")"

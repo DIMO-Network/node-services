@@ -46,6 +46,7 @@ type App struct {
 	log       *slog.Logger
 	every     intervals
 	conn      func(nodes.Info, relaycert.Identity) *nodes.Conn
+	groups    deliver.Groups
 }
 
 // intervals are how often the leader does each of its jobs.
@@ -99,18 +100,19 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 	hc := &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	orgHostToken := &signin.Client{Request: signin.Request{Dauth: s.DauthURL, DID: s.RelayDID, Key: key, Audience: []string{s.OrgHostURL}, Scope: "read", HTTP: hc}}
 
+	kafka := []kgo.Opt{kgo.SeedBrokers(s.KafkaBrokers...), kgo.ClientID("node-relay")}
 	list := &nodes.List{URL: s.NodeControlURL + "/internal/relay/nodes", HTTP: hc, Now: time.Now}
 	set := &links.Set{Store: store, Nodes: list}
 	recorder := &links.Recorder{Store: store, NoGrantLimit: noGrantLimit}
-	collector := &metrics.Collector{Ages: ages{set, list}}
+	collector := &metrics.Collector{Ages: ages{set, list, time.Now()}}
 	a := &App{
-		set: set, store: store, recorder: recorder, log: log, every: production,
+		set: set, store: store, recorder: recorder, log: log, every: production, groups: deliver.Groups{Kafka: kafka},
 		conn:      func(n nodes.Info, id relaycert.Identity) *nodes.Conn { return nodes.NewConn(n.Hostname, id, log) },
 		directory: &links.Directory{URL: s.DirectoryURL, HTTP: hc, Store: store, Log: log},
 		identity:  &checks.Identity{URL: s.IdentityURL, HTTP: hc},
 		manager: &nodes.Manager{
 			Nodes: list, Routes: set, Metrics: collector, Log: log,
-			Kafka:  []kgo.Opt{kgo.SeedBrokers(s.KafkaBrokers...), kgo.ClientID("node-relay")},
+			Kafka:  kafka,
 			Topics: slices.Compact([]string{s.SignalsTopic, s.EventsTopic}),
 			Worker: func(node string) *deliver.Worker {
 				return &deliver.Worker{
@@ -160,10 +162,17 @@ func jwks(ctx context.Context, url string, log *slog.Logger) (jwt.Keyfunc, error
 
 type ages struct {
 	*links.Set
-	list *nodes.List
+	list  *nodes.List
+	since time.Time
 }
 
-func (a ages) NodeListAge() (time.Duration, bool) { return a.list.Age() }
+// NodeListAge counts from this pod's start while node-control never answered it.
+func (a ages) NodeListAge() (time.Duration, bool) {
+	if age, ok := a.list.Age(); ok {
+		return age, true
+	}
+	return time.Since(a.since), true
+}
 
 func (a *App) ops(c *metrics.Collector) http.Handler {
 	reg := prometheus.NewRegistry()
@@ -239,7 +248,7 @@ func (a *App) lead(ctx context.Context) {
 					}
 				})
 			}
-			gone := &goneNodes{list: a.manager.Nodes, now: time.Now}
+			gone := &goneNodes{list: a.manager.Nodes, now: time.Now, groups: a.groups, log: a.log}
 			// Each on its own, so one that hangs can't hold up another.
 			job("following the directory", a.every.feed, a.every.retry, a.directory.Follow)
 			job("reading every document", a.every.sweep, a.every.retry, a.directory.Sweep)
@@ -261,10 +270,16 @@ func (a *App) lead(ctx context.Context) {
 // goneNodes finds nodes that node-control has not listed for goneAfter. A node
 // can be off the list for a while and come back, and a stopped link stays
 // stopped until its controller connects again, so a day is waited. Nothing is
-// sent meanwhile, and a new leader waits the day again.
+// sent meanwhile, and a new leader waits the day again. Then the node's consumer
+// group goes too: nobody reads it, and it would only fall behind.
 type goneNodes struct {
-	list *nodes.List
-	now  func() time.Time
+	list   *nodes.List
+	now    func() time.Time
+	groups interface {
+		Nodes(ctx context.Context) ([]string, error)
+		Delete(ctx context.Context, node string) error
+	}
+	log *slog.Logger
 
 	since map[string]time.Time
 }
@@ -279,24 +294,42 @@ func (g *goneNodes) stop(ctx context.Context, s *links.Store) error {
 	if err != nil {
 		return err
 	}
-	missing := map[string]time.Time{}
+	// Without the groups the links are looked at all the same.
+	known, failed := g.groups.Nodes(ctx)
+	group := map[string]bool{}
+	for _, id := range known {
+		group[id] = true
+	}
 	for _, l := range linked {
-		if _, ok := g.list.Get(l.NodeID); ok {
+		known = append(known, l.NodeID)
+	}
+	missing := map[string]time.Time{}
+	for _, id := range known {
+		if _, ok := g.list.Get(id); ok {
 			continue
 		}
-		at, ok := g.since[l.NodeID]
+		at, ok := g.since[id]
 		if !ok {
 			at = g.now()
 		}
-		missing[l.NodeID] = at
+		missing[id] = at
 	}
 	g.since = missing
 	for id, at := range missing {
-		if g.now().Sub(at) >= goneAfter {
-			if err := s.StopNode(ctx, id); err != nil {
-				return err
+		if g.now().Sub(at) < goneAfter {
+			continue
+		}
+		if err := s.StopNode(ctx, id); err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if group[id] {
+			if err := g.groups.Delete(ctx, id); err != nil {
+				failed = errors.Join(failed, err)
+				continue
 			}
+			g.log.Info("the node is gone; its links are stopped and its consumer group deleted", "node", id)
 		}
 	}
-	return nil
+	return failed
 }

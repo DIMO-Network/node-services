@@ -44,14 +44,14 @@ One pod at a time, holding a lock in Postgres, does these for all:
 | The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
 | Every linked vehicle's document | 1 h | whatever the feed missed |
 | The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned |
-| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone` |
+| node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted |
 
 If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
 
 ## What happens to an event
 
 - **At least once.** An offset is committed only once every event before it is dealt with. A resend has the same id.
-- **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. It waits for at most 72 hours, as long as Kafka keeps it, and while the node takes others' one car has at most a tenth of the memory for what waits (2,000 events or 8 MiB a node). When that memory is full the node's topics are not read on. What is dropped is counted in `node_relay_events_total` and logged with the reason. After a restart nothing shows whether the node takes others' until it took one: 2,000 events in a row that can't be checked then hold the node up until they can, or for 72 hours.
+- **Refusals.** din says which events of a request it refused (`internal/ingest`). One that is too old is dropped. A car without a grant is left out for 5 minutes, and its link is stopped after 24 hours of that. Any other refused event waits, its car's later ones behind it, and the other cars' go on. What waits is in memory, up to 2,000 events or 8 MiB a node. What is over that stays in Kafka and is read again when there is room, so no number of cars that wait keeps another car's data back. It waits for at most 72 hours, as long as Kafka keeps it. While the node takes others', one car has at most a tenth of that memory, and cars that wait for over 6 hours share half of it: over that their oldest events are dropped. What is dropped is counted in `node_relay_events_total` and logged with the reason. A car that waits for 2 minutes while others' data is taken is in the log, with the node's code, and in `node_relay_waiting_vehicles`.
 - **A node that is down**, or that refuses the relay itself, only stops its own group.
 
 ## Settings
@@ -79,7 +79,9 @@ Once for each environment, by hand:
 
 After a new signing key, set `podAnnotations.node-relay/restore` to the time: the pods restart with a fresh copy of the secret.
 
-The topics keep 72 hours (dis, `charts/dis`). A node that is down for longer loses the oldest data.
+In prod the topics keep 72 hours (dis, `charts/dis`), in dev 2. A node that is down for longer loses the oldest data.
+
+The pods' memory limit is enough for about 12 nodes, at 40 MiB each: all of them wait at once when the org host is out. `NodeRelayMemory` says when to raise it.
 
 ## Tests
 
