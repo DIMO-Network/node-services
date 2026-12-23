@@ -136,8 +136,15 @@ func Enrol(ctx context.Context, hc *http.Client, id Identity, n Node) (*tls.Cert
 	}
 	ca := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.CAERoots}}}
-	if t, ok := hc.Transport.(*http.Transport); ok && t.DialContext != nil {
-		ca.Transport.(*http.Transport).DialContext = t.DialContext // the caller's public-address guard
+	if hc.Transport != nil {
+		t, ok := hc.Transport.(*http.Transport)
+		if !ok {
+			// Its dialer, which may refuse private addresses, is out of reach.
+			return nil, fmt.Errorf("the client's transport is a %T: Enrol needs an *http.Transport, to dial the external CA as it does", hc.Transport)
+		}
+		if t.DialContext != nil {
+			ca.Transport.(*http.Transport).DialContext = t.DialContext
+		}
 	}
 	defer ca.CloseIdleConnections()
 	var out struct {
@@ -172,7 +179,8 @@ func Enrol(ctx context.Context, hc *http.Client, id Identity, n Node) (*tls.Cert
 // still live or still accepted.
 type Renewer struct {
 	Enrol func(ctx context.Context) (*tls.Certificate, error)
-	Log   *slog.Logger
+	// Log hears of failed renewals; nil is slog.Default().
+	Log *slog.Logger
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 
@@ -200,6 +208,10 @@ func (r *Renewer) Run(ctx context.Context) error {
 	if now == nil {
 		now = time.Now
 	}
+	log := r.Log
+	if log == nil {
+		log = slog.Default()
+	}
 	for {
 		cur := r.cur.Load()
 		if cur == nil {
@@ -217,7 +229,7 @@ func (r *Renewer) Run(ctx context.Context) error {
 		}
 		c, err := r.enrol(ctx)
 		if err != nil {
-			r.Log.Error("certificate renewal failed; keeping the current one", "err", err, "not_after", leaf.NotAfter)
+			log.Error("certificate renewal failed; keeping the current one", "err", err, "not_after", leaf.NotAfter)
 			continue
 		}
 		r.cur.Store(c)
