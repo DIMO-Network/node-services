@@ -380,6 +380,18 @@ func TestWorker_LeftInOrder(t *testing.T) {
 	assert.False(t, w.waitsBefore(later))
 }
 
+// All of a car's events are still in Kafka when the node says it has no grant.
+func TestWorker_LeftWithoutAGrant(t *testing.T) {
+	b := newBed(t)
+	b.route("a", 1)
+	w := b.worker("a", "")
+	w.said = rate.NewLimiter(rate.Inf, 1)
+	w.leave(car(1), partition{signalsTopic, 0}, 5)
+	left := w.refused([]Event{{Subject: car(1), token: 1, seq: 1}}, []ingest.Refused{{Index: 0, Code: ingest.CodeNoGrant}})
+	assert.Empty(t, left)
+	assert.Contains(t, w.held, car(1))
+}
+
 // Going back again before the last time was finished loses nobody's place, and
 // repeats nobody's.
 func TestWorker_GoesBackTwice(t *testing.T) {
