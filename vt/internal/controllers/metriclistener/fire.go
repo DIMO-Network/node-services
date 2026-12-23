@@ -69,14 +69,17 @@ func fanoutAndFire[E any](
 	}
 	// Redelivery dedup (scale review #6): when this exact stream message
 	// comes back (a backpressure NAK redelivers the WHOLE message), skip the
-	// webhooks that already made it into the dispatch queue on an earlier
-	// attempt. Without this, every redelivery re-enqueues the siblings that
+	// webhooks an earlier attempt was done with, fired or not. One that did
+	// not fire must be skipped too: by now a later reading may have moved the
+	// baseline a transition condition compares with, and this older one would
+	// look like a change back. Without this, every redelivery re-enqueues the siblings that
 	// succeeded — RecordFire (the cooldown write) only lands after delivery,
 	// which lags precisely when the queue is backed up, so cooldown can't
 	// gate the re-fire and the duplicates sustain the full-queue condition.
-	// The mark set is per-pod; a redelivery landing on another replica just
-	// re-enqueues (harmless — receivers dedup by the deterministic webhook
-	// ID).
+	// The mark set is per-pod; on another replica every webhook runs again.
+	// One that fired sends the same webhook ID, which receivers drop, but a
+	// transition condition can then fire for the older reading
+	// (NATS_CONTRACT.md).
 	meta, hasMeta := vtnats.MsgMetaFromContext(ctx)
 	redelivered := hasMeta && meta.NumDelivered > 1
 	// Marks are message-scoped: the NAK decision is the whole message's, so
@@ -99,8 +102,11 @@ func fanoutAndFire[E any](
 			continue
 		}
 		group.Go(func() error {
-			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced, scope)
+			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced)
 			if err == nil {
+				if hasMeta {
+					scope.marks.add(enqueueKey{stream: meta.Stream, seq: meta.StreamSeq, sample: scope.sample, triggerID: wh.Trigger.ID})
+				}
 				return nil
 			}
 			// Backpressure (the dispatch queue is full) MUST propagate: it wraps
@@ -165,8 +171,8 @@ func (s *messageScope) finish(d *enqueueDedup, err error) {
 	}
 }
 
-// enqueueMarks collects the enqueue-dedup keys of one message's successful
-// dispatcher hand-offs. Appended concurrently by the fanouts' errgroup
+// enqueueMarks collects the dedup keys of the webhooks one message is done
+// with. Appended concurrently by the fanouts' errgroup
 // goroutines; flushed into the listener's ring iff the message NAKs.
 type enqueueMarks struct {
 	mu   sync.Mutex
@@ -217,7 +223,6 @@ func evalAndFire[E any](
 	evaluate triggerEvalFn[E],
 	build payloadBuilder[E],
 	historyReferenced bool,
-	scope *messageScope,
 ) error {
 	result, err := evaluate(ctx, wh.Trigger, wh.Program, wh.ReferencesPrevious, eval)
 	if err != nil {
@@ -241,5 +246,5 @@ func evalAndFire[E any](
 	if err != nil {
 		return fmt.Errorf("failed to create webhook payload: %w", err)
 	}
-	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced, scope)
+	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced)
 }
