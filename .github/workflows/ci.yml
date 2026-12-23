@@ -52,6 +52,20 @@ jobs:
           go-version-file: go.mod
       - run: go test -race ./...
 
+  relay-enrolment:
+    # relaycert against a real step-ca, dauth and did-directory. A module of its
+    # own, which the jobs above don't see, so step-ca's dependencies stay out of
+    # the root go.mod. -mod=mod: its go.mod may lag the root's after a dependency
+    # bump there, and the build then takes the newer versions.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -mod=mod ./... -count=1
+        working-directory: did-directory/pkg/relaycert/stepcatest
+
   lint:
     runs-on: ubuntu-latest
     steps:

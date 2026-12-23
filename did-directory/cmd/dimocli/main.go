@@ -62,6 +62,8 @@ func main() {
 		runVerifyProof(args)
 	case "event":
 		runEvent(args)
+	case "relay":
+		runRelay(args)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", cmd)
 		printUsage()
@@ -110,6 +112,9 @@ Commands:
   verify-proof Verify a coverage proof offline against the directory's keys and era log
   event        Print a CloudEvent signed by a source (and by a did:key machine with
                --machine-key), ready to send to din
+  relay        relay cert --node <host> --did <did> --out <dir>: get the relay's client
+               certificate for a DIMO node that lists it (relay.crt, relay.key and
+               din-ca.crt); it lasts 7 days, so run it every 2 days from cron
 
 Environment:
   DIRECTORY_URL  Directory server URL (default: http://localhost:8080)
