@@ -152,7 +152,11 @@ func TestGiven(t *testing.T) {
 		return change(func(e map[string]any) { e["coverage"].(map[string]any)[k] = v })
 	}
 	for name, e := range map[string]map[string]any{
-		"somebody else's":          worldtest.Grant(other, car),
+		"somebody else's": worldtest.Grant(other, car),
+		"in somebody else's name": change(func(e map[string]any) { // written in the other's repository
+			uri := worldtest.Grant(other, car)["uri"]
+			e["uri"], e["coverage"].(map[string]any)["chain"] = uri, []any{uri}
+		}),
 		"another assigner":         change(func(e map[string]any) { e["record"] = map[string]any{"assigner": other} }),
 		"refused, by a stranger":   change(func(e map[string]any) { e["refused"] = "not_controller"; delete(e, "coverage") }),
 		"refused, and yet a cover": change(func(e map[string]any) { e["refused"] = "x" }),
