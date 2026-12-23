@@ -517,21 +517,23 @@ func (b *bundle) Party(_ context.Context, did string) (delegation.Party, error) 
 
 // Exclusives implements delegation.Resolver as the host's store does: live
 // delegations claiming exclusive abilities over the vehicle, directly, through a
-// tag the vehicle has a membership in at time at, or by inheriting their basis's
-// cover, whose validity contains at. Of what they inherit the evaluator decides,
-// as of every claim.
+// tag that any version of a live membership puts the vehicle in, or by inheriting
+// their basis's cover, whose validity contains at. Which version counts, and what
+// is inherited, the evaluator decides, as of every claim.
 func (b *bundle) Exclusives(_ context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
 	tags := map[string]bool{}
 	for _, e := range b.entries {
 		if e.collection != delegation.CollectionTagMembership || !e.live() {
 			continue
 		}
-		var m delegation.MembershipRecord
-		if err := json.Unmarshal(e.record, &m); err != nil {
-			return nil, fmt.Errorf("%w: %s: %v", ErrInvalid, e.uri, err)
-		}
-		if m.Vehicle == vehicle && !at.Before(m.JoinedAt) && (m.LeftAt == nil || at.Before(*m.LeftAt)) {
-			tags[m.Tag] = true
+		for _, v := range b.versions(e.uri) {
+			var m delegation.MembershipRecord
+			if err := json.Unmarshal(v.Record, &m); err != nil {
+				return nil, fmt.Errorf("%w: %s: %v", ErrInvalid, e.uri, err)
+			}
+			if m.Vehicle == vehicle {
+				tags[m.Tag] = true
+			}
 		}
 	}
 	var holds []delegation.ExclusiveHold

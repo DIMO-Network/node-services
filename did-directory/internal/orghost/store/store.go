@@ -252,10 +252,11 @@ type Store interface {
 	GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error)
 	// Exclusives returns the live delegation records by orgs that claim exclusive
 	// abilities and may cover vehicle: directly, through a tag of one of orgs that
-	// the vehicle has a membership in at time at, or by inheriting what their
-	// basis covers. Validity, and what an inherited cover comes to, are the
-	// caller's to check.
-	Exclusives(ctx context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error)
+	// any version of a live membership puts the vehicle in, or by inheriting what
+	// their basis covers. Which version counts turns on its author's authority, so
+	// that, validity, and what an inherited cover comes to are the caller's to
+	// check.
+	Exclusives(ctx context.Context, vehicle string, orgs []string) ([]Stored, error)
 
 	// DelegationsOver returns org's live delegation records whose target is
 	// target, a tag or a vehicle. Over a tag, they are the records a membership

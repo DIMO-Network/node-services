@@ -74,3 +74,54 @@ func TestExclusiveHold_InheritedCover(t *testing.T) {
 		})
 	}
 }
+
+// A tag edit whose author could not have granted what a grant over the tag hands
+// out does not count for it: the version before stands. So it stands for a hold
+// too, and for everybody it is held against.
+func TestExclusiveHold_EditThatDoesNotCount(t *testing.T) {
+	const unlock = "command:unlock"
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			car, tagger, driver := carOf(org), org+"-tagger", org+"-driver"
+			h.fleet(org)
+			put := func(as, collection, key string, record any) {
+				t.Helper()
+				status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+collection+"/"+key, as, record)
+				require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, body)
+			}
+			tag := "at://" + org + "/" + delegation.CollectionTag + "/t"
+			put(org, delegation.CollectionTag, "t", map[string]any{"name": "t"})
+			m := delegation.MembershipRecord{Tag: tag, Vehicle: car, JoinedAt: day(1)}
+			put(org, delegation.CollectionTagMembership, "m", m)
+			// May edit the tag, but could not have let anybody unlock.
+			h.grantRole(org, roleRecord(org, tagger, delegation.Covers{Tag: tag}, "tag:write"))
+			h.clock = day(3)
+			left := m
+			left.LeftAt = tp(day(3))
+			put(tagger, delegation.CollectionTagMembership, "m", left)
+
+			h.clock = day(5)
+			mixed := h.grantTo(org, org+"-crew", "mixed", delegation.Record{Covers: delegation.Covers{Vehicle: car}, Abilities: []string{unlock, "telemetry:read"}})
+			hold := h.grantTo(org, driver, "hold", delegation.Record{Covers: delegation.Covers{Tag: tag}, Abilities: []string{unlock}, Exclusive: []string{unlock}})
+			status, body := h.authorize(day(6), hold, driver, car, unlock)
+			require.Equal(t, http.StatusOK, status, body)
+			status, body = h.authorize(day(6), "", org, car, unlock)
+			assert.Equal(t, http.StatusForbidden, status, body)
+			assert.Equal(t, CodeExclusiveHold, body["code"])
+			status, p, body := h.proof(mixed, car, org+"-crew")
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Equal(t, []string{unlock}, p.Coverage.Suspended)
+			_, err := proof.Verify(t.Context(), p, proof.Anchors{})
+			assert.NoError(t, err)
+
+			// The org's own edit counts, and the hold is over.
+			h.clock = day(7)
+			left.LeftAt = tp(day(7))
+			put(org, delegation.CollectionTagMembership, "m", left)
+			status, body = h.authorize(day(8), "", org, car, unlock)
+			assert.Equal(t, http.StatusOK, status, body)
+		})
+	}
+}

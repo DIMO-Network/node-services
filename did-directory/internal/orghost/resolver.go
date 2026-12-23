@@ -296,7 +296,7 @@ func (r *Resolver) exclusives(ctx context.Context, vehicle string, at time.Time)
 	if err != nil || len(orgs) == 0 {
 		return nil, err
 	}
-	sts, err := r.Store.Exclusives(ctx, vehicle, orgs, at)
+	sts, err := r.Store.Exclusives(ctx, vehicle, orgs)
 	if err != nil {
 		return nil, resolveErr(err)
 	}

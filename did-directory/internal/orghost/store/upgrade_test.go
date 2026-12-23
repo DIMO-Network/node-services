@@ -116,7 +116,7 @@ func TestStore_UncastableMembershipTimes(t *testing.T) {
 			for i, ex := range []string{`"all"`, `[]`, `{}`, `null`, `3`} { // not claims, and not errors
 				appendRecord(t, s, attacker, repo.OpCreate, delegations, fmt.Sprintf("odd%d", i), `{"assignee":"did:dimo:x","permission":[{"target":"`+car+`"}],"dimo:exclusive":`+ex+`}`, "")
 			}
-			holds, err := s.Exclusives(t.Context(), car, []string{attacker, victim}, at)
+			holds, err := s.Exclusives(t.Context(), car, []string{attacker, victim})
 			require.NoError(t, err)
 			require.Len(t, holds, 1)
 			assert.Equal(t, "hold", holds[0].RKey)
@@ -139,7 +139,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	owner, foreign := newOrg(t, s), newOrg(t, s)
-	car, member, at := owner+"-car", owner+"-member", time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	car, member := owner+"-car", owner+"-member"
 	tag := "at://" + owner + "/network.dimo.org.tag/t"
 	add := func(coll, rkey, record string) { appendRecord(t, s, owner, repo.OpCreate, coll, rkey, record, "") }
 	opening := control.Opening{Controller: owner, Era: 1, Salt: strings.Repeat("A", 43)}
@@ -207,7 +207,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 			grants, err := s.GrantsOver(t.Context(), member, car, orgs)
 			require.NoError(t, err)
 			require.Len(t, grants, 1)
-			holds, err := s.Exclusives(t.Context(), car, orgs, at)
+			holds, err := s.Exclusives(t.Context(), car, orgs)
 			require.NoError(t, err)
 			require.Len(t, holds, 1)
 			assert.Equal(t, "hold", holds[0].RKey)

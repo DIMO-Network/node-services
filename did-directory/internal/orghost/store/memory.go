@@ -467,16 +467,18 @@ func (s *MemoryStore) Assigned(_ context.Context, collection, assignee string) (
 	return out, nil
 }
 
-func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error) {
+func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, orgs []string) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	tags := map[string]bool{}
 	for _, o := range s.of(orgs) {
-		o.each("network.dimo.org.tagMembership", func(_ Stored, rec map[string]any) {
-			if field(rec, "vehicle") == vehicle && memberAt(rec, at) {
+		for _, c := range o.commits {
+			var rec map[string]any
+			if h := o.heads[c.Collection+"/"+c.RKey]; c.Collection == "network.dimo.org.tagMembership" && h.tombstone < 0 &&
+				json.Unmarshal(c.Record, &rec) == nil && field(rec, "vehicle") == vehicle {
 				tags[field(rec, "tag")] = true
 			}
-		})
+		}
 	}
 	out := []Stored{}
 	for _, o := range s.of(orgs) {

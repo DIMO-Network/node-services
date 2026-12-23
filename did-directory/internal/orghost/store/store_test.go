@@ -328,9 +328,8 @@ func TestStore_ResolverQueries(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, rs)
 
-			// Exclusives: over the car directly, over a tag the car is in at the
-			// time, from any repository; not a record without an exclusive claim,
-			// not a tombstoned one, not one over a tag the car has left.
+			// Exclusives: over the car directly, or over a tag the car is or was in;
+			// not a record without an exclusive claim, nor a tombstoned one.
 			grant := func(target, exclusive string) string {
 				return `{"@type":"Agreement","assigner":"` + org + `","assignee":"` + renter + `","permission":[{"target":"` + target + `","action":["dimo:command.unlock"]}]` + exclusive + `,"dcterms:issued":"` + day(1) + `"}`
 			}
@@ -349,16 +348,13 @@ func TestStore_ResolverQueries(t *testing.T) {
 				return out
 			}
 			both := []string{org, other, org, "did:dimo:not-here"}
-			ex, err := s.Exclusives(ctx, car, both, at(12))
+			ex, err := s.Exclusives(ctx, car, both)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{"g1", "g4", "g5"}, keys(ex))
-			ex, err = s.Exclusives(ctx, car, both, at(8))
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{"g1", "g5"}, keys(ex), "the car was out of the tag on day 8")
-			ex, err = s.Exclusives(ctx, car, []string{org}, at(12))
+			ex, err = s.Exclusives(ctx, car, []string{org})
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{"g1", "g4"}, keys(ex), "only of the orgs asked about")
-			ex, err = s.Exclusives(ctx, car, nil, at(12))
+			ex, err = s.Exclusives(ctx, car, nil)
 			require.NoError(t, err)
 			assert.Empty(t, ex)
 

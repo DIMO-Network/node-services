@@ -706,8 +706,10 @@ func (s *PostgresStore) GrantsOver(ctx context.Context, member, vehicle string, 
 			WHERE a.collection = 'network.dimo.org.role' AND a.org = r.record_json->>'assignee' AND a.record_json->>'assignee' = $1))`, member, vehicle, orgs)
 }
 
-func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, orgs []string, at time.Time) ([]Stored, error) {
-	tags, err := s.memberValues(ctx, "tag", at, `m.org = ANY ($2::text[]) AND m.collection = 'network.dimo.org.tagMembership' AND m.record_json->>'vehicle' = $1`, vehicle, orgs)
+func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, orgs []string) ([]Stored, error) {
+	tags, err := s.strings(ctx, `SELECT DISTINCT m.record_json->>'tag' FROM commits m
+		JOIN heads h ON h.org = m.org AND h.collection = m.collection AND h.rkey = m.rkey AND h.tombstone_seq IS NULL
+		WHERE m.org = ANY ($2::text[]) AND m.collection = 'network.dimo.org.tagMembership' AND m.record_json->>'vehicle' = $1 AND m.record_json->>'tag' IS NOT NULL`, vehicle, orgs)
 	if err != nil {
 		return nil, err
 	}
