@@ -570,20 +570,7 @@ func run(log zerolog.Logger) error {
 	}
 
 	connectionBudget, documentsBudget := newBodyBudgets(settings, onBodyBudgetReject)
-	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
-		Addr:           settings.ConnectionAddr,
-		TLSCertFile:    settings.TLSCertFile,
-		TLSKeyFile:     settings.TLSKeyFile,
-		ClientCAFiles:  []string{settings.TLSClientCAFile},
-		MaxBodyBytes:   settings.MaxBodyBytes,
-		AllowedRelays:  settings.SourcesRelayDIDs,
-		BodyBudget:     connectionBudget,
-		RateLimitRPS:   settings.RateLimitRPS,
-		RateLimitBurst: settings.RateLimitBurst,
-		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
-		WriteTimeout:   connectionWriteTimeout,
-		Logger:         log,
-	}, postOnly(handlers.Connection()))
+	connectionSrv, err := server.NewConnectionServer(connectionConfig(settings, connectionBudget, log), postOnly(handlers.Connection()))
 	if err != nil {
 		return err
 	}
@@ -815,5 +802,23 @@ func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.L
 			log.Warn().Err(err).Str("addr", srv.Addr).Msg("graceful shutdown failed")
 		}
 		return nil
+	}
+}
+
+// connectionConfig is the relays' listener as the settings ask for it.
+func connectionConfig(settings config.Settings, budget *httpmw.BodyBudget, log zerolog.Logger) server.ConnectionConfig {
+	return server.ConnectionConfig{
+		Addr:           settings.ConnectionAddr,
+		TLSCertFile:    settings.TLSCertFile,
+		TLSKeyFile:     settings.TLSKeyFile,
+		ClientCAFiles:  []string{settings.TLSClientCAFile},
+		MaxBodyBytes:   settings.MaxBodyBytes,
+		AllowedRelays:  settings.SourcesRelayDIDs,
+		BodyBudget:     budget,
+		RateLimitRPS:   settings.RateLimitRPS,
+		RateLimitBurst: settings.RateLimitBurst,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
+		WriteTimeout:   connectionWriteTimeout,
+		Logger:         log,
 	}
 }

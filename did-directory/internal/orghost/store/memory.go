@@ -348,14 +348,18 @@ func parseTime(s string) (time.Time, bool) {
 
 // memberAt reports whether a membership record's interval contains at.
 func memberAt(rec map[string]any, at time.Time) bool {
-	joined, ok := parseTime(field(rec, "joinedAt"))
-	if !ok || at.Before(joined) {
+	return intervalContains(field(rec, "joinedAt"), field(rec, "leftAt"), at)
+}
+
+// intervalContains is whether [joined, left) holds at. A start that is not a
+// time holds nothing; an end that is not one is none.
+func intervalContains(joined, left string, at time.Time) bool {
+	from, ok := parseTime(joined)
+	if !ok || at.Before(from) {
 		return false
 	}
-	if left, ok := parseTime(field(rec, "leftAt")); ok && !at.Before(left) {
-		return false
-	}
-	return true
+	to, ok := parseTime(left)
+	return !ok || at.Before(to)
 }
 
 func (s *MemoryStore) Memberships(_ context.Context, org, tag, vehicle string) ([]Stored, error) {

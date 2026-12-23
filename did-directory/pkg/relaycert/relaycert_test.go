@@ -166,7 +166,7 @@ func TestRenewer(t *testing.T) {
 func TestRenewer_HungEnrolment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int32
-		r := &Renewer{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Enrol: func(ctx context.Context) (*tls.Certificate, error) {
+		r := &Renewer{Enrol: func(ctx context.Context) (*tls.Certificate, error) {
 			if calls.Add(1) == 2 {
 				<-ctx.Done()
 				return nil, ctx.Err()
