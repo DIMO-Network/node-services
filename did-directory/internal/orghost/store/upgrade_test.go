@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/mldsa"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
@@ -92,6 +94,79 @@ func TestPostgres_StartsOnLongDIDs(t *testing.T) {
 		got, err = s.AssignedOver(t.Context(), relay, other)
 		require.NoError(t, err)
 		require.Len(t, got, 1)
+		require.NoError(t, s.Close())
+	}
+}
+
+// The longest DID there is, a post-quantum did:key, may be granted something, given
+// a role, have the car, write a record and sign in. On a database from before that
+// too, whose indexes were over whole DIDs.
+func TestPostgres_PostQuantumDIDs(t *testing.T) {
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	k, err := didkey.FromMLDSA(priv.PublicKey())
+	require.NoError(t, err)
+	machine, car := k.DIDKey(), "did:dimo:car"
+	require.Greater(t, len(machine), 2704)
+	old := []string{
+		`dpop_proofs_subject_idx ON dpop_proofs (subject, expires_at)`,
+		`commits_custody_idx ON commits ((record_json->>'vehicle'), (record_json->>'holder')) WHERE collection = 'network.dimo.org.custody'`,
+		`commits_role_assignee_idx ON commits (org, (record_json->>'assignee')) WHERE collection = 'network.dimo.org.role'`,
+		`commits_assignee_idx ON commits ((record_json->>'assignee'), collection) WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation')`,
+		`commits_author_idx ON commits (org, committed_by, committed_at)`,
+	}
+	for _, upgraded := range []bool{false, true} {
+		dbURL, admin := schemaOfItsOwn(t)
+		s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+		require.NoError(t, err)
+		org := newOrg(t, s)
+		const delegations, roles, custody = "network.dimo.delegation", "network.dimo.org.role", "network.dimo.org.custody"
+		grant := `{"assignee":"` + machine + `","permission":[{"target":"` + car + `"}]}`
+		if upgraded {
+			for _, def := range old {
+				name, _, _ := strings.Cut(def, " ")
+				_, err := admin.Exec(t.Context(), `DROP INDEX `+name+`; CREATE INDEX `+def)
+				require.NoError(t, err)
+			}
+			head, err := s.Head(t.Context(), org)
+			require.NoError(t, err)
+			require.ErrorContains(t, s.AppendAfter(t.Context(), head, commit(org, head, repo.OpCreate, delegations, "g", grant, "")), "commits_assignee_idx")
+			for range 2 {
+				require.NoError(t, s.Close())
+				s, err = NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
+				require.NoError(t, err)
+			}
+			// An old replica that starts again finds an index of each name.
+			for _, def := range old {
+				_, err := admin.Exec(t.Context(), `CREATE INDEX IF NOT EXISTS `+def)
+				require.NoError(t, err)
+			}
+		}
+		appendRecord(t, s, org, repo.OpCreate, delegations, "g", grant, machine)
+		appendRecord(t, s, org, repo.OpCreate, roles, "r", grant, machine)
+		appendRecord(t, s, org, repo.OpCreate, custody, "c", `{"vehicle":"`+car+`","holder":"`+machine+`","from":"2026-01-01T00:00:00Z"}`, "")
+		one := func(sts []Stored, err error) string {
+			t.Helper()
+			require.NoError(t, err)
+			require.Len(t, sts, 1)
+			return sts[0].RKey
+		}
+		assert.Equal(t, "g", one(s.Assigned(t.Context(), delegations, machine)))
+		assert.Equal(t, "r", one(s.Assigned(t.Context(), roles, machine)))
+		assert.Equal(t, "g", one(s.AssignedOver(t.Context(), machine, car)))
+		assert.Equal(t, "g", one(s.GrantsOver(t.Context(), machine, car, []string{org})))
+		assert.Equal(t, "r", one(s.Roles(t.Context(), org, machine)))
+		assert.Equal(t, "c", one(s.Custody(t.Context(), org, car, machine)))
+		acting, err := s.ActingFor(t.Context(), machine, []string{org})
+		require.NoError(t, err)
+		assert.Equal(t, []string{org}, acting)
+		written, err := s.Authored(t.Context(), org, machine, time.Time{})
+		require.NoError(t, err)
+		assert.Len(t, written, 2)
+		proof := Proof{JKT: "k", JTI: "1", Subject: machine, Expires: time.Now().Add(time.Hour)}
+		require.NoError(t, s.RecordProof(t.Context(), proof, time.Now(), 1))
+		proof.JTI = "2"
+		assert.ErrorIs(t, s.RecordProof(t.Context(), proof, time.Now(), 1), ErrProofLimit)
 		require.NoError(t, s.Close())
 	}
 }

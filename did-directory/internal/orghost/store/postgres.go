@@ -109,7 +109,7 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			expires_at TIMESTAMPTZ NOT NULL,
 			PRIMARY KEY (jkt, jti)
 		);
-		CREATE INDEX IF NOT EXISTS dpop_proofs_subject_idx ON dpop_proofs (subject, expires_at);
+		CREATE INDEX IF NOT EXISTS dpop_proofs_subject_idx ON dpop_proofs (md5(subject), expires_at);
 		CREATE INDEX IF NOT EXISTS dpop_proofs_expires_idx ON dpop_proofs (expires_at);
 		CREATE TABLE IF NOT EXISTS pending (
 			org          TEXT NOT NULL REFERENCES orgs(did),
@@ -130,19 +130,21 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			WHERE collection = 'network.dimo.org.tagMembership';
 		CREATE INDEX IF NOT EXISTS commits_membership_vehicle_idx ON commits (org, (record_json->>'vehicle'))
 			WHERE collection = 'network.dimo.org.tagMembership';
-		CREATE INDEX IF NOT EXISTS commits_custody_idx ON commits ((record_json->>'vehicle'), (record_json->>'holder'))
+		-- A btree row holds 2,704 bytes at most, and a post-quantum did:key is
+		-- longer. So wherever a DID may be one, the index is of its hash, and the
+		-- lookup compares the DID as well (rehash).
+		CREATE INDEX IF NOT EXISTS commits_custody_idx ON commits (md5(record_json->>'vehicle'), md5(record_json->>'holder'))
 			WHERE collection = 'network.dimo.org.custody';
 		-- Delegations and roles are ODRL policies: to is the assignee, covers is
 		-- the one permission's target, basis and exclusive are profile terms.
-		CREATE INDEX IF NOT EXISTS commits_role_assignee_idx ON commits (org, (record_json->>'assignee'))
+		CREATE INDEX IF NOT EXISTS commits_role_assignee_idx ON commits (org, md5(record_json->>'assignee'))
 			WHERE collection = 'network.dimo.org.role';
-		-- The same, host-wide, for a caller asking what it holds.
-		CREATE INDEX IF NOT EXISTS commits_assignee_idx ON commits ((record_json->>'assignee'), collection)
+		-- The same, host-wide, for a caller asking what it holds. One hash of both,
+		-- so that no lookup of one org's roles can use it: it is as long as strangers
+		-- make it.
+		CREATE INDEX IF NOT EXISTS commits_assignee_idx ON commits (md5(collection || ' ' || (record_json->>'assignee')))
 			WHERE collection IN ('network.dimo.org.role', 'network.dimo.delegation');
 		-- And for one asking what it holds over one vehicle (grantedVehicleSQL).
-		-- Of hashes: a btree row holds 2,704 bytes at most, and these two strings
-		-- are the caller's, so a long pair would fail the write, or on a table
-		-- that already has one, this statement and the start.
 		CREATE INDEX IF NOT EXISTS commits_assignee_vehicle_hash_idx ON commits (md5(record_json->>'assignee'), md5(` + grantedVehicleSQL(`record_json`) + `))
 			WHERE collection = 'network.dimo.delegation';
 		-- What an authorization reads, by the org that wrote it first: an index
@@ -166,7 +168,7 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			WHERE collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL;
 		CREATE INDEX IF NOT EXISTS commits_target_idx ON commits (org, (record_json->'permission'->0->>'target'))
 			WHERE collection = 'network.dimo.delegation';
-		CREATE INDEX IF NOT EXISTS commits_author_idx ON commits (org, committed_by, committed_at);
+		CREATE INDEX IF NOT EXISTS commits_author_idx ON commits (org, md5(committed_by), committed_at);
 		CREATE INDEX IF NOT EXISTS commits_dimo_basis_idx ON commits USING GIN ((record_json->'dimo:basis'))
 			WHERE collection = 'network.dimo.delegation';
 	`
@@ -180,6 +182,9 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('org_host_schema'))`); err != nil {
 		return err
 	}
+	if err := rehash(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, query); err != nil {
 		return err
 	}
@@ -187,6 +192,29 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// rehash drops the indexes that earlier versions made over whole DIDs, for the
+// schema to make again over their hashes. They can't stay for old replicas'
+// sake, as the others do: it is these that a long DID can't be written into. An
+// old replica reads without them until it is replaced, which is slower. The names
+// stay the same, so one that starts again does not try to make its own.
+func rehash(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexdef NOT LIKE '%md5(%'
+		AND indexname IN ('dpop_proofs_subject_idx', 'commits_custody_idx', 'commits_role_assignee_idx', 'commits_assignee_idx', 'commits_author_idx')`)
+	if err != nil {
+		return fmt.Errorf("query indexes: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("scan indexes: %w", err)
+	}
+	for _, name := range names {
+		if _, err := tx.Exec(ctx, `DROP INDEX `+pgx.Identifier{name}.Sanitize()); err != nil {
+			return fmt.Errorf("drop index: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *PostgresStore) CreateOrg(ctx context.Context, org Org) error {
@@ -242,7 +270,7 @@ func (s *PostgresStore) RecordProof(ctx context.Context, p Proof, now time.Time,
 		// subject has.
 		var n int
 		if err := s.pool.QueryRow(ctx,
-			`SELECT count(*) FROM (SELECT 1 FROM dpop_proofs WHERE subject = $1 AND expires_at > $2 LIMIT $3) live`,
+			`SELECT count(*) FROM (SELECT 1 FROM dpop_proofs WHERE md5(subject) = md5($1::text) AND subject = $1 AND expires_at > $2 LIMIT $3) live`,
 			p.Subject, now, perSubject).Scan(&n); err != nil {
 			return fmt.Errorf("count dpop proofs: %w", err)
 		}
@@ -621,6 +649,7 @@ func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Ti
 
 func (s *PostgresStore) Custody(ctx context.Context, org, vehicle, holder string) ([]Stored, error) {
 	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.custody' AND h.tombstone_seq IS NULL
+		AND r.collection = 'network.dimo.org.custody' AND md5(r.record_json->>'vehicle') = md5($2::text) AND md5(r.record_json->>'holder') = md5($3::text)
 		AND r.record_json->>'vehicle' = $2 AND r.record_json->>'holder' = $3`, org, vehicle, holder)
 }
 
@@ -628,11 +657,13 @@ func (s *PostgresStore) Roles(ctx context.Context, org, member string) ([]Stored
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.role' AND r.record_json->>'assignee' = $2`, org, member)
+	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.role'
+		AND r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
 }
 
 func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.collection = $1 AND r.record_json->>'assignee' = $2`, collection, assignee)
+	return s.queryStored(ctx, `h.collection = $1 AND r.collection IN ('network.dimo.org.role', 'network.dimo.delegation')
+		AND md5(r.collection || ' ' || (r.record_json->>'assignee')) = md5($1::text || ' ' || $2::text) AND r.record_json->>'assignee' = $2`, collection, assignee)
 }
 
 // grantedVehicleSQL is the SQL for the vehicle a delegation names, empty when it
@@ -697,13 +728,13 @@ func (s *PostgresStore) Parties(ctx context.Context, controllers []string, vehic
 
 func (s *PostgresStore) ActingFor(ctx context.Context, member string, orgs []string) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT org FROM commits WHERE collection = 'network.dimo.org.role'
-		AND record_json->>'assignee' = $1 AND org = ANY ($2::text[]) ORDER BY org`, member, orgs)
+		AND md5(record_json->>'assignee') = md5($1::text) AND record_json->>'assignee' = $1 AND org = ANY ($2::text[]) ORDER BY org`, member, orgs)
 }
 
 func (s *PostgresStore) GrantsOver(ctx context.Context, member, vehicle string, orgs []string) ([]Stored, error) {
 	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.collection = 'network.dimo.delegation' AND r.org = ANY ($3::text[])
 		AND `+namesNoOtherVehicle+` AND (r.record_json->>'assignee' = $1 OR EXISTS (SELECT FROM commits a
-			WHERE a.collection = 'network.dimo.org.role' AND a.org = r.record_json->>'assignee' AND a.record_json->>'assignee' = $1))`, member, vehicle, orgs)
+			WHERE a.collection = 'network.dimo.org.role' AND a.org = r.record_json->>'assignee' AND md5(a.record_json->>'assignee') = md5($1::text) AND a.record_json->>'assignee' = $1))`, member, vehicle, orgs)
 }
 
 func (s *PostgresStore) Exclusives(ctx context.Context, vehicle string, orgs []string) ([]Stored, error) {
@@ -798,7 +829,7 @@ func (s *PostgresStore) Authored(ctx context.Context, org, member string, since 
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.queryStored(ctx, `h.org = $1 AND h.tombstone_seq IS NULL AND r.committed_by = $2 AND r.committed_at > $3`, org, member, since)
+	return s.queryStored(ctx, `h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3`, org, member, since)
 }
 
 func (s *PostgresStore) AddPending(ctx context.Context, p Pending) error {
