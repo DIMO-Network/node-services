@@ -9,11 +9,11 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 var (
@@ -83,24 +83,6 @@ type busyError struct {
 func (e *busyError) Error() string { return fmt.Sprintf("%v: org host: %s", ErrUnavailable, e.msg) }
 
 func (e *busyError) Is(target error) bool { return target == ErrUnavailable || target == ErrBusy }
-
-// maxRetryAfter is the longest wait taken from a Retry-After; it is already past
-// what any check has.
-const maxRetryAfter = time.Minute
-
-// retryAfter reads a Retry-After in seconds, from 1 to maxRetryAfter. Anything
-// else, an HTTP date included, is a second.
-func retryAfter(header string) time.Duration {
-	seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64)
-	switch {
-	case errors.Is(err, strconv.ErrRange) && seconds > 0:
-		return maxRetryAfter
-	case err != nil:
-		return time.Second
-	}
-	// Bounded as a number first: as a duration it could overflow.
-	return time.Duration(min(max(1, seconds), int64(maxRetryAfter/time.Second))) * time.Second
-}
 
 type authorizeRequest struct {
 	AnyGrant  bool     `json:"anyGrant"`
@@ -193,7 +175,7 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 		}
 		return answer.Chain[0], nil
 	case resp.StatusCode == http.StatusTooManyRequests:
-		return "", &busyError{wait: retryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
+		return "", &busyError{wait: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
 	case resp.StatusCode == http.StatusForbidden:

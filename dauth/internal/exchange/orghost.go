@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // AuthorizeRequest is the body of the org host's POST /authorize (plan §3.3).
@@ -66,29 +65,13 @@ var ErrOrgHost = errors.New("org host unavailable")
 // BusyError is the host asking dauth to slow down (429): an ErrOrgHost that
 // passes on retry. A customer node's dauth shares its node's rate there.
 type BusyError struct {
-	// RetryAfter is the host's Retry-After, in seconds, from 1 to
-	// maxRetryAfter.
+	// RetryAfter is the host's Retry-After, in seconds, as
+	// httpmw.ParseRetryAfter reads it.
 	RetryAfter int
 }
 
 func (e *BusyError) Error() string {
 	return fmt.Sprintf("%v: too many requests, retry after %ds", ErrOrgHost, e.RetryAfter)
-}
-
-// maxRetryAfter is the longest wait, in seconds, dauth passes on to its caller.
-const maxRetryAfter = 60
-
-// retryAfter reads a Retry-After in seconds, from 1 to maxRetryAfter. Anything
-// else, an HTTP date included, is 1.
-func retryAfter(header string) int {
-	seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64)
-	switch {
-	case errors.Is(err, strconv.ErrRange) && seconds > 0:
-		return maxRetryAfter
-	case err != nil:
-		return 1
-	}
-	return int(min(max(1, seconds), maxRetryAfter))
 }
 
 func (e *BusyError) Is(target error) bool { return target == ErrOrgHost }
@@ -165,7 +148,7 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}
 	case http.StatusTooManyRequests:
-		return nil, &BusyError{RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		return nil, &BusyError{RetryAfter: int(httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")) / time.Second)}
 	case http.StatusBadRequest:
 		// The caller's request, relayed, did not parse on the host: the caller's
 		// error, not an outage.

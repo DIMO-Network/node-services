@@ -416,8 +416,6 @@ func TestOrgHost_RetryAfterIsBounded(t *testing.T) {
 		"9223372036854775807": 60, "99999999999999999999999": 60, "-99999999999999999999999": 1,
 		"soon": 1, "1.5": 1, "Wed, 21 Oct 2065 07:28:00 GMT": 1,
 	} {
-		assert.Equal(t, time.Duration(seconds)*time.Second, retryAfter(header), "%q", header)
-
 		t.Run(header, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
