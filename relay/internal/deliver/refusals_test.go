@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -438,6 +439,56 @@ func TestWorker_GoesBackTwice(t *testing.T) {
 	w.wait.events--
 	require.NoError(t, w.goBack())
 	assert.False(t, w.waits("A"))
+}
+
+// logs hears what a Kafka client logs, while it does what it logs.
+type logs func(msg string)
+
+func (logs) Level() kgo.LogLevel                        { return kgo.LogLevelInfo }
+func (f logs) Log(_ kgo.LogLevel, msg string, _ ...any) { f(msg) }
+
+// A partition goes to another pod just when goBack sets it back. Its records may
+// then be read on from past what was let go, now or when it comes back, so the
+// delivery starts again.
+func TestWorker_GoesBackWhileAPartitionGoes(t *testing.T) {
+	p := partition{signalsTopic, 0}
+	for name, tt := range map[string]struct {
+		then func(parts map[partition]*position)
+		want error
+	}{
+		"it stays":         {func(map[partition]*position) {}, nil},
+		"it went":          {func(parts map[partition]*position) { delete(parts, p) }, errMoved},
+		"it went and came": {func(parts map[partition]*position) { parts[p] = &position{next: -1, done: -1, committed: -1} }, errMoved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBedOf(t, 1)
+			w := b.worker("a", "")
+			var moving, moved atomic.Bool
+			c, err := kgo.NewClient(append(w.KafkaOpts(b.start, signalsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...), kgo.WithLogger(logs(func(msg string) {
+				if msg == "assigning partitions" && moving.CompareAndSwap(true, false) {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					tt.then(w.parts)
+					moved.Store(true)
+				}
+			})))...)
+			require.NoError(t, err)
+			defer c.CloseAllowingRebalance()
+			w.Kafka = c
+			b.many(b.reading(1, 1, time.Now()))
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			require.Equal(t, 1, c.PollFetches(ctx).NumRecords())
+			w.mu.Lock()
+			require.NotNil(t, w.parts[p])
+			w.parts[p].done = 1
+			w.mu.Unlock()
+			w.leave(car(1), p, 0)
+			moving.Store(true)
+			assert.Equal(t, tt.want, w.goBack())
+			assert.True(t, moved.Load(), "the client set the partition back")
+		})
+	}
 }
 
 // Cars that can never be checked don't keep the group's offset where it is: after
@@ -1002,7 +1053,7 @@ func TestWorker_WithdrawnMidBatch(t *testing.T) {
 	assert.Zero(t, after.Load())
 }
 
-// ---- What is from before the connection stays here (I4, I5).
+// ---- What is from before the connection stays here.
 
 // The start of a new group hides the past by itself, so each of these commits an
 // offset before it first.
