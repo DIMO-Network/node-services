@@ -21,7 +21,7 @@ func TestShouldAttemptWebhook_LiveGate(t *testing.T) {
 
 	settings := &config.Settings{MaxWebhookFailureCount: 5}
 	gate := fakeGate{tripped: map[string]bool{"tripped": true}}
-	m := NewMetricsListener(nil, nil, nil, nil, gate, settings)
+	m := NewMetricsListener(nil, nil, nil, gate, settings)
 
 	t.Run("enabled healthy trigger is attempted", func(t *testing.T) {
 		trig := &models.Trigger{ID: "healthy", Status: triggersrepo.StatusEnabled, FailureCount: 0}
@@ -44,7 +44,7 @@ func TestShouldAttemptWebhook_LiveGate(t *testing.T) {
 	})
 
 	t.Run("nil gate falls back to cached count only", func(t *testing.T) {
-		m2 := NewMetricsListener(nil, nil, nil, nil, nil, settings)
+		m2 := NewMetricsListener(nil, nil, nil, nil, settings)
 		trig := &models.Trigger{ID: "tripped", Status: triggersrepo.StatusEnabled, FailureCount: 0}
 		require.True(t, m2.ShouldAttemptWebhook(trig), "without a gate the cached count governs")
 	})

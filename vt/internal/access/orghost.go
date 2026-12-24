@@ -156,7 +156,7 @@ var _ Authorizer = (*OrgHost)(nil)
 const maxErrorBody = 512
 
 // aboutVT are the codes of a 403 that refuses vt's own token, not the webhook's
-// owner. Taken for a refusal of the owner, one would unsubscribe the vehicle.
+// owner. Taken for a refusal of the owner, one would lose the reading.
 var aboutVT = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
 
 // BusyError is the org host telling vt to come back later (httpmw.Busy).

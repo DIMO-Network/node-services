@@ -918,7 +918,7 @@ was removed when it was imported here.
 
 ### 3. Permission Caching
 
-Done: `internal/access` reuses an org host answer for `GRANT_CACHE_TTL` (1m), a refusal for `REFUSAL_CACHE_TTL` (10s) and a failure for `AUTHORIZE_ERROR_CACHE_TTL` (3s), keyed by owner, vehicle and abilities. The cached answer is the grant's time windows, so readings with different timestamps share it.
+Done: `internal/access` reuses an org host answer for `GRANT_CACHE_TTL` (1m), a refusal for `REFUSAL_CACHE_TTL` (5m, and 10s for a subscription request) and a failure for `AUTHORIZE_ERROR_CACHE_TTL` (3s), keyed by owner, vehicle and abilities. The cached answer is the grant's time windows, so readings with different timestamps share it.
 
 ### 4. Credit Tracking
 - tracking and or rate limiting per dev 

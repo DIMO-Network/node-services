@@ -83,11 +83,17 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up authorization: %w", err)
 	}
-	accessChecker := access.NewChecker(orgHost, access.Config{
+	answers := access.Config{
 		GrantTTL:   settings.GrantCacheTTL,
 		RefusalTTL: settings.RefusalCacheTTL,
 		ErrorTTL:   settings.AuthorizeErrorCacheTTL,
-	})
+	}
+	accessChecker := access.NewChecker(orgHost, answers)
+	// The API remembers its answers apart. An answer that a delivery left behind
+	// would come quicker, and tell somebody without a grant that a condition was
+	// met. And a grant made just now counts for it soon.
+	answers.RefusalTTL = access.DefaultRefusalTTL
+	apiChecker := access.NewChecker(orgHost, answers)
 
 	// One SSRF policy for everything that calls developer-supplied URLs:
 	// registration checks, the verification probe and webhook delivery.
@@ -190,7 +196,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 					dispatcher = dispatcher.WithClusterLimiter(rlKV)
 				}
 			}
-			natsListener = buildListener(settings, accessChecker, repo, webhookCache, stateStore, dispatcher, triggerBreaker)
+			natsListener = buildListener(settings, accessChecker, webhookCache, stateStore, dispatcher, triggerBreaker)
 			// At cutover a brand-new durable defaults to DeliverNew so the
 			// service doesn't replay retained telemetry and fire stale
 			// webhooks; "all" is opt-in for backfill/replay. Ignored once the
@@ -228,7 +234,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		}
 	}
 
-	app, err := CreateFiberApp(logger, repo, webhookCache, accessChecker, urlPolicy, settings, natsClient)
+	app, err := CreateFiberApp(logger, repo, webhookCache, apiChecker, urlPolicy, settings, natsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create fiber app: %w", err)
 	}
@@ -378,10 +384,10 @@ func startWebhookCache(ctx context.Context, settings *config.Settings, repo *tri
 // state store for cooldown / previousValue lookups and hands fires off to
 // the supplied dispatcher. State and dispatcher are required for the
 // production path; only the unit test harness passes nil.
-func buildListener(settings *config.Settings, accessChecker triggerevaluator.AccessChecker, repo *triggersrepo.Repository, webhookCache *webhookcache.WebhookCache, state triggerevaluator.StateStore, dispatcher metriclistener.WebhookDispatcher, gate metriclistener.TriggerGate) *metriclistener.MetricListener {
+func buildListener(settings *config.Settings, accessChecker triggerevaluator.AccessChecker, webhookCache *webhookcache.WebhookCache, state triggerevaluator.StateStore, dispatcher metriclistener.WebhookDispatcher, gate metriclistener.TriggerGate) *metriclistener.MetricListener {
 	evaluator := triggerevaluator.NewTriggerEvaluator(accessChecker)
 	if state != nil {
 		evaluator = evaluator.WithStateStore(state)
 	}
-	return metriclistener.NewMetricsListener(webhookCache, repo, evaluator, dispatcher, gate, settings)
+	return metriclistener.NewMetricsListener(webhookCache, evaluator, dispatcher, gate, settings)
 }

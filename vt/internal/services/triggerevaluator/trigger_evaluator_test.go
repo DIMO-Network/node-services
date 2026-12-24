@@ -507,8 +507,7 @@ func createTestEventData() *EventEvaluationData {
 
 // The owner must be allowed the reading that fired, so the check is asked
 // about the reading's own timestamp. A grant that does not cover that time
-// stops the delivery without the vehicle being unsubscribed, which
-// PermissionDenied would do.
+// stops the delivery.
 func TestTriggerEvaluator_ChecksAccessAtTheDataTimestamp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

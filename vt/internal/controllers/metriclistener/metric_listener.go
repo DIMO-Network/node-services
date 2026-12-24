@@ -19,13 +19,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TriggerRepo is the listener's narrowed view of triggersrepo. The listener
-// only deletes vehicle subscriptions when permissions are revoked; failure-
-// count writes and reset live with the dispatcher post-Kafka deletion.
-type TriggerRepo interface {
-	DeleteVehicleSubscription(ctx context.Context, triggerID string, assetDid string) (int64, error)
-}
-
 type TriggerEvaluator interface {
 	EvaluateSignalTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
 	EvaluateEventTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
@@ -34,7 +27,6 @@ type TriggerEvaluator interface {
 type WebhookCache interface {
 	GetWebhooks(vehicleDID string, service string, metricName string) []*webhookcache.Webhook
 	ScheduleRefresh(ctx context.Context)
-	InvalidateVehicleTrigger(assetDID, triggerID string)
 }
 
 // WebhookDispatcher is the sink for evaluated triggers. The production
@@ -64,7 +56,6 @@ type TriggerGate interface {
 // every responsibility the dispatcher already owned.
 type MetricListener struct {
 	webhookCache     WebhookCache
-	repo             TriggerRepo
 	triggerEvaluator TriggerEvaluator
 	dispatcher       WebhookDispatcher
 	triggerGate      TriggerGate
@@ -83,7 +74,6 @@ type MetricListener struct {
 // fanoutAndFire short-circuits when no webhook subscribers match. gate may be
 // nil to fall back to the cached failure count alone.
 func NewMetricsListener(wc WebhookCache,
-	repo TriggerRepo,
 	triggerEvaluator TriggerEvaluator,
 	dispatcher WebhookDispatcher,
 	gate TriggerGate,
@@ -95,7 +85,6 @@ func NewMetricsListener(wc WebhookCache,
 	}
 	return &MetricListener{
 		webhookCache:     wc,
-		repo:             repo,
 		triggerEvaluator: triggerEvaluator,
 		dispatcher:       dispatcher,
 		triggerGate:      gate,

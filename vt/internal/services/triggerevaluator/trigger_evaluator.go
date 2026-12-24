@@ -87,12 +87,14 @@ type TriggerEvaluationResult struct {
 	ShouldFire     bool
 	CoolDownNotMet bool
 	// PermissionDenied: no grant gives the webhook's owner this data of the
-	// vehicle. The listener unsubscribes the vehicle.
+	// vehicle.
 	PermissionDenied bool
 	// NotCovered: the owner holds a grant, but it does not cover this data
 	// point: its timestamp is outside the times the grant covers, or somebody
-	// else holds the vehicle exclusively for now. Nothing is sent and the
-	// subscription stays, since the grant may cover later data.
+	// else holds the vehicle exclusively for now.
+	//
+	// In both cases nothing is sent and the subscription stays: a grant may cover
+	// later data.
 	NotCovered      bool
 	ConditionNotMet bool
 	// StillAllowed asks again whether the owner may be sent the data, for a call

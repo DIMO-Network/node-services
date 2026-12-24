@@ -38,9 +38,12 @@ type Settings struct {
 	KeyFile    string `env:"VT_KEY_FILE"`
 	// GrantCacheTTL is how long the org host's answer is reused for one
 	// (owner, vehicle, abilities): the bound on how late a revocation stops
-	// deliveries. RefusalCacheTTL is the same for a refusal.
+	// deliveries. RefusalCacheTTL is the same for a refusal, and so how long a
+	// grant that comes back can take to start them again. Vehicles whose grants
+	// are gone stay subscribed, so it is what keeps vt from asking about them all
+	// the time.
 	GrantCacheTTL   time.Duration `env:"GRANT_CACHE_TTL" envDefault:"1m"`
-	RefusalCacheTTL time.Duration `env:"REFUSAL_CACHE_TTL" envDefault:"10s"`
+	RefusalCacheTTL time.Duration `env:"REFUSAL_CACHE_TTL" envDefault:"5m"`
 	// AuthorizeErrorCacheTTL is how long a failure to get an answer from the
 	// org host is replayed without asking again, so an outage is not met with
 	// a request per evaluation (amplified by JetStream redelivery). It is

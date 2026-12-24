@@ -14,8 +14,7 @@ import (
 // TestBuildCompiledIndex_EvictsOnStableRefresh pins the scale-review #18 fix:
 // the compiled-program eviction sweep must run on EVERY refresh, not only when
 // something new needs compiling. A trigger that loses its last subscriber
-// without a CRUD broadcast (e.g. the permission-denied DeleteVehicleSubscription
-// path) otherwise keeps its *Trigger + decrypted signing secret + cel.Program
+// otherwise keeps its *Trigger + decrypted signing secret + cel.Program
 // resident until some future refresh happens to need a compile.
 func TestBuildCompiledIndex_EvictsOnStableRefresh(t *testing.T) {
 	t.Parallel()

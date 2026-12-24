@@ -98,8 +98,6 @@ func fanoutAndFire[E any](
 	var (
 		mu    sync.Mutex
 		bpErr error
-		// denied are the owners that have no grant over the vehicle.
-		denied = map[string]bool{}
 	)
 	for _, wh := range webhooks {
 		if redelivered && m.enqueued.Contains(enqueueKey{stream: meta.Stream, seq: meta.StreamSeq, sample: scope.sample, triggerID: wh.Trigger.ID}) {
@@ -107,12 +105,6 @@ func fanoutAndFire[E any](
 		}
 		group.Go(func() error {
 			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced)
-			if errors.Is(err, errDenied) {
-				mu.Lock()
-				denied[wh.Trigger.OwnerDid] = true
-				mu.Unlock()
-				err = nil
-			}
 			if errors.Is(err, webhookdispatcher.ErrQueueFull) && !oneOwner(webhooks) {
 				// Its owner's receiver doesn't keep up. Delivering the message again
 				// could send the other owners theirs twice, so this call is dropped.
@@ -150,38 +142,10 @@ func fanoutAndFire[E any](
 		})
 	}
 	_ = group.Wait() // goroutines only return nil; errors are collected above
-	if len(denied) > 0 {
-		m.unsubscribe(ctx, webhooks, denied, vehicleDID)
-	}
 	if ownScope {
 		scope.finish(m.enqueued, bpErr)
 	}
 	return bpErr
-}
-
-// errDenied: the webhook's owner has no grant over the vehicle.
-var errDenied = errors.New("no grant over the vehicle")
-
-// unsubscribe takes the vehicle from all webhooks of owners among webhooks, which
-// are those on one signal or event and take the same abilities. Not just from the
-// ones whose condition was met: which of them are gone would tell the owner about a
-// reading that isn't theirs to have.
-//
-// Surgical local invalidation; no broadcast. A permission-denied signal stream can
-// fire this thousands of times per second on a misconfigured developer and
-// broadcasting each one would thrash every replica. Other replicas catch up via
-// the periodic poll or the next permission-denied on their side.
-func (m *MetricListener) unsubscribe(ctx context.Context, webhooks []*webhookcache.Webhook, owners map[string]bool, vehicleDID string) {
-	for _, wh := range webhooks {
-		if !owners[wh.Trigger.OwnerDid] {
-			continue
-		}
-		if _, err := m.repo.DeleteVehicleSubscription(ctx, wh.Trigger.ID, vehicleDID); err != nil {
-			zerolog.Ctx(ctx).Error().Str("trigger_id", wh.Trigger.ID).Err(err).Msg("failed to delete vehicle subscription")
-			continue
-		}
-		m.webhookCache.InvalidateVehicleTrigger(vehicleDID, wh.Trigger.ID)
-	}
 }
 
 // oneOwner reports whether all of webhooks are one owner's.
@@ -278,9 +242,8 @@ func evalAndFire[E any](
 		return fmt.Errorf("failed to evaluate trigger: %w", err)
 	}
 	if !result.ShouldFire {
-		if result.PermissionDenied {
-			return errDenied
-		}
+		// Also without a grant, nothing changes that the webhook's owner can see:
+		// that a condition was met says something about the vehicle.
 		return nil
 	}
 	payload, err := build(wh.Trigger, eval)

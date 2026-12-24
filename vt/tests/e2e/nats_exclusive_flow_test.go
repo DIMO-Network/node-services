@@ -69,6 +69,7 @@ func TestNATSExclusiveFlow(t *testing.T) {
 	// Short, so the revocation at the end of the test is seen without waiting
 	// out the production minute.
 	settingsCopy.GrantCacheTTL = 250 * time.Millisecond
+	settingsCopy.RefusalCacheTTL = 250 * time.Millisecond
 
 	servers, err := app.CreateServers(t.Context(), &settingsCopy, zerolog.New(os.Stdout))
 	require.NoError(t, err)
@@ -207,25 +208,43 @@ func TestNATSExclusiveFlow(t *testing.T) {
 		return rec.MetricName == "vss.speed" && len(rec.LastSnapshot) > 0
 	}, 5*time.Second, 100*time.Millisecond, "signal_history KV missing metric record")
 
-	// The grant is revoked. Once the cached answer has expired, the next
-	// reading is not delivered, and the vehicle is unsubscribed.
+	// The grant is revoked. Once the cached answer has expired, readings make no
+	// calls, whether they meet the condition or not, and the owner sees no change
+	// in anything.
+	view := func() string {
+		t.Helper()
+		var all string
+		for _, path := range []string{"/v1/webhooks", "/v1/webhooks/" + webhookID, "/v1/webhooks/vehicles/" + assetDid} {
+			req, err := newRequest(t.Context(), "GET", path, nil)
+			require.NoError(t, err)
+			developer.Authorize(t, req)
+			resp, err := servers.Application.Test(req, -1)
+			require.NoError(t, err)
+			answer, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			all += string(answer)
+		}
+		return all
+	}
+	before := view()
+	require.Contains(t, before, assetDid)
 	tc.OrgHost.SetAccess(devAddress, false)
 	time.Sleep(2 * settingsCopy.GrantCacheTTL)
-	publishSignal(t, js, assetDid, "speed", 55.0)
-
+	for _, speed := range []float64{55, 1, 60} {
+		publishSignal(t, js, assetDid, "speed", speed)
+	}
 	require.Eventually(t, func() bool {
-		listReq, err := newRequest(t.Context(), "GET", "/v1/webhooks/"+webhookID, nil)
-		if err != nil {
-			return false
-		}
-		developer.Authorize(t, listReq)
-		listResp, err := servers.Application.Test(listReq, -1)
-		if err != nil {
-			return false
-		}
-		defer listResp.Body.Close() //nolint:errcheck // fine for tests
-		listBody, err := io.ReadAll(listResp.Body)
-		return err == nil && listResp.StatusCode == http.StatusOK && !strings.Contains(string(listBody), assetDid)
-	}, 10*time.Second, 100*time.Millisecond, "the vehicle is still subscribed after the grant was revoked")
+		cons, err := js.Consumer(t.Context(), settingsCopy.NATS.SignalsStream, settingsCopy.NATS.SignalsDurable)
+		return err == nil && cons.CachedInfo().NumPending == 0 && cons.CachedInfo().NumAckPending == 0
+	}, 10*time.Second, 50*time.Millisecond)
+	require.Equal(t, before, view(), "the owner can tell that a condition was met")
 	require.Len(t, receiver.GetReceivedCalls(), 1, "a reading was delivered after the grant was revoked")
+
+	// A new grant starts the calls again.
+	tc.OrgHost.SetAccess(devAddress, true)
+	time.Sleep(2 * settingsCopy.RefusalCacheTTL)
+	publishSignal(t, js, assetDid, "speed", 70.0)
+	require.Eventually(t, func() bool { return len(receiver.GetReceivedCalls()) == 2 }, 10*time.Second, 50*time.Millisecond)
 }
