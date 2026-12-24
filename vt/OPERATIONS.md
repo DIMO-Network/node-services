@@ -10,12 +10,13 @@ Operator-facing procedures. Read top to bottom in an incident.
 GET /health
 ```
 
-Returns 200 when the connection to NATS is up and every configured stream
-(`DIMO_SIGNALS`, `DIMO_EVENTS`, `DIMO_TRIGGER_AUDIT`, `DIMO_TRIGGER_DLQ`)
-returns a valid `Info` with a leader. Returns 503 with a JSON body listing
-per-stream status when any of those probes fails.
+Returns 200 when Postgres answers, the connection to NATS is up and every
+configured stream (`DIMO_SIGNALS`, `DIMO_EVENTS`, `DIMO_TRIGGER_AUDIT`,
+`DIMO_TRIGGER_DLQ`) returns a valid `Info` with a leader. Returns 503 when any
+of those probes fails. The answer doesn't say which, because it is public: the
+log line `health check: not ready` names each one.
 
-If 503: check `nats stream report` against the cluster; usually a node lost
+If 503 and the log names a stream: check `nats stream report` against the cluster; usually a node lost
 quorum or a stream lost a replica.
 
 ---
@@ -141,8 +142,8 @@ async dispatcher.
 
 ### NATS cluster lost a node
 
-`/health` returns 503 with the failed stream named. JetStream auto-recovers
-when the node returns. If permanent: rebalance replicas with `nats stream
+`/health` returns 503, and the log line `health check: not ready` names the
+failed stream. JetStream auto-recovers when the node returns. If permanent: rebalance replicas with `nats stream
 edit --replicas`.
 
 ---
