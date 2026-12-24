@@ -220,6 +220,36 @@ type Dispatcher struct {
 	wg    sync.WaitGroup
 
 	recheckAfter time.Duration
+
+	// cooling holds the calls under way of webhooks with a cooldown. A cooldown
+	// begins when a call is delivered, and until then nothing else says that
+	// there is one.
+	coolingMu sync.Mutex
+	cooling   map[coolingKey]struct{}
+}
+
+type coolingKey struct{ triggerID, vehicleDID string }
+
+// startCooling reports whether j may be queued: false when its webhook has a
+// cooldown and a call for the vehicle under way.
+func (d *Dispatcher) startCooling(j Job) bool {
+	if j.Trigger.CooldownPeriod <= 0 {
+		return true
+	}
+	d.coolingMu.Lock()
+	defer d.coolingMu.Unlock()
+	key := coolingKey{j.Trigger.ID, j.VehicleDID}
+	if _, ok := d.cooling[key]; ok {
+		return false
+	}
+	d.cooling[key] = struct{}{}
+	return true
+}
+
+func (d *Dispatcher) stopCooling(j Job) {
+	d.coolingMu.Lock()
+	defer d.coolingMu.Unlock()
+	delete(d.cooling, coolingKey{j.Trigger.ID, j.VehicleDID})
 }
 
 // WithClusterLimiter swaps the per-pod token bucket for a cluster-shared one
@@ -316,6 +346,7 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		log:         log,
 
 		recheckAfter: recheckAfter,
+		cooling:      map[coolingKey]struct{}{},
 
 		queue: newFairQueue(cfg.QueueSize, cfg.Workers),
 	}
@@ -377,8 +408,12 @@ func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 		d.process(ctx, j)
 		return nil
 	}
+	if !d.startCooling(j) {
+		return nil // as one that comes during the cooldown
+	}
 	j.queued = time.Now()
 	if !d.queue.put(j) {
+		d.stopCooling(j)
 		queueFull.Inc()
 		return ErrQueueFull
 	}
@@ -402,6 +437,7 @@ func (d *Dispatcher) worker(ctx context.Context, id int) {
 		}
 		queueDepth.Set(float64(d.queue.len()))
 		d.process(ctx, j)
+		d.stopCooling(j)
 		d.queue.done(j.Trigger.OwnerDid)
 	}
 }
