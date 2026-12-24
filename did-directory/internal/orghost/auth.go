@@ -265,7 +265,11 @@ func jwksFetch(client *http.Client, url string, maxBytes int64) func(ctx context
 
 // remoteJWKSFetch is the fetch for a registered issuer's key set.
 func remoteJWKSFetch(jwksURL string) func(ctx context.Context) ([]byte, error) {
-	return jwksFetch(remoteJWKSClient(publicdial.Control), jwksURL, maxRemoteJWKSBytes)
+	return fetchRemoteJWKS(remoteJWKSClient(publicdial.Control), jwksURL)
+}
+
+func fetchRemoteJWKS(client *http.Client, jwksURL string) func(ctx context.Context) ([]byte, error) {
+	return jwksFetch(client, jwksURL, maxRemoteJWKSBytes)
 }
 
 // remoteJWKSClient is the HTTP client for registered issuers' key sets. A

@@ -384,6 +384,14 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 			assert.Equal(t, ok, err == nil, "%d bytes: %v", size, err)
 		}
 	})
+	t.Run("a node's set has 64 KiB at most", func(t *testing.T) {
+		for size, ok := range map[int]bool{64 << 10: true, 64<<10 + 1: false} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, size)) }))
+			defer srv.Close()
+			_, err := fetchRemoteJWKS(remoteJWKSClient(allow), srv.URL)(t.Context())
+			assert.Equal(t, ok, err == nil, "%d bytes: %v", size, err)
+		}
+	})
 	t.Run("status and size", func(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 2<<20)) })
