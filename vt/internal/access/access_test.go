@@ -182,6 +182,20 @@ func TestCheckAnswersExpire(t *testing.T) {
 	}, time.Second, 5*time.Millisecond, "the new grant is seen once the refusal expires")
 }
 
+// A hold ends by itself. Its refusal is forgotten in DefaultRefusalTTL, however long
+// others are remembered.
+func TestCheckForgetsAHoldSooner(t *testing.T) {
+	t.Parallel()
+	for code, ttl := range map[string]time.Duration{"exclusive_hold": DefaultRefusalTTL, "not_covered": 5 * time.Minute} {
+		c := NewChecker(&fakeAuthorizer{err: &Refusal{Code: code}}, Config{RefusalTTL: 5 * time.Minute})
+		_, err := c.Check(t.Context(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		require.NoError(t, err)
+		_, until, ok := c.cache.GetWithExpiration(cacheKey(owner, vehicle, []string{"telemetry:read"}))
+		require.True(t, ok)
+		assert.WithinDuration(t, time.Now().Add(ttl), until, 5*time.Second, code)
+	}
+}
+
 func TestCheckFailureIsNeverADenial(t *testing.T) {
 	t.Parallel()
 	down := fmt.Errorf("%w: org host: connection refused", ErrUnavailable)

@@ -89,7 +89,8 @@ type Config struct {
 	// abilities). It is the bound on how late a revocation takes effect.
 	GrantTTL time.Duration
 	// RefusalTTL is the same for a refusal: how long a new grant can take to
-	// be noticed.
+	// be noticed. While somebody holds the vehicle exclusively it is
+	// DefaultRefusalTTL at most.
 	RefusalTTL time.Duration
 	// ErrorTTL is how long a failure to get an answer is replayed without
 	// asking again, so an org host outage is not met with a request per
@@ -232,7 +233,12 @@ func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities
 		countCache("miss")
 		return cov
 	case errors.As(err, &refusal):
-		c.cache.Set(key, refusal, c.cfg.RefusalTTL)
+		ttl := c.cfg.RefusalTTL
+		if refusal.Code == codeExclusiveHold {
+			// It ends by itself, as a rental does, and the grant counts again.
+			ttl = min(ttl, DefaultRefusalTTL)
+		}
+		c.cache.Set(key, refusal, ttl)
 		countCache("miss")
 		return refusal
 	case errors.As(err, &busy):
