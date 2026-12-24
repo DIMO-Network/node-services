@@ -327,7 +327,7 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 
 	// Everything below takes a dauth identity token under the DPoP scheme.
 	// The DID it names owns the webhooks it makes.
-	devJWTAuth := app.Use(auth.Middleware(settings))
+	devJWTAuth := app.Use(auth.Middleware(settings, logger))
 	// After auth, so the limit counts per verified caller DID.
 	devJWTAuth.Use(apiRateLimit(settings.APIRateLimitRPS, settings.APIRateLimitBurst))
 	// Webhook CRUD

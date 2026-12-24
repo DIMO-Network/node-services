@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/DIMO-Network/server-garage/pkg/fibercommon"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,9 +36,15 @@ type harness struct {
 	t      *testing.T
 	signer *rsa.PrivateKey
 	app    *fiber.App
+	down   atomic.Bool // the JWKS isn't there
 }
 
 func newHarness(t *testing.T) *harness {
+	t.Helper()
+	return startHarness(t, &harness{t: t})
+}
+
+func startHarness(t *testing.T, h *harness) *harness {
 	t.Helper()
 	signer, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -47,6 +55,10 @@ func newHarness(t *testing.T) *harness {
 	}}})
 	require.NoError(t, err)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if h.down.Load() {
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jwks)
 	}))
@@ -57,7 +69,7 @@ func newHarness(t *testing.T) *harness {
 		PublicURL:       publicURL + "/",
 		IdentityIssuer:  issuer,
 		IdentityJWKSURL: srv.URL,
-	}))
+	}, zerolog.Nop()))
 	whoami := func(c *fiber.Ctx) error {
 		did, err := Caller(c)
 		if err != nil {
@@ -68,7 +80,8 @@ func newHarness(t *testing.T) *harness {
 	app.Get("/v1/webhooks", whoami)
 	app.Post("/v1/webhooks", whoami)
 	app.Delete("/v1/webhooks/:id", whoami)
-	return &harness{t: t, signer: signer, app: app}
+	h.signer, h.app = signer, app
+	return h
 }
 
 // claims are those of a good token bound to key; a test changes what it is
@@ -126,6 +139,18 @@ func newKey(t *testing.T) *dpop.Key {
 	key, err := dpop.GenerateKey()
 	require.NoError(t, err)
 	return key
+}
+
+// vt and dauth start together.
+func TestMiddlewareStartsBeforeDauth(t *testing.T) {
+	t.Parallel()
+	h := &harness{t: t}
+	h.down.Store(true)
+	startHarness(t, h)
+	h.down.Store(false)
+	key := newKey(t)
+	status, body := h.do(http.MethodGet, "/v1/webhooks", h.token(goodClaims(key)), key)
+	assert.Equal(t, http.StatusOK, status, body)
 }
 
 func TestMiddlewareAcceptsABoundToken(t *testing.T) {

@@ -19,12 +19,14 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/node-services/vt/internal/did"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	jwtware "github.com/gofiber/contrib/jwt"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/rs/zerolog"
 )
 
 const (
@@ -52,14 +54,16 @@ type Claims struct {
 // with several replicas a captured proof could be replayed against another
 // replica while it is still fresh; the request it would repeat is the one the
 // caller already made.
-func Middleware(settings *config.Settings) fiber.Handler {
+func Middleware(settings *config.Settings, log zerolog.Logger) fiber.Handler {
 	v := &verifier{
 		issuer:   settings.IdentityIssuer,
 		audience: strings.TrimRight(settings.PublicURL, "/"),
 		proofs:   dpop.NewVerifier(),
 	}
 	return jwtware.New(jwtware.Config{
-		JWKSetURLs:     []string{settings.IdentityJWKSURL},
+		KeyFunc: jwks.Remote(settings.IdentityJWKSURL, func(err error) {
+			log.Warn().Err(err).Str("url", settings.IdentityJWKSURL).Msg("fetching dauth's sign-in keys failed")
+		}).Keyfunc,
 		Claims:         &Claims{},
 		ContextKey:     tokenKey,
 		AuthScheme:     dpop.TokenType,
