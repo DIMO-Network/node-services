@@ -76,6 +76,11 @@ promises its owner a time has to keep each of these below it:
 | KV `trigger_state` | when a webhook last fired for the vehicle, and nothing it sent | `NATS_TRIGGER_STATE_TTL`: 63 days, at least twice the longest cooldown |
 | `DIMO_CONFIG_AUDIT`, the table `vehicle_subscriptions` | which webhook watched the vehicle | `NATS_CONFIG_AUDIT_MAX_AGE`: 90 days; the table until it is unsubscribed |
 
+A record in `trigger_state` that an earlier version wrote has the last event in it.
+It is written anew when the webhook fires again, or goes with its age. This version
+doesn't read that event, so an event webhook that compares with its last one finds
+none the first time after the update.
+
 ## Subjects
 
 Cardinality scales with the number of signal/event **names**, not the number
