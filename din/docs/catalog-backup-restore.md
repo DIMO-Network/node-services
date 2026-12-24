@@ -17,7 +17,7 @@ on, it IS the data:
   default 7d) **actively deletes** any S3 file the catalog doesn't reference.
   After a point-in-time restore to T−Δ, every file written in (T−Δ, T] is an
   unreferenced orphan whose key was in the lost catalog delta — and the next
-  maintenance cycle past the window destroys those bytes permanently (B6).
+  sweep past the window (at the maintainer's start, then once a day) destroys those bytes permanently (B6).
 
 ## The sweep only judges files of its own time
 
@@ -40,7 +40,7 @@ bucket:
    database: keep a dump of it for as long as you may want that data.
 2. **It can't:** with encryption the old files can't be read by anybody. When you are sure,
    set `LAKE_SWEEP_OLDER_FILES` to the `catalog_id` from the log on the maintenance process.
-   The next cycle deletes every orphan past `LAKE_ORPHAN_RETENTION`. The id is of that
+   Restarted with it, the maintainer deletes every orphan past `LAKE_ORPHAN_RETENTION`. The id is of that
    catalog only, so the setting does nothing for one that is made later. Until then the old
    files stay and cost storage, those of cars that were erased since included.
 

@@ -48,7 +48,9 @@ type Maintainer struct {
 	// guard watches the running cycle: stallLimit for each step.
 	guard      *stall.Guard
 	stallLimit time.Duration
-	now        func() time.Time // for mergePasses; tests play days with it
+	now        func() time.Time // for mergePasses and the orphan sweep; tests play days with it
+	// swept is when this process last swept the orphans (see orphanSweepInterval).
+	swept time.Time
 	// noOlderFiles is the id of the catalog that was seen to have no files older than
 	// itself (see sweepHeld).
 	noOlderFiles string
@@ -138,6 +140,12 @@ const defaultRewriteDeleteThreshold = 0.5
 // the cost of superseded rollup-churn files (KB-scale) lingering one extra
 // window.
 const minDefaultFileCleanupGrace = 30 * time.Minute
+
+// orphanSweepInterval is how often the orphan sweep runs, from the first cycle of a
+// process on. It lists every object of the data path, and what it looks for has waited
+// for OrphanRetention, days, already. Nothing else in a cycle lists the bucket, except
+// sweepHeld.
+const orphanSweepInterval = 24 * time.Hour
 
 func (c *MaintConfig) applyDefaults() {
 	if c.Interval == 0 {
@@ -520,13 +528,15 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 	// holding the per-file encryption keys, the step that turns a catalog
 	// restore into permanent data loss (B6) — see MaintConfig.OrphanRetention
 	// and docs/catalog-backup-restore.md. Skippable for post-restore recovery.
+	// Whether it is held is asked in every cycle: the alert on it must begin at once and
+	// end only with its cause.
 	held, heldErr := m.sweepHeld(ctx)
 	recordErr("delete_orphaned_files", heldErr)
-	if m.cfg.OrphanRetention >= 0 && !held {
+	if m.cfg.OrphanRetention >= 0 && !held && m.now().Sub(m.swept) >= orphanSweepInterval {
 		postSteps = append(postSteps, maintStep{"delete_orphaned_files",
 			fmt.Sprintf("CALL ducklake_delete_orphaned_files('lake', older_than => now() - INTERVAL '%d seconds')",
 				int64(m.cfg.OrphanRetention.Seconds()))})
-	} else if !held {
+	} else if m.cfg.OrphanRetention < 0 {
 		m.log.Warn().Msg("orphan-file deletion DISABLED (LAKE_ORPHAN_RETENTION < 0) — re-enable after post-restore recovery completes")
 	}
 
@@ -540,6 +550,9 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 		}
 		_, err := m.runStepWith(ctx, step, exec)
 		recordErr(step.name, err)
+		if step.name == "delete_orphaned_files" && err == nil {
+			m.swept = m.now()
+		}
 	}
 	if firstErr == nil {
 		maintCycles.Inc()

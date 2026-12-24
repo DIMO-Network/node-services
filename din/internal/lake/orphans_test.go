@@ -151,10 +151,77 @@ func TestMaintainer_SweepsALakeThatIsWell(t *testing.T) {
 	require.NoError(t, os.WriteFile(stray, []byte("x"), 0o644))
 	files := countParquetFiles(t, dataPath)
 	ageFiles(t, dataPath, 8*day)
+	m.now = func() time.Time { return time.Now().Add(day) } // the next sweep
 	require.NoError(t, m.Cycle(ctx))
 	assert.Equal(t, files-1, countParquetFiles(t, dataPath))
 	assert.NoFileExists(t, stray)
 	assert.Zero(t, testutil.ToFloat64(maintOrphansHeld))
+}
+
+// The sweep lists the whole bucket, so it runs once a day. A day begins with a sweep that
+// went through: not with one that failed, and not with a cycle in which it was held.
+func TestMaintainer_SweepsOnceADay(t *testing.T) {
+	l, dataPath := openTestLake(t)
+	ctx, now := t.Context(), time.Now()
+	writeEvents(t, l, 10)
+	m := NewMaintainer(l, MaintConfig{OrphanRetention: time.Nanosecond}, zerolog.Nop())
+	m.now = func() time.Time { return now }
+	dir := filepath.Join(dataPath, "strays")
+	stray := filepath.Join(dir, "stray.parquet")
+	put := func() {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		require.NoError(t, os.WriteFile(stray, []byte("x"), 0o644))
+	}
+
+	put()
+	require.NoError(t, m.Cycle(ctx))
+	assert.NoFileExists(t, stray, "the first cycle after a start sweeps")
+	put()
+	for range 2 {
+		now = now.Add(11 * time.Hour)
+		require.NoError(t, m.Cycle(ctx))
+		assert.FileExists(t, stray)
+	}
+
+	now = now.Add(3 * time.Hour)
+	require.NoError(t, os.Chmod(dir, 0o555))
+	require.Error(t, m.Cycle(ctx), "the file can't be deleted")
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, m.Cycle(ctx))
+	assert.NoFileExists(t, stray, "tried again in the next cycle")
+
+	// Another catalog takes the place of this one while din runs, and the files are
+	// older than it.
+	now = now.Add(25 * time.Hour)
+	put()
+	setIDs := func(at time.Time) {
+		t.Helper()
+		ms := fmt.Sprintf("%012x", at.UnixMilli())
+		for _, q := range []string{"schema SET schema_uuid", "table SET table_uuid"} {
+			_, err := l.DB().ExecContext(ctx, fmt.Sprintf("UPDATE __ducklake_metadata_lake.ducklake_%s = '%s-%s-7e10-8fbf-c81b166799eb'", q, ms[:8], ms[8:]))
+			require.NoError(t, err)
+		}
+	}
+	setIDs(time.Now().Add(time.Hour))
+	for range 2 {
+		require.NoError(t, m.Cycle(ctx))
+		assert.FileExists(t, stray)
+		assert.Equal(t, 1.0, testutil.ToFloat64(maintOrphansHeld))
+	}
+	setIDs(time.Now().Add(-time.Hour))
+	require.NoError(t, m.Cycle(ctx))
+	assert.NoFileExists(t, stray)
+	assert.Zero(t, testutil.ToFloat64(maintOrphansHeld))
+
+	// Held between two sweeps too.
+	setIDs(time.Now().Add(2 * time.Hour))
+	require.NoError(t, m.Cycle(ctx))
+	assert.Zero(t, testutil.ToFloat64(maintOrphansHeld), "nothing is older")
+	put()
+	setIDs(time.Now().Add(3 * time.Hour))
+	require.NoError(t, m.Cycle(ctx))
+	assert.Equal(t, 1.0, testutil.ToFloat64(maintOrphansHeld))
 }
 
 // The age of a catalog is read from ids that DuckLake makes, so a new version must go on
