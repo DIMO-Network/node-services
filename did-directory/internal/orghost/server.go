@@ -325,6 +325,14 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 			}
 			return s.limitNode(id.Node)
 		},
+		TakesBack: func(id Identity) (bool, error) {
+			if id.Node != "" {
+				return false, nil // it only asks
+			}
+			store.SetCaller(c.Context(), strings.Clone(id.DID))
+			store.SetMemory(c.Context(), s.memory.revoke)
+			return s.takesBack(c, id.DID)
+		},
 	})
 	if err != nil {
 		var limited *nodeLimitedError
@@ -604,8 +612,12 @@ func (s *Server) write(c *fiber.Ctx, org, collection, rkey string) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	if isOver(collection, record) { // as the routes that revoke
-		store.SetMemory(c.Context(), s.memory.revoke)
+	// As the routes that revoke, and so is what tells whether it does.
+	store.SetMemory(c.Context(), s.memory.revoke)
+	if !isOver(collection, record) {
+		if less, err := s.givesLessThanLive(c, org, collection, rkey, record); err != nil || !less {
+			store.SetMemory(c.Context(), s.memory.rest)
+		}
 	}
 	w := &write{org: org, collection: collection, rkey: rkey, record: record, committedBy: by}
 	// The checks run under the org's write lock, against the head the commit

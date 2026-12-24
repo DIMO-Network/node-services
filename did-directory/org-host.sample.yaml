@@ -89,8 +89,9 @@ ORG_REGISTER_MAX_PER_DAY: 200
 # Every accepted DPoP proof is remembered until it expires (six minutes), in
 # the database when DATABASE_URL is set so a proof one replica accepted is
 # refused by the others. One caller DID may hold this many live proofs; past
-# it, that caller alone gets 429. ISSUER_DIDS are not bounded;
-# registered issuers' DIDs are, per node. 0 disables it.
+# it, that caller alone gets 429, but for as many more requests that only take
+# access back. ISSUER_DIDS are not bounded; registered issuers' DIDs are, per
+# node. 0 disables it.
 DPOP_MAX_PROOFS_PER_SUBJECT: 15000
 # The DID directory, for control state and for the org DIDs register checks.
 DIRECTORY_URL: "http://localhost:8082"

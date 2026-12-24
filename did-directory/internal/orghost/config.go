@@ -67,8 +67,9 @@ type Settings struct {
 	RegisterAttemptsPerCallerPerMinute int `yaml:"REGISTER_ATTEMPTS_PER_CALLER_PER_MINUTE"`
 	// DPoPMaxProofsPerSubject bounds how many live DPoP proofs one caller DID
 	// may hold (a proof lives six minutes), so one signed-in DID cannot fill
-	// the proof store for everyone; past it that caller gets 429. ISSUER_DIDS
-	// are not bounded; registered issuers' DIDs are, per node. 0 disables it.
+	// the proof store for everyone; past it that caller gets 429, but for as
+	// many more requests that only take access back. ISSUER_DIDS are not
+	// bounded; registered issuers' DIDs are, per node. 0 disables it.
 	DPoPMaxProofsPerSubject int `yaml:"DPOP_MAX_PROOFS_PER_SUBJECT"`
 	// DirectoryURL is the DID directory, for control state (plan §3.3).
 	DirectoryURL string `yaml:"DIRECTORY_URL"`

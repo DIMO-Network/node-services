@@ -59,6 +59,10 @@ type Credentials struct {
 	// out, before anything is written down for the request. Its error refuses
 	// the request, and Authenticate returns it as it is.
 	Admit func(Identity) error
+	// TakesBack, when set, is asked about a caller that holds as many live proofs
+	// as it may: is all the request does to take access back? Then it is let
+	// through, as often again as the caller may do anything else.
+	TakesBack func(Identity) (bool, error)
 }
 
 // Identity is an authenticated caller: its DID and the scopes its token
@@ -200,7 +204,8 @@ const (
 )
 
 // DefaultProofsPerSubject bounds how many live proofs one caller may hold: a
-// proof lives six minutes, so this is about 41 requests a second, sustained.
+// proof lives six minutes, so this is about 41 requests a second, sustained. It
+// may hold as many again for requests that only take access back.
 const DefaultProofsPerSubject = 15_000
 
 // UseProofStore makes ps where accepted proofs are remembered: the host's
@@ -662,11 +667,25 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 			return Identity{}, err
 		}
 	}
-	if err := a.remember(ctx, cred.Proof, jkt, subject, limit); err != nil {
+	err = a.remember(ctx, cred.Proof, jkt, subject, limit)
+	if errors.Is(err, ErrRateLimited) && cred.TakesBack != nil {
+		back, asked := cred.TakesBack(id)
+		if asked != nil {
+			return Identity{}, fmt.Errorf("%w: %v", ErrUnavailable, asked)
+		}
+		if back {
+			err = a.remember(ctx, cred.Proof, jkt, takesBackShare+subject, limit)
+		}
+	}
+	if err != nil {
 		return Identity{}, err
 	}
 	return id, nil
 }
+
+// takesBackShare before a subject is its second share, for what takes access back.
+// No subject begins with it: they are a DID, or a node id and a DID.
+const takesBackShare = "takes back: "
 
 // remember records a proof that passed every other check, so it is accepted
 // once. Only an accepted request spends its proof, and a caller over its share

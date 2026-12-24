@@ -39,6 +39,16 @@ func TestMemory(t *testing.T) {
 	b.Answered(100)
 	assert.EqualValues(t, mib, m.large, "it is no large one any more")
 	assert.EqualValues(t, mib+100+SmallRequest, m.all)
+	other := &Memory{All: mib, Large: mib}
+	d, err := request("d", mib)
+	require.NoError(t, err)
+	ctx := WithBudget(t.Context(), d)
+	SetMemory(ctx, other)
+	assert.EqualValues(t, mib+100+SmallRequest, m.all, "what it held here it holds no more")
+	require.NoError(t, spend(ctx, 1000-recordOverhead))
+	assert.EqualValues(t, 1000, other.all)
+	require.NoError(t, d.Close())
+	assert.Zero(t, other.all)
 	for _, b := range []*Budget{a, b, c} {
 		require.NoError(t, b.Close())
 	}

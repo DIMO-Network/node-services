@@ -74,7 +74,7 @@ type Result struct {
 }
 
 // No limit on what may be written refuses what takes access back: a tombstone, or
-// an earlier end (endsSooner). And a record that is tombstoned can be written again,
+// a record that gives less (givesLess). And a record that is tombstoned can be written again,
 // whatever its key has had.
 const (
 	// maxRecordBytes is the most one record may take. A usual one has 1 or 2 KB.
@@ -132,7 +132,7 @@ func (c Check) pass(ctx context.Context, cur *store.Stored) error {
 func (r *Repository) Put(ctx context.Context, org, collection, rkey string, record json.RawMessage, committedBy string, approvedBy []string, check Check) (*Result, error) {
 	limited := func(ctx context.Context, cur *store.Stored) error {
 		live := cur != nil && cur.Live()
-		if live && endsSooner(collection, cur.Record, record) {
+		if live && givesLess(collection, cur.Record, record) {
 			return check.pass(ctx, cur)
 		}
 		if len(record) > maxRecordBytes {

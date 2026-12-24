@@ -127,12 +127,12 @@ func TestLimits_LetAccessBeTakenBack(t *testing.T) {
 	}
 }
 
-// An earlier end is all that may differ: with anything else the write is one like any
+// Less access is all that may differ: with anything else the write is one like any
 // other, and has the limits.
-func TestEndsSooner(t *testing.T) {
+func TestGivesLess(t *testing.T) {
 	grant := func(change func(*delegation.Record)) json.RawMessage {
 		rec := delegation.Record{Type: delegation.TypeDelegation, From: "did:dimo:a", To: "did:dimo:b", Covers: delegation.Covers{Vehicle: "did:dimo:car"}, Validity: span(1, 90), DataWindow: span(1, 80),
-			Abilities: []string{"telemetry:read"}, Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1)}
+			Abilities: []string{"telemetry:read", "command:lock", "location:precise"}, Exclusive: []string{"command:lock"}, Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1)}
 		change(&rec)
 		return policy(t, &rec)
 	}
@@ -152,12 +152,31 @@ func TestEndsSooner(t *testing.T) {
 			r.Validity.To = tp(day(50))
 			r.Abilities = append(r.Abilities, "command:unlock")
 		}, false},
+		"reaches back less":        {func(r *delegation.Record) { r.DataWindow.From = tp(day(20)) }, true},
+		"reaches back more":        {func(r *delegation.Record) { r.DataWindow.From = nil }, false},
+		"begins later":             {func(r *delegation.Record) { r.Validity.From = tp(day(20)) }, false},
+		"allows less":              {func(r *delegation.Record) { r.Abilities = r.Abilities[:2] }, true},
+		"holds nothing any more":   {func(r *delegation.Record) { r.Abilities, r.Exclusive = r.Abilities[:1], nil }, true},
+		"holds for others as well": {func(r *delegation.Record) { r.Exclusive = nil }, false},
+		"allows something else": {func(r *delegation.Record) {
+			r.Abilities, r.Exclusive = []string{"telemetry:read", "command:unlock"}, nil
+		}, false},
+		"allows less, ends later":     {func(r *delegation.Record) { r.Abilities, r.Validity.To = r.Abilities[:2], tp(day(95)) }, false},
 		"ends sooner, for another":    {func(r *delegation.Record) { r.Validity.To, r.To = tp(day(50)), "did:dimo:c" }, false},
 		"ends sooner, begins earlier": {func(r *delegation.Record) { r.Validity = span(0, 50) }, false},
 	} {
-		assert.Equal(t, c.want, endsSooner(delegation.CollectionDelegation, live, grant(c.change)), name)
+		assert.Equal(t, c.want, givesLess(delegation.CollectionDelegation, live, grant(c.change)), name)
 	}
-	assert.False(t, endsSooner(delegation.CollectionTag, []byte(`{"name":"a"}`), []byte(`{"name":"b"}`)))
+	role := func(abilities, mayGive []string) json.RawMessage {
+		rec := roleRecord("did:dimo:a", "did:dimo:b", delegation.Covers{Vehicle: "did:dimo:car"}, abilities...)
+		rec.Constraints = &delegation.RoleConstraints{MaxVehicles: 1, Abilities: mayGive}
+		return policy(t, &rec)
+	}
+	all := []string{"delegation:create", "telemetry:read", "location:precise"}
+	was := role(all, all[1:])
+	assert.True(t, givesLess(delegation.CollectionRole, was, role(all[:2], all[1:2])))
+	assert.False(t, givesLess(delegation.CollectionRole, role(all, all[2:]), role(all[:2], nil)), "without a list it may give all it has")
+	assert.False(t, givesLess(delegation.CollectionTag, []byte(`{"name":"a"}`), []byte(`{"name":"b"}`)))
 }
 
 // A grant over a tag that many cars left. The list goes on over pages past those, and

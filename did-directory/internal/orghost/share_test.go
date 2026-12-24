@@ -235,7 +235,8 @@ func TestMemory_IssuerAsksForAll(t *testing.T) {
 	assert.NotEqual(t, http.StatusServiceUnavailable, status, body)
 }
 
-// The end of a custody leg and of a membership counts to what revokes.
+// What gives less of a grant, and the end of a custody leg and of a membership, counts
+// to what revokes.
 func TestMemory_EndsRevoke(t *testing.T) {
 	m := newMemories()
 	m.rest = &store.Memory{All: store.SmallRequest / 2, Large: 1}
@@ -263,4 +264,13 @@ func TestMemory_EndsRevoke(t *testing.T) {
 	leg.Until, member.LeftAt = tp(day(2)), tp(day(2))
 	assert.Equal(t, http.StatusOK, put(delegation.CollectionCustody, leg))
 	assert.Equal(t, http.StatusOK, put(delegation.CollectionTagMembership, member))
+
+	rec := delegation.Record{Type: delegation.TypeDelegation, From: org, To: renter, Covers: delegation.Covers{Vehicle: carOf(org)}, Validity: span(1, 90),
+		Abilities: []string{"telemetry:read"}, Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1)}
+	h.versions(org, delegation.CollectionDelegation, "key", 1, policy(t, &rec))
+	rec.Validity.To = tp(day(95))
+	assert.Equal(t, http.StatusServiceUnavailable, put(delegation.CollectionDelegation, policy(t, &rec)))
+	rec.Validity.To = tp(day(50))
+	assert.Equal(t, http.StatusOK, put(delegation.CollectionDelegation, policy(t, &rec)))
+	assert.Equal(t, http.StatusServiceUnavailable, put(delegation.CollectionDelegation, policy(t, &rec)), "the same again")
 }

@@ -93,9 +93,10 @@ func SetCaller(ctx context.Context, caller string) {
 }
 
 // SetMemory has the request of ctx share m with others, and no more what it did.
-// Nothing has been read for it yet.
+// Nothing that was read for it before is kept.
 func SetMemory(ctx context.Context, m *Memory) {
 	if b, _ := ctx.Value(budgetKey{}).(*Budget); b != nil {
+		b.letGo(b.held)
 		b.Memory = m
 	}
 }
