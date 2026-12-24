@@ -1765,7 +1765,7 @@ func (m *DuckLakeMaterializer) backfillWrite(ctx context.Context, dec *decodedBa
 		}
 		cleanup = append(cleanup, tmp)
 		tsMin, tsMax := minMaxTime(dec.signals, func(r SignalRow) time.Time { return r.Timestamp })
-		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.signals", tmp, tsMin, tsMax, false)); err != nil {
+		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.signals", tmp, dedupProbe{min: tsMin, max: tsMax}, false)); err != nil {
 			return fmt.Errorf("insert signals: %w", err)
 		}
 	}
@@ -1776,7 +1776,7 @@ func (m *DuckLakeMaterializer) backfillWrite(ctx context.Context, dec *decodedBa
 		}
 		cleanup = append(cleanup, tmp)
 		tsMin, tsMax := minMaxTime(dec.events, func(r EventRow) time.Time { return r.Timestamp })
-		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.events", tmp, tsMin, tsMax, false)); err != nil {
+		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.events", tmp, dedupProbe{min: tsMin, max: tsMax}, false)); err != nil {
 			return fmt.Errorf("insert events: %w", err)
 		}
 	}
@@ -2100,14 +2100,14 @@ func (m *DuckLakeMaterializer) insertDecodedSteady(ctx context.Context, tx *sql.
 			return cleanup, err
 		}
 		cleanup = append(cleanup, tmp)
-		tsMin, tsMax := timeRange(dec.signals, func(r SignalRow) time.Time { return r.Timestamp })
+		probe := steadyProbe(dec.signals, func(r SignalRow) (time.Time, string, int32) { return r.Timestamp, r.Subject, r.SubjectBucket })
 		// lake.signals_latest is NOT touched here (dq#55 step 5): the per-pass
 		// incremental fold (#5b) was removed once the daily watermarked refresh
 		// (daily_rollup.go) became the rollup's only writer — its three
 		// lake.signals scans were the dominant, day-length-dependent term in
 		// span cost, and its DELETE raced din's compaction into duplicate rows.
 		// The span transaction is now base-insert + late-subject marking only.
-		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.signals", tmp, tsMin, tsMax, m.backfillMode)); err != nil {
+		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.signals", tmp, probe, m.backfillMode)); err != nil {
 			return cleanup, fmt.Errorf("insert signals: %w", err)
 		}
 		// Record late arrivals for the daily rollup refresh (dq#55): a row
@@ -2130,8 +2130,8 @@ func (m *DuckLakeMaterializer) insertDecodedSteady(ctx context.Context, tx *sql.
 			return cleanup, err
 		}
 		cleanup = append(cleanup, tmp)
-		tsMin, tsMax := timeRange(dec.events, func(r EventRow) time.Time { return r.Timestamp })
-		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.events", tmp, tsMin, tsMax, m.backfillMode)); err != nil {
+		probe := steadyProbe(dec.events, func(r EventRow) (time.Time, string, int32) { return r.Timestamp, r.Subject, r.SubjectBucket })
+		if _, err := tx.ExecContext(ctx, antiJoinInsert("lake.events", tmp, probe, m.backfillMode)); err != nil {
 			return cleanup, fmt.Errorf("insert events: %w", err)
 		}
 	}
@@ -2341,7 +2341,7 @@ func (m *DuckLakeMaterializer) recoverPoisonedSession(err error) bool {
 // minMaxTime returns the min and max ts(row) over rows (both zero when empty), with
 // NO probe-floor clamp. The backfill path uses this directly so its dedup anti-join
 // probes the data's TRUE timestamp window and stays idempotent on arbitrarily old data
-// (finding #1a) — the steady-state timeRange clamp would miss old duplicates.
+// (finding #1a) — the steady-state floor (clampProbeFloor) would miss old duplicates.
 func minMaxTime[T any](rows []T, ts func(T) time.Time) (minT, maxT time.Time) {
 	for i := range rows {
 		t := ts(rows[i])
@@ -2355,11 +2355,43 @@ func minMaxTime[T any](rows []T, ts func(T) time.Time) (minT, maxT time.Time) {
 	return minT, maxT
 }
 
-// timeRange is minMaxTime with the steady-state dedup probe floor (clampProbeFloor):
-// a single epoch/ancient row must not drag the anti-join probe to a full-history scan
-// on every batch (M5). Used by the hot commit path; backfill uses minMaxTime instead.
-func timeRange[T any](rows []T, ts func(T) time.Time) (minT, maxT time.Time) {
-	return clampProbeFloor(minMaxTime(rows, ts))
+// dedupProbe is where an insert looks for rows that are stored already: from min to max
+// for any subject, or, if there are late ones, from day to max for any subject and from
+// min to day for those alone.
+type dedupProbe struct {
+	min, max time.Time
+	day      time.Time
+	late     map[string]int32 // subject to subject_bucket
+}
+
+// maxLateSubjects is how many late subjects a probe names. A batch with more is
+// catching up, and most of what it would skip it needs.
+const maxLateSubjects = 200
+
+// steadyProbe is the probe of the hot commit path; a backfill probes min to max
+// (minMaxTime). Rows from before the batch's last day are late. Few cars have any, but
+// one is enough to stretch min to max over all files of all cars since then, on every
+// batch while a device sends its backlog or has a wrong clock. The files are sorted by
+// subject, so for the late cars alone it is a few row groups of each file.
+//
+// min has the steady-state floor (clampProbeFloor).
+func steadyProbe[T any](rows []T, key func(T) (time.Time, string, int32)) dedupProbe {
+	var p dedupProbe
+	p.min, p.max = clampProbeFloor(minMaxTime(rows, func(r T) time.Time { ts, _, _ := key(r); return ts }))
+	day := p.max.UTC().Truncate(24 * time.Hour)
+	if !p.min.Before(day) {
+		return p
+	}
+	late := map[string]int32{}
+	for _, r := range rows {
+		if ts, subject, bucket := key(r); ts.Before(day) {
+			if late[subject] = bucket; len(late) > maxLateSubjects {
+				return p
+			}
+		}
+	}
+	p.day, p.late = day, late
+	return p
 }
 
 // dedupProbeFloor bounds how far back the insert anti-join's probe window may
@@ -2930,21 +2962,33 @@ func (m *DuckLakeMaterializer) recomputeOneEventBucket(ctx context.Context, wher
 // one. What it does is let DuckLake prune the probe to the time partitions the
 // batch actually spans (one day each under the default grain, see PartitionGrain)
 // instead of scanning the whole table, which is what made the anti-join
-// O(history)/batch and the dominant steady-state cost on a backlog. Under the
-// month grain the probe reads the touched buckets' month to date instead. skipDedup drops the guard entirely
+// O(history)/batch and the dominant steady-state cost on a backlog. Late rows get a
+// probe of their own (steadyProbe). skipDedup drops the guard entirely
 // for a backfill of a known-clean dump (the read path dedups regardless).
-func antiJoinInsert(table, parquetPath string, tsMin, tsMax time.Time, skipDedup bool) string {
+func antiJoinInsert(table, parquetPath string, p dedupProbe, skipDedup bool) string {
 	if skipDedup {
 		return fmt.Sprintf("INSERT INTO %s SELECT * FROM read_parquet(%s)", table, sqlLit(parquetPath))
 	}
-	return fmt.Sprintf(
-		"INSERT INTO %[1]s SELECT * FROM read_parquet(%[2]s) AS src "+
-			"WHERE NOT EXISTS (SELECT 1 FROM %[1]s AS t "+
-			"WHERE t.subject_bucket = src.subject_bucket "+
-			`AND t."timestamp" >= %[3]s AND t."timestamp" <= %[4]s `+
-			"AND t.cloud_event_id = src.cloud_event_id "+
-			"AND t.name = src.name AND t.timestamp = src.timestamp)",
-		table, sqlLit(parquetPath), sqlTimestampLit(tsMin), sqlTimestampLit(tsMax))
+	unstored := func(where string) string {
+		return "NOT EXISTS (SELECT 1 FROM " + table + " AS t " +
+			"WHERE t.subject_bucket = src.subject_bucket AND " + where + " " +
+			"AND t.cloud_event_id = src.cloud_event_id " +
+			"AND t.name = src.name AND t.timestamp = src.timestamp)"
+	}
+	from := p.min
+	where := ""
+	if len(p.late) > 0 {
+		from = p.day
+		var subjects, buckets []string
+		for _, subject := range slices.Sorted(maps.Keys(p.late)) {
+			subjects = append(subjects, sqlLit(subject))
+			buckets = append(buckets, fmt.Sprint(p.late[subject]))
+		}
+		where = " AND " + unstored(fmt.Sprintf(`t."timestamp" >= %s AND t."timestamp" < %s AND t.subject_bucket IN (%s) AND t.subject IN (%s)`,
+			sqlTimestampLit(p.min), sqlTimestampLit(p.day), strings.Join(buckets, ", "), strings.Join(subjects, ", ")))
+	}
+	return fmt.Sprintf("INSERT INTO %s SELECT * FROM read_parquet(%s) AS src WHERE ", table, sqlLit(parquetPath)) +
+		unstored(fmt.Sprintf(`t."timestamp" >= %s AND t."timestamp" <= %s`, sqlTimestampLit(from), sqlTimestampLit(p.max))) + where
 }
 
 // antiJoinInsertClamped is antiJoinInsert for CLAMPED rows (see
