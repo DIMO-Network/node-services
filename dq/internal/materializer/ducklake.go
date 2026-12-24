@@ -1069,11 +1069,18 @@ func (m *DuckLakeMaterializer) processChunk(ctx context.Context, cur, head int64
 // empty sub-span (no raw_events inserts) without decoding. RowsAffected==0 means
 // another writer advanced first → errSnapshotMoved, and the caller retries.
 func (m *DuckLakeMaterializer) advanceCursor(ctx context.Context, from, to int64) error {
-	res, err := m.db.ExecContext(ctx,
+	return moveCursor(ctx, m.db, from, to)
+}
+
+// moveCursor is the compare-and-swap, in db's transaction or one of its own.
+func moveCursor(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, from, to int64) error {
+	res, err := db.ExecContext(ctx,
 		"UPDATE lake.ingest_progress SET cursor = ? WHERE partition = ? AND cursor = ?",
 		fmt.Sprint(to), snapshotCursorPartition, fmt.Sprint(from))
 	if err != nil {
-		return fmt.Errorf("advance cursor over empty span: %w", err)
+		return fmt.Errorf("advance cursor: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return errSnapshotMoved
@@ -1555,10 +1562,10 @@ func splitBatchByDaySpan(dec *decodedBatch, maxDays int) []*decodedBatch {
 
 // writeSplitWindow writes dec as an intermediate window, split by day span so
 // one backdated flush can't fan out a whole month of partitions in one txn.
-func (m *DuckLakeMaterializer) writeSplitWindow(ctx context.Context, dec *decodedBatch) error {
+func (m *DuckLakeMaterializer) writeSplitWindow(ctx context.Context, dec *decodedBatch, from int64) error {
 	parts := splitBatchByDaySpan(dec, m.maxDaysPerWindow)
 	for i, part := range parts[:len(parts)-1] {
-		if err := m.writeWindow(ctx, part); err != nil {
+		if err := m.writeWindow(ctx, part, from); err != nil {
 			return err
 		}
 		// The caller (decodeAndWriteSpan) fires the crash seam after the LAST
@@ -1570,13 +1577,14 @@ func (m *DuckLakeMaterializer) writeSplitWindow(ctx context.Context, dec *decode
 			}
 		}
 	}
-	return m.writeWindow(ctx, parts[len(parts)-1])
+	return m.writeWindow(ctx, parts[len(parts)-1], from)
 }
 
 // decodeAndWriteSpan decodes and writes the (from, to] insert delta in byte/row-bounded
-// windows (finding #1c). Every window but the last is written idempotently WITHOUT
-// advancing the cursor; the final window's commit advances the cursor from→to coupled to
-// its insert, exactly as the pre-#1c monolithic commit did. So the invariant holds:
+// windows (finding #1c). Every window but the last is written idempotently and fenced
+// against another writer (writeWindow), WITHOUT advancing the cursor; the final window's
+// commit advances the cursor from→to coupled to its insert, exactly as the pre-#1c
+// monolithic commit did. So the invariant holds:
 // cursor advanced ⟺ every window durable. A crash mid-span leaves the cursor at `from`;
 // restart re-reads the whole span and the cloud_event_id anti-join collapses the windows
 // that already landed. Returns 0 rawRows (and does NOT touch the cursor) for an empty
@@ -1606,7 +1614,7 @@ func (m *DuckLakeMaterializer) decodeAndWriteSpan(ctx context.Context, from, to 
 			// intermediate window (idempotent, no cursor advance), day-span-split so a
 			// backdated flush can't fan out a month of partitions in one txn (R3 #13).
 			writeStart := time.Now()
-			if err := m.writeSplitWindow(ctx, pending); err != nil {
+			if err := m.writeSplitWindow(ctx, pending, from); err != nil {
 				return total, err
 			}
 			phaseSeconds.WithLabelValues("write_window").Observe(time.Since(writeStart).Seconds())
@@ -1632,7 +1640,7 @@ func (m *DuckLakeMaterializer) decodeAndWriteSpan(ctx context.Context, from, to 
 	parts := splitBatchByDaySpan(pending, m.maxDaysPerWindow)
 	for _, part := range parts[:len(parts)-1] {
 		writeStart := time.Now()
-		if err := m.writeWindow(ctx, part); err != nil {
+		if err := m.writeWindow(ctx, part, from); err != nil {
 			return total, err
 		}
 		phaseSeconds.WithLabelValues("write_window").Observe(time.Since(writeStart).Seconds())
@@ -2055,14 +2063,8 @@ func (m *DuckLakeMaterializer) commit(ctx context.Context, dec *decodedBatch, fr
 	// matches the seeded '0'). RowsAffected==0 means another writer advanced it
 	// first — back off and retry from the new cursor next pass. The seeded row
 	// means there is never a guard-less INSERT branch for two writers to race.
-	res, err := tx.ExecContext(ctx,
-		"UPDATE lake.ingest_progress SET cursor = ? WHERE partition = ? AND cursor = ?",
-		fmt.Sprint(to), snapshotCursorPartition, fmt.Sprint(from))
-	if err != nil {
-		return fmt.Errorf("advance cursor: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errSnapshotMoved
+	if err := moveCursor(ctx, tx, from, to); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -2224,12 +2226,15 @@ func (m *DuckLakeMaterializer) markDirtyFromBatch(dec *decodedBatch) {
 
 // writeWindow writes an INTERMEDIATE pagination window (finding #1c): the decoded rows
 // go into lake.signals/events in their own transaction that does NOT advance the ingest
-// cursor. It is idempotent (the cloud_event_id anti-join) and cursor-independent, so —
-// unlike the final commit — ANY commit error, lost ack included, is safe to treat as a
-// failure: the pass aborts, and restart re-reads from the un-advanced cursor while the
-// anti-join collapses whatever landed. A window with no decoded rows (e.g. all payloads
-// were poison-dropped) is a no-op.
-func (m *DuckLakeMaterializer) writeWindow(ctx context.Context, dec *decodedBatch) error {
+// cursor. It rewrites the cursor row with the value it has, though: two appends never
+// conflict in DuckLake, and two writers whose anti-joins ran before either committed
+// would both store the window. Two rewrites of one row do conflict, so the second writer
+// gets errSnapshotMoved and finds the first one's rows in its next pass. The window is
+// idempotent (the cloud_event_id anti-join), so — unlike the final commit — ANY commit
+// error, lost ack included, is safe to treat as a failure: the pass aborts, and restart
+// re-reads from the un-advanced cursor while the anti-join collapses whatever landed. A
+// window with no decoded rows (e.g. all payloads were poison-dropped) is a no-op.
+func (m *DuckLakeMaterializer) writeWindow(ctx context.Context, dec *decodedBatch, from int64) error {
 	if len(dec.signals) == 0 && len(dec.events) == 0 &&
 		len(dec.clampedSignals) == 0 && len(dec.clampedEvents) == 0 {
 		return nil
@@ -2256,6 +2261,9 @@ func (m *DuckLakeMaterializer) writeWindow(ctx context.Context, dec *decodedBatc
 	files, err := m.insertDecodedSteady(ctx, tx, dec)
 	cleanup = append(cleanup, files...)
 	if err != nil {
+		return err
+	}
+	if err := moveCursor(ctx, tx, from, from); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
