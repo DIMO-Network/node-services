@@ -49,9 +49,9 @@ type triggerEvalFn[E any] func(ctx context.Context, trigger *models.Trigger, pro
 // historyReferenced says whether the signal_history baseline this fanout's
 // fires would write has ANY reader (scale review #17a) - the caller computes
 // it because the semantics are per-path: the signal path checks every
-// subscriber on the metric (anyReferencesPrevious); the event path is always
-// false because event transition state rides trigger_state, never
-// signal_history.
+// subscriber on the metric (anyReferencesPrevious); the event path passes
+// false, as an event trigger compares only with what it sent itself, and
+// evalAndFire asks each webhook that.
 func fanoutAndFire[E any](
 	ctx context.Context,
 	m *MetricListener,
@@ -246,5 +246,5 @@ func evalAndFire[E any](
 	if err != nil {
 		return fmt.Errorf("failed to create webhook payload: %w", err)
 	}
-	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced)
+	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced || wh.ReferencesPrevious)
 }

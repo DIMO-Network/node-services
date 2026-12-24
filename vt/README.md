@@ -83,6 +83,7 @@ What a webhook is sent is decided by the org host (`ORG_HOST_URL`), the same aut
 
 - **Subscribing** a vehicle needs a grant that covers the webhook's data now; otherwise the request is refused with 403.
 - **Each delivery** needs a grant that covers the reading's own timestamp. A reading from outside the grant's window is skipped. If the owner has no grant over the vehicle at all (never had one, or it was revoked), the vehicle is unsubscribed from the webhook.
+- **A reading's age doesn't matter.** After an outage of the node, webhooks come for the readings it missed too, up to 72 hours old when DIMO's relay sends them. The payload's `time` is when the webhook was made: go by `timestamp` in `data.signal` or `data.event`.
 - An answer from the org host is reused for `GRANT_CACHE_TTL` (default 1m), so a revoked grant can keep delivering for that long.
 - If the org host or dauth cannot be reached, nothing is delivered and nothing is unsubscribed; the reading is delivered again after 30 seconds and then after longer and longer waits, `NATS_MAX_DELIVER` deliveries in all (default 5, about ten minutes), and then kept in the dead-letter stream. The same goes for a 5xx, a 429 or a timeout. Readings waiting for an org host that fails may take half of `NATS_MAX_ACK_PENDING` (default 5000), so they cannot hold up the others; more go to the dead-letter stream at once, from where `triggers-dlq replay` sends them again. On a node where an outage of a minute already means thousands of readings, raise it. It must be at least 8 x (`NATS_FETCH_BATCH` + `MAX_IN_FLIGHT`), or vt refuses to start.
 - When the org host limits vt (429) or is busy (503 with the code `busy`), vt asks nothing for as long as its `Retry-After` says (1 to 60 seconds). Readings that need an answer meanwhile are delivered again up to a minute later, so **being limited means some webhooks are late, by a minute or more**; readings whose grant is remembered are not. After a cold start every active vehicle is asked about at once: at the org host's default of 70 a second for a node, two replicas are done with 1,000 vehicles in about half a minute. Each vt replica asks for itself, and so does each of din's when a relay sends the vehicles' events, all of them out of that one rate: it keeps up with 1,000 active vehicles, with two replicas of each. With more, readings stay late until the rate is raised. The table in `did-directory/docs/README.md` (Capacity) says to what. With half of `NATS_MAX_ACK_PENDING` waiting, vt stops taking new readings to catch up, for two minutes at most. A node still limited after that has more vehicles than its rate allows (`NODE_RATE_LIMIT_RPS` on the org host), and what cannot wait goes to the dead-letter stream.
@@ -212,6 +213,8 @@ geoDistance(lat1, lon1, lat2, lon2);
 "geoDistance(value.latitude, value.longitude, 51.5074, -0.1278) >= 50.0 && geoDistance(value.latitude, value.longitude, 51.5074, -0.1278) <= 100.0";
 ```
 
+The previous value is the one of the last webhook sent for that signal and vehicle, whoever's it was. It is forgotten after 7 days, and a condition then sees zero or empty values, as before the first one.
+
 #### Event Conditions (events)
 
 For event webhooks, these variables are available:
@@ -224,6 +227,8 @@ For event webhooks, these variables are available:
 - `previousSource`: Previous event source
 - `previousDurationNs`: Previous event duration
 - `previousMetadata`: Previous event metadata
+
+The previous event is the last one that this webhook sent for the vehicle. It is forgotten after 7 days as well.
 
 **Examples:**
 

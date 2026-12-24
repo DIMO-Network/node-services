@@ -34,6 +34,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/nats-io/nats.go/jetstream"
@@ -79,7 +80,7 @@ type Sender interface {
 // StateRecorder persists the fire to distributed state after successful
 // delivery. RecordFire is called best-effort; errors are logged.
 type StateRecorder interface {
-	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, stateSnapshot, historySnapshot json.RawMessage) error
+	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, snapshot json.RawMessage) error
 }
 
 // AuditPublisher emits a record to the trigger-fired audit stream. The
@@ -106,6 +107,7 @@ type Job struct {
 	VehicleDID string
 	// HistoryReferenced is true when ANY webhook subscribed to this
 	// (vehicle, metric) has a transition condition (references previous*) -
+	// for an event, when this one has: each compares with its own last event -
 	// i.e. the signal_history baseline this fire would write has at least
 	// one reader. When false, onSuccess skips the R=3 signal_history KV Put
 	// that nothing would ever read (scale review #17a). Metric-scoped, not
@@ -559,25 +561,16 @@ func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 		// subscriber on the metric actually reads previous values; an empty
 		// metricName is RecordFire's documented "skip the history write"
 		// contract (scale review #17a). The trigger_state (cooldown) write
-		// always happens.
+		// always happens, and holds nothing of the reading: it outlives
+		// everything else that vt keeps of a vehicle.
 		metric := j.Trigger.MetricName
+		if j.Trigger.Service == triggersrepo.ServiceEvent {
+			metric = triggerstate.EventMetric(j.Trigger.ID)
+		}
 		if !j.HistoryReferenced {
 			metric = ""
 		}
-		// The trigger_state snapshot is only ever READ by the events path
-		// (lookupPreviousEvent); signal cooldowns read LastFiredAt and the
-		// previous VALUE lives in signal_history. Storing the signal JSON in
-		// trigger_state was a dead write — (trigger×vehicle) keys × 63d TTL ×
-		// R=3 of payload with no reader (R3 #17b). Signal fires record a
-		// timestamp-only trigger_state entry; event fires keep their snapshot
-		// (it IS the previous-event baseline). The HISTORY snapshot is never
-		// dropped here — signal_history is the live previousValue() baseline,
-		// which is why the two snapshots are separate arguments.
-		stateSnapshot := j.Snapshot
-		if j.Trigger.Service == triggersrepo.ServiceSignal {
-			stateSnapshot = nil
-		}
-		if err := d.state.RecordFire(ctx, j.Trigger.ID, metric, j.VehicleDID, time.Now().UTC(), stateSnapshot, j.Snapshot); err != nil {
+		if err := d.state.RecordFire(ctx, j.Trigger.ID, metric, j.VehicleDID, time.Now().UTC(), j.Snapshot); err != nil {
 			d.log.Warn().Err(err).Str("triggerId", j.Trigger.ID).Msg("state recorder write failed")
 		}
 	}

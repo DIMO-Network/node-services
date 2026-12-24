@@ -50,7 +50,7 @@ func (d *deliveringDispatcher) deliver(t *testing.T) {
 	t.Helper()
 	for _, j := range d.jobs {
 		d.sent = append(d.sent, fmt.Sprintf("%s=%v", j.Trigger.ID, j.Payload.Data.Signal.Value))
-		require.NoError(t, d.state.RecordFire(t.Context(), j.Trigger.ID, j.MetricName, j.VehicleDID, time.Now(), j.Snapshot, j.Snapshot))
+		require.NoError(t, d.state.RecordFire(t.Context(), j.Trigger.ID, j.MetricName, j.VehicleDID, time.Now(), j.Snapshot))
 	}
 	d.jobs = nil
 }

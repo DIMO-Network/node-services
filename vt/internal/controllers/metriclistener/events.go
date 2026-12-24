@@ -56,11 +56,8 @@ func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event
 		VehicleDID: vehicleDID,
 		RawData:    rawPayload,
 	}
-	// historyReferenced is always false on the event path: an event
-	// transition trigger's previous value comes from trigger_state (keyed
-	// per trigger, always written by RecordFire), never from signal_history
-	// - so an event fire's signal_history Put had zero readers and is
-	// skipped unconditionally (scale review #17a).
+	// No sibling reads what a trigger sent, so whether an event is kept is
+	// each webhook's own question (evalAndFire).
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
 		m.triggerEvaluator.EvaluateEventTrigger, m.createEventPayload, false, scope)
 }

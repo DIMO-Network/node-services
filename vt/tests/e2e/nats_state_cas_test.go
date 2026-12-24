@@ -47,7 +47,7 @@ func TestTriggerStateCAS(t *testing.T) {
 	metric := "vss.speed"
 
 	// First write - must be Create.
-	require.NoError(t, store.RecordFire(t.Context(), triggerID, metric, did, time.Now(), json.RawMessage(`{"v":1}`), json.RawMessage(`{"v":1}`)))
+	require.NoError(t, store.RecordFire(t.Context(), triggerID, metric, did, time.Now(), json.RawMessage(`{"v":1}`)))
 
 	// Now race N writers. The KV value after all complete should be one of
 	// the snapshots (last writer wins on fallback), and the bucket must hold
@@ -64,7 +64,7 @@ func TestTriggerStateCAS(t *testing.T) {
 			// Errors are not asserted here - the CAS-with-fallback contract
 			// means concurrent writers don't surface errors; instead the
 			// vt_state_cas_conflicts_total counter ticks.
-			_ = store.RecordFire(ctx, triggerID, metric, did, time.Now(), snap, snap)
+			_ = store.RecordFire(ctx, triggerID, metric, did, time.Now(), snap)
 		}(i)
 	}
 	wg.Wait()
@@ -74,5 +74,8 @@ func TestTriggerStateCAS(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, triggerID, rec.TriggerID)
 	require.Equal(t, did, rec.AssetDID)
-	require.NotEmpty(t, rec.LastSnapshot, "snapshot from winning writer must be preserved")
+	last, ok, err := store.LastMetric(t.Context(), did, metric)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotEmpty(t, last.LastSnapshot, "snapshot from winning writer must be preserved")
 }

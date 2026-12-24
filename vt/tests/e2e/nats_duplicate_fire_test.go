@@ -62,7 +62,7 @@ func TestDuplicateFireProducesIdenticalIDs(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_ = store.RecordFire(ctx, triggerID, metric, did, time.Now(), []byte(`{"sourceId":"signal-abc"}`), []byte(`{"sourceId":"signal-abc"}`))
+			_ = store.RecordFire(ctx, triggerID, metric, did, time.Now(), []byte(`{"sourceId":"signal-abc"}`))
 			attempts.Add(1)
 		}()
 	}
@@ -80,5 +80,8 @@ func TestDuplicateFireProducesIdenticalIDs(t *testing.T) {
 	// N writers used the same sourceID, so all N (had we delivered them)
 	// would yield the same data.webhookId. That is the receiver-dedup
 	// guarantee documented in NATS_CONTRACT.md.
-	require.Contains(t, string(rec.LastSnapshot), `"sourceId":"signal-abc"`)
+	last, ok, err := store.LastMetric(t.Context(), did, metric)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, string(last.LastSnapshot), `"sourceId":"signal-abc"`)
 }

@@ -335,11 +335,11 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 
 		prev := snapShotFromEvent(t, vss.Event{Data: vss.EventData{DurationNs: 5, Name: "ignition"}})
 		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
+		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
-			Return(triggerstate.Record{
-				LastFiredAt:  time.Now().Add(-time.Hour),
-				LastSnapshot: prev,
-			}, true, nil)
+			Return(triggerstate.Record{LastFiredAt: time.Now().Add(-time.Hour)}, true, nil)
 
 		result, err := evaluator.EvaluateEventTrigger(ctx, trigger, program, true, eventData)
 		require.NoError(t, err)
@@ -395,6 +395,9 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 			Check(ctx, trigger.OwnerDid, eventData.VehicleDID, expectedPermissions, gomock.Any()).
 			Return(access.Allowed, nil)
 		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{}, false, nil)
+		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
 			Return(triggerstate.Record{LastFiredAt: time.Now().Add(-30 * time.Minute)}, true, nil)
 
@@ -424,6 +427,9 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 		mockTokenClient.EXPECT().
 			Check(ctx, trigger.OwnerDid, eventData.VehicleDID, expectedPermissions, gomock.Any()).
 			Return(access.Allowed, nil)
+		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{}, false, nil)
 		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
 			Return(triggerstate.Record{}, false, nil)

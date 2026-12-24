@@ -96,27 +96,29 @@ func TestProcessSingleSignal_HistoryReferencedIsMetricScoped(t *testing.T) {
 	})
 }
 
-// TestProcessSingleEvent_NeverRequestsHistory: the event path never reads
-// signal_history (event transition state rides trigger_state, keyed per
-// trigger), so event fires must never request the baseline write — even for
-// transition event triggers.
-func TestProcessSingleEvent_NeverRequestsHistory(t *testing.T) {
+// An event trigger compares with the last event it sent itself, so its event is
+// kept when its own condition reads it, and not for a sibling's sake.
+func TestProcessSingleEvent_HistoryReferencedIsTheTriggersOwn(t *testing.T) {
 	t.Parallel()
 	disp := newRecordingDispatcher(4)
+	hook := func(id string, previous bool) *webhookcache.Webhook {
+		return &webhookcache.Webhook{ReferencesPrevious: previous, Trigger: &models.Trigger{
+			ID: id, Status: triggersrepo.StatusEnabled, Service: triggersrepo.ServiceEvent, MetricName: "behavior.harshBraking"}}
+	}
 	m := &MetricListener{
-		webhookCache: &staticCache{webhooks: []*webhookcache.Webhook{
-			{Trigger: &models.Trigger{ID: "ev", Status: triggersrepo.StatusEnabled, Service: triggersrepo.ServiceEvent, MetricName: "behavior.harshBraking"}, ReferencesPrevious: true},
-		}},
+		webhookCache:     &staticCache{webhooks: []*webhookcache.Webhook{hook("transition", true), hook("plain", false)}},
 		triggerEvaluator: &fireAllEvaluator{},
 		dispatcher:       disp,
 		maxFailureCount:  100,
 	}
 	ev := vss.Event{Data: vss.EventData{Name: "behavior.harshBraking"}}
-	ev.Subject = "did:erc721:137:0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF:42"
+	ev.Subject = "did:dimo:veh42"
 	require.NoError(t, m.processSingleEvent(context.Background(), ev, nil))
-	jobs := disp.drain()
-	require.Len(t, jobs, 1)
-	require.False(t, jobs[0].HistoryReferenced, "signal_history is never read on the event path; the write must be skipped")
+	kept := map[string]bool{}
+	for _, j := range disp.drain() {
+		kept[j.Trigger.ID] = j.HistoryReferenced
+	}
+	require.Equal(t, map[string]bool{"transition": true, "plain": false}, kept)
 }
 
 // fireAllEvaluator fires unconditionally on both paths.
