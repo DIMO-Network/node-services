@@ -67,7 +67,7 @@ var didPattern = regexp.MustCompile(`^did:dimo:[a-z2-7]{24}$`)
 func ValidDID(s string) bool { return didPattern.MatchString(s) }
 
 // StorageServiceID and StorageServiceType name the service of a vehicle's DID
-// document that publishes the node it uses (R106).
+// document that publishes the node it uses.
 const (
 	StorageServiceID   = "dimo_storage"
 	StorageServiceType = "DimoStorageNode"

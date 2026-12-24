@@ -34,7 +34,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
-// Where a vehicle's DID document says which node keeps its data (R106).
+// Where a vehicle's DID document says which node keeps its data.
 const (
 	StorageServiceID   = "dimo_storage"
 	StorageServiceType = "DimoStorageNode"

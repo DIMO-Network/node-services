@@ -37,13 +37,13 @@ env:
   OPS_PORT: "8888"
   BASE_URL: https://node-relay.dev.dimo.zone # the audience of identity tokens: never change it
   CORS_ORIGINS: https://login.dev.dimo.org
-  RELAY_DID: did:dimo:placeholder # [HUMAN] made with dimocli; its #signing key goes to dev/node-relay
+  RELAY_DID: did:dimo:placeholder # not made yet: made with dimocli; its #signing key goes to dev/node-relay
   KAFKA_BROKERS: kafka-dev-dimo-kafka-kafka-bootstrap:9092
   SIGNALS_TOPIC: topic.device.signals
   EVENTS_TOPIC: topic.device.events
   NODE_CONTROL_INTERNAL_URL: http://node-control-dev.dev.svc.cluster.local:8082 # answers []: dev has no nodes that take data
   IDENTITY_API_URL: http://identity-api-dev:8080/query
-  # There is one set of these three, on const1. DAUTH_ISSUER and DAUTH_JWKS_URL follow from DAUTH_URL.
+  # Dev and prod share one set of these three. DAUTH_ISSUER and DAUTH_JWKS_URL follow from DAUTH_URL.
   DIRECTORY_URL: https://directory.const1.dimo.xyz
   ORG_HOST_URL: https://org-host.const1.dimo.xyz
   DAUTH_URL: https://dauth.const1.dimo.xyz

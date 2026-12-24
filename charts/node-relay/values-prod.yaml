@@ -5,7 +5,7 @@ image:
 env:
   BASE_URL: https://node-relay.dimo.xyz
   CORS_ORIGINS: https://login.dimo.org
-  RELAY_DID: did:dimo:placeholder # [HUMAN, Yev] the DID that every customer node lists by default (P3d Task 11)
+  RELAY_DID: did:dimo:placeholder # not made yet: the DID that every customer node lists by default (relay/README.md, Deployment)
   KAFKA_BROKERS: kafka-prod-dimo-kafka-kafka-bootstrap:9092
   NODE_CONTROL_INTERNAL_URL: http://node-control-prod.prod.svc.cluster.local:8082
   IDENTITY_API_URL: http://identity-api-prod:8080/query

@@ -71,15 +71,15 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'signing_key_ref') THEN
 				ALTER TABLE orgs ADD COLUMN signing_key_ref TEXT;
 			END IF;
-			-- How far each org's log is on the commit feed (spec 2026-12-02 §5).
+			-- How far each org's log is on the commit feed.
 			IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'published_seq') THEN
 				ALTER TABLE orgs ADD COLUMN published_seq BIGINT NOT NULL DEFAULT 0;
 			END IF;
 			IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'orgs'::regclass AND attname = 'signing_key_enc' AND attnotnull) THEN
 				ALTER TABLE orgs ALTER COLUMN signing_key_enc DROP NOT NULL;
 			END IF;
-			-- Exactly one of the sealed key and the KMS key (R4-F11). Postgres has no
-			-- ADD CONSTRAINT IF NOT EXISTS, so it is added once to a table that
+			-- Exactly one of the sealed key and the KMS key. Postgres has no ADD
+			-- CONSTRAINT IF NOT EXISTS, so it is added once to a table that
 			-- predates it; a start over rows that break it fails, naming it.
 			IF NOT EXISTS (SELECT FROM pg_constraint
 					WHERE conname = 'orgs_one_signing_key' AND conrelid = 'orgs'::regclass) THEN
@@ -222,7 +222,7 @@ type index struct {
 	rehash bool
 }
 
-// The resolver's lookups (plan §3.3), as partial expression indexes over the
+// The resolver's lookups, as partial expression indexes over the
 // derived jsonb. They index every version of a record; the join to heads is what
 // picks the current one. Delegations and roles are ODRL policies: to is the
 // assignee, covers is the one permission's target, basis and exclusive are profile

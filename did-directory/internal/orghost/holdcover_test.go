@@ -26,9 +26,9 @@ func (h *host) grantTo(from, to, key string, rec delegation.Record) string {
 	return "at://" + from + "/" + delegation.CollectionDelegation + "/" + key
 }
 
-// "Nobody else, the controller included, may exercise them over that vehicle"
-// (spec §5, exclusive), however the grant that holds them came by the vehicle: by
-// name, or by inheriting what its basis covers.
+// Nobody else, the controller included, may exercise what a grant holds
+// exclusively, however that grant came by the vehicle: by name, or by inheriting
+// what its basis covers.
 func TestExclusiveHold_InheritedCover(t *testing.T) {
 	const unlock = "command:unlock"
 	for name, st := range stores(t) {
