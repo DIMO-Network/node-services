@@ -106,6 +106,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 	}
 
 	repo := triggersrepo.NewRepository(store.DBS().Writer.DB)
+	repo.SetMaxConditionBytes(settings.MaxConditionBytesPerOwner)
 	if hexKey := strings.TrimSpace(settings.SigningSecretKeyHex); hexKey != "" {
 		key, err := hex.DecodeString(hexKey)
 		if err != nil {

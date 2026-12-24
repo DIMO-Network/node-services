@@ -1,6 +1,7 @@
 package triggersrepo
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/did"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
@@ -113,14 +115,17 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 	}
 
 	insert := func(db boil.ContextExecutor) error { return trigger.Insert(ctx, db, boil.Infer()) }
-	if req.MaxPerOwner > 0 {
+	if req.MaxPerOwner > 0 || r.maxConditionBytes > 0 {
 		err = r.underOwnerLock(ctx, req.OwnerDID, func(tx *sql.Tx) error {
 			n, err := countTriggers(ctx, tx, req.OwnerDID)
 			if err != nil {
 				return err
 			}
-			if n >= req.MaxPerOwner {
+			if req.MaxPerOwner > 0 && n >= req.MaxPerOwner {
 				return &OverLimitError{Have: n, Max: req.MaxPerOwner}
+			}
+			if err := r.roomForCondition(ctx, tx, req.OwnerDID, "", req.Condition); err != nil {
+				return err
 			}
 			return insert(tx)
 		})
@@ -277,10 +282,39 @@ func (r *Repository) getTriggerByIDAndOwner(tx *sql.Tx, ctx context.Context, tri
 // now, locked, and sets only what is to be different: whatever another request
 // or a delivery has written since the caller read the row stays.
 func (r *Repository) UpdateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger)) error {
-	return r.updateTrigger(ctx, triggerID, owner, func(row *models.Trigger) bool {
-		change(row)
-		return true
+	return r.underOwnerLock(ctx, owner, func(tx *sql.Tx) error {
+		var tooMuch error
+		err := r.updateTriggerIn(ctx, tx, triggerID, owner, func(row *models.Trigger) bool {
+			before := row.Condition
+			change(row)
+			if row.Condition != before {
+				tooMuch = r.roomForCondition(ctx, tx, owner, before, row.Condition)
+			}
+			return tooMuch == nil
+		})
+		return cmp.Or(tooMuch, err)
 	})
+}
+
+// roomForCondition refuses a condition with which the owner's would be over
+// maxConditionBytes, all together. It takes the place of before.
+func (r *Repository) roomForCondition(ctx context.Context, tx *sql.Tx, owner, before, condition string) error {
+	if r.maxConditionBytes <= 0 || len(condition) <= len(before) {
+		return nil
+	}
+	var have int
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT coalesce(sum(octet_length(condition)), 0) FROM %s.%s WHERE owner_did = $1 AND status <> $2",
+		migrations.SchemaName, models.TableNames.Triggers), owner, StatusDeleted).Scan(&have); err != nil {
+		return ownerLockError(err)
+	}
+	if would := have - len(before) + len(condition); would > r.maxConditionBytes {
+		return richerrors.Error{
+			ExternalMsg: fmt.Sprintf("The conditions of your webhooks would have %d bytes, all together, and may have %d here. Delete webhooks that you no longer need, or make their conditions shorter.", would, r.maxConditionBytes),
+			Err:         &OverLimitError{Have: would, Max: r.maxConditionBytes},
+			Code:        http.StatusBadRequest,
+		}
+	}
+	return nil
 }
 
 // updateTrigger writes the row if change says that it changed it.
@@ -294,6 +328,20 @@ func (r *Repository) updateTrigger(ctx context.Context, triggerID, owner string,
 		}
 	}
 	defer RollbackTx(ctx, tx)
+	if err := r.updateTriggerIn(ctx, tx, triggerID, owner, change); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return richerrors.Error{
+			ExternalMsg: "Failed to commit Update.",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
+		}
+	}
+	return nil
+}
+
+func (r *Repository) updateTriggerIn(ctx context.Context, tx *sql.Tx, triggerID, owner string, change func(row *models.Trigger) bool) error {
 	trigger, err := r.getTriggerByIDAndOwner(tx, ctx, triggerID, owner, true)
 	if err != nil {
 		return err
@@ -317,13 +365,6 @@ func (r *Repository) updateTrigger(ctx context.Context, triggerID, owner string,
 
 		return richerrors.Error{
 			ExternalMsg: "Error updating trigger",
-			Err:         err,
-			Code:        http.StatusInternalServerError,
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return richerrors.Error{
-			ExternalMsg: "Failed to commit Update.",
 			Err:         err,
 			Code:        http.StatusInternalServerError,
 		}

@@ -58,6 +58,8 @@ type Repository struct {
 	cipher secrets.Cipher
 	// lockWait is ownerLockWait, but for tests.
 	lockWait time.Duration
+	// maxConditionBytes is SetMaxConditionBytes's.
+	maxConditionBytes int
 }
 
 func NewRepository(db *sql.DB) *Repository {
@@ -84,6 +86,10 @@ func (r *Repository) SetCipher(c secrets.Cipher) {
 	}
 	r.cipher = c
 }
+
+// SetMaxConditionBytes bounds the conditions of all of an owner's webhooks together.
+// 0 is no limit. An owner over it keeps what it has, and can make it less.
+func (r *Repository) SetMaxConditionBytes(n int) { r.maxConditionBytes = n }
 
 // encryptSecret applies the wired cipher to a freshly generated secret
 // before it lands in the trigger row. Used by CreateTrigger and

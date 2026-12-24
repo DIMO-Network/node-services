@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,8 @@ func TestAnOwnerThatIsBusy(t *testing.T) {
 		_, create := repo.CreateTrigger(ctx, CreateTriggerRequest{Service: ServiceSignal, MetricName: "vss.speed", Condition: "true", TargetURI: "https://a.example",
 			Status: StatusEnabled, OwnerDID: hook.OwnerDid, MaxPerOwner: 10})
 		_, subscribe := repo.SubscribeVehicles(ctx, hook.OwnerDid, hook.ID, []string{"did:dimo:a"}, 0)
-		for name, err := range map[string]error{"create": create, "subscribe": subscribe} {
+		update := repo.UpdateTrigger(ctx, hook.ID, hook.OwnerDid, func(*models.Trigger) {})
+		for name, err := range map[string]error{"create": create, "subscribe": subscribe, "update": update} {
 			var rich richerrors.Error
 			require.ErrorAs(t, err, &rich, name)
 			require.Equal(t, http.StatusTooManyRequests, rich.Code, name)

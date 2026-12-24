@@ -132,7 +132,7 @@ To register a webhook, make a POST request to `/v1/webhooks` with the following 
 
 #### Limits
 
-One owner may have 1,000 webhooks on a node (`MAX_WEBHOOKS_PER_OWNER`), and 100,000 vehicles subscribed to them, all together (`MAX_SUBSCRIPTIONS_PER_OWNER`). A condition may have 2,048 bytes (`MAX_CONDITION_BYTES`), as may `targetURL` and `description`, and `displayName` and `metricName` 256. A request over a limit is refused with `400`, and what is there already stays. Of a list of vehicles, those that still fit are subscribed, and the answer names the others.
+One owner may have 1,000 webhooks on a node (`MAX_WEBHOOKS_PER_OWNER`), and 100,000 vehicles subscribed to them, all together (`MAX_SUBSCRIPTIONS_PER_OWNER`). A condition may have 2,048 bytes (`MAX_CONDITION_BYTES`), and those of all of an owner's webhooks 262,144 together (`MAX_CONDITION_BYTES_PER_OWNER`). `targetURL` and `description` may have 2,048 as well, and `displayName` and `metricName` 256. A request over a limit is refused with `400`, and what is there already stays. Of a list of vehicles, those that still fit are subscribed, and the answer names the others.
 
 ### CEL Conditions
 
