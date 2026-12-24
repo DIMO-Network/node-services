@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,12 +55,18 @@ func TestEventRollup_CatchesUpAfterAKill(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		killed   int
+		events   int // of each one that was killed, 1 where unset
 		before   func(t *testing.T, db *sql.DB)
 		postgres bool
 	}{
 		{name: "killed", killed: 1},
 		{name: "killed, on a Postgres catalog", killed: 1, postgres: true},
 		{name: "killed twice", killed: 2},
+		{name: "with so many events that they are in files", killed: 1, events: 40},
+		{name: "in the middle of a flush", killed: 1, before: func(t *testing.T, db *sql.DB) {
+			_, err := db.ExecContext(t.Context(), "INSERT INTO lake.events_latest SELECT * REPLACE ('did:dimo:another' AS subject) FROM lake.events_latest LIMIT 1")
+			require.NoError(t, err)
+		}},
 		{name: "compacted since", killed: 1, before: func(t *testing.T, db *sql.DB) {
 			for _, q := range []string{"CALL ducklake_flush_inlined_data('lake')", "CALL ducklake_merge_adjacent_files('lake')"} {
 				_, err := db.ExecContext(t.Context(), q)
@@ -79,24 +86,29 @@ func TestEventRollup_CatchesUpAfterAKill(t *testing.T) {
 			drainNoFlush(t, t.Context(), first)
 			require.NoError(t, first.FlushEventRollup(t.Context()))
 
-			at := f.T.Add(2 * time.Hour)
+			// A car with no earlier event: those of the last hour are looked at again anyway.
+			car := fmt.Sprintf("did:erc721:137:%s:63", vehicleNFT.Hex())
+			at, perKill := f.T.Add(2*time.Hour), max(1, tc.events)
 			for i := range tc.killed {
-				at = at.Add(time.Minute)
-				seedRawEvent(t, svc, deviceEvents("later-"+at.Format(time.Kitchen), f.s, at, eventAt(evEngineBlock, at)))
+				var events []map[string]any
+				for range perKill {
+					at = at.Add(time.Minute)
+					events = append(events, eventAt(evEngineBlock, at))
+				}
+				seedRawEvent(t, svc, deviceEvents("later-"+at.Format(time.Kitchen), car, at, events...))
 				killed, _ := incrRunner(t, t.Context(), db)
 				drainNoFlush(t, t.Context(), killed)
-				require.Equal(t, int64(3+i), eventCount(t, db, f.s))
+				require.Equal(t, int64((i+1)*perKill), eventCount(t, db, car))
 			}
 			if tc.before != nil {
 				tc.before(t, db)
 			}
-			want := int64(2 + tc.killed)
-			_, n, _, _ := eventsLatestRow(t, db, f.s, evEngineBlock)
-			require.Equal(t, int64(2), n, "the killed ones flushed")
+			flushed, _, _, _ := eventsLatestRow(t, db, car, evEngineBlock)
+			require.False(t, flushed, "the killed ones flushed")
 
 			runFor(t, db, func() bool {
-				_, n, _, last := eventsLatestRow(t, db, f.s, evEngineBlock)
-				return n == want && last.Equal(at)
+				_, n, _, last := eventsLatestRow(t, db, car, evEngineBlock)
+				return n == int64(tc.killed*perKill) && last.Equal(at)
 			})
 		})
 	}

@@ -20,8 +20,8 @@ import (
 // materializer blob GET). Without it a black-holed connection (TCP established, body
 // never arrives) hangs the caller forever — fatal for the single-writer materializer,
 // whose blob resolution runs on a loop context that only cancels at shutdown, so a
-// stalled GET would silently wedge decode fleet-wide.
-const s3RequestTimeout = 30 * time.Second
+// stalled GET would silently wedge decode fleet-wide. Tests shorten it.
+var s3RequestTimeout = 30 * time.Second
 
 // s3ClientFromSettings builds the client for blob payloads. Without keys in the
 // settings it uses the AWS default chain (IRSA, instance profile), as the lake's

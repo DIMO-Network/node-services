@@ -6,11 +6,13 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +66,47 @@ func TestBlobStore_UsesThePodsRole(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, payload, got)
+		})
+	}
+}
+
+// An S3 server or a credentials service that takes a request and never answers must
+// not hold up the materializer.
+func TestBlobStore_GivesUpOnASilentServer(t *testing.T) {
+	defer func(d time.Duration) { s3RequestTimeout = d }(s3RequestTimeout)
+	s3RequestTimeout = 100 * time.Millisecond
+	role := s3test.StartRole(t, s3test.Start(t, "blobs"), time.Hour)
+	var asked atomic.Int64
+	over := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1); <-over }))
+	defer silent.Close()
+	defer close(over)
+	for name, tc := range map[string]struct{ s3, credentials string }{
+		"S3":              {s3: silent.URL},
+		"the credentials": {s3: role.Endpoint, credentials: silent.URL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for k, v := range role.PodIdentity() {
+				t.Setenv(k, v)
+			}
+			if tc.credentials != "" {
+				t.Setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", tc.credentials)
+			}
+			asked.Store(0)
+			blobs, err := blobStoreFromSettings(&config.Settings{BlobBucket: "blobs", S3AWSRegion: s3test.Region, S3Endpoint: tc.s3})
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() {
+				_, err := eventrepo.DownloadObject(t.Context(), blobs.getter, "blobs", "key")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.Error(t, err)
+				assert.Greater(t, asked.Load(), int64(1), "it asks again")
+			case <-time.After(15 * time.Second):
+				t.Fatal("it waits for ever")
+			}
 		})
 	}
 }
