@@ -127,6 +127,38 @@ func TestLimits_LetAccessBeTakenBack(t *testing.T) {
 	}
 }
 
+// A key whose versions are more than a request reads goes on being that after a
+// tombstone. The membership is written again under another one.
+func TestMembership_AgainUnderAnotherKey(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			h.fleet(org)
+			h.clock = day(3)
+			car, insurer, base := carOf(org), org+"-insurer", "/orgs/"+org+"/"+delegation.CollectionTagMembership
+			tag := "at://" + org + "/" + delegation.CollectionTag + "/again"
+			status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionTag+"/again", org, delegation.Tag{Name: "again"})
+			require.Equal(t, http.StatusCreated, status, body)
+			g := h.grantTo(org, insurer, "insurer", delegation.Record{Covers: delegation.Covers{Tag: tag}, Abilities: []string{"telemetry:read"}})
+			in := delegation.MembershipRecord{Tag: tag, Vehicle: car, JoinedAt: day(1)}
+			data, err := json.Marshal(in)
+			require.NoError(t, err)
+			h.versions(org, delegation.CollectionTagMembership, "old", requestBudget.Bytes/(1<<10), data)
+			ask := func() int {
+				status, _ := h.authorize(day(4), g, insurer, car, "telemetry:read")
+				return status
+			}
+			require.Equal(t, http.StatusInternalServerError, ask())
+			status, body = h.do(http.MethodDelete, base+"/old", org, nil)
+			require.Equal(t, http.StatusOK, status, body)
+			status, body = h.do(http.MethodPut, base+"/new", org, in)
+			require.Equal(t, http.StatusCreated, status, body)
+			assert.Equal(t, http.StatusOK, ask())
+		})
+	}
+}
+
 // Less access is all that may differ: with anything else the write is one like any
 // other, and has the limits.
 func TestGivesLess(t *testing.T) {
