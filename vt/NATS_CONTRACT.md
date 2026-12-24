@@ -21,7 +21,8 @@ in-dispatcher retries on transient network failures.
 The CloudEvent `id`, at the top of the body, is **deterministic**: a hash of
 the webhook's ID, the inbound signal/event's CloudEvent ID and the reading's
 timestamp. The same logical fire always produces the same `id` regardless of how
-many times we deliver it, and two readings never share one.
+many times we deliver it. Two readings have one each, unless they are of the same
+signal, in the same message and with the same timestamp: give each reading its own.
 
 `data.webhookId` is not it: that is the webhook, the same in each of its calls.
 
@@ -131,10 +132,11 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   `dimo.dlq.<original-subject>` with headers `X-Original-Subject`,
   `X-Failure-Reason`, `X-Delivered-Count`, then terminated so it stops
   redelivering. Inspect/replay with `cmd/triggers-dlq`.
-- **Backpressure** (the dispatch queue is full, or the org host or dauth gives
+- **Backpressure** (the webhook's owner has as many calls waiting as it may and the
+  message called no other owner's webhook, or the org host or dauth gives
   no answer) is redelivered after 30s, then 75s, 165s and 345s with the default
   `NATS_ACK_WAIT`, with the same limit and the same dead letter after it.
-  Messages waiting for an org host that fails are bounded to half of
+  Messages waiting for a place, or for an org host that fails, are bounded to half of
   `NATS_MAX_ACK_PENDING`, and up to a sixteenth more for each further replica
   when they fill it at the same moment; more are dead-lettered at once. While the org host
   only limits vt (429) or is busy (503 `busy`), redeliveries are spread at random, the first within a
