@@ -131,6 +131,17 @@ func Unkept(ctx context.Context) (done func()) {
 	}
 }
 
+// Aside is ctx for reads that the answer doesn't depend on. They have as much of their
+// own to read as the request has left now, and take none of it. done ends them.
+func Aside(ctx context.Context) (aside context.Context, done func()) {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	if b == nil {
+		return ctx, func() {}
+	}
+	a := &Budget{Bytes: b.Bytes, Histories: b.Histories, Memory: b.Memory, caller: b.caller}
+	return WithBudget(ctx, a), func() { _ = a.Close() }
+}
+
 // Answered leaves the request what its answer takes, until Close.
 func (b *Budget) Answered(answer int) { b.letGo(max(0, b.held-answer)) }
 

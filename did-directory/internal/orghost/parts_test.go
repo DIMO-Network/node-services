@@ -245,3 +245,37 @@ func TestShare_OnlyWithWhomTheCallerHasARole(t *testing.T) {
 		})
 	}
 }
+
+// Somebody has a grant whose history hasn't begun, and another has the vehicle: the
+// refusal says so. However many may hold the vehicle, the refusal stays one, and what is
+// read for its reason keeps nobody from a grant that is looked at after it.
+func TestAuthorize_WhyThereIsNoHistory(t *testing.T) {
+	const read, unlock = "telemetry:read", "command:unlock"
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "owner")
+			f.s.resolver.most = 0
+			both := []string{read, unlock}
+			booking := delegation.Record{Abilities: both, NarrowToCustody: true, Exclusive: []string{unlock}}
+			waiting := f.grant("owner", "next", "a-next", booking)
+			f.grant("owner", "both", "a-both", booking)
+			f.grant("owner", "next", "b-next", booking) // looked at after the first
+			f.grant("owner", "renter", "now", delegation.Record{Abilities: both, Exclusive: []string{unlock}, Validity: delegation.Window{From: tp(day(3))}})
+			toHolder := f.grant("owner", "holder", "holder", delegation.Record{Abilities: both, Redelegate: passesOn(1, true)})
+			ask := func(want string) {
+				t.Helper()
+				assert.Equal(t, want, f.any("next", read))
+				assert.Equal(t, want, f.says(AuthorizeRequest{URI: waiting, Caller: "next", Abilities: []string{read}}))
+			}
+			ask(CodeExclusiveHold)
+			f.grant("first", "both", "old", delegation.Record{Abilities: []string{read}})
+			assert.Equal(t, "yes", f.any("both", read))
+			for i := range more {
+				f.grant("holder", fmt.Sprint("x", i), fmt.Sprint("x", i), delegation.Record{Abilities: []string{unlock}, Basis: []string{toHolder}, Exclusive: []string{unlock}, Terms: strings.Repeat("x", 60<<10)})
+			}
+			assert.Equal(t, "yes", f.any("both", read))
+			ask(CodeNotCovered)
+			assert.Equal(t, "error", f.any("next", unlock), "that is still for the holds to say")
+		})
+	}
+}

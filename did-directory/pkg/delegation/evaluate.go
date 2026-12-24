@@ -246,6 +246,9 @@ type Evaluator struct {
 	MaxDepth int
 	// Policy holds the thresholds and rules in force; zero means DefaultPolicy.
 	Policy Policy
+	// ForReason, if set, makes the context for what is read only to say why the answer
+	// is no. When that can't be read the answer is still no.
+	ForReason func(context.Context) context.Context
 }
 
 func (e *Evaluator) policy() Policy { return e.Policy.orDefault() }
@@ -273,7 +276,7 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 	}
 
 	// History is nobody's to hold: a request for that alone doesn't look at holds, nor
-	// wait for them where there are too many.
+	// wait for them where there are too many, but to say why it is refused.
 	live := slices.ContainsFunc(abilities, func(a string) bool { return ClassOf(a) != Historical })
 	cov, err := e.evaluateTop(ctx, s, vehicle, clientID, at, live)
 	if err != nil {
@@ -308,6 +311,16 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 		}
 	}
 	if filtered.Empty() {
+		// History alone is refused, and all that the grant gives now is live. If somebody
+		// else holds that, they have the vehicle, and that is the reason: it ends.
+		if !live && len(cov.Historical) == 0 && slices.ContainsFunc(abilities, func(a string) bool { return slices.Contains(s.Record.Abilities, a) }) {
+			if e.ForReason != nil {
+				ctx = e.ForReason(ctx)
+			}
+			if err := e.applyExclusives(ctx, s, vehicle, at, cov); err == nil && len(cov.Live) == 0 {
+				return nil, &ExclusiveHoldError{Suspended: cov.Suspended}
+			}
+		}
 		if len(filtered.Suspended) > 0 {
 			return nil, &ExclusiveHoldError{Suspended: filtered.Suspended}
 		}

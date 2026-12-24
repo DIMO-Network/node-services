@@ -94,7 +94,7 @@ type AuthorizeResponse struct {
 // asked is the abilities that the request is about, if it is about some only. When
 // there are too many claims to look at, those that can matter for these are enough
 // to grant it. They are not enough to say why it is refused: then cut is the error
-// to answer with.
+// to answer with. History alone waits for no claim, and is refused without them.
 type controlWitness struct {
 	*Resolver
 	states map[string]*control.State
@@ -124,7 +124,7 @@ func (w *controlWitness) Exclusives(ctx context.Context, vehicle string, at time
 		return nil, err
 	}
 	sts, err := w.exclusives(ctx, state, vehicle, at, nil)
-	if errors.Is(err, store.ErrTooMany) && len(w.asked) > 0 {
+	if errors.Is(err, store.ErrTooMany) && slices.ContainsFunc(w.asked, func(a string) bool { return delegation.ClassOf(a) != delegation.Historical }) {
 		w.cut = err
 		sts, err = w.exclusives(ctx, state, vehicle, at, w.asked)
 	}
@@ -297,7 +297,10 @@ const authorizePath = "/authorize"
 func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time) (cov *delegation.Coverage, witness *controlWitness, err error) {
 	witness = s.resolver.witness()
 	witness.asked = req.Abilities
-	ev := &delegation.Evaluator{Resolver: witness}
+	// Why there is no history is worth as many reads as the answer, once.
+	aside, done := store.Aside(ctx)
+	defer done()
+	ev := &delegation.Evaluator{Resolver: witness, ForReason: func(context.Context) context.Context { return aside }}
 	switch {
 	case req.AnyGrant:
 		cov, err = s.authorizeAny(ctx, ev, req, at)
