@@ -121,7 +121,7 @@ func newMirror(t *testing.T, upstream string, st store.Store) *mirrored {
 	}
 	clk := newClock()
 	m := mirror.New(st, mirror.Options{
-		Network:  did.NetworkProd,
+		Network: did.NetworkProd, RootPins: storetest.New(t).Pins,
 		Upstream: upstream, PageSize: 100, PollInterval: 10 * time.Millisecond, MaxLag: 5 * time.Second, Now: clk.now,
 	}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
@@ -496,19 +496,17 @@ func TestStaleMirrorReadsTheCentralRegistryOrRefuses(t *testing.T) {
 // feed serves an export it was handed, line by line, honoring ?after= and
 // recording each request's cursor.
 type feed struct {
-	mu      sync.Mutex
-	lines   []did.Line
-	head    int64
-	afters  []string
-	srv     *httptest.Server
-	limitTo int
+	mu     sync.Mutex
+	lines  []did.Line
+	head   int64
+	text   map[int64]string // what is sent for a seq instead of its line
+	afters []string
+	srv    *httptest.Server
 }
 
 func newFeed(t *testing.T, lines []did.Line) *feed {
-	f := &feed{lines: lines, limitTo: 100}
-	for _, l := range lines {
-		f.head = max(f.head, l.Seq())
-	}
+	f := &feed{text: map[int64]string{}}
+	f.serve(lines)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -520,18 +518,32 @@ func newFeed(t *testing.T, lines []did.Line) *feed {
 		f.afters = append(f.afters, after)
 		var a int64
 		_, _ = fmt.Sscan(after, &a)
+		w.Header().Set("Content-Type", "application/jsonl")
 		w.Header().Set(mirror.SeqHeader, fmt.Sprint(f.head))
-		n := 0
 		for _, l := range f.lines {
-			if l.Seq() > a && n < f.limitTo {
-				raw, _ := json.Marshal(l)
-				_, _ = w.Write(append(raw, '\n'))
-				n++
+			if l.Seq() <= a {
+				continue
 			}
+			text, ok := f.text[l.Seq()]
+			if !ok {
+				raw, _ := json.Marshal(l)
+				text = string(raw)
+			}
+			_, _ = io.WriteString(w, text+"\n")
 		}
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// serve makes lines the feed's log.
+func (f *feed) serve(lines []did.Line) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lines, f.head, f.afters = lines, 0, nil
+	for _, l := range lines {
+		f.head = max(f.head, l.Seq())
+	}
 }
 
 // exportOf reads a central registry's whole export.
@@ -620,6 +632,7 @@ func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
 		if len(lines) > 2 {
 			lines[2] = strings.Replace(lines[2], `"prev":`, `"pqcommitments":[],"prev":`, 1)
 		}
+		w.Header().Set("Content-Type", "application/jsonl")
 		_, _ = io.WriteString(w, strings.Join(lines, ""))
 	}))
 	t.Cleanup(srv.Close)
@@ -636,7 +649,7 @@ func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
 	opts.Network = "const1"
 	st, err := store.NewMemoryStore(opts)
 	require.NoError(t, err)
-	other := mirror.New(st, mirror.Options{Network: "const1", Upstream: c.srv.URL, MaxLag: time.Second}, zerolog.Nop())
+	other := mirror.New(st, mirror.Options{Network: "const1", RootPins: opts.RootPins, Upstream: c.srv.URL, MaxLag: time.Second}, zerolog.Nop())
 	_, err = other.SyncPage(context.Background())
 	require.ErrorAs(t, err, &h)
 	assert.Equal(t, int64(1), h.Seq)
@@ -673,10 +686,14 @@ func TestMirrorWithOldPinsDoesNotHalt(t *testing.T) {
 	current.sync()
 	assert.Equal(t, int64(3), current.m.Applied())
 
+	_, err = old.m.SyncPage(ctx)
+	require.NoError(t, err, "it goes on from what the other one stored")
 	for range 2 {
 		_, err = old.m.SyncPage(ctx)
+		require.ErrorIs(t, err, store.ErrEntriesUnfit)
 		require.ErrorContains(t, err, "stored registry entry 2")
 		assert.Nil(t, old.m.Halted())
+		assert.True(t, old.m.Stale(), "it holds an entry that it cannot verify")
 	}
 	restarted := newMirror(t, c.srv.URL, withPins)
 	restarted.sync()
@@ -699,11 +716,7 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 	assert.Equal(t, int64(45), mi.m.Applied())
 
 	// Restart on the same store, with the rest of the feed.
-	f.mu.Lock()
-	f.lines = lines
-	f.head = lines[len(lines)-1].Seq()
-	f.afters = nil
-	f.mu.Unlock()
+	f.serve(lines)
 	again := newMirror(t, f.srv.URL, st)
 	again.sync()
 	assert.Equal(t, "45", f.afters[0], "resumed after the last applied seq")
@@ -718,23 +731,14 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 // resealed is l as the registry would have written it at seq.
 func resealed(t *testing.T, l did.Line, seq int64) did.Line {
 	t.Helper()
-	sign := func(msg []byte, err error) string {
-		t.Helper()
-		require.NoError(t, err)
-		receipt, err := storetest.New(t).Receipt.SignDomain(context.Background(), didkey.DomainReceipt, msg)
-		require.NoError(t, err)
-		return receipt
-	}
 	if l.Entry != nil {
 		e := *l.Entry
-		e.Seq = seq
-		e.Receipt = sign(did.EntryReceiptMessage(&e))
-		return did.Line{Entry: &e}
+		e.Seq, l.Entry = seq, &e
+	} else {
+		op := *l.Op
+		op.Seq, l.Op = seq, &op
 	}
-	op := *l.Op
-	op.Seq = seq
-	op.Receipt = sign(did.OperationReceiptMessage(op.Seq, op.DID, op.CID, op.Operation.Sig, op.CreatedAt, op.PQSunset))
-	return did.Line{Op: &op}
+	return storetest.Seal(t, storetest.New(t).Receipt, l)
 }
 
 // A reset upstream (const1 is rebuilt from scratch now and then) holds less
@@ -854,7 +858,7 @@ func TestMirrorReplaysAnOperationFromBeforeTheAppProfileRules(t *testing.T) {
 func TestRunFollowsTheCentralRegistry(t *testing.T) {
 	c := newCentral(t)
 	story(t, c)
-	m := mirror.New(mirrorStore(t), mirror.Options{Network: did.NetworkProd, Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
+	m := mirror.New(mirrorStore(t), mirror.Options{Network: did.NetworkProd, RootPins: storetest.New(t).Pins, Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -875,6 +879,7 @@ func TestScannerAcceptsMaxOperationLine(t *testing.T) {
 	line := `{"seq":0,"pad":"` + strings.Repeat(`\"`, (4*did.MaxOperationBytes)/2-10) + `"}`
 	require.GreaterOrEqual(t, len(line), 4*did.MaxOperationBytes-16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/jsonl")
 		_, _ = io.WriteString(w, line+"\n")
 	}))
 	t.Cleanup(srv.Close)

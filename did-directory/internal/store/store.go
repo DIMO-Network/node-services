@@ -189,7 +189,8 @@ type Store interface {
 	// wrote to this store since. Other than that the store repeats AppendAfter's
 	// checks at the line's createdAt (a *Refused), and checks the line's place:
 	// its receipt, against the entries the store holds, and that it is later
-	// than the record before (did.ErrCreatedAtOrder). Only a mirror calls it.
+	// than the record before (did.ErrCreatedAtOrder). It does not check whether
+	// the createdAt has come yet. Package replay does, and is the only caller.
 	Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error
 
 	// ReplicateEntry is Replicate for a registry entry, which the store judges

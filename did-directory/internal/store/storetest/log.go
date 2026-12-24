@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,13 @@ func (f *Fixture) Log(tb testing.TB, start time.Time) *Log {
 func (l *Log) next() (int64, string) {
 	l.at = l.at.Add(time.Second)
 	return int64(len(l.Lines)) + 1, did.FormatCreatedAt(l.at)
+}
+
+// Branch returns a copy of the log that goes on by itself.
+func (l *Log) Branch() *Log {
+	branch := *l
+	branch.Lines = slices.Clip(l.Lines)
+	return &branch
 }
 
 // At is the createdAt of the last line.
@@ -81,7 +89,7 @@ func (l *Log) Person(signer didkey.Signer, rotation string, prev *did.OpLine) di
 		VerificationMethods: map[string]string{"signing": rotation}, Services: map[string]did.Service{}}
 	d := ""
 	if prev != nil {
-		d, op.Prev = prev.DID, &prev.CID
+		d, op.Prev = prev.DID, Ptr(prev.CID)
 	}
 	return l.Op(d, optest.Sign(l.tb, signer, op))
 }

@@ -64,6 +64,7 @@ func main() {
 			PollInterval: cfg.MirrorPollInterval,
 			MaxLag:       cfg.MirrorMaxLag,
 			Network:      cfg.RegistryNetwork,
+			RootPins:     cfg.RootPins,
 			MaxOps:       cfg.MaxOperationsPerDID,
 		}, log)
 		if err := m.Init(ctx); err != nil {

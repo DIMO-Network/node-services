@@ -330,7 +330,7 @@ func mirrorOf(t *testing.T, fx *storetest.Fixture, f *flow) (*mirror.Mirror, *fl
 	t.Cleanup(srv.Close)
 	st, err := store.NewMemoryStore(fx.MirrorOptions())
 	require.NoError(t, err)
-	m := mirror.New(st, mirror.Options{Network: did.NetworkProd, Upstream: srv.URL, MaxLag: time.Minute}, zerolog.Nop())
+	m := mirror.New(st, mirror.Options{Network: did.NetworkProd, RootPins: fx.Pins, Upstream: srv.URL, MaxLag: time.Minute}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
 	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.Nop(), WithMirror(m))
 	return m, &flow{t: t, app: app}
