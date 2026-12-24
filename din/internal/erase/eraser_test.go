@@ -57,6 +57,7 @@ type fakeLake struct {
 	rewriteResults []rewriteResult
 	// onRewrite runs after call n returns its result, outside the lock.
 	onRewrite     func(call int)
+	rewritePart   time.Duration // of the six parts of a rewrite
 	releasedCalls [][]string
 	released      bool
 	inlined       int64
@@ -134,7 +135,10 @@ type rewriteResult struct {
 }
 
 func (f *fakeLake) RewriteTables(_ context.Context, tables []string, progress func()) ([]string, error) {
-	progress()
+	for range 6 {
+		progress()
+		time.Sleep(f.rewritePart)
+	}
 	f.mu.Lock()
 	f.rewriteTables = append(f.rewriteTables, slices.Clone(tables))
 	call := len(f.rewriteTables)
@@ -1277,12 +1281,12 @@ func TestEraser_NoticesAStall(t *testing.T) {
 }
 
 // The rewrite of a large node's tables takes longer than anything else, and must not
-// end din. One that hangs must still be noticed.
+// end din. A part of it that hangs must still be noticed.
 func TestEraser_GivesARewriteItsTime(t *testing.T) {
 	for name, tc := range map[string]struct {
-		limit time.Duration
-		want  int
-	}{"honest": {time.Minute, 0}, "hangs": {50 * time.Millisecond, 1}} {
+		part time.Duration
+		want int
+	}{"honest": {250 * time.Millisecond, 0}, "hangs": {1500 * time.Millisecond, 1}} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, time.Hour)
 			createDQTable(t, r.db)
@@ -1291,8 +1295,7 @@ func TestEraser_GivesARewriteItsTime(t *testing.T) {
 			saveErasure(t, r.db, lakeDone(subjS))
 			stalled := make(chan string, 1)
 			r.e.cfg.Stalled = func(what string) { stalled <- what }
-			r.e.stallLimit, r.e.rewriteLimit = time.Second, tc.limit
-			r.lake.onRewrite = func(int) { time.Sleep(1500 * time.Millisecond) }
+			r.e.stallLimit, r.lake.rewritePart = time.Second, tc.part
 			r.e.tick(t.Context())
 			require.Len(t, r.lake.snapshot().rewriteTables, 1)
 			assert.Len(t, stalled, tc.want)

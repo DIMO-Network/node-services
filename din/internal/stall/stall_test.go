@@ -20,9 +20,6 @@ func TestWatch_EndsTheProcess(t *testing.T) {
 			time.Sleep(limit / 5)
 			g.Progress()
 		}
-		g.Allow(3 * limit)
-		time.Sleep(3 * limit / 2)
-		g.Progress()
 		println("went on")
 		time.Sleep(20 * limit)
 		println("still there")

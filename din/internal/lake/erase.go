@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,13 @@ var EraseTables = []string{"raw_events", "signals", "events", "signals_latest", 
 
 // maxDeleteRounds bounds the repeat-until-zero delete loop.
 const maxDeleteRounds = 10
+
+// rewriteFiles is how many files one part of a rewrite writes. DuckLake calls it
+// max_compacted_files: a written file takes in every file of its partition up to
+// LAKE_TARGET_FILE_SIZE of live rows, or one larger file. Four files of 512 MB are read
+// and written in 80 seconds at 50 MB/s. A statement reads from Google's storage with the
+// token it started with, for an hour at most and a few minutes at times (see gcsauth).
+const rewriteFiles = 4
 
 // fromArg is the bound for the `(? IS NULL OR "time" >= ?)` guard: nil means
 // the subject's whole history.
@@ -149,7 +157,8 @@ func (l *Lake) collectFilePaths(ctx context.Context, table string, out map[strin
 // files the rewrite replaced, plus every file already ended or scheduled for
 // deletion: those can still hold erased bytes until FilesReleased says
 // otherwise. A mixed-partition-path refusal is returned as ErrMixedPartitionPaths.
-// It calls progress before each transaction, one or more for a table.
+// It works in parts of rewriteFiles, each a transaction of its own, so that a failure
+// loses one part and the next call goes on from there. It calls progress before each.
 func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func()) ([]string, error) {
 	call := func(q string) error {
 		return retryCatalog(ctx, func() error { progress(); _, err := l.execCountTxn(ctx, q); return err })
@@ -179,8 +188,7 @@ func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func
 	}
 	var rewriteErr error
 	for _, t := range existing {
-		q := fmt.Sprintf("CALL ducklake_rewrite_data_files('lake', %s, delete_threshold => 0)", sqlString(t))
-		if err := call(q); err != nil {
+		if err := l.rewriteTable(ctx, t, call); err != nil {
 			rewriteErr = fmt.Errorf("erase rewrite %s: %w", t, err)
 			if isMixedPartitionPaths(err) {
 				rewriteErr = ErrMixedPartitionPaths
@@ -236,6 +244,56 @@ func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func
 	}
 	sort.Strings(replaced)
 	return replaced, rewriteErr
+}
+
+// rewriteTable rewrites the files of table that have deleted rows when it starts.
+// Files that din or dq adds meanwhile, and deletes in them, are not waited for.
+func (l *Lake) rewriteTable(ctx context.Context, table string, call func(string) error) error {
+	left, err := l.filesWithDeletes(ctx, table)
+	if err != nil {
+		return err
+	}
+	q := fmt.Sprintf("CALL ducklake_rewrite_data_files('lake', %s, delete_threshold => 0, max_compacted_files => %d)",
+		sqlString(table), rewriteFiles)
+	// A part rewrites at least one file, but a file with a newer delete can take the
+	// place of one of these.
+	for range len(left) + maxDeleteRounds {
+		if len(left) == 0 {
+			return nil
+		}
+		if err := call(q); err != nil {
+			return err
+		}
+		now, err := l.filesWithDeletes(ctx, table)
+		if err != nil {
+			return err
+		}
+		maps.DeleteFunc(left, func(p string, _ struct{}) bool { _, ok := now[p]; return !ok })
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%d files still hold deleted rows", len(left))
+	}
+	return nil
+}
+
+// filesWithDeletes returns the paths of the table's data files that have a delete file.
+// Deletes that are still inlined in the catalog don't show: flush them first.
+func (l *Lake) filesWithDeletes(ctx context.Context, table string) (map[string]struct{}, error) {
+	rows, err := l.db.QueryContext(ctx, fmt.Sprintf(
+		"SELECT data_file FROM ducklake_list_files('lake', %s) WHERE delete_file IS NOT NULL", sqlString(table)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close() //nolint:errcheck
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out[p] = struct{}{}
+	}
+	return out, rows.Err()
 }
 
 // endedFilePaths returns the absolute paths of the tables' data and delete

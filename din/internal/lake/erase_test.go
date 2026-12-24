@@ -458,6 +458,90 @@ func TestFilesReleased_LargePathList(t *testing.T) {
 	assert.True(t, released)
 }
 
+// A rewrite goes in parts, each of which counts on its own. Whatever happens between two
+// of them, every file with an erased row must be named.
+func TestRewriteTables_InParts(t *testing.T) {
+	t.Parallel()
+	const days, perDay = 10, 3
+	del := func(t *testing.T, l *Lake, subject string) {
+		t.Helper()
+		_, err := l.DeleteSubjectRows(t.Context(), subject, nil, nil)
+		require.NoError(t, err)
+	}
+	// Three files for each day, with rows of both cars.
+	seed := func(t *testing.T) (*Lake, string) {
+		l, dir := openTestLake(t)
+		for d := range days {
+			for f := range perDay {
+				var evs []cloudevent.StoredEvent
+				at := eraseT.AddDate(0, 0, d).Add(time.Duration(f) * time.Hour)
+				for i := range 300 {
+					subject := "did:dimo:pad"
+					if i < 40 {
+						subject = []string{eraseS, eraseR}[i%2]
+					}
+					evs = append(evs, testEvent(fmt.Sprintf("%d-%d-%d", d, f, i), "dimo.status", subject, at.Add(time.Duration(i)*time.Second)))
+				}
+				writeErase(t, l, evs...)
+			}
+		}
+		require.Equal(t, days*perDay, countParquetFiles(t, dir))
+		del(t, l, eraseS)
+		return l, dir
+	}
+	check := func(t *testing.T, l *Lake, dir string, replaced []string) {
+		t.Helper()
+		all := allParquet(t, dir)
+		require.Equal(t, days*perDay*20, subjectRowsInParquet(t, l, eraseS, all), "nothing was removed yet")
+		assert.Equal(t, days*perDay*20, subjectRowsInParquet(t, l, eraseS, replaced))
+	}
+
+	t.Run("one after another", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		steps := 0
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() { steps++ })
+		require.NoError(t, err)
+		assert.Equal(t, 1+3, steps, "a flush, and three parts for the ten files it writes, one for each day")
+		check(t, l, dir, replaced)
+	})
+
+	t.Run("while others write and delete", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		steps := 0
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() {
+			steps++
+			writeErase(t, l, testEvent(fmt.Sprintf("new%d", steps), "dimo.status", eraseR, eraseT.AddDate(0, 0, steps)))
+			del(t, l, eraseR)
+			_, err := l.DB().ExecContext(t.Context(), "CALL ducklake_flush_inlined_data('lake')")
+			require.NoError(t, err)
+			require.NoError(t, NewMaintainer(l, MaintConfig{SnapshotKeep: time.Hour, RewriteDeleteThreshold: -1}, zerolog.Nop()).Cycle(t.Context()))
+		})
+		require.NoError(t, err)
+		check(t, l, dir, replaced)
+	})
+
+	t.Run("one fails", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		steps := 0
+		_, err := l.RewriteTables(ctx, EraseTables, func() {
+			if steps++; steps == 3 {
+				cancel()
+			}
+		})
+		require.Error(t, err)
+		left, err := l.filesWithDeletes(t.Context(), "raw_events")
+		require.NoError(t, err)
+		assert.Len(t, left, perDay*(days-rewriteFiles), "the first part counts")
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() {})
+		require.NoError(t, err)
+		check(t, l, dir, replaced)
+	})
+}
+
 // TestRewriteTables_TracksScheduledFiles: a file the DELETE ended whole and
 // snapshot expiry already scheduled for deletion is gone from the file tables
 // but still on disk. RewriteTables must report it, so FilesReleased waits for

@@ -8,9 +8,12 @@
 // server hands out the bound service account's token) and replaces the
 // secret before the token expires. No key material exists anywhere.
 //
-// A request that still meets an expired token gets 401 or 403; httpfs then
-// re-reads the secret and retries once (httpfs_enable_credential_refresh,
-// default on), so a refresh that lands mid-query is picked up.
+// A new token reaches the next transaction, not the one that runs: DuckDB looks secrets
+// up as they were when the transaction began, so httpfs' own retry after a 401 finds the
+// old token again. A statement that outlives its token fails, and only a new transaction
+// can succeed. A token lives for an hour, but the metadata server can hand out one with a
+// few minutes left. So work that can take long must go in parts, each a transaction of
+// its own, that are tried again when they fail.
 package gcsauth
 
 import (
@@ -35,8 +38,8 @@ const (
 	ScopeReadOnly = "https://www.googleapis.com/auth/devstorage.read_only"
 
 	// earlyExpiry makes a cached token count as expired this long before its
-	// real expiry, so the replacement is in DuckDB well before GCS starts
-	// refusing the old one. Metadata-server tokens live about an hour.
+	// real expiry, so the replacement is in DuckDB before GCS starts refusing the
+	// old one. Metadata-server tokens live about an hour.
 	earlyExpiry = 10 * time.Minute
 	// DefaultInterval is how often Run checks for a new token.
 	DefaultInterval = time.Minute

@@ -9,8 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,4 +144,64 @@ func TestGCSBearer_LakeKeylessMigrationAndRotation(t *testing.T) {
 		}
 	}
 	assert.Positive(t, parquet)
+}
+
+// shortLived stands in front of proxy, and takes a token for lifetime requests. The
+// next one is there halfway, as from the metadata server.
+func shortLived(t *testing.T, proxy *gcsauthtest.Proxy, tokens *gcsauthtest.Tokens, lifetime int) string {
+	t.Helper()
+	target, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	used, n := 0, 1
+	name := func(n int) string { return fmt.Sprintf("short-%d", n) }
+	tokens.Set(name(n))
+	proxy.Allow(name(n))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		switch used++; used {
+		case lifetime / 2:
+			proxy.Allow(name(n + 1))
+			tokens.Set(name(n + 1))
+		case lifetime:
+			proxy.Revoke(name(n))
+			n, used = n+1, 0
+		}
+		mu.Unlock()
+		time.Sleep(2 * time.Millisecond)
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// The erased car has rows in the file of every day, so its rewrite takes many times as
+// long as one token lives.
+func TestGCSBearer_ErasureOutlivesItsToken(t *testing.T) {
+	const bucket, days = "din-gcs-erase", 24
+	ctx := t.Context()
+	proxy := gcsauthtest.StartProxy(t, s3test.Start(t, bucket))
+	tokens := gcsauthtest.NewTokens("")
+	lk, err := lake.Open(ctx, lake.Config{
+		CatalogDSN: filepath.Join(t.TempDir(), "meta.ducklake"), DataPath: "gs://" + bucket + "/lake/",
+		GCSTokenSource: tokens, GCSEndpoint: shortLived(t, proxy, tokens, 60), GCSRefreshInterval: 5 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lk.Close() })
+	w, err := lk.NewWriter(ctx, lake.RawTable)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	for d := range days {
+		day := time.Date(2026, 6, 1+d, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, w.WriteBundle(ctx, gcsBundle(fmt.Sprintf("d%02d", d), 640, day)))
+	}
+	n, err := lk.DeleteSubjectRows(ctx, "did:erc721:137:0xVeh:7", nil, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, days*10, n)
+
+	replaced, err := lk.RewriteTables(ctx, lake.EraseTables, func() {})
+	require.NoError(t, err)
+	t.Logf("%d requests refused", proxy.Denied())
+	assert.Len(t, replaced, 2*days, "the file of each day and its delete file")
 }

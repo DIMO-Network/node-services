@@ -8,7 +8,6 @@
 package stall
 
 import (
-	"sync/atomic"
 	"time"
 
 	zlog "github.com/rs/zerolog/log"
@@ -18,38 +17,24 @@ import (
 type Guard struct {
 	timer *time.Timer
 	limit time.Duration
-	last  atomic.Pointer[time.Time] // of progress
 }
 
 // Watch calls stalled, or ends the process where that is nil, unless the work reports
 // Progress or is over (Stop) within limit. Set limit well over the work's own deadline.
 func Watch(what string, limit time.Duration, stalled func(what string)) *Guard {
-	g := &Guard{limit: limit}
 	if stalled == nil {
 		stalled = func(what string) {
-			zlog.Fatal().Str("work", what).Str("standing_still_for", time.Since(*g.last.Load()).Round(time.Second).String()).
+			zlog.Fatal().Str("work", what).Str("standing_still_for", limit.String()).
 				Msg("din: a call into the lake hangs; exiting to restart")
 		}
 	}
-	now := time.Now()
-	g.last.Store(&now)
-	g.timer = time.AfterFunc(limit, func() { stalled(what) })
-	return g
+	return &Guard{limit: limit, timer: time.AfterFunc(limit, func() { stalled(what) })}
 }
 
 // Progress starts the limit again.
 func (g *Guard) Progress() {
 	if g != nil {
-		g.Allow(g.limit)
-	}
-}
-
-// Allow is Progress before a piece that may take up to limit, until the next one.
-func (g *Guard) Allow(limit time.Duration) {
-	if g != nil {
-		now := time.Now()
-		g.last.Store(&now)
-		g.timer.Reset(limit)
+		g.timer.Reset(g.limit)
 	}
 }
 
