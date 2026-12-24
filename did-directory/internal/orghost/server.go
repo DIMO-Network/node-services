@@ -172,8 +172,7 @@ func New(o Options) *fiber.App {
 	app := fiber.New(fiber.Config{
 		AppName:               "org-host",
 		DisableStartupMessage: true,
-		// Fiber's default, made explicit: collection records have no
-		// per-record cap of their own.
+		// Fiber's default, made explicit. A record may have maxRecordBytes.
 		BodyLimit: maxBodyBytes,
 		// fasthttp treats a zero timeout as none: without these a client
 		// that trickles its request holds a connection open forever.

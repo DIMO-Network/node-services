@@ -257,12 +257,13 @@ func (r *recorder) commitAt(ctx context.Context, org string, seq int64) (*repo.C
 // and so may the org. An evaluation that refuses answers as /authorize would,
 // with the code; there is no proof of what was not granted.
 func (s *Server) proof(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), questionBudget)
 	org, _, rkey := params(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
 	if !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
-	cur, err := s.repo.Get(c.Context(), org, delegation.CollectionDelegation, rkey)
+	cur, err := s.repo.Get(ctx, org, delegation.CollectionDelegation, rkey)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -270,17 +271,17 @@ func (s *Server) proof(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	if err := s.partyTo(c.Context(), org, caller(c), &st.Record); err != nil {
+	if err := s.partyTo(ctx, org, caller(c), &st.Record); err != nil {
 		return s.fail(c, err)
 	}
 
 	rec := s.recorder(s.repo.now())
 	ev := &delegation.Evaluator{Resolver: rec}
-	cov, err := ev.Coverage(c.Context(), st.URI, vehicle, rec.at)
+	cov, err := ev.Coverage(ctx, st.URI, vehicle, rec.at)
 	if err != nil {
 		return s.refuse(c, s.log, st.URI, err)
 	}
-	p, err := rec.proof(c.Context(), s.repo.Signer, st.URI, vehicle, cov)
+	p, err := rec.proof(ctx, s.repo.Signer, st.URI, vehicle, cov)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -340,12 +341,13 @@ type Descendant struct {
 // no longer evaluates is still listed, with the reason, since a record that
 // names the grant is part of what either party is entitled to see.
 func (s *Server) descendants(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), listBudget)
 	org, _, rkey := params(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
 	if !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
-	cur, err := s.repo.Get(c.Context(), org, delegation.CollectionDelegation, rkey)
+	cur, err := s.repo.Get(ctx, org, delegation.CollectionDelegation, rkey)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -353,12 +355,12 @@ func (s *Server) descendants(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	if err := s.partyTo(c.Context(), org, caller(c), &st.Record); err != nil {
+	if err := s.partyTo(ctx, org, caller(c), &st.Record); err != nil {
 		return s.fail(c, err)
 	}
 
 	at := s.repo.now()
-	out, err := s.walkDescendants(c.Context(), s.evaluator(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
+	out, err := s.walkDescendants(ctx, s.evaluator(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -378,8 +380,9 @@ func (s *Server) descendants(c *fiber.Ctx) error {
 // there. Pages are ordered by vehicle DID and filled with covered vehicles,
 // reading past the rest, so the last vehicle is the cursor for the next.
 func (s *Server) vehicles(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), listBudget)
 	org, _, rkey := params(c)
-	cur, err := s.repo.Get(c.Context(), org, delegation.CollectionDelegation, rkey)
+	cur, err := s.repo.Get(ctx, org, delegation.CollectionDelegation, rkey)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -387,11 +390,11 @@ func (s *Server) vehicles(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	if err := s.partyTo(c.Context(), org, caller(c), &st.Record); err != nil {
+	if err := s.partyTo(ctx, org, caller(c), &st.Record); err != nil {
 		return s.fail(c, err)
 	}
 
-	candidates, err := s.candidates(c.Context(), &st.Record, 1)
+	candidates, err := s.candidates(ctx, &st.Record, 1)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -403,7 +406,7 @@ func (s *Server) vehicles(c *fiber.Ctx) error {
 		if vehicle <= after {
 			continue
 		}
-		cov, err := ev.Coverage(c.Context(), st.URI, vehicle, at)
+		cov, err := ev.Coverage(ctx, st.URI, vehicle, at)
 		switch {
 		case err == nil:
 			out = append(out, cov)
@@ -529,19 +532,20 @@ func (s *Server) resolveOver(ctx context.Context, ev *delegation.Evaluator, sto 
 // Roles are not listed: a member acts for the org, under its grants, not as a
 // party of their own.
 func (s *Server) vehicleAccess(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), listBudget)
 	org, _, _ := params(c)
 	vehicle := strings.Clone(c.Params("vehicle"))
 	if !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
-	r, err := s.reader(c.Context(), org, caller(c))
+	r, err := s.reader(ctx, org, caller(c))
 	if err != nil {
 		return s.fail(c, err)
 	}
 	if err := r.requireAdmin(); err != nil {
 		return s.fail(c, err)
 	}
-	tags, err := s.repo.Store.VehicleTags(c.Context(), org, vehicle)
+	tags, err := s.repo.Store.VehicleTags(ctx, org, vehicle)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -552,7 +556,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 	seen := map[string]bool{}
 	var roots []string
 	for _, target := range append([]string{vehicle}, tags...) {
-		sts, err := s.repo.Store.DelegationsOver(c.Context(), org, target)
+		sts, err := s.repo.Store.DelegationsOver(ctx, org, target)
 		if err != nil {
 			return s.fail(c, err)
 		}
@@ -561,7 +565,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 				continue
 			}
 			seen[sts[i].URI] = true
-			d, err := s.resolveOver(c.Context(), ev, &sts[i], 1, vehicle, at)
+			d, err := s.resolveOver(ctx, ev, &sts[i], 1, vehicle, at)
 			if err != nil {
 				return s.fail(c, err)
 			}
@@ -569,7 +573,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 			roots = append(roots, d.URI)
 		}
 	}
-	below, err := s.walkDescendants(c.Context(), ev, roots, vehicle, at, seen)
+	below, err := s.walkDescendants(ctx, ev, roots, vehicle, at, seen)
 	if err != nil {
 		return s.fail(c, err)
 	}

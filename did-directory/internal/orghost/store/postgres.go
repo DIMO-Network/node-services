@@ -603,7 +603,8 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanStored(row rowScanner) (*Stored, error) {
+// scanStored reads one row of storedColumns, which counts for the budget of ctx.
+func scanStored(ctx context.Context, row rowScanner) (*Stored, error) {
 	var (
 		st        Stored
 		org       string
@@ -618,6 +619,9 @@ func scanStored(row rowScanner) (*Stored, error) {
 	}
 	st.URI = "at://" + org + "/" + st.Collection + "/" + st.RKey
 	if record != nil {
+		if err := spend(ctx, len(*record)); err != nil {
+			return nil, err
+		}
 		st.Record = []byte(*record)
 	}
 	if len(st.ApprovedBy) == 0 {
@@ -633,7 +637,7 @@ func scanStored(row rowScanner) (*Stored, error) {
 func (s *PostgresStore) Current(ctx context.Context, org, collection, rkey string) (*Stored, error) {
 	row := s.pool.QueryRow(ctx, `SELECT `+storedColumns+storedFrom+` WHERE h.org = $1 AND h.collection = $2 AND h.rkey = $3`,
 		org, collection, rkey)
-	st, err := scanStored(row)
+	st, err := scanStored(ctx, row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -659,7 +663,7 @@ func (s *PostgresStore) List(ctx context.Context, org, collection, afterRKey str
 	defer rows.Close()
 	out := []Stored{}
 	for rows.Next() {
-		st, err := scanStored(rows)
+		st, err := scanStored(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan record: %w", err)
 		}
@@ -674,13 +678,15 @@ func (s *PostgresStore) queryStored(ctx context.Context, where string, args ...a
 	return s.collect(ctx, `SELECT `+storedColumns+storedFrom+` WHERE `+where+` ORDER BY r.org, r.seq`, args...)
 }
 
-// collectStored reads one row of storedColumns.
-func collectStored(row pgx.CollectableRow) (Stored, error) {
-	st, err := scanStored(row)
-	if err != nil {
-		return Stored{}, err
+// collectStored is scanStored for pgx to collect with.
+func collectStored(ctx context.Context) pgx.RowToFunc[Stored] {
+	return func(row pgx.CollectableRow) (Stored, error) {
+		st, err := scanStored(ctx, row)
+		if err != nil {
+			return Stored{}, err
+		}
+		return *st, nil
 	}
-	return *st, nil
 }
 
 // collect runs a query of storedColumns.
@@ -692,7 +698,7 @@ func (s *PostgresStore) collect(ctx context.Context, query string, args ...any) 
 	defer rows.Close()
 	out := []Stored{}
 	for rows.Next() {
-		st, err := scanStored(rows)
+		st, err := scanStored(ctx, rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan record: %w", err)
 		}
@@ -731,14 +737,6 @@ func (s *PostgresStore) memberValues(ctx context.Context, field string, at time.
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle string) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
-		return nil, err
-	}
-	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
-		AND r.record_json->>'tag' = $2 AND r.record_json->>'vehicle' = $3`, org, tag, vehicle)
-}
-
 func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Time) (int, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return 0, err
@@ -751,14 +749,6 @@ func (s *PostgresStore) Custody(ctx context.Context, org, vehicle, holder string
 	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.custody' AND h.tombstone_seq IS NULL
 		AND r.collection = 'network.dimo.org.custody' AND md5(r.record_json->>'vehicle') = md5($2::text) AND md5(r.record_json->>'holder') = md5($3::text)
 		AND r.record_json->>'vehicle' = $2 AND r.record_json->>'holder' = $3`, org, vehicle, holder)
-}
-
-func (s *PostgresStore) Roles(ctx context.Context, org, member string) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
-		return nil, err
-	}
-	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.role'
-		AND r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
 }
 
 func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee string) ([]Stored, error) {
@@ -1005,6 +995,9 @@ func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...
 			return nil, fmt.Errorf("scan commit: %w", err)
 		}
 		if record != nil {
+			if err := spend(ctx, len(*record)); err != nil {
+				return nil, err
+			}
 			c.Record = []byte(*record)
 		}
 		if len(c.ApprovedBy) == 0 {

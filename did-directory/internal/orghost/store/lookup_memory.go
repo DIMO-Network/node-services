@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sort"
+	"strings"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
@@ -63,7 +65,7 @@ func (o *memOrg) tagsOf(vehicle string) map[string]bool {
 }
 
 // GrantsUnder implements Store.
-func (s *MemoryStore) GrantsUnder(_ context.Context, q GrantQuery) ([]Stored, error) {
+func (s *MemoryStore) GrantsUnder(ctx context.Context, q GrantQuery) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	bases, orgs := map[Link]bool{}, []string{}
@@ -111,7 +113,11 @@ func (s *MemoryStore) GrantsUnder(_ context.Context, q GrantQuery) ([]Stored, er
 	if _, err := bounded(q.Limit, "tags", func(int) ([]string, error) { return tagged, nil }); err != nil {
 		return nil, err
 	}
-	return bounded(q.Limit, "grants", func(int) ([]Stored, error) { return out, nil })
+	out, err := bounded(q.Limit, "grants", func(int) ([]Stored, error) { return out, nil })
+	if err != nil {
+		return nil, err
+	}
+	return spendAll(ctx, out)
 }
 
 // AssignedBy implements Store.
@@ -128,4 +134,58 @@ func (s *MemoryStore) AssignedBy(_ context.Context, assignee, vehicle, org strin
 		})
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) Memberships(ctx context.Context, org, tag, vehicle string) ([]Stored, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	o, ok := s.orgs[org]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	out := []Stored{}
+	o.each("network.dimo.org.tagMembership", func(st Stored, rec map[string]any) {
+		if field(rec, "tag") == tag && field(rec, "vehicle") == vehicle {
+			out = append(out, st)
+		}
+	})
+	return withHistory(ctx, func(limit int) ([]Stored, error) {
+		out, err := bounded(limit, "memberships", func(int) ([]Stored, error) { return out, nil })
+		if err != nil {
+			return nil, err
+		}
+		return spendAll(ctx, out)
+	})
+}
+
+func (s *MemoryStore) Roles(ctx context.Context, org, member string) ([]Stored, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	o, ok := s.orgs[org]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	prefix := "network.dimo.org.role/"
+	var heads []memHead
+	for k, h := range o.heads {
+		if strings.HasPrefix(k, prefix) {
+			heads = append(heads, h)
+		}
+	}
+	sort.Slice(heads, func(i, j int) bool { return heads[i].record < heads[j].record })
+	out := []Stored{}
+	for _, h := range heads {
+		st := o.stored(h)
+		var rec map[string]any
+		if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == member {
+			out = append(out, st)
+		}
+	}
+	return withHistory(ctx, func(limit int) ([]Stored, error) {
+		out, err := bounded(limit, "roles", func(int) ([]Stored, error) { return out, nil })
+		if err != nil {
+			return nil, err
+		}
+		return spendAll(ctx, out)
+	})
 }

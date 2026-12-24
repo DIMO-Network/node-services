@@ -73,6 +73,9 @@ type Result struct {
 	Op  string `json:"op"`
 }
 
+// maxRecordBytes is the most one record may take. A usual one has 1 or 2 KB.
+const maxRecordBytes = 64 << 10
+
 // Prepare canonicalises body and checks it structurally as a write of
 // collection/rkey to org's repository by committedBy ("" for the org itself).
 // What it returns is what Put commits, once the role checks have passed.
@@ -90,6 +93,9 @@ func (r *Repository) Prepare(org, collection, rkey string, body []byte, committe
 	record, err := repo.CanonicalRecord(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if len(record) > maxRecordBytes {
+		return nil, fmt.Errorf("%w: the record has %d bytes, at most %d are allowed", ErrInvalid, len(record), maxRecordBytes)
 	}
 	if err := checkRecord(org, collection, rkey, record, committedBy); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)

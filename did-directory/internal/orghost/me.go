@@ -22,8 +22,9 @@ type HeldRole struct {
 // learn which orgs to ask. Only roles the evaluator holds live are listed, in
 // orgs that can have members, which a reader requires too.
 func (s *Server) myRoles(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), listBudget)
 	me := caller(c)
-	assigned, err := s.repo.Store.Assigned(c.Context(), delegation.CollectionRole, me)
+	assigned, err := s.repo.Store.Assigned(ctx, delegation.CollectionRole, me)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -42,14 +43,14 @@ func (s *Server) myRoles(c *fiber.Ctx) error {
 		inOrg := assigned[i:j]
 		i = j
 
-		party, err := s.resolver.Party(c.Context(), org)
+		party, err := s.resolver.Party(ctx, org)
 		if err != nil {
 			return s.fail(c, err)
 		}
 		if !party.CanHaveMembers() {
 			continue
 		}
-		held, err := ev.HeldRoles(c.Context(), org, me, at)
+		held, err := ev.HeldRoles(ctx, org, me, at)
 		if err != nil {
 			return s.fail(c, err)
 		}
@@ -85,6 +86,7 @@ type Inbound struct {
 // party let them doesn't pay for what strangers wrote to them. A coverage proof
 // (GET .../proof) is still how a grantee shows a third party what it holds.
 func (s *Server) myDelegations(c *fiber.Ctx) error {
+	ctx := store.WithBudget(c.Context(), listBudget)
 	me := caller(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
 	if vehicle != "" && !isDID(vehicle) {
@@ -98,11 +100,11 @@ func (s *Server) myDelegations(c *fiber.Ctx) error {
 	var err error
 	switch {
 	case vehicle == "":
-		assigned, err = s.repo.Store.Assigned(c.Context(), delegation.CollectionDelegation, me)
+		assigned, err = s.repo.Store.Assigned(ctx, delegation.CollectionDelegation, me)
 	case assigner == "":
-		assigned, err = s.repo.Store.AssignedOver(c.Context(), me, vehicle)
+		assigned, err = s.repo.Store.AssignedOver(ctx, me, vehicle)
 	default:
-		assigned, err = s.repo.Store.AssignedBy(c.Context(), me, vehicle, assigner)
+		assigned, err = s.repo.Store.AssignedBy(ctx, me, vehicle, assigner)
 	}
 	if err != nil {
 		return s.fail(c, err)
@@ -113,7 +115,7 @@ func (s *Server) myDelegations(c *fiber.Ctx) error {
 	for i := range assigned {
 		in := Inbound{Stored: assigned[i]}
 		if vehicle != "" {
-			cov, err := ev.Coverage(c.Context(), assigned[i].URI, vehicle, at)
+			cov, err := ev.Coverage(ctx, assigned[i].URI, vehicle, at)
 			switch {
 			case err == nil:
 				in.Coverage = cov

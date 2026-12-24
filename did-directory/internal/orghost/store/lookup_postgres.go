@@ -125,7 +125,7 @@ func (s *PostgresStore) GrantsUnder(ctx context.Context, q GrantQuery) ([]Stored
 	// The end of a validity is compared as text, a day late, because its form is its
 	// writer's and one that Postgres can't cast would fail everybody's question. A
 	// day is more than any offset.
-	return atMost(ctx, s, q.Limit, "grants", collectStored, `SELECT `+storedColumns+` FROM (
+	return atMost(ctx, s, q.Limit, "grants", collectStored(ctx), `SELECT `+storedColumns+` FROM (
 			SELECT DISTINCT c.org, c.seq FROM unnest($1::text[], $2::text[], $3::text[]) AS l (org, basis, target),
 				LATERAL ((SELECT r.org, r.seq FROM commits r WHERE r.org = l.org AND r.collection = 'network.dimo.delegation'
 						AND md5(`+firstBasisOfR+`) = md5(l.basis) AND md5(`+targetOfR+`) = md5(l.target) AND `+firstBasisOfR+` = l.basis AND `+targetOfR+` || '' = l.target OFFSET 0)
@@ -151,4 +151,29 @@ func (s *PostgresStore) AssignedBy(ctx context.Context, assignee, vehicle, org s
 	}
 	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.collection = 'network.dimo.delegation' AND r.org = $1
 		AND `+targetOfR+` = ANY ($2::text[]) AND r.record_json->>'assignee' = $3`, org, append(tags[org], vehicle, targetInherit), assignee)
+}
+
+func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle string) ([]Stored, error) {
+	if _, err := s.head(ctx, s.pool, org); err != nil {
+		return nil, err
+	}
+	return s.withHistory(ctx, "memberships", `h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
+		AND r.record_json->>'tag' = $2 AND r.record_json->>'vehicle' = $3`, org, tag, vehicle)
+}
+
+func (s *PostgresStore) Roles(ctx context.Context, org, member string) ([]Stored, error) {
+	if _, err := s.head(ctx, s.pool, org); err != nil {
+		return nil, err
+	}
+	return s.withHistory(ctx, "roles", `h.org = $1 AND h.collection = 'network.dimo.org.role'
+		AND r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
+}
+
+// withHistory is queryStored for records whose history is read next.
+func (s *PostgresStore) withHistory(ctx context.Context, what, where string, args ...any) ([]Stored, error) {
+	return withHistory(ctx, func(limit int) ([]Stored, error) {
+		// Not in the order of an index (+ 0): the planner might read all of the org's
+		// records in that order, to stop at the limit.
+		return atMost(ctx, s, limit, what, collectStored(ctx), `SELECT `+storedColumns+storedFrom+` WHERE `+where+` ORDER BY r.org, r.seq + 0`, args...)
+	})
 }

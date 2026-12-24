@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -253,8 +254,16 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
 }
 
+// What one question may read. A real one needs some dozens of records.
+var (
+	questionBudget = store.Budget{Bytes: 8 << 20, Histories: 2000}
+	// listBudget is for the routes that answer about everything a party holds.
+	listBudget = store.Budget{Bytes: 32 << 20, Histories: math.MaxInt32}
+)
+
 // answer evaluates req, under the control state that the witness then has.
 func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time) (cov *delegation.Coverage, witness *controlWitness, err error) {
+	ctx = store.WithBudget(ctx, questionBudget)
 	witness = s.resolver.witness()
 	witness.asked = req.Abilities
 	ev := &delegation.Evaluator{Resolver: witness}
