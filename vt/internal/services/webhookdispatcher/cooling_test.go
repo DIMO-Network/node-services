@@ -20,16 +20,22 @@ func TestDispatcher_NoSecondCallWhileTheCooldownIsAboutToBegin(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { _ = d.Run(ctx); close(done) }()
+		cooling := 0
 		send := func(car string) {
 			j := sampleJob()
 			j.Trigger = &models.Trigger{ID: "t", OwnerDid: "o", CooldownPeriod: cooldown}
 			j.VehicleDID = car
-			require.NoError(t, d.Enqueue(t.Context(), j))
+			// Which it says, for who asks whether there was a call.
+			if err := d.Enqueue(t.Context(), j); err != nil {
+				require.ErrorIs(t, err, ErrCooling)
+				cooling++
+			}
 		}
 		for range 3 {
 			send("a")
 			send("b")
 		}
+		require.Equal(t, 6-want, cooling)
 		close(sender.release)
 		require.Eventually(t, func() bool { return len(sender.sent) == want }, 5*time.Second, time.Millisecond)
 

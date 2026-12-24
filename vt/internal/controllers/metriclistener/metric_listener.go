@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"time"
 
@@ -118,7 +119,9 @@ func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *mo
 		Recheck: func(ctx context.Context) (*models.Trigger, error) {
 			return m.recheck(ctx, trigger, payload.Data.AssetDID, stillAllowed)
 		},
-	}); err != nil {
+	}); errors.Is(err, webhookdispatcher.ErrCooling) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	return true, nil

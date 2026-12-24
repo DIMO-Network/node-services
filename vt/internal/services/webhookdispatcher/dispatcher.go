@@ -53,6 +53,10 @@ import (
 // the rest.
 var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrUpstream)
 
+// ErrCooling is returned by Enqueue when the webhook has a cooldown and a call for the
+// vehicle is under way: nothing was queued, as during the cooldown.
+var ErrCooling = errors.New("a call for the vehicle is under way, and the webhook has a cooldown")
+
 // Sender delivers a single webhook to its target URL. The body is the
 // payload pre-marshaled by the dispatcher: one json.Marshal serves both the
 // HTTP body and the audit record (scale review #17b - it used to be
@@ -403,7 +407,7 @@ func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 		return nil
 	}
 	if !d.startCooling(j) {
-		return nil // as one that comes during the cooldown
+		return ErrCooling
 	}
 	j.queued = time.Now()
 	if !d.queue.put(j) {
