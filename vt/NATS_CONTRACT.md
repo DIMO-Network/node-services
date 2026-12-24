@@ -10,7 +10,7 @@ bridges into NATS) or `NATS_MODE=exclusive` (NATS only, no Kafka).
 
 ---
 
-## ⚠️ Webhook receivers MUST dedup on `data.webhookId`
+## ⚠️ Webhook receivers MUST dedup on the CloudEvent `id`
 
 This is the single most important thing to know if you build something that
 *receives* DIMO webhooks. The pipeline guarantees **at-least-once**
@@ -18,18 +18,19 @@ delivery: the same logical fire can be delivered to your endpoint more than
 once due to JetStream redelivery, replica races during cluster events, or
 in-dispatcher retries on transient network failures.
 
-The CloudEvent ID (`data.webhookId` field, also surfaced as the CloudEvent
-`id` header) is **deterministic**: `sha256(triggerID || sourceID)[:16]`
-where `sourceID` is the inbound signal/event's CloudEvent ID. The same
-logical fire always produces the same `data.webhookId` regardless of how
-many times we deliver it.
+The CloudEvent `id`, at the top of the body, is **deterministic**: a hash of
+the webhook's ID, the inbound signal/event's CloudEvent ID and the reading's
+timestamp. The same logical fire always produces the same `id` regardless of how
+many times we deliver it, and two readings never share one.
+
+`data.webhookId` is not it: that is the webhook, the same in each of its calls.
 
 **Required receiver behavior:**
 
 ```
 seen = persistent_set()                      // any KV / Redis / DB unique key
 on receive(webhook):
-  id = webhook.data.webhookId
+  id = webhook.id
   if id in seen:
     return 200                              // already processed; ack and move on
   process(webhook)
@@ -39,7 +40,7 @@ on receive(webhook):
 
 `vt_state_cas_conflicts_total{outcome="fallback"}` ticking on
 our side is the public symptom that duplicates are reaching your endpoint.
-If your endpoint isn't dedup'ing on `webhookId`, your downstream side-effects
+If your endpoint isn't dedup'ing on `id`, your downstream side-effects
 WILL execute twice on any meaningful cluster event.
 
 ---
@@ -141,7 +142,7 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   dead-letters any.
 - **A redelivery runs only the webhooks that failed**, on the replica that
   handled the message before. Another replica runs all of them again. A webhook
-  that already fired then sends the same `data.webhookId`, which receivers drop.
+  that already fired then sends the same `id`, which receivers drop.
   One whose condition compares with the previous value can fire falsely: if a
   later reading was delivered in between, the older one looks like a change
   back. Such a webhook carries the older reading's `timestamp`, so a receiver

@@ -343,6 +343,8 @@ Refuse a call that doesn't pass, and one without these headers. The request that
 
 ### Webhook Payload
 
+A call can come twice, for example after vt restarts. Both have the same `id`: keep the ones you have seen for a day, and drop a second one. (`data.webhookId` is the webhook, the same in each of its calls.)
+
 When a webhook is triggered, a [CloudEvent](github.com/DIMO-Network/cloudevent?tab=readme-ov-file#example-cloudevent-json) is sent to the targetURL.
 The subject of the vehicle is the [DID](https://github.com/DIMO-Network/cloudevent?tab=readme-ov-file#decentralized-identifier-did-formats) of the vehicle that triggered the webhook.
 
@@ -350,9 +352,8 @@ Example of a signal webhook payload:
 
 ```json
 {
-  "id": "16392596-22da-4599-a865-b176948069fb", // UUID of the specific payload of the webhook
+  "id": "5f1d7a90c3b24e8896f2a4c01b7de359", // The same each time this reading is sent to this webhook
   "source": "vt",
-  "producer": "1fab16e0-3a51-4118-bc3a-6b6d2fecfe13", // UUID of the webhook
   "specversion": "1.0", // Version of the spec always 1.0
   "subject": "did:dimo:7f3c9a51d2e84b06", // DID of the vehicle
   "time": "2025-08-13T10:15:07.630545Z", // Timestamp of the cloudevent was created

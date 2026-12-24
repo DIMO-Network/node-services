@@ -132,13 +132,14 @@ func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *mo
 }
 
 // createWebhookPayload creates a standardized webhook payload. The CloudEvent
-// ID is derived deterministically from (triggerID, sourceID) so receivers
+// ID is derived deterministically from (triggerID, sourceID, at) so receivers
 // can dedup across JetStream redelivery: the same source signal/event
-// re-evaluated by another replica produces the same webhook ID. Falls back
-// to a random UUID when sourceID is empty (defensive; the call sites all
-// pass a CloudEvent ID from the inbound payload).
-func (m *MetricListener) createWebhookPayload(trigger *models.Trigger, assetDid string, sourceID string) *cloudevent.CloudEvent[webhook.WebhookPayload] {
-	id := webhookID(trigger.ID, sourceID)
+// re-evaluated by another replica produces the same webhook ID. at is the
+// reading's own timestamp, which tells the readings of one message apart: they
+// share its CloudEvent ID. Falls back to a random UUID when sourceID is empty
+// (defensive; the call sites all pass a CloudEvent ID from the inbound payload).
+func (m *MetricListener) createWebhookPayload(trigger *models.Trigger, assetDid string, sourceID string, at time.Time) *cloudevent.CloudEvent[webhook.WebhookPayload] {
+	id := webhookID(trigger.ID, sourceID, at)
 	payload := &cloudevent.CloudEvent[webhook.WebhookPayload]{
 		CloudEventHeader: cloudevent.CloudEventHeader{
 			ID: id,
@@ -172,11 +173,11 @@ func (m *MetricListener) createWebhookPayload(trigger *models.Trigger, assetDid 
 
 // webhookID returns a deterministic CloudEvent ID for a fire. The output is
 // stable across JetStream redelivery so receivers can deduplicate.
-func webhookID(triggerID, sourceID string) string {
+func webhookID(triggerID, sourceID string, at time.Time) string {
 	if sourceID == "" {
 		return uuid.New().String()
 	}
-	sum := sha256.Sum256([]byte(triggerID + "|" + sourceID))
+	sum := sha256.Sum256([]byte(triggerID + "|" + sourceID + "|" + at.UTC().Format(time.RFC3339Nano)))
 	return hex.EncodeToString(sum[:16]) // 128 bits is plenty for collision-safe dedup
 }
 

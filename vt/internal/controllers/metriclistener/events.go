@@ -63,7 +63,7 @@ func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event
 }
 
 func (m *MetricListener) createEventPayload(trigger *models.Trigger, eventEval *triggerevaluator.EventEvaluationData) (*cloudevent.CloudEvent[webhook.WebhookPayload], error) {
-	payload := m.createWebhookPayload(trigger, eventEval.VehicleDID, eventEval.Event.ID)
+	payload := m.createWebhookPayload(trigger, eventEval.VehicleDID, eventEval.Event.ID, eventEval.Event.Data.Timestamp)
 	payload.Data.Event = &webhook.EventData{
 		Name:       eventEval.Event.Data.Name,
 		Timestamp:  eventEval.Event.Data.Timestamp,
