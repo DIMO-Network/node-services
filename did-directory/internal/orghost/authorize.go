@@ -257,39 +257,37 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 // question needs some dozens of records.
 var requestBudget = store.Budget{Bytes: 8 << 20, Histories: 2000}
 
-// What requests may hold together: a third of what they are given with 256 MiB, as
+// What requests may hold together: under a third of the usual 256 MiB, as
 // a record takes about three times its size while it is looked at. Some requests
 // may take all they can at once, and leave room for some hundred usual ones.
 //
 // The questions of issuers have a part of it, and so do the requests that take
 // something away, which nothing else may use. One caller has a part of each part,
-// but not an issuer of this host's own, which asks for everybody.
+// enough for the largest request there; an issuer of this host's own asks for
+// everybody and has no such limit.
 type memories struct{ authorize, revoke, rest *store.Memory }
 
 func newMemories() memories {
 	return memories{
 		authorize: &store.Memory{All: 24 << 20, Large: 16 << 20, Each: 12 << 20},
-		revoke:    &store.Memory{All: 16 << 20, Large: 12 << 20, Each: 12 << 20},
+		revoke:    &store.Memory{All: 20 << 20, Large: 16 << 20, Each: 8 << 20},
 		rest:      &store.Memory{All: 32 << 20, Large: 20 << 20, Each: 16 << 20},
 	}
 }
 
 // of is the part for the request.
 func (m *memories) of(c *fiber.Ctx) *store.Memory {
-	switch path := c.Path(); {
-	case path == authorizePath:
+	switch {
+	case c.Path() == authorizePath:
 		return m.authorize
-	case c.Method() == fiber.MethodDelete, c.Method() == fiber.MethodPost && strings.HasSuffix(path, revokeAuthoredByPath):
+	case c.Method() == fiber.MethodDelete:
 		return m.revoke
-	default:
+	default: // and revoke-authored-by, until it is known to revoke
 		return m.rest
 	}
 }
 
-const (
-	authorizePath        = "/authorize"
-	revokeAuthoredByPath = "/revoke-authored-by"
-)
+const authorizePath = "/authorize"
 
 // answer evaluates req, under the control state that the witness then has.
 func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time) (cov *delegation.Coverage, witness *controlWitness, err error) {

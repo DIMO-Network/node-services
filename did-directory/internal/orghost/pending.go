@@ -265,6 +265,9 @@ func (s *Server) revokeAuthoredBy(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	if req.URIs != nil {
+		store.SetMemory(c.Context(), s.memory.revoke)
+	}
 	r, err := s.reader(c.Context(), org, caller(c))
 	if err != nil {
 		return s.fail(c, err)

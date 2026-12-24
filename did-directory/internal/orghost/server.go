@@ -66,6 +66,7 @@ type Server struct {
 	reserved     map[string]bool
 	staticIssuer string
 	nodeLimits   *nodeLimits
+	memory       memories
 	pageSize     int
 	log          zerolog.Logger
 }
@@ -198,13 +199,13 @@ func New(o Options) *fiber.App {
 	app.Get("/health", s.health())
 
 	app.Use(refuseCompressedBody)
-	memory := newMemories()
+	s.memory = newMemories()
 	if o.memories != nil {
-		memory = *o.memories
+		s.memory = *o.memories
 	}
 	app.Use(func(c *fiber.Ctx) error {
 		b := requestBudget
-		b.Memory = memory.of(c)
+		b.Memory = s.memory.of(c)
 		store.SetBudget(func(k, v any) { c.Context().SetUserValue(k, v) }, &b)
 		err := c.Next()
 		b.Answered(len(c.Response().Body())) // its client may take long to read it
@@ -239,7 +240,7 @@ func New(o Options) *fiber.App {
 	orgs.Get("/:org/pending", read, s.listPending)
 	orgs.Post("/:org/pending/:id/approve", approve, s.approve)
 	orgs.Delete("/:org/pending/:id", write, s.withdraw)
-	orgs.Post("/:org"+revokeAuthoredByPath, approve, s.revokeAuthoredBy)
+	orgs.Post("/:org/revoke-authored-by", approve, s.revokeAuthoredBy)
 	orgs.Get("/:org/delegations/:rkey/proof", read, s.proof)
 	orgs.Get("/:org/delegations/:rkey/descendants", read, s.descendants)
 	orgs.Get("/:org/delegations/:rkey/vehicles", read, s.vehicles)
@@ -351,7 +352,10 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	c.Locals(callerKey, strings.Clone(id.DID))
 	c.Locals(scopesKey, id.Scopes)
 	c.Locals(nodeKey, id.Node)
-	if !allowRegistered || id.Node != "" {
+	switch { // whose part of the memory it takes
+	case id.Node != "": // under whichever DID
+		store.SetCaller(c.Context(), "node "+strings.Clone(id.Node))
+	case !allowRegistered:
 		store.SetCaller(c.Context(), strings.Clone(id.DID))
 	}
 	return c.Next()

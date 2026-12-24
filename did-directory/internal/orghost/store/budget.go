@@ -92,6 +92,14 @@ func SetCaller(ctx context.Context, caller string) {
 	}
 }
 
+// SetMemory has the request of ctx share m with others, and no more what it did.
+// Nothing has been read for it yet.
+func SetMemory(ctx context.Context, m *Memory) {
+	if b, _ := ctx.Value(budgetKey{}).(*Budget); b != nil {
+		b.Memory = m
+	}
+}
+
 // Answered leaves the request what its answer takes, until Close.
 func (b *Budget) Answered(answer int) { b.letGo(max(0, b.held-answer)) }
 

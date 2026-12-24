@@ -1,11 +1,13 @@
 package orghost
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 )
 
@@ -75,12 +78,12 @@ func TestRevokeAuthoredBy_Pages(t *testing.T) {
 // One caller has a part of the memory only, however slowly it reads the answers, and
 // what issuers ask and what takes something away has its own.
 func TestMemory_Parts(t *testing.T) {
-	h := newHost(t, store.NewMemoryStore())
+	m := newMemories()
+	h := newHost(t, store.NewMemoryStore(), func(o *Options) { o.memories = &m })
 	one, other := newOrgDID(), newOrgDID()
 	for _, org := range []string{one, other} {
 		h.stored(org, org+"-m", 3, store.MaxPageBytes/4)
 	}
-	(&flood{t: t, s: &Server{repo: h.repo}, by: one + "-by"}).roles(one, one+"-x", 3, store.MaxPageBytes/4)
 	list := func(org string) string { return "/orgs/" + org + "/" + delegation.CollectionRole }
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -111,13 +114,99 @@ func TestMemory_Parts(t *testing.T) {
 	}
 	third := newOrgDID()
 	h.stored(third, third+"-m", 3, store.MaxPageBytes/4)
+	(&flood{t: t, s: &Server{repo: h.repo}, by: third + "-by"}).roles(third, third+"-x", 3, store.MaxPageBytes/4)
+	var written []string
+	for i := range 3 {
+		written = append(written, fmt.Sprintf("at://%s/%s/%s-x%d", third, delegation.CollectionRole, third, i))
+	}
 	status, _ = h.do(http.MethodGet, list(third), third, nil)
 	require.Equal(t, http.StatusServiceUnavailable, status, "all of it is taken")
-	status, body = h.do(http.MethodPost, "/orgs/"+one+"/revoke-authored-by", one, map[string]any{"member": one + "-by", "since": "2020-01-01T00:00:00Z"})
-	assert.Equal(t, http.StatusOK, status, body)
-	assert.Len(t, body["records"], 3)
 	status, body = h.do(http.MethodPost, "/authorize", dauthDID, AuthorizeRequest{AnyGrant: true, Caller: third + "-m", Vehicle: carOf(third), Abilities: []string{"telemetry:read"}})
 	assert.NotEqual(t, http.StatusServiceUnavailable, status, body)
+
+	// Another org's large revocation goes through too, though somebody has as much of
+	// that part as one may have.
+	revoke := "/orgs/" + third + "/revoke-authored-by"
+	req := map[string]any{"member": third + "-by", "since": "2020-01-01T00:00:00Z"}
+	status, _ = h.do(http.MethodPost, revoke, third, req)
+	require.Equal(t, http.StatusServiceUnavailable, status, "a listing is none")
+	req["uris"] = written
+	require.Zero(t, m.revoke.Large%m.revoke.Each)
+	require.GreaterOrEqual(t, m.revoke.Large, 2*m.revoke.Each)
+	held := requestBudget
+	held.Memory = m.revoke
+	ctx := store.WithBudget(t.Context(), &held)
+	store.SetCaller(ctx, one)
+	for range 6 {
+		_, err := h.repo.Get(ctx, one, delegation.CollectionRole, one+"-m0")
+		require.NoError(t, err)
+	}
+	status, body = h.do(http.MethodPost, revoke, third, req)
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Len(t, body["revoked"], 3)
+	rest := store.Budget{Bytes: 100 << 20, Memory: m.rest}
+	for ctx := store.WithBudget(t.Context(), &rest); err == nil; {
+		_, err = h.repo.Get(ctx, one, delegation.CollectionRole, one+"-m0")
+	}
+	require.ErrorIs(t, err, store.ErrBusy)
+	status, body = h.do(http.MethodDelete, list(third)+"/"+third+"-m0", third, nil)
+	assert.Equal(t, http.StatusOK, status, body)
+}
+
+// gated is a store that keeps whoever reads a large record first, once.
+type gated struct {
+	*store.MemoryStore
+	taken         atomic.Bool
+	reached, open chan struct{}
+}
+
+func (g *gated) Current(ctx context.Context, org, collection, rkey string) (*store.Stored, error) {
+	st, err := g.MemoryStore.Current(ctx, org, collection, rkey)
+	if err == nil && len(st.Record) > store.MaxPageBytes/2 && g.taken.CompareAndSwap(false, true) {
+		close(g.reached)
+		<-g.open
+	}
+	return st, err
+}
+
+// A registered node has one part, whichever of its DIDs asks, and another node has
+// its own, though the DID of its dauth is the same.
+func TestMemory_NodesPart(t *testing.T) {
+	g := &gated{reached: make(chan struct{}), open: make(chan struct{})}
+	m := newMemories()
+	m.authorize = &store.Memory{All: 100 << 20, Large: 100 << 20, Each: 3 * store.MaxPageBytes / 2}
+	dids := []string{store.SharedIssuerDID, "did:dimo:a", "did:dimo:b"}
+	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n1", dids[1:]...), nodeReg("n2")}, func(o *Options) {
+		g.MemoryStore = o.Repo.Store.(*store.MemoryStore)
+		o.Repo.Store, o.memories = g, &m
+		booking := agreement.CommitPolicy()
+		o.Policies = Policies{booking.Name: booking}
+	})
+	n1, n2 := h.serveNode("n1"), h.serveNode("n2")
+	org := newOrgDID()
+	h.fleet(org)
+	f := &flood{t: t, s: &Server{repo: h.repo}, car: carOf(org)}
+	uri := f.grant(org, renter, "large", delegation.Record{Abilities: []string{"telemetry:read", "telemetry:" + strings.Repeat("x", store.MaxPageBytes)}})
+	ask := func(token string) int {
+		status, _, err := h.send(http.MethodPost, "/authorize", token, AuthorizeRequest{URI: uri, Caller: renter, Vehicle: carOf(org), Abilities: []string{"telemetry:read"}})
+		assert.NoError(t, err)
+		return status
+	}
+	tokens := make([]string, len(dids))
+	for i, did := range dids {
+		tokens[i] = n1.identity(t, did)
+	}
+	of2 := n2.identity(t, dids[0])
+	done := make(chan int, 1)
+	go func() { done <- ask(tokens[0]) }()
+	<-g.reached
+	for i, token := range tokens {
+		assert.Equal(t, http.StatusServiceUnavailable, ask(token), dids[i])
+	}
+	assert.NotEqual(t, http.StatusServiceUnavailable, ask(of2), "the same DID, of another node")
+	close(g.open)
+	assert.NotEqual(t, http.StatusServiceUnavailable, <-done)
+	assert.NotEqual(t, http.StatusServiceUnavailable, ask(tokens[1]))
 }
 
 // An issuer of this host's own asks for everybody, so no limit of one caller is its.
