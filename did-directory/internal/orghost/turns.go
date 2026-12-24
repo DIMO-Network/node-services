@@ -19,8 +19,9 @@ const (
 	ordinaryBytes      = 512 << 10
 )
 
-// questionTime is how long an answer may take, waiting included. vt waits as long.
-const questionTime = 5 * time.Second
+// questionTime is how long an answer may take, waiting included. vt waits 5 s, and when it
+// heard nothing by then it takes the host for hanging and asks nothing for a while.
+const questionTime = 4 * time.Second
 
 const (
 	// turnWait is how long a question waits for others of its asker.
