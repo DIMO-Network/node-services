@@ -371,6 +371,8 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 		"SOURCES_DID="+din.DID, "SOURCES_KEY_FILE="+put("signing.pem", []byte(keyPEM(din.Key))), "SOURCES_RELAY_DIDS="+relay,
 		"SOURCES_KEY_TTL=1s",
 		"NATS_MODE=embedded", "NATS_STORE_DIR="+t.TempDir(), "BLOB_BUCKET="+t.TempDir(),
+		// din's defaults reserve 110 GB, more than a CI machine has free. These are a node's.
+		"SIGNALS_MAX_BYTES=2147483648", "EVENTS_MAX_BYTES=1073741824",
 		"DUCKLAKE_CATALOG_DSN="+n.lake, "DUCKLAKE_DATA_PATH="+n.data, "SINK_MAX_AGE=200ms", "SINK_MIN_FLUSH_BYTES=1",
 	)...)
 
