@@ -1,11 +1,13 @@
 package webhookdispatcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/rs/zerolog"
@@ -134,4 +136,40 @@ func TestDispatcher_HostBreakerIgnoresStatusFailures(t *testing.T) {
 	}
 	require.EqualValues(t, 6, sender.calls.Load(),
 		"a status failure must not open the host breaker — every send still lands, so a sibling on the same host is never fast-failed")
+}
+
+// pathSender hangs up on one path and takes every other.
+type pathSender struct{ bad string }
+
+func (s pathSender) SendWebhookBody(_ context.Context, t *models.Trigger, _ []byte) error {
+	if t.TargetURI == s.bad {
+		return webhookUnreachable()
+	}
+	return nil
+}
+
+type failureRepo struct{ failed map[string]int }
+
+func (r *failureRepo) ResetTriggerFailureCount(context.Context, *models.Trigger) error { return nil }
+func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ error, _ int) error {
+	r.failed[t.ID]++
+	return nil
+}
+
+// Many developers' endpoints share a host. One that gives no answer says nothing
+// about another on the same host.
+func TestDispatcher_APathThatHangsDoesNotFailItsNeighbours(t *testing.T) {
+	t.Parallel()
+	bad := sampleJob()
+	bad.Trigger = &models.Trigger{ID: "bad", TargetURI: "https://hooks.example.com/bad"}
+	good := sampleJob()
+	good.Trigger = &models.Trigger{ID: "good", TargetURI: "https://hooks.example.com/good"}
+	repo := &failureRepo{failed: map[string]int{}}
+	d := New(Config{QueueSize: 1, MaxFailureCount: 5, HostBreakerThreshold: 3, BreakerCooldown: time.Minute, FailureFlushInterval: -1},
+		pathSender{bad: bad.Trigger.TargetURI}, nil, nil, repo, zerolog.Nop())
+	for range 6 {
+		require.NoError(t, d.Enqueue(t.Context(), bad))
+		require.NoError(t, d.Enqueue(t.Context(), good))
+	}
+	require.Equal(t, map[string]int{"bad": 6}, repo.failed)
 }

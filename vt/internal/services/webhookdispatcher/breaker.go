@@ -25,7 +25,7 @@ const DefaultBreakerCooldown = 30 * time.Second
 //     `cooldown`, instead of waiting for the ~5-min webhook-cache refresh to
 //     reflect the failure count the dispatcher writes to Postgres.
 //
-//   - #3(e) per-host circuit breaker, keyed by target host: the dispatcher
+//   - #3(e) receiver circuit breaker, keyed by target URL: the dispatcher
 //     calls Allow() before sending so one dead receiver fails fast instead of
 //     parking a worker on JobTimeout for every job aimed at it.
 //

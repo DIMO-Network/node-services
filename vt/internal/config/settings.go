@@ -109,12 +109,12 @@ type DispatcherSettings struct {
 	// >= the webhook HTTP client timeout (defaultWebhookTimeout, 30s) or a valid but slow
 	// receiver that responds within its own timeout is cancelled mid-request and counted
 	// as a delivery failure (finding #4b). Fast-failing genuinely-dead hosts is handled by
-	// the per-host circuit breaker, not by shrinking this budget.
+	// the circuit breaker of each target URL, not by shrinking this budget.
 	// Kept below the sender's ~30s http client timeout so a wedged receiver
 	// is cut loose sooner and stops parking a worker (finding #3e).
 	JobTimeout time.Duration `env:"JOB_TIMEOUT" envDefault:"35s"`
-	// HostBreakerThreshold is the consecutive per-host delivery failures that
-	// trip the per-host circuit breaker (finding #3e). 0 uses the dispatcher
+	// HostBreakerThreshold is the consecutive delivery failures at one target URL
+	// that trip its circuit breaker (finding #3e). 0 uses the dispatcher
 	// default; negative disables the host breaker.
 	HostBreakerThreshold int `env:"HOST_BREAKER_THRESHOLD" envDefault:"5"`
 	// BreakerCooldown is how long a tripped host or trigger breaker stays open
