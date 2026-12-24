@@ -659,3 +659,75 @@ func TestMaintainer_OrphanSweepWindowAndDisable(t *testing.T) {
 	require.NoError(t, m.Cycle(ctx))
 	assert.False(t, exists(), "orphan past the window is deleted")
 }
+
+// A merge writes its partition anew, so a cycle must leave alone what is large, and take
+// it up again only when four hours or the day are over. The limits hold at any hour.
+func TestMaintainer_MergesLargeFilesRarely(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l, _ := openTestLake(t)
+	start := time.Now()
+	_, err := l.DB().ExecContext(ctx, `CREATE TABLE lake.monthly (ts TIMESTAMPTZ, v VARCHAR) PARTITIONED BY (year(ts), month(ts))`)
+	require.NoError(t, err)
+	insert := func(rows int) {
+		t.Helper()
+		_, err := l.DB().ExecContext(ctx, fmt.Sprintf(`INSERT INTO lake.monthly SELECT TIMESTAMPTZ '2026-06-10 00:00:00Z', uuid()::VARCHAR FROM range(%d)`, rows))
+		require.NoError(t, err)
+	}
+	files := func() (ids []int64) {
+		t.Helper()
+		rows, err := l.DB().QueryContext(ctx, `SELECT f.data_file_id FROM __ducklake_metadata_lake.ducklake_data_file f
+			JOIN ducklake_table_info('lake') t ON t.table_id = f.table_id WHERE t.table_name = 'monthly' AND f.end_snapshot IS NULL ORDER BY 1`)
+		require.NoError(t, err)
+		defer rows.Close() //nolint:errcheck
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	m := NewMaintainer(l, MaintConfig{}, zerolog.Nop())
+	merge := func(at time.Time) (subCalls int) {
+		t.Helper()
+		m.now = func() time.Time { return at }
+		subCalls, err := m.runBoundedMerge(ctx)
+		require.NoError(t, err)
+		return subCalls
+	}
+
+	insert(50_000) // well over the limit
+	large := files()
+	require.Len(t, large, 1)
+	for range 3 {
+		insert(100)
+		insert(100)
+		merge(start)
+		now := files()
+		require.Len(t, now, 2, "the small ones are merged")
+		assert.Equal(t, large[0], now[0], "the large one is as it was")
+	}
+
+	later := start.Add(24 * time.Hour)
+	assert.Positive(t, merge(later))
+	assert.Len(t, files(), 1, "the day is over")
+	for h := range 24 { // every hour of a day has limits that DuckLake accepts
+		assert.Zero(t, merge(later.Add(time.Duration(h)*time.Hour)), "nothing is left to merge")
+	}
+	var n int
+	require.NoError(t, l.DB().QueryRowContext(ctx, "SELECT count(*) FROM lake.monthly").Scan(&n))
+	assert.Equal(t, 50_600, n)
+}
+
+func TestMergePasses(t *testing.T) {
+	t.Parallel()
+	passes := mergePasses(time.Date(2026, 6, 10, 9, 30, 0, 0, time.UTC))
+	assert.Equal(t, []string{
+		"'raw_events', max_file_size => 1000000",
+		"max_file_size => 64000",
+		fmt.Sprintf("newer_than => make_timestamptz(%d), older_than => make_timestamptz(%d)",
+			time.Date(2026, 6, 9, 23, 59, 59, 999_999_000, time.UTC).UnixMicro(), time.Date(2026, 6, 10, 8, 0, 0, 0, time.UTC).UnixMicro()),
+		fmt.Sprintf("older_than => make_timestamptz(%d)", time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	}, passes)
+}

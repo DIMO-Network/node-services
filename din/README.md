@@ -35,6 +35,8 @@ Blobs (>1MB payloads) keep their own bucket: `BLOB_BUCKET` is an S3 bucket name,
 
 `ducklake_merge_adjacent_files` + snapshot expiry + file cleanup replace the old compactor, manifests, and watermark protocol. Merging preserves the snapshot change feed, so it needs no coordination with readers; the one contract left is `LAKE_SNAPSHOT_RETENTION` (default 72h), which must exceed the slowest consumer's lag.
 
+A merge writes its partition anew, so not every cycle merges everything: small files (under 64 kB, under 1 MB in `raw_events`) go together every cycle, the files of the day so far every four hours, and a finished day (UTC) joins its partition in the first cycles after midnight. Until then a day has a few files for each partition.
+
 Run **exactly one** maintenance process per catalog:
 
 - single-node: `LAKE_MAINTENANCE_ENABLED=true` in the service (runs every `LAKE_MAINTENANCE_INTERVAL`, default 15m), or

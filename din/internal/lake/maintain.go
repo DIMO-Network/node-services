@@ -48,6 +48,7 @@ type Maintainer struct {
 	// guard watches the running cycle: stallLimit for each step.
 	guard      *stall.Guard
 	stallLimit time.Duration
+	now        func() time.Time // for mergePasses; tests play days with it
 	// noOlderFiles is the id of the catalog that was seen to have no files older than
 	// itself (see sweepHeld).
 	noOlderFiles string
@@ -221,6 +222,29 @@ const (
 	mergeMemoryBudgetFraction = 0.5
 )
 
+// mergePasses are the arguments of a cycle's merges: which files, by size and by when
+// DuckLake committed them (a merged file has the time of its oldest rows).
+//
+// Merging a partition writes all of it anew. New files come in every cycle, so merging
+// everything each time wrote the current day about 50 times over. Now a cycle merges
+// the small files among themselves, every four hours the files of the day so far follow,
+// and after midnight (UTC) the day joins what its partition already has. Nothing has to
+// be remembered: a pass that has run left one file in each partition, and finds nothing
+// until the clock has moved its limit. The cheap passes come first, so that a large
+// merge that fails or takes long doesn't hold them up.
+func mergePasses(now time.Time) []string {
+	at := func(t time.Time) string { return fmt.Sprintf("make_timestamptz(%d)", t.UnixMicro()) }
+	day := now.UTC().Truncate(24 * time.Hour)
+	return []string{
+		// The other large tables have 256 partitions a day, raw_events one for each type.
+		"'raw_events', max_file_size => 1000000",
+		"max_file_size => 64000",
+		// newer_than must lie before older_than, also in the day's first four hours.
+		fmt.Sprintf("newer_than => %s, older_than => %s", at(day.Add(-time.Microsecond)), at(now.UTC().Truncate(4*time.Hour))),
+		"older_than => " + at(day),
+	}
+}
+
 // The din_lake_* maintenance metrics below are maintainer-OWNED: only the
 // Maintainer's Cycle/reportConsumerHealth/expireSQL paths ever write them, and
 // only the dedicated maintenance Deployment runs a Maintainer.
@@ -350,6 +374,7 @@ func NewMaintainer(l *Lake, cfg MaintConfig, log zerolog.Logger) *Maintainer {
 		log:            log.With().Str("component", "lake-maintainer").Logger(),
 		mergeRamp:      mergeRampStartFiles,
 		stallLimit:     2 * maintStepTimeout,
+		now:            time.Now,
 		memBudgetBytes: parseByteSize(cfg.MemoryLimit),
 	}
 }
@@ -564,8 +589,8 @@ func (m *Maintainer) runStepWith(ctx context.Context, step maintStep, exec func(
 // test. Nil in production; the argument is the zero-based sub-call index.
 var mergeExecFaultHook func(subCall int) (int, error)
 
-// runBoundedMerge compacts small files in bounded, independently-committed
-// sub-calls until nothing is left to merge, the per-cycle wall-clock budget is
+// runBoundedMerge compacts the files of each of mergePasses in bounded,
+// independently-committed sub-calls until nothing is left to merge, the per-cycle wall-clock budget is
 // spent, or ctx is canceled. Each CALL passes max_compacted_files so it rewrites
 // a bounded set of files in its OWN DuckLake transaction (its own snapshot) —
 // so a later sub-call timing out never discards the merges an earlier sub-call
@@ -581,6 +606,7 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 	m.mergeRamp = min(m.mergeRamp, ceiling)
 	defer func() { mergeFilesPerCall.Set(float64(m.mergeRamp)) }()
 	subCalls := 0
+	passes := mergePasses(m.now())
 	for {
 		if ctx.Err() != nil {
 			return subCalls, ctx.Err()
@@ -593,7 +619,7 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 		m.guard.Progress()
 		filesCap := min(max(m.mergeRamp, mergeMinFilesPerCall), ceiling)
 		query := fmt.Sprintf(
-			"CALL ducklake_merge_adjacent_files('lake', max_compacted_files => %d)", filesCap)
+			"CALL ducklake_merge_adjacent_files('lake', %s, max_compacted_files => %d)", passes[0], filesCap)
 		// Each sub-call is its own committed transaction, bounded by its own
 		// timeout; a wedged sub-call rolls back only its chunk, leaving the earlier
 		// committed sub-calls intact. Retry the transient commit-conflict class but
@@ -635,8 +661,11 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 			return subCalls, err
 		}
 		if n == 0 {
-			// No (schema, table) rows returned ⇒ nothing left to merge this cycle.
-			return subCalls, nil
+			// No (schema, table) rows returned ⇒ this pass has nothing left to merge.
+			if passes = passes[1:]; len(passes) == 0 {
+				return subCalls, nil
+			}
+			continue
 		}
 		subCalls++
 		// A full sub-call committed without OOM: ramp up toward the ceiling so a
