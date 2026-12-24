@@ -510,6 +510,23 @@ func TestExchangeRefusals(t *testing.T) {
 		assert.ErrorIs(t, err, ErrOrgHost)
 	})
 
+	// Other requests take the host's memory just now.
+	t.Run("host is busy", func(t *testing.T) {
+		saved := e.host.body
+		e.host.status, e.host.retryAfter, e.host.body = http.StatusServiceUnavailable, "3", map[string]any{"error": "busy, retry later", "code": "busy"}
+		defer func() { e.host.status, e.host.body, e.host.retryAfter = http.StatusOK, saved, "" }()
+		status, body := e.exchange(t, identity, true, request)
+		assert.Equal(t, http.StatusServiceUnavailable, status, body)
+		assert.Contains(t, body["error_description"], "busy")
+		_, err := e.handler.Host.Authorize(t.Context(), AuthorizeRequest{Vehicle: vehicleDID})
+		var busy *BusyError
+		require.ErrorAs(t, err, &busy)
+		assert.Equal(t, 3, busy.RetryAfter)
+		e.host.body = map[string]any{"error": "no upstream"}
+		status, body = e.exchange(t, identity, true, request)
+		assert.Equal(t, http.StatusBadGateway, status, "any other 503 is an outage: %v", body)
+	})
+
 	// The node is not registered at the host: nothing about the caller, and the host
 	// was reached.
 	t.Run("host does not know this dauth", func(t *testing.T) {

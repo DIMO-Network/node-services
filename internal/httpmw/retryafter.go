@@ -1,11 +1,24 @@
 package httpmw
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Busy is whether an org host's answer says to ask again after its Retry-After: the
+// caller is over its rate (429), or other requests take its memory just now (503 with
+// the code busy). Any other 503 is an outage.
+func Busy(status int, body []byte) bool {
+	var answer struct {
+		Code string `json:"code"`
+	}
+	return status == http.StatusTooManyRequests ||
+		status == http.StatusServiceUnavailable && json.Unmarshal(body, &answer) == nil && answer.Code == "busy"
+}
 
 // MaxRetryAfter is the longest wait ParseRetryAfter takes from a server.
 const MaxRetryAfter = time.Minute

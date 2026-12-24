@@ -129,7 +129,7 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 		}
 		return &cov, nil
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if httpmw.Busy(resp.StatusCode, data) {
 		return nil, &BusyError{RetryAfter: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	var refusal struct {
@@ -159,11 +159,11 @@ const maxErrorBody = 512
 // owner. Taken for a refusal of the owner, one would unsubscribe the vehicle.
 var aboutVT = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
 
-// BusyError is the org host limiting vt (429).
+// BusyError is the org host telling vt to come back later (httpmw.Busy).
 type BusyError struct{ RetryAfter time.Duration }
 
 func (e *BusyError) Error() string {
-	return fmt.Sprintf("org host: too many requests, retry after %s", e.RetryAfter)
+	return fmt.Sprintf("org host: busy, retry after %s", e.RetryAfter)
 }
 
 func (e *BusyError) Unwrap() []error { return []error{ErrUnavailable, vtnats.ErrLimited} }

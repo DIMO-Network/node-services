@@ -46,6 +46,7 @@ func TestProbe(t *testing.T) {
 		{"403 without a code: not an issuer", 403, `{"error":"only a configured issuer may call /authorize"}`, nil, false, ReasonOrgHostNotIssuer},
 		{"401: the node is not registered", 401, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`, nil, false, ReasonOrgHostNotIssuer},
 		{"429: host busy", 429, `{"error":"too many requests from this node","code":"too_many_requests"}`, nil, false, ReasonOrgHostBusy},
+		{"503: host busy", 503, `{"error":"busy, retry later","code":"busy"}`, nil, false, ReasonOrgHostBusy},
 		{"5xx: host down", 503, `busy`, nil, false, ReasonOrgHostDown},
 		{"dauth down", 200, `{}`, func(context.Context) (string, error) { return "", errors.New("dauth 500") }, false, ReasonDauth},
 	}

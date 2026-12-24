@@ -212,6 +212,20 @@ func TestOrgHostAuthorizeRateLimited(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
+// Other requests take the host's memory just now: as when it limits vt.
+func TestOrgHostAuthorizeBusy(t *testing.T) {
+	t.Parallel()
+	h := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"busy, retry later","code":"busy"}`))
+	})
+	_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
+	var busy *BusyError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, 3*time.Second, busy.RetryAfter)
+}
+
 // What may pass brings the message back; what would be answered the same again
 // does not. Only the host's own refusal is held against the owner.
 func TestOrgHostAuthorizeWhatIsRetried(t *testing.T) {

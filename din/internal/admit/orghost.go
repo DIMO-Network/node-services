@@ -24,7 +24,7 @@ var (
 	// code or about din's token): din's DID is not one of its issuers, or this
 	// node is not registered there. It also wraps ErrUnavailable.
 	ErrNotIssuer = errors.New("org host does not list din as an issuer")
-	// ErrBusy is the org host limiting din (429). It also wraps ErrUnavailable.
+	// ErrBusy is the org host telling din to come back later (httpmw.Busy). It also wraps ErrUnavailable.
 	ErrBusy = errors.New("org host is limiting din")
 )
 
@@ -69,13 +69,13 @@ func orgHostTransport() *http.Transport {
 	return tr
 }
 
-// maxBusyRetries is how often one check waits out the org host's 429. A
+// maxBusyRetries is how often one check waits when the org host is busy. A
 // customer node has a rate of its own there, under din's own pace, and a grant
-// is asked for one car at a time: failing the first 429 would fail the whole
+// is asked for one car at a time: failing the first time would fail the whole
 // batch, and a large cold one might never get all its cars' answers in.
 const maxBusyRetries = 3
 
-// busyError is the org host's 429: an outage that passes after wait.
+// busyError is ErrBusy with the host's Retry-After: an outage that passes after wait.
 type busyError struct {
 	wait time.Duration
 	msg  string
@@ -179,7 +179,7 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 			return "", fmt.Errorf("%w: org host answered with no chain", ErrUnavailable)
 		}
 		return answer.Chain[0], nil
-	case resp.StatusCode == http.StatusTooManyRequests:
+	case httpmw.Busy(resp.StatusCode, data):
 		return "", &busyError{wait: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "" && !aboutDin[answer.Code]:
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}

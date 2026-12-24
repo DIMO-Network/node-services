@@ -121,7 +121,7 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   `NATS_ACK_WAIT`, with the same limit and the same dead letter after it.
   Messages waiting for an org host that fails are bounded to half of
   `NATS_MAX_ACK_PENDING`; more are dead-lettered at once. While the org host
-  only limits vt (429), redeliveries are spread at random, the first within a
+  only limits vt (429) or is busy (503 `busy`), redeliveries are spread at random, the first within a
   minute, and past that half vt holds messages for up to two minutes before it
   dead-letters any.
 - **A redelivery runs only the webhooks that failed**, on the replica that
