@@ -280,8 +280,8 @@ func TestPullLoop_WaitingMessagesAreBoundedForAllVehicles(t *testing.T) {
 	assert.Greater(t, f.waiting(t), 100)
 	assert.Contains(t, f.dead(t)[0], errTooManyWaiting.Error())
 
-	// The count is the server's, so a second later nothing more waits once half
-	// is taken, whoever took it.
+	// The count is the server's, so a second later no more wait than half, whoever
+	// took it, and an eighth of the half: what both can add at the same moment.
 	time.Sleep(2 * pendingAge)
 	before := f.waiting(t)
 	require.GreaterOrEqual(t, before, maxAckPending/2-maxAckPending/8)
@@ -289,5 +289,5 @@ func TestPullLoop_WaitingMessagesAreBoundedForAllVehicles(t *testing.T) {
 		f.publish(t, fmt.Sprintf("did:dimo:late%d", i))
 	}
 	require.Eventually(t, func() bool { return f.waiting(t)+len(f.dead(t)) == failing+50 }, 10*time.Second, 50*time.Millisecond)
-	assert.LessOrEqual(t, f.waiting(t), max(before, maxAckPending/2))
+	assert.LessOrEqual(t, f.waiting(t), max(before, maxAckPending/2+maxAckPending/16))
 }
