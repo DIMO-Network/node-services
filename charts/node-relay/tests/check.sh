@@ -96,7 +96,7 @@ for env in dev prod; do
 done
 cp tests/rules-tests.yaml "$WORK/"
 check "the alerts fire when they should" promtool test rules "$WORK/rules-tests.yaml"
-for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory OwnersBehind TooManyNodes; do
+for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory OwnersBehind TooManyNodes NearlyFull NodeNearlyFull; do
   check "alert NodeRelay$a, once" test "$(grep -c "alert: NodeRelay$a\$" "$WORK/prod")" = 1
 done
 nodes() { # nodes LIMIT COUNT
@@ -104,6 +104,11 @@ nodes() { # nodes LIMIT COUNT
 }
 limits() { nodes 512Mi 8 && nodes 566Mi 8 && nodes 622Mi 10; }
 check "the memory limit says how many nodes are too many" limits
+full() { # the alerts follow the settings
+  render "${prod[@]}" --set-string env.MAX_VEHICLES=4000,env.MAX_VEHICLES_PER_NODE=1200 >"$WORK/more"
+  has more 'expr: sum by .*state!="stopped".* > 0\.8 \* 4000$' && has more 'expr: max by .*node_relay_linked_vehicles.* > 0\.8 \* 1200$'
+}
+check "nearly full is 80% of what the settings allow" full
 check "every alert has a runbook" test "$(grep -c 'runbook_url: .*/docs/runbooks/node-relay\.md#' "$WORK/prod")" = "$(grep -c -- '- alert: ' "$WORK/prod")"
 anchors() {
   local a

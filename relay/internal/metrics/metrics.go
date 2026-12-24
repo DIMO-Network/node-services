@@ -37,6 +37,9 @@ var (
 	// Links counts connections by state.
 	Links = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_links",
 		Help: "Connected vehicles by state. The node of a node-unlisted one is not on node-control's list: nothing is sent, and after a day it is stopped."}, []string{"state"})
+	// Linked counts what the limit of one node counts.
+	Linked = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_linked_vehicles",
+		Help: "Vehicles connected to a node, whether they send or not. MAX_VEHICLES_PER_NODE is the most that it may have."}, []string{"node"})
 )
 
 var started sync.Once

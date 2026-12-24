@@ -335,6 +335,44 @@ tests:
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
       - eval_time: 3h
         alertname: NodeRelayOwnersBehind
+  # Vehicles that send, that wait and whose node is unlisted fill the relay; stopped ones don't. One node of two is nearly full.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '1000x30 1001x30'
+      - series: 'node_relay_links{namespace="prod",pod="b",state="sending"}'
+        values: '1000x30 1001x30'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="waiting-address"}'
+        values: '150x61'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
+        values: '50x61'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
+        values: '900x61'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="a",node="acme"}'
+        values: '800x30 801x30'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="b",node="acme"}'
+        values: '800x30 801x30'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="a",node="n2"}'
+        values: '400x61'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayNearlyFull
+      - eval_time: 30m
+        alertname: NodeRelayNodeNearlyFull
+      - eval_time: 55m
+        alertname: NodeRelayNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod}
+            exp_annotations:
+              summary: "1201 vehicles are connected, and the relay takes 1500 in all. After that nobody can connect one."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+      - eval_time: 55m
+        alertname: NodeRelayNodeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: "801 vehicles are connected to node acme, and the relay takes 1000 for one node."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
   # One pod delivers to nine nodes, the other to eight.
   - interval: 1m
     input_series:

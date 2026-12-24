@@ -88,6 +88,7 @@ func (s *Set) Reload(ctx context.Context) error {
 	if n < s.stored {
 		return nil
 	}
+	before := s.byNode
 	s.byToken, s.byNode, s.checks, s.checked, s.loadedAt, s.stored = byToken, byNode, checks, ok, at, n
 	s.started = s.started || ok && max(checks.OwnerAge, checks.AddressAge) < StartCheckAge
 	if !s.Nodes.Loaded() { // which nodes there are is not known yet
@@ -95,6 +96,14 @@ func (s *Set) Reload(ctx context.Context) error {
 	}
 	for state, n := range states {
 		metrics.Links.WithLabelValues(state).Set(float64(n))
+	}
+	for node := range before {
+		if len(byNode[node]) == 0 {
+			metrics.Linked.DeleteLabelValues(node)
+		}
+	}
+	for node, linked := range byNode {
+		metrics.Linked.WithLabelValues(node).Set(float64(len(linked)))
 	}
 	return nil
 }

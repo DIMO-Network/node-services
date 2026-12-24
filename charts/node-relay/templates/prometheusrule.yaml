@@ -148,6 +148,23 @@ spec:
           annotations:
             summary: 'node-control lists no node for over half of the connected vehicles ({{ "{{" }} $value {{ "}}" }}): it lost them. Nothing of theirs is sent.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+        # Every connected vehicle counts, whether it sends or not: the relay refuses the next one when there are as many as its settings allow.
+        - alert: NodeRelayNearlyFull
+          expr: sum by (namespace) (max by (namespace, state) (node_relay_links{namespace="{{ $ns }}",state!="stopped"})) > 0.8 * {{ int .Values.env.MAX_VEHICLES }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} $value {{ "}}" }} vehicles are connected, and the relay takes {{ int .Values.env.MAX_VEHICLES }} in all. After that nobody can connect one.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+        - alert: NodeRelayNodeNearlyFull
+          expr: max by (namespace, node) (node_relay_linked_vehicles{namespace="{{ $ns }}"}) > 0.8 * {{ int .Values.env.MAX_VEHICLES_PER_NODE }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} $value {{ "}}" }} vehicles are connected to node {{ "{{" }} $labels.node {{ "}}" }}, and the relay takes {{ int .Values.env.MAX_VEHICLES_PER_NODE }} for one node.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
         - alert: NodeRelayMemory
           expr: |
             max by (namespace, pod) (container_memory_working_set_bytes{namespace="{{ $ns }}",container="node-relay",pod=~"{{ $name }}-.*"})
