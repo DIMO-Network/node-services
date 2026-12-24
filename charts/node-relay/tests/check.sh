@@ -96,20 +96,21 @@ for env in dev prod; do
 done
 cp tests/rules-tests.yaml "$WORK/"
 check "the alerts fire when they should" promtool test rules "$WORK/rules-tests.yaml"
-for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory OwnersBehind TooManyNodes NearlyFull NodeNearlyFull; do
+for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory OwnersBehind TooManyNodes NearlyFull NodeNearlyFull NodeUnlisted MostUnlisted; do
   check "alert NodeRelay$a, once" test "$(grep -c "alert: NodeRelay$a\$" "$WORK/prod")" = 1
 done
 nodes() { # nodes LIMIT COUNT
-  [[ $(render "${prod[@]}" --set "resources.limits.memory=$1" | sed -n 's/^ *expr: count by.*) > //p') == "$2" ]] || { echo "$1 isn't for $2 nodes"; return 1; }
+  [[ $(render "${prod[@]}" --set "resources.limits.memory=$1" | sed -n 's/^ *count by (namespace, pod).*) > //p') == "$2" ]] || { echo "$1 isn't for $2 nodes"; return 1; }
 }
 limits() { nodes 512Mi 8 && nodes 566Mi 8 && nodes 622Mi 10; }
 check "the memory limit says how many nodes are too many" limits
 full() { # the alerts follow the settings
   render "${prod[@]}" --set-string env.MAX_VEHICLES=4000,env.MAX_VEHICLES_PER_NODE=1200 >"$WORK/more"
-  has more 'expr: sum by .*state!="stopped".* > 0\.8 \* 4000$' && has more 'expr: max by .*node_relay_linked_vehicles.* > 0\.8 \* 1200$'
+  has more '^ *sum by .*state!="stopped".* > 0\.8 \* 4000$' && has more 'max by .*node_relay_linked_vehicles.* > 0\.8 \* 1200\) > 15$'
 }
 check "nearly full is 80% of what the settings allow" full
 check "every alert has a runbook" test "$(grep -c 'runbook_url: .*/docs/runbooks/node-relay\.md#' "$WORK/prod")" = "$(grep -c -- '- alert: ' "$WORK/prod")"
+check "every alert has a description, or Discord refuses it" test "$(grep -c '^ *description: ' "$WORK/prod-rules.yaml")" = "$(grep -c -- '- alert: ' "$WORK/prod")"
 anchors() {
   local a
   for a in $(grep -oE 'node-relay\.md#[a-z-]+' "$WORK/prod" | cut -d'#' -f2 | sort -u); do
