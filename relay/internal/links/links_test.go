@@ -116,10 +116,18 @@ func TestStore_Connect(t *testing.T) {
 	assert.Equal(t, first.Since(), again.Since())
 	assert.Equal(t, first.CreatedAt, again.CreatedAt)
 
+	// The document names another address than at that time: what was recorded until
+	// now was for that one.
+	l := link(1, "a")
+	l.Address = "https://elsewhere.example"
+	elsewhere := connect(t, s, l)
+	assert.True(t, elsewhere.Since().After(again.Since()))
+	first = connect(t, s, link(1, "a"))
+
 	// Any other choice starts from now.
 	moved := connect(t, s, link(1, "b"))
 	assert.True(t, moved.Since().After(first.Since()))
-	l := link(1, "b")
+	l = link(1, "b")
 	l.Owner = wallet(2)
 	sold := connect(t, s, l)
 	assert.True(t, sold.Since().After(moved.Since()))
@@ -313,6 +321,46 @@ func TestSet_Routes(t *testing.T) {
 
 // The relay stops by itself when it can't tell any more: the links not reread
 // for 5 minutes, or a check not completed for an hour.
+// Two reads of the links overlap, and the one that began first ends last. It knows
+// less, and changes nothing.
+func TestSet_OlderReadEndsLast(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	w.SetNodes(worldtest.Node{ID: "a", Hostname: "nodes.acme.com", ConnectCode: "c"})
+	set, _ := newSet(t, w, s)
+	connect(t, s, link(1, "a"))
+	// While the node list is read again, whoever has read a link waits for it.
+	reading, read := make(chan struct{}), make(chan struct{})
+	set.Nodes.Now = func() time.Time { close(reading); <-read; return time.Now() }
+	refreshed, older, newer := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() { refreshed <- set.Nodes.Refresh(t.Context()) }()
+	<-reading
+	go func() { older <- set.Reload(t.Context()) }()
+	began := func(n uint64) func() bool {
+		return func() bool { set.mu.RLock(); defer set.mu.RUnlock(); return set.load >= n }
+	}
+	require.Eventually(t, began(2), 5*time.Second, time.Millisecond)
+	time.Sleep(200 * time.Millisecond) // it has read the link
+	_, err := s.Delete(t.Context(), 1, "", wallet(1))
+	require.NoError(t, err)
+	go func() { newer <- set.Reload(t.Context()) }()
+	// The newer one has none to look up, so it is done but for the metrics.
+	require.Eventually(t, func() bool {
+		if !set.mu.TryRLock() {
+			return true
+		}
+		set.mu.RUnlock()
+		return false
+	}, 5*time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	close(read)
+	for _, c := range []chan error{refreshed, newer, older} {
+		require.NoError(t, <-c)
+	}
+	set.mu.RLock()
+	defer set.mu.RUnlock()
+	assert.Empty(t, set.byToken, "it is disconnected")
+}
+
 func TestLinks_ReloadFailureStopsSending(t *testing.T) {
 	old := waitStep
 	waitStep = time.Millisecond

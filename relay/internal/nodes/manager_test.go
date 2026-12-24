@@ -49,17 +49,23 @@ const (
 // fakeNode is a whole node on one TLS server: service directory, dauth, CAE and
 // din, reached by their real names through client.
 type fakeNode struct {
-	wires  sync.Map // *wire, the connections to it
-	host   string
-	srv    *httptest.Server
-	id     atomic.Pointer[pki]
-	refuse atomic.Bool // dauth: relay_not_allowed
-	enrols atomic.Int32
-	mu     sync.Mutex
-	got    []string
-	hits   atomic.Int32
-	din    atomic.Value // the name din is published under
-	dins   map[string]int
+	wires sync.Map // *wire, the connections to it
+	host  string
+	srv   *httptest.Server
+	id    atomic.Pointer[pki]
+	// others has the certificate of a service whose is not id: by its name before
+	// the host, a pki. It is what the service has, and unlisted that the directory
+	// doesn't publish it.
+	others   sync.Map
+	unlisted atomic.Bool
+	hellos   sync.Map    // by service: *atomic.Int32, connections begun
+	refuse   atomic.Bool // dauth: relay_not_allowed
+	enrols   atomic.Int32
+	mu       sync.Mutex
+	got      []string
+	hits     atomic.Int32
+	din      atomic.Value // the name din is published under
+	dins     map[string]int
 }
 
 // pki is a node's root, which here is its server's certificate too.
@@ -71,12 +77,30 @@ type pki struct {
 }
 
 // newRoot gives the node a new root, as when its CA is made anew.
-func (n *fakeNode) newRoot(t *testing.T) {
+func (n *fakeNode) newRoot(t *testing.T) { t.Helper(); n.id.Store(newPKI(t, n.host)) }
+
+// of is what service has.
+func (n *fakeNode) of(service string) *pki {
+	if id, ok := n.others.Load(service); ok {
+		return id.(*pki)
+	}
+	return n.id.Load()
+}
+
+// lists is what the directory says that service has.
+func (n *fakeNode) lists(service string) string {
+	if n.unlisted.Load() {
+		return n.id.Load().root
+	}
+	return n.of(service).root
+}
+
+func newPKI(t *testing.T, host string) *pki {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"}, DNSNames: []string{"*." + n.host},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"}, DNSNames: []string{"*." + host},
 		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 	}
@@ -86,7 +110,7 @@ func (n *fakeNode) newRoot(t *testing.T) {
 	require.NoError(t, err)
 	id := &pki{ca: ca, key: key, root: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), pool: x509.NewCertPool()}
 	id.pool.AddCert(ca)
-	n.id.Store(id)
+	return id
 }
 
 func newFakeNode(t *testing.T, host string) *fakeNode {
@@ -97,11 +121,10 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET storage-node."+host+"/.well-known/index.json", func(w http.ResponseWriter, _ *http.Request) {
-		root := n.id.Load().root
 		_ = json.NewEncoder(w).Encode(map[string]any{"services": []map[string]string{
-			{"name": "Din", "url": "https://" + n.din.Load().(string) + "." + host, "rootCertificate": root},
+			{"name": "Din", "url": "https://" + n.din.Load().(string) + "." + host, "rootCertificate": n.lists("din")},
 			{"name": "Auth", "url": "https://dauth." + host + "/signin"},
-			{"name": "CAE", "url": "https://cae." + host, "rootCertificate": root},
+			{"name": "CAE", "url": "https://cae." + host, "rootCertificate": n.lists("cae")},
 		}})
 	})
 	mux.HandleFunc("POST dauth."+host+"/signin/challenge", func(w http.ResponseWriter, r *http.Request) {
@@ -154,9 +177,12 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 	mux.HandleFunc("POST din."+host+"/", takes)
 	mux.HandleFunc("POST din2."+host+"/", takes)
 	n.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.hits.Add(1); mux.ServeHTTP(w, r) }))
-	n.srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
-		id := n.id.Load()
-		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{id.ca.Raw}, PrivateKey: id.key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: id.pool,
+	n.srv.TLS = &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		service, _, _ := strings.Cut(hello.ServerName, ".")
+		begun, _ := n.hellos.LoadOrStore(service, &atomic.Int32{})
+		begun.(*atomic.Int32).Add(1)
+		id := n.of(service)
+		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{id.ca.Raw}, PrivateKey: id.key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: n.id.Load().pool,
 			NextProtos: []string{"h2", "http/1.1"}}, nil
 	}}
 	n.srv.EnableHTTP2 = true // as din
@@ -400,20 +426,25 @@ func TestManager_NodesComeAndGo(t *testing.T) {
 // A node's new root is noticed in time, whether din could still be reached
 // (Recheck) or not (Suspect).
 func TestManager_NewRoot(t *testing.T) {
-	for name, set := range map[string]func(r *rig){
-		"by the clock":                 func(*rig) {},
-		"because din can't be reached": func(r *rig) { r.recheck, r.suspect = time.Hour, 20*time.Millisecond },
+	all := func(n *fakeNode) { n.newRoot(t) }
+	for name, c := range map[string]struct {
+		set  func(r *rig)
+		root func(n *fakeNode)
+	}{
+		"by the clock":                 {func(*rig) {}, all},
+		"because din can't be reached": {func(r *rig) { r.recheck, r.suspect = time.Hour, 20*time.Millisecond }, all},
+		"din's alone":                  {func(*rig) {}, func(n *fakeNode) { n.others.Store("din", newPKI(t, n.host)) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newFakeNode(t, "a.example")
 			r := newRig(t, a)
-			set(r)
+			c.set(r)
 			r.list.Store([]Info{{"a", "a.example", "c"}})
 			r.routes.set("a", true)
 			r.settles(t, "a")
 			r.produce(t)
 			delivers(t, a, 1)
-			a.newRoot(t)
+			c.root(a)
 			a.srv.CloseClientConnections()
 			r.produce(t)
 			delivers(t, a, 2)
@@ -466,6 +497,34 @@ func TestManager_NoRouteJustNow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	assert.ErrorIs(t, r.work(ctx, info, r.Conn(info)), errNoRoute)
+}
+
+// Somebody answers in a node's name with another certificate than its directory
+// publishes. At its din they get no event, and at its CA no token.
+func TestManager_AnotherCertificate(t *testing.T) {
+	for service, got := range map[string]func(n *fakeNode) int{
+		"din": func(n *fakeNode) int { return len(n.taken()) },
+		"cae": func(n *fakeNode) int { return int(n.enrols.Load()) },
+	} {
+		t.Run(service, func(t *testing.T) {
+			a := newFakeNode(t, "a.example")
+			r := newRig(t, a)
+			a.unlisted.Store(true)
+			a.others.Store(service, newPKI(t, a.host))
+			r.list.Store([]Info{{"a", "a.example", "c"}})
+			r.routes.set("a", true)
+			r.settles(t, "a")
+			r.produce(t)
+			require.Eventually(t, func() bool {
+				begun, ok := a.hellos.Load(service)
+				return ok && begun.(*atomic.Int32).Load() > 2
+			}, 10*time.Second, 10*time.Millisecond, "it is tried")
+			assert.Zero(t, got(a))
+
+			a.others.Delete(service) // it was that alone
+			require.Eventually(t, func() bool { return len(a.taken()) == 1 }, 10*time.Second, 10*time.Millisecond)
+		})
+	}
 }
 
 // The machine behind the relay's connection to a node goes away without a word. The

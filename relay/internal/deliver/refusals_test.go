@@ -625,6 +625,24 @@ func TestWorker_PartitionGoneAndBack(t *testing.T) {
 	assert.EqualValues(t, 2, w.parts[p].done)
 }
 
+// An event in hand is sent only as long as its token is the car that it says, and
+// only a token of the chain the relay is for is a car at all.
+func TestWorker_WhoseEvent(t *testing.T) {
+	b := newBedOf(t, 1)
+	b.route("whose", 1)
+	w := b.worker("whose", "http://127.0.0.1:1")
+	w.assigned(map[string][]int32{signalsTopic: {0}})
+	e := Event{Subject: car(1), token: 1, oldest: time.Now(), part: partition{signalsTopic, 0}}
+	assert.Len(t, w.stillOurs([]Event{e}), 1)
+	e.Subject = car(2)
+	assert.Empty(t, w.stillOurs([]Event{e}))
+
+	_, ok := w.tokenID(did(testContract, 1))
+	assert.True(t, ok)
+	_, ok = w.tokenID(strings.Replace(did(testContract, 1), ":137:", ":80002:", 1))
+	assert.False(t, ok)
+}
+
 // Going back in Kafka for one car's events counts nothing of the others' again.
 func TestWorker_ReadAgainCountsOnce(t *testing.T) {
 	b, n := newBedOf(t, 1), newFakeNode(t)

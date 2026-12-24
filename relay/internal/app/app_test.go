@@ -149,6 +149,75 @@ func (r *relayed) arrives(want ...float64) {
 	require.Eventually(r.t, func() bool { return assert.ObjectsAreEqual(want, r.taken()) }, 10*time.Second, 10*time.Millisecond, "%v", want)
 }
 
+// built is the relay as New puts it together, for the servers of w.
+func built(t *testing.T, w *worldtest.World, opts ...Option) *App {
+	t.Helper()
+	keys := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(rw, `{"keys":[]}`) }))
+	t.Cleanup(keys.Close)
+	s := settings(t)
+	s.DatabaseURL, s.DauthJWKSURL, s.SessionJWKSURL = pgtest.URL(t), keys.URL, keys.URL
+	s.NodeControlURL, s.IdentityURL, s.DirectoryURL, s.OrgHostURL = w.NodeControl.URL, w.Identity.URL, w.Directory.URL, w.OrgHost.URL
+	a, err := New(t.Context(), s, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...)
+	require.NoError(t, err)
+	t.Cleanup(a.store.Close)
+	return a
+}
+
+// What New gives a delivery and the leader is what the README says.
+func TestNew_ProductionsLimits(t *testing.T) {
+	a := built(t, worldtest.New(t))
+	w := a.manager.Worker("acme")
+	assert.Equal(t, 72*time.Hour, w.GiveUp, "as long as Kafka keeps it")
+	assert.Equal(t, 5*time.Minute, w.GrantHold)
+	assert.Equal(t, deliver.DefaultLimits, w.Limits)
+	assert.Equal(t, 24*time.Hour, a.recorder.NoGrantLimit)
+	assert.Equal(t, uint64(137), w.ChainID)
+	assert.Equal(t, contract, w.Contract)
+	assert.Equal(t, intervals{feed: 5 * time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
+	assert.Equal(t, 24*time.Hour, goneAfter)
+}
+
+// The leader does each of its jobs, by itself.
+func TestLead_DoesEachJob(t *testing.T) {
+	const soon, never = 20 * time.Millisecond, time.Hour
+	for job, c := range map[string]struct {
+		every intervals
+		cause func(w *worldtest.World, s *links.Store)
+		want  func(l links.Link) bool
+	}{
+		"the owners": {intervals{feed: never, sweep: never, owners: soon, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.SetOwner(1, wallet(2)) },
+			func(l links.Link) bool { return l.Reason == links.OwnerChanged }},
+		"the feed": {intervals{feed: soon, sweep: never, owners: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
+			func(l links.Link) bool { return l.Address == "" }},
+		"every document": {intervals{feed: never, sweep: soon, owners: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
+			func(l links.Link) bool { return l.Address == "" }},
+	} {
+		t.Run(job, func(t *testing.T) {
+			w := worldtest.New(t)
+			w.PublishAddress(did("car"), acme)
+			w.SetOwner(1, wallet(1))
+			c.every.lead, c.every.retry = soon, soon
+			a := built(t, w, func(a *App) { a.every = c.every })
+			require.NoError(t, a.directory.Follow(t.Context()))
+			_, _, err := a.store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); a.lead(ctx) }()
+			defer func() { cancel(); <-done }()
+			link := func() links.Link {
+				all, err := a.store.All(t.Context())
+				require.NoError(t, err)
+				return all[0]
+			}
+			time.Sleep(10 * soon) // each job was done once, also those that are due in an hour
+			require.False(t, c.want(link()))
+			c.cause(w, a.store)
+			require.Eventually(t, func() bool { return c.want(link()) }, 5*time.Second, soon)
+		})
+	}
+}
+
 // identity-api, or the directory, is down for 61 minutes: nothing is sent, and
 // nothing is skipped. When it is back everything arrives.
 func TestChecks_PauseWhenBlind(t *testing.T) {

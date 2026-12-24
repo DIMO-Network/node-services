@@ -236,30 +236,17 @@ func main() {
 	}
 
 	directory := client.New(cfg.DirectoryURL)
-	app := orghost.New(orghost.Options{
-		Repo:                               repo,
-		Auth:                               auth,
-		Control:                            directory,
-		Documents:                          directory,
-		PublicURL:                          publicURL,
-		RegisterPerMinute:                  cfg.RegisterRateLimitPerMinute,
-		RegisterPerCallerPerMinute:         cfg.RegisterRateLimitPerCallerPerMinute,
-		RegisterMaxPerDay:                  cfg.RegisterMaxPerDay,
-		RegisterAttemptsPerCallerPerMinute: cfg.RegisterAttemptsPerCallerPerMinute,
-		Issuers:                            cfg.IssuerDIDs,
-		Admins:                             cfg.AdminDIDs,
-		FeedReaders:                        cfg.FeedReaderDIDs,
-		Registry:                           registry,
-		IssuerAdmins:                       cfg.IssuerAdminDIDs,
-		StaticIssuer:                       cfg.IdentityIssuer,
-		NodeRatePerSecond:                  cfg.NodeRateLimitRPS,
-		NodeBurst:                          cfg.NodeRateLimitBurst,
-		AllNodesRatePerSecond:              cfg.AllNodesRateLimitRPS,
-		Policies:                           policies,
-		PageSize:                           cfg.PageSize,
-		ControlCacheTTL:                    controlTTL,
-		Log:                                log,
-	})
+	o := options(cfg)
+	o.Repo = repo
+	o.Auth = auth
+	o.Control = directory
+	o.Documents = directory
+	o.PublicURL = publicURL
+	o.Registry = registry
+	o.Policies = policies
+	o.ControlCacheTTL = controlTTL
+	o.Log = log
+	app := orghost.New(o)
 
 	go func() {
 		if err := app.Listen(fmt.Sprintf(":%d", cfg.Port)); err != nil {
@@ -288,5 +275,24 @@ func main() {
 		if err := ops.Close(); err != nil {
 			log.Error().Err(err).Msg("Ops server shutdown error")
 		}
+	}
+}
+
+// options is what the settings say about the server.
+func options(cfg *orghost.Settings) orghost.Options {
+	return orghost.Options{
+		RegisterPerMinute:                  cfg.RegisterRateLimitPerMinute,
+		RegisterPerCallerPerMinute:         cfg.RegisterRateLimitPerCallerPerMinute,
+		RegisterMaxPerDay:                  cfg.RegisterMaxPerDay,
+		RegisterAttemptsPerCallerPerMinute: cfg.RegisterAttemptsPerCallerPerMinute,
+		Issuers:                            cfg.IssuerDIDs,
+		Admins:                             cfg.AdminDIDs,
+		FeedReaders:                        cfg.FeedReaderDIDs,
+		IssuerAdmins:                       cfg.IssuerAdminDIDs,
+		StaticIssuer:                       cfg.IdentityIssuer,
+		NodeRatePerSecond:                  cfg.NodeRateLimitRPS,
+		NodeBurst:                          cfg.NodeRateLimitBurst,
+		AllNodesRatePerSecond:              cfg.AllNodesRateLimitRPS,
+		PageSize:                           cfg.PageSize,
 	}
 }
