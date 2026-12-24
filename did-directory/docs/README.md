@@ -38,15 +38,16 @@ Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control
 
 **Capacity.** vt and din remember a grant for a minute, each replica for itself. So the requests a second are **active cars x (vt replicas + din replicas) / 60**. din asks about a car when a relay sends its events, vt when a webhook's condition is met. With two replicas of each, and a webhook that is met for every car, the default 70 a second is enough for 1,000 active cars on one node, which is as many as DIMO's relay connects to one, and the default 100 for 1,500 on all nodes together. In simulation, a node at its limit was never late, and one with a fifth more cars was late 13% of the time. For more cars:
 
-| Active cars on one node | `NODE_RATE_LIMIT_RPS` / `_BURST` | `ALL_NODES_RATE_LIMIT_RPS`, at least | Directory `RATE_LIMIT_RPS` / `_BURST` | `DPOP_MAX_PROOFS_PER_SUBJECT` |
-|---|---|---|---|---|
-| up to 1,000 | 70 / 140 | 100 | 200 / 400 | 15000 |
-| 2,500 | 180 / 360 | 180 | 360 / 720 | 36000 |
-| 5,000 | 340 / 680 | 340 | 680 / 1360 | 72000 |
+| Active cars on one node | `NODE_RATE_LIMIT_RPS` / `_BURST` | `ALL_NODES_RATE_LIMIT_RPS`, at least | Directory `RATE_LIMIT_RPS` / `_BURST` | `DPOP_MAX_PROOFS_PER_SUBJECT` | Replicas of this host |
+|---|---|---|---|---|---|
+| up to 1,000 | 70 / 140 | 100 | 200 / 400 | 15000 | 1 |
+| 2,500 | 180 / 360 | 180 | 360 / 720 | 36000 | 3 |
+| 5,000 | 340 / 680 | 340 | 680 / 1360 | 72000 | 5 |
 
 - What a question costs depends on what is written about the car, and the rates don't know that. An ordinary one is 10 to 40 statements, one after the other, and one about a large fleet with many roles and bookings up to 80. Past 200 statements, or 512 KiB of records, it is a costly one, and an asker has a single turn for those: the next waits up to 2 s for it, without a connection, and then gets the same as one that waited for `AUTHORIZE_CONCURRENCY`. So who asks costly questions holds up itself. Every question has 4 s, waiting included, and then says 500 as if it took too much to read, never a refusal.
 - With 0.5 CPU, 10 connections and the database 1 ms away or nearer, 67 questions a second from one node (1,000 cars), and 100 a second about one caller, such as a relay or an oracle that sends for many cars, were all answered, 95% of them within 0.4 s, and mostly within 0.05 s. Beside a node with 70 costly ones a second the others mostly got theirs within 0.25 s. In 3 of 71 runs of 15 s, each time while other work kept the machine busy, everybody waited for seconds; with 4 connections it was 6 of 63, in quiet minutes too. So each replica opens at most 10 (`pool_max_conns` in `DATABASE_URL` sets another number). Many callers at an own issuer are many askers: what they cost together has no limit here.
 - The first two rows were simulated; the third is the same arithmetic.
+- The replicas are for `AUTHORIZE_CONCURRENCY`, which each counts for itself: four questions at once, at up to 50 ms each, are 80 a second. With the database 1 ms away one takes some 25 ms on a quiet machine, and more under load. This is computed and wasn't run. A second replica for when one is away comes on top.
 - `ALL_NODES_RATE_LIMIT_RPS` is for this node alone: add what the other nodes use at the same time. The directory's limit is twice that, so this host's own issuers keep half.
 - `DPOP_MAX_PROOFS_PER_SUBJECT` counts one DID's proofs over six minutes, on all replicas together. At 15000 it stops vt's DID, or din's, at about 41 requests a second, whatever `NODE_RATE_LIMIT_RPS` says. A caller at this host's own issuer has as many again for requests that only take access back.
 - A proxy in front of this host or the directory may have its own limit for each client address. dimo-node's Traefik allows 100 a second on each of its pods, which one node passes at 1,500 cars.
