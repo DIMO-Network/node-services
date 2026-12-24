@@ -189,6 +189,15 @@ func TestSet_WhoWaits(t *testing.T) {
 	})
 }
 
+func TestSet_RS256Only(t *testing.T) {
+	s := &Set{Keys: map[string]*rsa.PublicKey{"a": signingKey}}
+	require.NoError(t, find(s, "a"))
+	for _, m := range []jwt.SigningMethod{jwt.SigningMethodRS512, jwt.SigningMethodPS256, jwt.SigningMethodHS256, jwt.SigningMethodNone} {
+		_, err := s.Keyfunc(&jwt.Token{Method: m, Header: map[string]any{"kid": "a"}})
+		require.Error(t, err, m.Alg())
+	}
+}
+
 func TestSet_FetchesAgainEveryHour(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		i := issuing(t, "a", 0)

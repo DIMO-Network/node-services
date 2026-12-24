@@ -43,9 +43,12 @@ func Remote(url string, failed func(error)) *Set {
 //
 // It is due every TTL whatever the requests name, so a key the issuer has removed stops
 // verifying within that time, and on a key ID it does not hold at most once every
-// Interval, so a new key is picked up promptly. Nobody waits for the next time it is due,
-// only for a fetch that runs: requests with unknown keys can't put off when a new one is
-// found.
+// Interval, so a new key is picked up promptly. A fetch that fails keeps the keys there
+// were, on purpose: an issuer that is away doesn't make its tokens bad. So a removed key
+// verifies for as long as nothing can be fetched.
+//
+// Nobody waits for the next time it is due, only for a fetch that runs: requests with
+// unknown keys can't put off when a new one is found.
 //
 // Its fields are set before the first use. After that Keys and AttemptedAt are the Set's.
 type Set struct {
@@ -145,9 +148,12 @@ func (s *Set) refresh(done chan struct{}) {
 	close(done)
 }
 
-// Keyfunc is Key for a jwt.Parser, which must allow RS256 only. It waits no longer than
+// Keyfunc is Key for a jwt.Parser, and refuses what isn't RS256. It waits no longer than
 // Timeout.
 func (s *Set) Keyfunc(t *jwt.Token) (any, error) {
+	if t.Method != jwt.SigningMethodRS256 {
+		return nil, errors.New("token must be RS256")
+	}
 	kid, _ := t.Header["kid"].(string)
 	if k, ok := s.Key(context.Background(), kid); ok {
 		return k, nil
