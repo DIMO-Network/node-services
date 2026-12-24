@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/aarondl/null/v8"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ func TestReadme_SignatureCheck(t *testing.T) {
 	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
-		t.Skip("python3 is not here")
+		testenv.Missing(t, "python3 is not here")
 	}
 	readme, err := os.ReadFile("../../../README.md")
 	require.NoError(t, err)
