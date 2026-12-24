@@ -144,7 +144,10 @@ read the database or a backup of it can sign calls as vt.
    says `webhook delivery failed` with the reason, then `webhook disabled due to
    excessive failures`.
 2. Calls that a receiver refused are gone: they aren't in the dead-letter
-   stream, and nothing sends them again.
+   stream, and nothing sends them again. So are those that vt didn't send because
+   the endpoint had just given no answer five times
+   (`vt_dispatcher_delivery_total{outcome="not_tried"}`, and `webhook call dropped`
+   in the log): they don't count as failed deliveries.
 3. The dead-letter stream has readings for which an owner's queue was full (below),
    and those that vt couldn't evaluate, such as while
    the org host didn't answer. Check `vt_nats_consume_total{outcome="dlq"}`,

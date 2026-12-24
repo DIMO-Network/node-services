@@ -17,8 +17,12 @@ import (
 // So there is a worker for the next owner as long as few have endpoints that hang:
 // of 32 workers and the 10 more, three such owners take 32, 8 and 1, and a fourth
 // the last. Then the next waits until one of those calls ends, and is first in turn.
+//
+// A job whose receiver is being tried (Breaker) stays here until that is over, and
+// its owner's others go before it. So it takes no worker.
 type fairQueue struct {
 	size, workers int
+	admit         func(Job) admission
 
 	mu               sync.Mutex
 	changed          *sync.Cond
@@ -42,8 +46,8 @@ func withRoom(n int) int { return n + n/ownerShare }
 // workersFor is how many workers there are for an owner alone to have n.
 func workersFor(n int) int { return max(withRoom(n), n+1) }
 
-func newFairQueue(size, workers int) *fairQueue {
-	q := &fairQueue{size: withRoom(size), workers: workersFor(workers), owners: map[string]*ownerQueue{}}
+func newFairQueue(size, workers int, admit func(Job) admission) *fairQueue {
+	q := &fairQueue{size: withRoom(size), workers: workersFor(workers), admit: admit, owners: map[string]*ownerQueue{}}
 	q.changed = sync.NewCond(&q.mu)
 	return q
 }
@@ -92,9 +96,18 @@ func (q *fairQueue) nextLocked() (Job, bool) {
 		if !q.closed && o.running > 0 && (free == 1 || o.running >= ownerShare*free) {
 			continue
 		}
-		j := o.jobs[0]
-		o.jobs[0] = Job{}
-		o.jobs = o.jobs[1:]
+		at, says := q.firstToGo(o.jobs)
+		if at < 0 {
+			continue
+		}
+		j := o.jobs[at]
+		j.admission = says
+		if at == 0 {
+			o.jobs[0] = Job{}
+			o.jobs = o.jobs[1:]
+		} else {
+			o.jobs = slices.Delete(o.jobs, at, at+1)
+		}
 		q.turn = slices.Delete(q.turn, i, i+1)
 		if len(o.jobs) > 0 {
 			q.turn = append(q.turn, o)
@@ -107,6 +120,23 @@ func (q *fairQueue) nextLocked() (Job, bool) {
 		return j, true
 	}
 	return Job{}, false
+}
+
+// firstToGo is the first of an owner's jobs that doesn't have to wait for a trial, or
+// -1. It must be taken: it may be a trial itself.
+func (q *fairQueue) firstToGo(jobs []Job) (int, admission) {
+	tried := "" // the URL that the last one waits for; often all of them do
+	for i, j := range jobs {
+		if tried != "" && j.Trigger.TargetURI == tried {
+			continue
+		}
+		says := q.admit(j)
+		if says != later {
+			return i, says
+		}
+		tried = j.Trigger.TargetURI
+	}
+	return -1, later
 }
 
 func (q *fairQueue) done(owner string) {

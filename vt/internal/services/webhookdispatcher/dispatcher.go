@@ -53,17 +53,6 @@ import (
 // the rest.
 var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrUpstream)
 
-// errHostCircuitOpen is the failure recorded when the receiver's circuit breaker
-// short-circuits a send (finding #3e). It carries WebhookFailureCode so
-// onFailure treats a fail-fast skip like a real delivery failure - advancing
-// the trigger gate and the persistent failure count so a dead target is
-// eventually disabled rather than fast-failing forever.
-var errHostCircuitOpen = richerrors.Error{
-	Code:        webhooksender.WebhookFailureCode,
-	Err:         errors.New("receiver circuit breaker open"),
-	ExternalMsg: "receiver circuit breaker open",
-}
-
 // Sender delivers a single webhook to its target URL. The body is the
 // payload pre-marshaled by the dispatcher: one json.Marshal serves both the
 // HTTP body and the audit record (scale review #17b - it used to be
@@ -115,7 +104,8 @@ type Job struct {
 	// job is sent as it is.
 	Recheck func(ctx context.Context) (*models.Trigger, error)
 
-	queued time.Time
+	queued    time.Time
+	admission admission // the host breaker's
 }
 
 // DefaultRecheckAfter is Config.RecheckAfter's default. A receiver that keeps up has none that wait so long. With one that
@@ -173,11 +163,11 @@ type Config struct {
 	// PerHostRPS so a short spike doesn't queue.
 	PerHostBurst int
 
-	// HostBreakerThreshold is the number of consecutive delivery failures at one
-	// target URL that trips its circuit breaker (finding #3e). Once
-	// open, jobs for that URL fail fast instead of parking a worker on
-	// JobTimeout. 0 uses defaultHostBreakerThreshold; a negative value
-	// disables the host breaker.
+	// HostBreakerThreshold is the number of consecutive sends of one owner to one
+	// target URL without an answer that trips its circuit breaker (finding #3e).
+	// Once open, jobs for that URL are dropped instead of parking a worker on
+	// JobTimeout, and don't count as failed deliveries. 0 uses
+	// defaultHostBreakerThreshold; a negative value disables the host breaker.
 	HostBreakerThreshold int
 	// BreakerCooldown is how long a tripped host (and trigger) breaker stays
 	// open before a half-open trial. 0 uses defaultBreakerCooldown.
@@ -212,8 +202,8 @@ type Dispatcher struct {
 	coalescer *failureCoalescer
 	log       zerolog.Logger
 
-	// hostBreaker fails a send fast when a receiver (a target URL) is unhealthy
-	// (finding #3e). Owned by the dispatcher. triggerBreaker is the live
+	// hostBreaker keeps calls from a receiver (an owner's target URL) that gives
+	// no answer (finding #3e). Owned by the dispatcher. triggerBreaker is the live
 	// per-trigger failure gate (finding #3d) shared with the listener's
 	// ShouldAttemptWebhook; nil disables it.
 	hostBreaker    *Breaker
@@ -350,9 +340,8 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		log:         log,
 
 		cooling: map[coolingKey]struct{}{},
-
-		queue: newFairQueue(cfg.QueueSize, cfg.Workers),
 	}
+	d.queue = newFairQueue(cfg.QueueSize, cfg.Workers, d.admit)
 	flush := cfg.FailureFlushInterval
 	if flush == 0 {
 		flush = DefaultFailureFlushInterval
@@ -408,6 +397,8 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // left so the caller can nak the JetStream message.
 func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 	if d.cfg.Workers <= 0 {
+		// Without a queue there is nowhere to wait for a trial.
+		j.admission = d.admit(j)
 		d.process(ctx, j)
 		return nil
 	}
@@ -445,6 +436,14 @@ func (d *Dispatcher) worker(ctx context.Context, id int) {
 	}
 }
 
+// receiverOf is whose endpoint a job goes to. It is the whole URL and not its host: on
+// a host that many use, one webhook whose path hangs would otherwise keep back
+// everybody else's calls. And it is the owner's: what another's calls met says nothing
+// about this one's.
+func receiverOf(t *models.Trigger) string { return t.OwnerDid + " " + t.TargetURI }
+
+func (d *Dispatcher) admit(j Job) admission { return d.hostBreaker.Admit(receiverOf(j.Trigger)) }
+
 // process runs the full delivery + bookkeeping for a single job. Used by
 // both the worker pool and the inline mode.
 //
@@ -458,6 +457,11 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	ctx, cancel := context.WithTimeout(detach(parent), d.cfg.JobTimeout)
 	defer cancel()
 
+	receiver := receiverOf(j.Trigger)
+	if j.admission == trial {
+		defer d.hostBreaker.EndTrial(receiver)
+	}
+
 	if j.Recheck != nil && !j.queued.IsZero() && start.Sub(j.queued) >= d.cfg.RecheckAfter {
 		trigger, err := j.Recheck(ctx)
 		if trigger == nil || err != nil {
@@ -470,6 +474,16 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 		}
 		j.Trigger = trigger
 	}
+	if j.admission == refused && receiverOf(j.Trigger) == receiver {
+		// Nobody asked the endpoint for this one, so it is no failed delivery: a
+		// webhook would be switched off for an outage of seconds. One that stays
+		// dead fails its trials, and is switched off for those.
+		d.log.Info().Str("triggerId", j.Trigger.ID).Msg("webhook call dropped: its endpoint gave no answer just before")
+		circuitOpen.Inc()
+		deliveryTotal.WithLabelValues("not_tried").Inc()
+		return
+	}
+	receiver = receiverOf(j.Trigger)
 
 	// Marshal ONCE per job: the same bytes serve every retry attempt's HTTP
 	// body and the audit record (scale review #17b - the payload used to be
@@ -484,10 +498,6 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 		return
 	}
 
-	// The receiver is the whole URL and not its host: on a host that many use, one
-	// webhook whose path hangs would otherwise fail everybody else's, and switch
-	// them off.
-	receiver := j.Trigger.TargetURI
 	delay := d.cfg.RetryInitialDelay
 	var lastErr error
 retryLoop:
@@ -501,13 +511,9 @@ retryLoop:
 			}
 			delay *= 5
 		}
-		// Circuit breaker: if this receiver is unhealthy,
-		// fail fast instead of parking this worker on a doomed send (finding
-		// #3e). Recorded as a webhook failure so the trigger gate + failure
-		// count still advance and stop enqueueing the dead target. Don't
-		// retry into an open circuit.
-		if d.hostBreaker != nil && !d.hostBreaker.Allow(receiver) {
-			lastErr = errHostCircuitOpen
+		// Don't retry into an open circuit. The job was sent once at least, and
+		// failed.
+		if attempt > 0 && d.hostBreaker.Tripped(receiver) {
 			circuitOpen.Inc()
 			break retryLoop
 		}
@@ -524,9 +530,7 @@ retryLoop:
 		}
 		err := d.sender.SendWebhookBody(ctx, j.Trigger, body)
 		if err == nil {
-			if d.hostBreaker != nil {
-				d.hostBreaker.RecordSuccess(receiver)
-			}
+			d.hostBreaker.RecordSuccess(receiver)
 			d.onSuccess(ctx, j, body)
 			deliveryTotal.WithLabelValues("ok").Inc()
 			deliveryLatency.WithLabelValues("ok").Observe(time.Since(start).Seconds())
@@ -535,15 +539,14 @@ retryLoop:
 		lastErr = err
 		// Only a TRANSPORT failure (unreachable, or no answer in time) counts
 		// against the circuit breaker. Any HTTP-status failure (4xx/5xx) means the
-		// receiver responded, so it must NOT trip the shared breaker and
-		// fast-fail a healthy sibling trigger with the same URL
+		// receiver responded, so it closes the breaker as a success does, and
+		// doesn't keep back a healthy sibling trigger with the same URL
 		// (finding #4a). That includes 429 (adversarial review F1): a
-		// rate-limiting receiver is alive and asking to slow down - an open
-		// breaker would fail EVERY job to that host with a WebhookFailureCode
-		// error, so innocent sibling triggers on a shared receiver would
-		// accumulate failure counts toward permanent disablement.
-		if d.hostBreaker != nil && errors.Is(err, webhooksender.ErrUnreachable) {
+		// rate-limiting receiver is alive and asking to slow down.
+		if errors.Is(err, webhooksender.ErrUnreachable) {
 			d.hostBreaker.RecordFailure(receiver)
+		} else {
+			d.hostBreaker.RecordSuccess(receiver)
 		}
 		// Permanent errors (4xx other than 408/425/429) won't recover on
 		// retry. Skip remaining attempts so we don't burn per-host rate-

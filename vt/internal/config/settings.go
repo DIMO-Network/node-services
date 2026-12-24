@@ -127,9 +127,9 @@ type DispatcherSettings struct {
 	// Kept below the sender's ~30s http client timeout so a wedged receiver
 	// is cut loose sooner and stops parking a worker (finding #3e).
 	JobTimeout time.Duration `env:"JOB_TIMEOUT" envDefault:"35s"`
-	// HostBreakerThreshold is the consecutive delivery failures at one target URL
-	// that trip its circuit breaker (finding #3e). 0 uses the dispatcher
-	// default; negative disables the host breaker.
+	// HostBreakerThreshold is how many sends of one owner to one target URL
+	// without an answer, in a row, trip its circuit breaker (finding #3e). 0 uses
+	// the dispatcher default; negative disables the host breaker.
 	HostBreakerThreshold int `env:"HOST_BREAKER_THRESHOLD" envDefault:"5"`
 	// BreakerCooldown is how long a tripped host or trigger breaker stays open
 	// before a half-open trial (findings #3d/#3e). 0 uses the dispatcher

@@ -313,6 +313,9 @@ A delivery succeeds when your endpoint answers with a 2xx status within 20 secon
 | takes too long | tries once more, up to 35 seconds after it began, then counts one failed delivery |
 | answers another 4xx, or a redirect | counts one failed delivery |
 | answers 429 | drops the call, and doesn't count it |
+| gave no answer five times in a row, tries included | makes no call to that URL for 30 seconds: drops yours, and doesn't count them |
+
+After those 30 seconds vt sends one call, once. Your other calls to that URL wait for what becomes of it, while those to your other URLs go on. With any answer the waiting ones are all sent; without one that call counts as failed, the waiting ones are dropped, and the next 30 seconds begin. Another owner's webhooks with the same URL have no part in this, and each vt replica goes by its own calls.
 
 **A call that failed is not sent again later.** The next reading that meets the condition makes a new one.
 

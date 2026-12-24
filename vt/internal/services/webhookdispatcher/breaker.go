@@ -25,13 +25,13 @@ const DefaultBreakerCooldown = 30 * time.Second
 //     `cooldown`, instead of waiting for the ~5-min webhook-cache refresh to
 //     reflect the failure count the dispatcher writes to Postgres.
 //
-//   - #3(e) receiver circuit breaker, keyed by target URL: the dispatcher
-//     calls Allow() before sending so one dead receiver fails fast instead of
-//     parking a worker on JobTimeout for every job aimed at it.
+//   - #3(e) receiver circuit breaker, keyed by owner and target URL: the queue
+//     asks Admit() before it hands out a call, so one dead receiver doesn't
+//     park a worker on JobTimeout for every job aimed at it.
 //
-// A key trips OPEN after `threshold` consecutive failures and fails fast for
-// `cooldown`; after cooldown a single half-open trial is allowed (via Allow)
-// so recovery is automatic. A success closes the key (and drops its entry,
+// A key trips OPEN after `threshold` consecutive failures and stays so for
+// `cooldown`. Then Admit lets one call through as a trial, and the others wait
+// for what becomes of it. A success closes the key (and drops its entry,
 // keeping the map bounded to currently-failing keys).
 type Breaker struct {
 	mu        sync.Mutex
@@ -45,6 +45,7 @@ type Breaker struct {
 type breakerEntry struct {
 	failures  int
 	openUntil time.Time // zero == closed
+	trial     bool      // one is under way
 	lastSeen  time.Time
 }
 
@@ -70,7 +71,7 @@ func NewBreaker(threshold int, cooldown time.Duration, maxKeys int) *Breaker {
 	}
 }
 
-// Tripped reports whether key is currently open, WITHOUT consuming the
+// Tripped reports whether key is currently open, WITHOUT starting the
 // half-open trial. Used by the enqueue-time gate, which only wants to observe
 // breaker state, not advance it. A nil breaker is never tripped.
 func (b *Breaker) Tripped(key string) bool {
@@ -86,31 +87,51 @@ func (b *Breaker) Tripped(key string) bool {
 	return b.now().Before(e.openUntil)
 }
 
-// Allow reports whether a request for key may proceed, consuming the single
-// half-open trial once the cooldown has elapsed. Closed (or unknown) -> true.
-// Open within cooldown -> false (fail fast). Open past cooldown -> true exactly
-// once; the window is re-armed so concurrent callers keep failing fast until
-// the trial resolves via RecordSuccess/RecordFailure. A nil breaker always
-// allows.
-func (b *Breaker) Allow(key string) bool {
+// admission is what Admit says about a call.
+type admission int
+
+const (
+	admitted admission = iota
+	trial              // admitted, and the others wait until EndTrial
+	later              // a trial is under way
+	refused            // open
+)
+
+// Admit says what becomes of a call to key. Whoever gets trial calls EndTrial
+// once the call is over. A nil breaker admits everything.
+func (b *Breaker) Admit(key string) admission {
 	if b == nil {
-		return true
+		return admitted
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	e, ok := b.entries[key]
 	if !ok || e.openUntil.IsZero() {
-		return true
+		return admitted
 	}
 	now := b.now()
 	e.lastSeen = now
-	if now.Before(e.openUntil) {
-		return false
+	switch {
+	case now.Before(e.openUntil):
+		return refused
+	case e.trial:
+		return later
 	}
-	// Cooldown elapsed: hand out one half-open trial and re-arm the window so
-	// a flood of queued jobs doesn't all pile onto a still-dead receiver.
-	e.openUntil = now.Add(b.cooldown)
-	return true
+	e.trial = true
+	return trial
+}
+
+// EndTrial lets the next call be the trial, if this one ended without a word from
+// the receiver, as when it wasn't to be sent any more.
+func (b *Breaker) EndTrial(key string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if e, ok := b.entries[key]; ok {
+		e.trial = false
+	}
 }
 
 // RecordFailure counts a failure for key and opens it once the consecutive

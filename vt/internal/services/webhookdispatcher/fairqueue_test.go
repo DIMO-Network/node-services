@@ -72,9 +72,11 @@ func TestDispatcher_ASlowReceiverHoldsUpItsOwnerOnly(t *testing.T) {
 	require.Zero(t, d.queue.running)
 }
 
+func admitAll(Job) admission { return admitted }
+
 func TestFairQueue_OwnersTakeTurns(t *testing.T) {
 	t.Parallel()
-	q := newFairQueue(100, 100)
+	q := newFairQueue(100, 100, admitAll)
 	for _, owner := range []string{"a", "a", "a", "b", "b", "c"} {
 		require.True(t, q.put(ownedJob(owner)))
 	}
@@ -107,9 +109,9 @@ func TestFairQueue_Shares(t *testing.T) {
 		return running
 	}
 	for n := 1; n <= 100; n++ {
-		require.Equal(t, n, hang(newFairQueue(1000, n), "alone"), n)
+		require.Equal(t, n, hang(newFairQueue(1000, n, admitAll), "alone"), n)
 	}
-	q := newFairQueue(1000, 32)
+	q := newFairQueue(1000, 32, admitAll)
 	var got []int
 	for _, owner := range []string{"a", "b", "c", "d"} {
 		got = append(got, hang(q, owner))
@@ -119,7 +121,7 @@ func TestFairQueue_Shares(t *testing.T) {
 	require.Equal(t, 1, hang(q, "e"), "the next owner is before those with a call")
 
 	// Places: as many as were asked for, for one alone, and some for the next.
-	q = newFairQueue(12, 1)
+	q = newFairQueue(12, 1, admitAll)
 	places := func(owner string) (n int) {
 		for q.put(ownedJob(owner)) {
 			n++

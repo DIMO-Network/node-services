@@ -28,7 +28,7 @@ var (
 		Namespace: "vt",
 		Subsystem: "dispatcher",
 		Name:      "delivery_total",
-		Help:      "Webhook delivery outcomes from the dispatcher path: ok, error, rate_limited, or withdrawn (not sent, because it waited and was no longer to be sent by then).",
+		Help:      "Webhook delivery outcomes from the dispatcher path: ok, error, rate_limited, withdrawn (not sent, because it waited and was no longer to be sent by then), or not_tried (not sent, because its endpoint gave no answer just before).",
 	}, []string{"outcome"})
 
 	overShareTotal = promauto.NewCounter(prometheus.CounterOpts{
@@ -57,7 +57,7 @@ var (
 		Namespace: "vt",
 		Subsystem: "dispatcher",
 		Name:      "circuit_open_total",
-		Help:      "Number of sends skipped fast because the circuit breaker of the target URL was open. A dead receiver stops parking workers once it trips.",
+		Help:      "Number of calls not sent, or not tried again, because the circuit breaker of the target URL was open. A dead receiver stops parking workers once it trips.",
 	})
 
 	// rateLimitedTotal is the third delivery outcome (adversarial review F1):
