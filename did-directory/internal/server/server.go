@@ -30,8 +30,8 @@ type options struct {
 }
 
 // WithMirror serves the directory as a read-only mirror that m keeps in
-// sync: reads go through m.Read, writes are refused and /health reports m's
-// progress.
+// sync: m decides what reads are answered from, writes are refused and /health
+// reports m's progress.
 func WithMirror(m *mirror.Mirror) Option {
 	return func(o *options) { o.mirror = m }
 }
@@ -74,11 +74,13 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	entriesHandler := handlers.NewEntriesHandler(log)
 	exportHandler := handlers.NewExportHandler(st, cfg.ExportPageSize, log)
 
-	// A mirror's reads go through it; the central registry's are served as is.
-	read := func(h fiber.Handler) fiber.Handler { return h }
-	submit := submitHandler.Handle
+	// The central registry answers every read from its store. A mirror answers
+	// only from what it has verified, and that may be a copy made for one read.
+	read := func(route func(st store.Store) fiber.Handler) fiber.Handler { return route(st) }
+	export, submit := exportHandler.Handle, submitHandler.Handle
 	if o.mirror != nil {
 		read = o.mirror.Read
+		export = o.mirror.Own(export)
 		submit = o.mirror.RefuseWrite
 	}
 
@@ -89,15 +91,15 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 
 	// Export endpoint (must be before /:did to avoid capture). A mirror
 	// exports what it holds, so mirrors can chain.
-	app.Get("/export", readLimit, exportHandler.Handle)
-	app.Get("/registry/entries", readLimit, read(entriesHandler.Handle(st)))
+	app.Get("/export", readLimit, export)
+	app.Get("/registry/entries", readLimit, read(entriesHandler.Handle))
 
 	// DID operations.
 	app.Post("/:did", writeLimit, submit)
-	app.Get("/:did", readLimit, read(resolveHandler.HandleResolve(st)))
-	app.Get("/:did/data", readLimit, read(resolveHandler.HandleData(st)))
-	app.Get("/:did/control", readLimit, read(resolveHandler.HandleControl(st)))
-	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle(st)))
+	app.Get("/:did", readLimit, read(resolveHandler.HandleResolve))
+	app.Get("/:did/data", readLimit, read(resolveHandler.HandleData))
+	app.Get("/:did/control", readLimit, read(resolveHandler.HandleControl))
+	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle))
 
 	return app
 }

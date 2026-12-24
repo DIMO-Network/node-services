@@ -1,27 +1,33 @@
 // Package mirror runs a did-directory as a verified, read-only copy of the
 // central registry.
 //
-// A mirror pulls the central registry's GET /export in seq order and runs
-// every operation through the checks stored history is held to
-// (handlers.Validator.CheckReplay: what POST /:did runs, less the rules that
-// apply only to a new operation, such as the app profile) before it stores
-// it, at the central registry's seq and createdAt. Registry
-// operations are self-certifying, so a mirror can fall behind or stop, but
-// it cannot be made to serve an operation the central registry could not
-// have accepted. On the first operation that fails a check it halts: it
-// applies nothing more, since every later operation of that DID chains on the
-// one it refused, and keeps serving what it has.
+// A mirror pulls the central registry's GET /export in seq order and replays it
+// (package replay): it checks every record's receipt and place in the log, every
+// registry entry's root signatures, and every operation by the rules that stored
+// history is held to, and stores it at the central registry's seq and
+// createdAt. So whoever answers in the registry's name can hold records back, but
+// cannot make the mirror serve one that the registry did not vouch for or could
+// not have accepted. At the first record that breaks a rule the mirror halts: it
+// applies nothing more, since every later record builds on the one it refused.
 //
-// It serves the read routes from its own store while it is fresh: it has
-// confirmed within MaxLag that it holds everything the upstream holds. Past
-// that every read goes to the upstream, and is refused (503) when the
-// upstream does not answer. A read of a DID it does not hold yet also goes to
-// the upstream, so a DID created moments ago resolves (read-your-writes). So
-// does a read that asks for the latest with Cache-Control: no-cache, which is
-// how a reader that must see an update made moments ago (the org host's
-// register check) gets past the mirror's copy; it is refused (503) when the
-// upstream does not answer. It refuses writes: clients submit to the central
-// registry directly.
+// It serves reads while it is fresh: it has confirmed within MaxLag that it holds
+// everything the upstream holds, and the log has come to the end of every pinned
+// root key's window. Otherwise it refuses every read (503). It never passes on
+// what the upstream says, because nobody would have checked it.
+//
+// A fresh mirror answers from its own store, but for two kinds of read. One is of
+// a DID it does not hold, which may have been made moments ago (read-your-writes).
+// The other asks for the latest with Cache-Control: no-cache, which is how a
+// reader that must see an update made moments ago (the org host's register check)
+// gets past the mirror's copy. For these the mirror fetches the DID's log, the
+// logs of the controllers it names and the registry entries, replays them the
+// same way into a store of their own, and answers from that (fetch.go). It
+// refuses the read if anything is wrong, or if the upstream does not answer.
+//
+// It refuses writes: clients submit to the central registry directly.
+//
+// What no mirror can tell yet is that the upstream holds something back, or that
+// a stolen receipt key vouched for a record. That takes signed checkpoints.
 package mirror
 
 import (
@@ -34,18 +40,19 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/replay"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
+	"golang.org/x/sync/singleflight"
 )
 
 // Response headers a mirror sets on every read.
@@ -55,7 +62,8 @@ const (
 	// LagHeader is how long ago, in milliseconds, the mirror last confirmed
 	// it held everything the upstream held. Absent before the first time.
 	LagHeader = "X-Registry-Lag-Ms"
-	// SourceHeader is "upstream" on a read the central registry answered.
+	// SourceHeader is "upstream" on a read that the mirror's own store did not
+	// answer, but a verified replay of what the upstream has.
 	SourceHeader = "X-Registry-Source"
 )
 
@@ -65,11 +73,7 @@ const (
 	// line wraps it in its receipt and a few short fields. The 4x is generous
 	// margin.
 	maxLineBytes = 4*did.MaxOperationBytes + 16<<10
-	// maxForwardBytes bounds a read forwarded to the upstream. The largest is
-	// an audit log at MAX_OPERATIONS_PER_DID full-size operations.
-	maxForwardBytes = 128 << 20
-	forwardTimeout  = 3 * time.Second
-	maxBackoff      = 10 * time.Second
+	maxBackoff   = 10 * time.Second
 	// pauseAlert is how long a pause lasts before it is logged as an error.
 	pauseAlert = 15 * time.Minute
 )
@@ -82,11 +86,11 @@ type Options struct {
 	PageSize int
 	// PollInterval is how often a caught-up mirror polls.
 	PollInterval time.Duration
-	// MaxLag is how stale the mirror may be before reads go to the upstream.
+	// MaxLag is how stale the mirror may be before it refuses reads.
 	MaxLag time.Duration
 	// Network is REGISTRY_NETWORK, the central registry's, and RootPins are the
-	// root keys pinned for it. They are the store's too. A log for another
-	// network, or one whose entries another root signed, halts the mirror.
+	// root keys pinned for it, both as the store was opened with. A log for
+	// another network, or one whose entries another root signed, halts the mirror.
 	Network  string
 	RootPins []did.RootPin
 	// MaxOps is MAX_OPERATIONS_PER_DID. Set it to the central registry's.
@@ -123,7 +127,7 @@ type Status struct {
 	// upstream held; nil before the first time.
 	LagMs    *int64 `json:"lagMs"`
 	MaxLagMs int64  `json:"maxLagMs"`
-	// Stale is true when reads go to the upstream.
+	// Stale is true when that is longer than MaxLag. Reads are refused then.
 	Stale bool `json:"stale"`
 	// PausedSince is set while the mirror waits at a record whose createdAt is
 	// more than five minutes ahead of its clock. One of the two clocks is wrong.
@@ -141,18 +145,20 @@ type exportLine struct {
 
 // Mirror replicates the central registry into a store.
 type Mirror struct {
-	opts     Options
-	upstream *url.URL // opts.Upstream, parsed: forwards take only its scheme and host
-	st       store.Store
-	replay   *replay.Applier
-	log      zerolog.Logger
+	opts   Options
+	st     store.Store
+	replay *replay.Applier
+	log    zerolog.Logger
+
+	lookups singleflight.Group // by what is looked up
+	replays chan struct{}      // has an item for each that is under way
 
 	applied     atomic.Int64
 	upstreamSeq atomic.Int64
 	confirmed   atomic.Pointer[confirmation] // nil before the first
 	pausedSince atomic.Pointer[time.Time]
 	halt        atomic.Pointer[Halt]
-	wasStale    atomic.Bool
+	noted       error // what the log last said of notServing. Run's own.
 }
 
 // confirmation is a moment at which the mirror held everything the upstream held.
@@ -166,8 +172,8 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 	if opts.Client == nil {
 		opts.Client = &http.Client{
 			Timeout: 10 * time.Second,
-			// The upstream answers reads itself; a redirect would send a
-			// forwarded read somewhere it did not name.
+			// The upstream answers itself. Following a redirect would send a
+			// request to wherever its answer names.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
@@ -177,20 +183,17 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 	if opts.PageSize <= 0 {
 		opts.PageSize = 100
 	}
-	upstream, err := url.Parse(opts.Upstream)
-	if err != nil || upstream.Host == "" {
-		// config.LoadConfig refuses such a URL; forwards then fail closed.
-		upstream = &url.URL{}
+	if opts.MaxOps <= 0 {
+		opts.MaxOps = config.DefaultMaxOperationsPerDID
 	}
-	m := &Mirror{
-		opts:     opts,
-		upstream: upstream,
-		st:       st,
-		replay:   replay.New(st, opts.Network, opts.MaxOps, opts.Now),
-		log:      log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
+	return &Mirror{
+		opts:    opts,
+		st:      st,
+		replay:  replay.New(st, opts.Network, opts.MaxOps, opts.Now),
+		log:     log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
+		replays: make(chan struct{}, maxReplays),
+		noted:   errBehind,
 	}
-	m.wasStale.Store(true)
-	return m
 }
 
 // Init resumes from the last seq the store holds. It fails on options that no
@@ -208,12 +211,13 @@ func (m *Mirror) Init(ctx context.Context) error {
 	return nil
 }
 
-// Run syncs until ctx ends or the mirror halts. A halted mirror keeps serving.
+// Run syncs until ctx ends or the mirror halts. A halted mirror serves until it is
+// stale.
 func (m *Mirror) Run(ctx context.Context) {
 	backoff := m.opts.PollInterval
 	for ctx.Err() == nil {
 		caughtUp, err := m.SyncPage(ctx)
-		m.noteStale()
+		m.noteServing()
 		var wait time.Duration
 		switch {
 		case m.halt.Load() != nil:
@@ -420,7 +424,7 @@ func (m *Mirror) stop(rec *exportLine, reason string) error {
 			Int64("seq", h.Seq).Str("did", h.DID).Str("cid", h.CID).Str("reason", reason).
 			Int64("applied", m.applied.Load()).
 			Msg("MIRROR HALTED: a record from the upstream fails verification. Nothing after it is applied; " +
-				"what was applied is still served, and reads go to the upstream once the lag bound passes.")
+				"what was applied is served until the lag bound passes, and then every read is refused.")
 	}
 	return m.halt.Load()
 }
@@ -441,20 +445,38 @@ func (m *Mirror) Lag() (lag time.Duration, ok bool) {
 	return m.opts.Now().Sub(last.at), true
 }
 
-// Stale reports whether reads go to the upstream: the mirror has not
-// confirmed within MaxLag that it holds everything the upstream holds.
+// Stale reports whether the mirror has not confirmed within MaxLag that it holds
+// everything the upstream holds.
 func (m *Mirror) Stale() bool {
 	lag, ok := m.Lag()
 	return !ok || lag > m.opts.MaxLag
 }
 
-func (m *Mirror) noteStale() {
-	stale := m.Stale()
-	if m.wasStale.Swap(stale) == stale {
+// Why a mirror refuses every read.
+var (
+	errBehind = errors.New("this registry mirror is behind the central registry")
+	errPins   = errors.New("this registry mirror has not come to the entries that its root keys are pinned to")
+)
+
+// notServing returns why the mirror refuses every read now, nil if it does not.
+func (m *Mirror) notServing() error {
+	if m.Stale() {
+		return errBehind
+	}
+	if !m.confirmed.Load().registry.PinsReached() {
+		return errPins
+	}
+	return nil
+}
+
+func (m *Mirror) noteServing() {
+	reason := m.notServing()
+	if errors.Is(reason, m.noted) {
 		return
 	}
-	if stale {
-		m.log.Warn().Int64("seq", m.applied.Load()).Dur("maxLag", m.opts.MaxLag).Msg("Mirror is stale: reads go to the upstream")
+	m.noted = reason
+	if reason != nil {
+		m.log.Warn().Int64("seq", m.applied.Load()).Dur("maxLag", m.opts.MaxLag).AnErr("reason", reason).Msg("Mirror refuses reads")
 	} else {
 		m.log.Info().Int64("seq", m.applied.Load()).Msg("Mirror caught up: serving reads")
 	}
@@ -478,51 +500,65 @@ func (m *Mirror) Status() Status {
 	return s
 }
 
-// Read wraps a read route. A fresh mirror answers from its store and asks the
-// upstream only about a DID it does not hold; a stale one sends every read
-// to the upstream, and so does any mirror for a read that asks for the latest
-// (Cache-Control: no-cache).
-func (m *Mirror) Read(local fiber.Handler) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		latest := asksForLatest(c)
-		if latest || m.Stale() {
-			fw, err := m.forward(c, latest)
+// Read makes a read route of one that answers from the store it is given, for a
+// DID (the parameter did) or for the registry's entries. See the package's
+// comment for which store that is, and when there is none.
+func (m *Mirror) Read(route func(st store.Store) fiber.Handler) fiber.Handler {
+	local := route(m.st)
+	return m.Own(func(c *fiber.Ctx) error {
+		m.setHeaders(c)
+		// Fiber reuses the request's memory, and other requests may wait for the
+		// lookup.
+		didStr, latest := strings.Clone(c.Params("did")), asksForLatest(c)
+		switch {
+		case didStr == "" && !latest:
+			return local(c)
+		case didStr != "" && !did.CanExist(didStr):
+			return local(c) // It is a 404 at the central registry too.
+		case !latest:
+			held, err := m.st.Exists(c.Context(), didStr)
 			if err != nil {
-				m.setHeaders(c)
-				if latest {
-					m.log.Warn().Err(err).Str("path", c.Path()).Msg("A read asked for the latest and the upstream did not answer: read refused")
-					return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-						"error": "the read asked for the latest (Cache-Control: no-cache) and the central registry did not answer",
-					})
-				}
-				m.log.Warn().Err(err).Str("path", c.Path()).Msg("Mirror is stale and the upstream did not answer: read refused")
-				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-					"error": "the registry mirror is behind and the central registry did not answer",
-				})
+				m.log.Error().Err(err).Str("path", c.Path()).Msg("Read refused: the store does not answer")
+				return unavailable(c, "this registry mirror cannot read its store")
 			}
-			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Bool("latest", latest).Msg("Read answered by the upstream")
-			return m.send(c, fw)
+			if held {
+				return local(c)
+			}
 		}
 
-		if err := local(c); err != nil {
-			return err
+		st, err := m.lookup(didStr, latest)
+		switch {
+		case err == nil:
+			c.Set(SourceHeader, "upstream")
+			return route(st)(c)
+		case errors.Is(err, errUnknownDID):
+			return local(c) // It does not hold the DID either, so this is a 404.
+		case errors.Is(err, errBusy):
+			c.Set(fiber.HeaderRetryAfter, "1")
+			return unavailable(c, "this registry mirror is verifying too many reads: try again")
+		default:
+			m.log.Warn().Err(err).Str("path", c.Path()).Bool("latest", latest).Msg("Read refused: what the upstream has could not be verified")
+			return unavailable(c, "this registry mirror could not verify the answer with the central registry")
 		}
-		m.setHeaders(c)
-		if c.Response().StatusCode() != fiber.StatusNotFound {
-			return nil
+	})
+}
+
+// Own wraps a route that serves only what the mirror's own store holds, such as
+// the export that another mirror follows. A mirror that refuses reads refuses
+// this too: the other one would take an old log for the latest, and a log that is
+// being rebuilt for one that was reset.
+func (m *Mirror) Own(h fiber.Handler) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if reason := m.notServing(); reason != nil {
+			m.setHeaders(c)
+			return unavailable(c, reason.Error())
 		}
-		// A DID the central registry accepted after the mirror's last poll.
-		// Within the lag bound the local 404 stands if the upstream does not
-		// answer.
-		fw, err := m.forward(c, false)
-		if err != nil || fw.status >= 500 {
-			return nil //nolint:nilerr // the local 404 stands when the upstream does not answer
-		}
-		if fw.status != fiber.StatusNotFound {
-			m.log.Debug().Str("path", c.Path()).Int("status", fw.status).Msg("Read of a DID this mirror does not hold yet answered by the upstream")
-		}
-		return m.send(c, fw)
+		return h(c)
 	}
+}
+
+func unavailable(c *fiber.Ctx, reason string) error {
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": reason})
 }
 
 // RefuseWrite answers POST /:did on a mirror: clients submit to the central
@@ -542,12 +578,6 @@ func (m *Mirror) setHeaders(c *fiber.Ctx) {
 	}
 }
 
-type forwarded struct {
-	status      int
-	contentType string
-	body        []byte
-}
-
 // asksForLatest reports whether the request's Cache-Control carries the
 // no-cache directive.
 func asksForLatest(c *fiber.Ctx) bool {
@@ -557,53 +587,4 @@ func asksForLatest(c *fiber.Ctx) bool {
 		}
 	}
 	return false
-}
-
-// forward asks the upstream the same read. The target is the upstream's
-// scheme and host with the request's routed path and query: nothing from the
-// raw request line can name another host. A read that asks for the latest
-// asks the upstream the same way, so it passes through a chain of mirrors to
-// the central registry.
-func (m *Mirror) forward(c *fiber.Ctx, latest bool) (*forwarded, error) {
-	if m.upstream.Host == "" {
-		return nil, errors.New("no upstream to forward to")
-	}
-	path := string(c.Request().URI().Path())
-	if !strings.HasPrefix(path, "/") {
-		return nil, fmt.Errorf("refusing to forward path %q", path)
-	}
-	target := &url.URL{
-		Scheme:   m.upstream.Scheme,
-		Host:     m.upstream.Host,
-		Path:     strings.TrimRight(m.upstream.Path, "/") + path,
-		RawQuery: string(c.Request().URI().QueryString()),
-	}
-	ctx, cancel := context.WithTimeout(c.UserContext(), forwardTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	if latest {
-		req.Header.Set(fiber.HeaderCacheControl, "no-cache")
-	}
-	resp, err := m.opts.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxForwardBytes))
-	if err != nil {
-		return nil, err
-	}
-	return &forwarded{status: resp.StatusCode, contentType: resp.Header.Get(fiber.HeaderContentType), body: body}, nil
-}
-
-func (m *Mirror) send(c *fiber.Ctx, fw *forwarded) error {
-	m.setHeaders(c)
-	c.Set(SourceHeader, "upstream")
-	if fw.contentType != "" {
-		c.Set(fiber.HeaderContentType, fw.contentType)
-	}
-	return c.Status(fw.status).Send(fw.body)
 }

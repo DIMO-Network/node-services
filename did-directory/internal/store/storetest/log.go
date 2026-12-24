@@ -43,7 +43,7 @@ func (l *Log) next() (int64, string) {
 // Branch returns a copy of the log that goes on by itself.
 func (l *Log) Branch() *Log {
 	branch := *l
-	branch.Lines = slices.Clip(l.Lines)
+	branch.Lines = slices.Clone(l.Lines)
 	return &branch
 }
 

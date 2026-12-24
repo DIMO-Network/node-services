@@ -58,14 +58,13 @@ type Settings struct {
 
 	// UpstreamURL, when set, runs the directory as a verified read-only
 	// mirror of the central registry at that URL: it pulls GET /export,
-	// checks every operation as POST /:did does, serves the read routes and
-	// refuses writes.
+	// checks every record against RegistryRootKeys and by the registry's own
+	// rules, serves the read routes and refuses writes.
 	UpstreamURL string `yaml:"UPSTREAM_URL"`
 	// MirrorPollInterval is how often a caught-up mirror polls the upstream.
 	MirrorPollInterval time.Duration `yaml:"MIRROR_POLL_INTERVAL"`
 	// MirrorMaxLag is how long a mirror may go without confirming it holds
-	// everything the upstream holds. Past it, every read goes to the
-	// upstream, and is refused (503) when the upstream does not answer.
+	// everything the upstream holds. Past it, every read is refused (503).
 	MirrorMaxLag time.Duration `yaml:"MIRROR_MAX_LAG"`
 
 	// RateLimitRPS and RateLimitBurst limit the read routes (GET /export,

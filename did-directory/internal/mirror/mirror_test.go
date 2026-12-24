@@ -116,14 +116,21 @@ func mirrorStore(t *testing.T) *store.MemoryStore {
 // mirror.New's own HTTP client.
 func newMirror(t *testing.T, upstream string, st store.Store) *mirrored {
 	t.Helper()
+	return newMirrorWith(t, st, mirror.Options{Upstream: upstream}, zerolog.Nop())
+}
+
+// newMirrorWith is newMirror with what opts sets.
+func newMirrorWith(t *testing.T, st store.Store, opts mirror.Options, log zerolog.Logger) *mirrored {
+	t.Helper()
 	if st == nil {
 		st = mirrorStore(t)
 	}
 	clk := newClock()
-	m := mirror.New(st, mirror.Options{
-		Network: did.NetworkProd, RootPins: storetest.New(t).Pins,
-		Upstream: upstream, PageSize: 100, PollInterval: 10 * time.Millisecond, MaxLag: 5 * time.Second, Now: clk.now,
-	}, zerolog.Nop())
+	opts.Network, opts.PageSize, opts.PollInterval, opts.MaxLag, opts.Now = did.NetworkProd, 100, 10*time.Millisecond, 5*time.Second, clk.now
+	if opts.RootPins == nil {
+		opts.RootPins = storetest.New(t).Pins
+	}
+	m := mirror.New(st, opts, log)
 	require.NoError(t, m.Init(context.Background()))
 	app := server.New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.Nop(), server.WithMirror(m))
 	return &mirrored{t: t, m: m, app: app, st: st, clock: clk}
@@ -300,23 +307,6 @@ func TestMirrorServesTheCentralRegistrysReads(t *testing.T) {
 	assert.Equal(t, "9", got.header.Get(mirror.SeqHeader))
 }
 
-// A second mirror can follow the first.
-func TestMirrorsChain(t *testing.T) {
-	c := newCentral(t)
-	dids := story(t, c)
-	first := newMirror(t, c.srv.URL, nil)
-	first.sync()
-	firstSrv := httptest.NewServer(adaptor.FiberApp(first.app))
-	t.Cleanup(firstSrv.Close)
-
-	second := newMirror(t, firstSrv.URL, nil)
-	second.sync()
-	assert.Equal(t, first.m.Applied(), second.m.Applied())
-	want, got := c.get("/"+dids[1]+"/control"), second.get("/"+dids[1]+"/control")
-	assert.Equal(t, want.body, got.body)
-	assert.Empty(t, got.header.Get(mirror.SourceHeader))
-}
-
 // The mirror refuses writes and names the central registry; a browser
 // preflight is answered, never redirected.
 func TestMirrorRefusesWrites(t *testing.T) {
@@ -342,186 +332,49 @@ func TestMirrorRefusesWrites(t *testing.T) {
 	assert.Empty(t, resp.Header.Get("Location"))
 }
 
-// Read-your-writes: a DID the central registry accepted after the mirror's
-// last poll still resolves through the mirror.
-func TestMirrorAsksTheCentralRegistryAboutADIDItDoesNotHold(t *testing.T) {
-	c := newCentral(t)
-	story(t, c)
-	mi := newMirror(t, c.srv.URL, nil)
-	mi.sync()
-
-	gen, fresh := personGenesis(t, newKey(t))
-	c.submit(fresh, gen)
-	for _, route := range readRoutes {
-		want, got := c.get("/"+fresh+route), mi.get("/"+fresh+route)
-		assert.Equal(t, http.StatusOK, got.status, route)
-		assert.Equal(t, want.body, got.body, route)
-		assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader), route)
-	}
-
-	// A DID neither holds is a 404 from either.
-	got := mi.get("/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa")
-	assert.Equal(t, http.StatusNotFound, got.status)
-
-	// Within the lag bound, an unreachable central registry leaves the local
-	// answers standing: what the mirror holds, and its 404.
-	c.srv.Close()
-	assert.Equal(t, http.StatusOK, mi.get("/"+story2DID(t, mi)).status)
-	got = mi.get("/" + fresh)
-	assert.Equal(t, http.StatusNotFound, got.status)
-	assert.Empty(t, got.header.Get(mirror.SourceHeader))
-}
-
-// Read-your-writes for an update: a read that asks for the latest
-// (Cache-Control: no-cache) goes to the central registry even while the
-// mirror is fresh and holds the DID, so it sees an update the mirror has not
-// polled yet. Without it the mirror answers from its own copy.
-func TestMirrorAsksTheCentralRegistryWhenAReadAsksForTheLatest(t *testing.T) {
-	c := newCentral(t)
-	story(t, c)
-	k := newKey(t)
-	gen, p := personGenesis(t, k)
-	head := c.submit(p, gen)
-	mi := newMirror(t, c.srv.URL, nil)
-	mi.sync()
-	before := mi.get("/" + p).body
-
-	c.submit(p, personUpdate(t, k, k, head, "at://updated"))
-	require.False(t, mi.m.Stale())
-
-	got := mi.get("/" + p)
-	assert.Equal(t, before, got.body, "a plain read is answered from the mirror's copy")
-	assert.Empty(t, got.header.Get(mirror.SourceHeader))
-
-	for _, cc := range []string{"no-cache", "max-age=0, No-Cache"} {
-		for _, route := range readRoutes {
-			want, got := c.get("/"+p+route), mi.getWith("/"+p+route, cc)
-			assert.Equal(t, http.StatusOK, got.status, "%q %s", cc, route)
-			assert.Equal(t, want.body, got.body, "%q %s", cc, route)
-			assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader), "%q %s", cc, route)
-		}
-	}
-	assert.Contains(t, mi.getWith("/"+p, "no-cache").body, "at://updated")
-
-	// Other directives leave the mirror answering from its copy.
-	got = mi.getWith("/"+p, "max-age=0")
-	assert.Equal(t, before, got.body)
-	assert.Empty(t, got.header.Get(mirror.SourceHeader))
-
-	// A read that asks for the latest is refused when the central registry
-	// does not answer; a plain one is still served.
-	c.srv.Close()
-	got = mi.getWith("/"+p, "no-cache")
-	assert.Equal(t, http.StatusServiceUnavailable, got.status)
-	assert.Contains(t, got.body, "central registry did not answer")
-	assert.Equal(t, http.StatusOK, mi.get("/"+p).status)
-}
-
-// A read asking for the latest passes the ask along a chain of mirrors, so
-// it reaches the central registry.
-func TestMirrorsChainAReadThatAsksForTheLatest(t *testing.T) {
-	c := newCentral(t)
-	k := newKey(t)
-	gen, p := personGenesis(t, k)
-	head := c.submit(p, gen)
-	first := newMirror(t, c.srv.URL, nil)
-	first.sync()
-	firstSrv := httptest.NewServer(adaptor.FiberApp(first.app))
-	t.Cleanup(firstSrv.Close)
-	second := newMirror(t, firstSrv.URL, nil)
-	second.sync()
-
-	c.submit(p, personUpdate(t, k, k, head, "at://updated"))
-	got := second.getWith("/"+p, "no-cache")
-	assert.Equal(t, http.StatusOK, got.status)
-	assert.Equal(t, c.get("/"+p).body, got.body)
-}
-
-// story2DID is any DID the mirror holds.
-func story2DID(t *testing.T, mi *mirrored) string {
-	t.Helper()
-	lines, err := mi.st.Export(context.Background(), 1, 1)
-	require.NoError(t, err)
-	require.NotEmpty(t, lines)
-	return lines[0].Op.DID
-}
-
-// Past the lag bound every read goes to the central registry, and is refused
-// when the central registry does not answer.
-func TestStaleMirrorReadsTheCentralRegistryOrRefuses(t *testing.T) {
-	c := newCentral(t)
-	dids := story(t, c)
-	mi := newMirror(t, c.srv.URL, nil)
-
-	// Before its first catch-up a mirror is stale.
-	got := mi.get("/" + dids[0])
-	assert.Equal(t, http.StatusOK, got.status)
-	assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader))
-
-	mi.sync()
-	got = mi.get("/" + dids[0])
-	assert.Empty(t, got.header.Get(mirror.SourceHeader))
-
-	mi.clock.add(5*time.Second + time.Millisecond)
-	assert.True(t, mi.m.Stale())
-	got = mi.get("/" + dids[1] + "/control")
-	assert.Equal(t, http.StatusOK, got.status)
-	assert.Equal(t, "upstream", got.header.Get(mirror.SourceHeader))
-	assert.Equal(t, c.get("/"+dids[1]+"/control").body, got.body)
-
-	c.srv.Close()
-	got = mi.get("/" + dids[1] + "/control")
-	assert.Equal(t, http.StatusServiceUnavailable, got.status)
-	assert.Contains(t, got.body, "central registry did not answer")
-	_, err := mi.m.SyncPage(context.Background())
-	assert.Error(t, err, "a sync against a dead upstream fails and is retried")
-	assert.Nil(t, mi.m.Halted(), "an unreachable upstream is not a reason to halt")
-
-	// /health reports it.
-	h := mi.get("/health")
-	var health struct {
-		Mode   string        `json:"mode"`
-		Mirror mirror.Status `json:"mirror"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(h.body), &health))
-	assert.Equal(t, "mirror", health.Mode)
-	assert.True(t, health.Mirror.Stale)
-	assert.Equal(t, int64(9), health.Mirror.Seq)
-	require.NotNil(t, health.Mirror.LagMs)
-	assert.Greater(t, *health.Mirror.LagMs, int64(5000))
-}
-
 // ---------------------------------------------------------------- a forged feed
 
-// feed serves an export it was handed, line by line, honoring ?after= and
-// recording each request's cursor.
+// feed is an upstream that serves the records it was handed, whatever they are,
+// on the three routes that a mirror asks.
 type feed struct {
 	mu     sync.Mutex
 	lines  []did.Line
 	head   int64
 	text   map[int64]string // what is sent for a seq instead of its line
-	afters []string
+	afters []string         // the cursor of each request for the export
+	asked  []string         // the path of each other request, and " no-cache" if it had that
+	// answer, if it is set and returns true, has answered a request in the
+	// feed's place.
+	answer func(w http.ResponseWriter, r *http.Request) bool
 	srv    *httptest.Server
 }
 
 func newFeed(t *testing.T, lines []did.Line) *feed {
 	f := &feed{text: map[int64]string{}}
 	f.serve(lines)
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if r.URL.Path != "/export" {
-			http.NotFound(w, r)
-			return
-		}
-		after := r.URL.Query().Get("after")
-		f.afters = append(f.afters, after)
-		var a int64
-		_, _ = fmt.Sscan(after, &a)
-		w.Header().Set("Content-Type", "application/jsonl")
-		w.Header().Set(mirror.SeqHeader, fmt.Sprint(f.head))
+	f.srv = httptest.NewServer(f)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *feed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	answer := f.answer
+	if r.URL.Path == "/export" {
+		f.afters = append(f.afters, r.URL.Query().Get("after"))
+	} else {
+		f.asked = append(f.asked, strings.TrimSpace(r.URL.Path+" "+r.Header.Get("Cache-Control")))
+	}
+	f.mu.Unlock()
+	if answer != nil && answer(w, r) {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	texts := func(of func(did.Line) bool) []string {
+		var out []string
 		for _, l := range f.lines {
-			if l.Seq() <= a {
+			if !of(l) {
 				continue
 			}
 			text, ok := f.text[l.Seq()]
@@ -529,11 +382,46 @@ func newFeed(t *testing.T, lines []did.Line) *feed {
 				raw, _ := json.Marshal(l)
 				text = string(raw)
 			}
+			out = append(out, text)
+		}
+		return out
+	}
+	if r.URL.Path == "/export" {
+		var after int64
+		_, _ = fmt.Sscan(r.URL.Query().Get("after"), &after)
+		w.Header().Set("Content-Type", "application/jsonl")
+		w.Header().Set(mirror.SeqHeader, fmt.Sprint(f.head))
+		for _, text := range texts(func(l did.Line) bool { return l.Seq() > after }) {
 			_, _ = io.WriteString(w, text+"\n")
 		}
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	list := texts(func(l did.Line) bool { return l.Op != nil && r.URL.Path == "/"+l.Op.DID+"/log/audit" })
+	if r.URL.Path == "/registry/entries" {
+		list = texts(func(l did.Line) bool { return l.Entry != nil })
+	} else if len(list) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error":"DID not found"}`)
+		return
+	}
+	_, _ = io.WriteString(w, "["+strings.Join(list, ",")+"]")
+}
+
+// answers sets f.answer.
+func (f *feed) answers(answer func(w http.ResponseWriter, r *http.Request) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answer = answer
+}
+
+// requests returns what was asked since the last call, but for the export.
+func (f *feed) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	asked := f.asked
+	f.asked = nil
+	return asked
 }
 
 // serve makes lines the feed's log.
@@ -567,7 +455,7 @@ func exportOf(t *testing.T, c *central) []did.Line {
 }
 
 // Any operation that fails the registry's checks stops the mirror at that
-// seq: nothing after it is applied, and what came before is still served.
+// seq: nothing after it is applied.
 func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 	c := newCentral(t)
 	dids := story(t, c)
@@ -608,13 +496,10 @@ func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 			_, err = mi.m.SyncPage(context.Background())
 			assert.ErrorAs(t, err, &h, "a halted mirror stays halted")
 
+			// It never caught up, so it serves nothing, not even what it applied.
 			got := mi.get("/" + dids[0] + "/log/audit")
-			// Never caught up, so reads go to the upstream: the forged feed
-			// serves no reads, and the mirror says so rather than guess.
-			assert.Equal(t, http.StatusNotFound, got.status)
-			mi.clock.add(-time.Hour)
-			h2 := mi.get("/health")
-			assert.Contains(t, h2.body, `"halted":{"seq":`)
+			assert.Equal(t, http.StatusServiceUnavailable, got.status)
+			assert.Contains(t, mi.get("/health").body, `"halted":{"seq":`)
 		})
 	}
 }

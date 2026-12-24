@@ -111,3 +111,7 @@ func IsValidDID(did string) bool {
 	_, err := ParseDID(did)
 	return err == nil
 }
+
+// CanExist reports whether DeriveFromGenesis can return did. No directory holds
+// any other.
+func CanExist(did string) bool { return didPattern.MatchString(did) }

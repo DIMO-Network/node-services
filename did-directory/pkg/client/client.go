@@ -181,9 +181,9 @@ func (c *Client) Resolve(ctx context.Context, didStr string) (*did.DIDDocument, 
 }
 
 // ResolveLatest is Resolve past a mirror's copy: it asks with
-// Cache-Control: no-cache, which a mirror answers from the central registry
-// (503 when that does not answer), so it sees an update made moments ago. A
-// central registry answers it as it answers Resolve.
+// Cache-Control: no-cache, which a mirror answers from what the central registry
+// has now, once it has verified that (503 when it can't), so it sees an update
+// made moments ago. A central registry answers it as it answers Resolve.
 func (c *Client) ResolveLatest(ctx context.Context, didStr string) (*did.DIDDocument, error) {
 	return c.resolve(ctx, didStr, true)
 }

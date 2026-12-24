@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -175,4 +176,14 @@ func TestIsValidDID(t *testing.T) {
 	assert.True(t, IsValidDID("did:dimo:abcdef1234567890abcdef12"))
 	assert.False(t, IsValidDID("did:plc:abcdef"))
 	assert.False(t, IsValidDID(""))
+}
+
+func TestCanExist(t *testing.T) {
+	derived, err := DeriveFromGenesis(&Operation{Type: OpTypeCreate})
+	require.NoError(t, err)
+	assert.True(t, CanExist(derived))
+	for _, s := range []string{"", "did:dimo:", derived[:len(derived)-1], derived + "a", " " + derived, derived + "\n",
+		"did:dimo:abcdef1234567890abcdef12", "did:plc:" + derived[len(DIDPrefix):], strings.ToUpper(derived)} {
+		assert.False(t, CanExist(s), "%q", s)
+	}
 }
