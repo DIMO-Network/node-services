@@ -205,7 +205,7 @@ func (w *WebhookSender) SendWebhookBody(ctx context.Context, t *models.Trigger, 
 		if errors.As(err, &urlErr) {
 			return richerrors.Error{
 				Code: WebhookFailureCode,
-				Err:  fmt.Errorf("invalid URL: %w", err),
+				Err:  fmt.Errorf("invalid URL: %w", safetransport.WithoutURL(err)),
 			}
 		}
 		return fmt.Errorf("failed to create webhook request: %w", err)
@@ -230,7 +230,7 @@ func (w *WebhookSender) SendWebhookBody(ctx context.Context, t *models.Trigger, 
 	if err != nil {
 		return richerrors.Error{
 			Code: WebhookFailureCode,
-			Err:  fmt.Errorf("%w: failed to POST to webhook: %w", ErrUnreachable, err),
+			Err:  fmt.Errorf("%w: failed to POST to webhook: %w", ErrUnreachable, safetransport.WithoutURL(err)),
 		}
 	}
 	defer drainAndClose(resp.Body)
@@ -240,8 +240,8 @@ func (w *WebhookSender) SendWebhookBody(ctx context.Context, t *models.Trigger, 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return richerrors.Error{
 			Code: WebhookFailureCode,
-			Err: fmt.Errorf("%w: webhook returned status code %d (redirect to %q); redirects are not followed, register the final URL",
-				ErrPermanent, resp.StatusCode, resp.Header.Get("Location")),
+			Err: fmt.Errorf("%w: webhook returned status code %d (redirect); redirects are not followed, register the final URL",
+				ErrPermanent, resp.StatusCode),
 		}
 	}
 

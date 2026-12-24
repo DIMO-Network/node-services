@@ -585,8 +585,7 @@ retryLoop:
 func (d *Dispatcher) onRateLimited(j Job, err error) {
 	rateLimitedTotal.Inc()
 	evt := d.log.Warn().Err(err).
-		Str("triggerId", j.Trigger.ID).
-		Str("targetUri", j.Trigger.TargetURI)
+		Str("triggerId", j.Trigger.ID)
 	var rl *webhooksender.RateLimitedError
 	if errors.As(err, &rl) && rl.RetryAfter > 0 {
 		evt = evt.Dur("retryAfter", rl.RetryAfter)

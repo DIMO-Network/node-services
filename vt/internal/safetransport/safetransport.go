@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"syscall"
 	"time"
 
@@ -170,6 +171,17 @@ func (p *Policy) Client(timeout time.Duration) *http.Client {
 		Transport:     p.Transport(),
 		CheckRedirect: checkRedirect,
 	}
+}
+
+// WithoutURL returns the reason of an error of http.Client.Do, without the URL that
+// it repeats. The path and query of a webhook's URL are often what lets one call it,
+// and errors go to the log.
+func WithoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 func checkRedirect(req *http.Request, via []*http.Request) error {

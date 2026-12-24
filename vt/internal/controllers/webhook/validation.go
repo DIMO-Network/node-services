@@ -53,13 +53,13 @@ func (w *WebhookController) verifyWebhookURL(ctx context.Context, targetURL stri
 		if errors.Is(err, safetransport.ErrBlockedAddress) {
 			return richerrors.Error{
 				ExternalMsg: errMsgBlockedTarget,
-				Err:         fmt.Errorf("verification request refused: %w", err),
+				Err:         fmt.Errorf("verification request refused: %w", safetransport.WithoutURL(err)),
 				Code:        fiber.StatusBadRequest,
 			}
 		}
 		return richerrors.Error{
 			ExternalMsg: "Failed to call target URL",
-			Err:         fmt.Errorf("failed to call target URL: %w", err),
+			Err:         fmt.Errorf("failed to call target URL: %w", safetransport.WithoutURL(err)),
 			Code:        fiber.StatusBadRequest,
 		}
 	}
@@ -113,7 +113,7 @@ func (w *WebhookController) validateTargetURL(ctx context.Context, targetURL str
 	if err != nil {
 		return richerrors.Error{
 			ExternalMsg: "Invalid webhook URL",
-			Err:         err,
+			Err:         safetransport.WithoutURL(err),
 			Code:        fiber.StatusBadRequest,
 		}
 	}

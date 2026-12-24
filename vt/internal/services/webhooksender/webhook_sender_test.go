@@ -510,3 +510,19 @@ func TestWebhookSender_ReusesConnectionWhenReceiverSendsBody(t *testing.T) {
 		})
 	}
 }
+
+// The URL of a webhook often holds what lets one call it, and errors are logged.
+func TestSendWebhook_ErrorsDoNotRepeatTheURL(t *testing.T) {
+	t.Parallel()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "/hook?key=s3cret")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	s := NewWebhookSender(&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
+	for _, target := range []string{"http://127.0.0.1:1/hook?key=s3cret", redirect.URL + "/?key=s3cret", "http://bad host/s3cret"} {
+		err := s.SendWebhookBody(t.Context(), &models.Trigger{TargetURI: target}, []byte("{}"))
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "s3cret")
+	}
+}
