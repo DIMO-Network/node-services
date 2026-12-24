@@ -25,6 +25,10 @@ const (
 	DefaultThreshold = 1 << 20 // 1 MiB
 	// DefaultPrefix is the object key prefix for externalized blobs.
 	DefaultPrefix = "cloudevent/blobs/"
+	// maxInline is the most bytes that an inline event may take as a message. NATS
+	// takes 1 MiB, and counts the message's headers, which have most of the event's
+	// header a second time.
+	maxInline = 1<<20 - 2*convert.MaxHeaderBytes
 )
 
 // ObjectStore persists externalized payload blobs.
@@ -58,15 +62,16 @@ func New(store ObjectStore, prefix string, threshold int) *Splitter {
 }
 
 // MaybeSplit returns the event unchanged when its data payload is at or
-// below the threshold. Otherwise it uploads the raw payload bytes to the
+// below the threshold and fits in a message. Otherwise it uploads the raw payload bytes to the
 // object store under the key buildBlobKey derives from the event and returns
 // the event with data stripped and DataIndexKey set to the blob key. The
-// threshold applies to the decoded `data` payload only, never the header.
+// threshold applies to the decoded `data` payload only, never the header; what
+// fits in a message is for the event as it is sent, in base64 if its data is.
 //
 // An undecodable data_base64 is the sender's fault (convert.ErrValidation); a
 // failed upload is objstore.ErrUnavailable, which the sender retries.
 func (s *Splitter) MaybeSplit(ctx context.Context, event cloudevent.RawEvent) (cloudevent.StoredEvent, error) {
-	if dataPayloadLen(&event) <= s.threshold {
+	if dataPayloadLen(&event) <= s.threshold && fitsInline(&event) {
 		return cloudevent.StoredEvent{RawEvent: event}, nil
 	}
 
@@ -90,6 +95,14 @@ func (s *Splitter) MaybeSplit(ctx context.Context, event cloudevent.RawEvent) (c
 		RawEvent:     cloudevent.RawEvent{CloudEventHeader: event.CloudEventHeader},
 		DataIndexKey: key,
 	}, nil
+}
+
+func fitsInline(ev *cloudevent.RawEvent) bool {
+	if len(ev.Data)+len(ev.DataBase64) < maxInline/2 {
+		return true // data that isn't JSON is sent in base64, a third longer
+	}
+	message, err := ev.MarshalJSON()
+	return err != nil || len(message) <= maxInline
 }
 
 func dataPayloadLen(ev *cloudevent.RawEvent) int {
