@@ -303,53 +303,41 @@ func (s *Server) asController(ctx context.Context, ev *delegation.Evaluator, req
 	return ev.AuthorizeController(ctx, req.Caller, orgs, req.Vehicle, req.Abilities, at)
 }
 
-// grantsTo returns the delegations to caller, or to an org it acts for, that a
-// chain over the vehicle from its controllers leads to: the caller's own first,
-// then by org. all is false when there were too many to look at every one: then
-// it is what was found at each party that a controller let pass grants on, looked
-// at alone, so that one of them who wrote too many takes no room from the others.
-//
-// A former controller's lead to nothing but the history of its time, so they are
-// looked at only when some of that is asked for, or a hard delete may be the
-// answer, and separately.
-func (s *Server) grantsTo(ctx context.Context, state *control.State, req AuthorizeRequest, live, former []string, at time.Time) (grants []store.Stored, all bool, err error) {
-	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
-	grants, all, err = s.resolver.shared(ctx, q, live)
-	if err != nil {
-		return nil, false, err
-	}
-	if state.HardDeleted || slices.ContainsFunc(req.Abilities, func(a string) bool { return delegation.ClassOf(a) == delegation.Historical }) {
-		more, complete, err := s.resolver.shared(ctx, q, former)
-		if err != nil {
-			return nil, false, err
-		}
-		grants, all = append(grants, more...), all && complete
-	}
+// historical is whether a former controller's grants may answer req: they lead to
+// nothing but the history of its time, and to a hard delete.
+func historical(state *control.State, req AuthorizeRequest) bool {
+	return state.HardDeleted || slices.ContainsFunc(req.Abilities, func(a string) bool { return delegation.ClassOf(a) == delegation.Historical })
+}
+
+// toCaller returns those of grants that are to the caller, or to an org it acts
+// for: the caller's own first, then by org.
+func (s *Server) toCaller(ctx context.Context, caller string, grants []store.Stored) ([]store.Stored, error) {
 	to := map[string]string{} // by URI
 	var orgs []string
 	for _, g := range grants {
 		to[g.URI] = assignee(g)
-		if a := to[g.URI]; a != req.Caller && !slices.Contains(orgs, a) {
+		if a := to[g.URI]; a != caller && !slices.Contains(orgs, a) {
 			orgs = append(orgs, a)
 		}
 	}
-	if orgs, err = s.repo.Store.ActingFor(ctx, req.Caller, orgs); err != nil {
-		return nil, false, resolveErr(err)
+	orgs, err := s.repo.Store.ActingFor(ctx, caller, orgs)
+	if err != nil {
+		return nil, resolveErr(err)
 	}
-	grants = slices.DeleteFunc(grants, func(g store.Stored) bool { return to[g.URI] != req.Caller && !slices.Contains(orgs, to[g.URI]) })
+	grants = slices.DeleteFunc(grants, func(g store.Stored) bool { return to[g.URI] != caller && !slices.Contains(orgs, to[g.URI]) })
 	slices.SortStableFunc(grants, func(a, b store.Stored) int {
 		x, y := to[a.URI], to[b.URI]
 		switch {
 		case x == y:
-		case x == req.Caller:
+		case x == caller:
 			return -1
-		case y == req.Caller:
+		case y == caller:
 			return 1
 		}
 		orgOf := func(uri string) string { org, _, _, _ := delegation.ParseURI(uri); return org }
 		return cmp.Or(strings.Compare(x, y), strings.Compare(orgOf(a.URI), orgOf(b.URI)), cmp.Compare(a.Seq, b.Seq))
 	})
-	return slices.CompactFunc(grants, func(a, b store.Stored) bool { return a.URI == b.URI }), all, nil
+	return slices.CompactFunc(grants, func(a, b store.Stored) bool { return a.URI == b.URI }), nil
 }
 
 // assignee is who a stored delegation is to, empty when it can't be read: the
@@ -364,7 +352,7 @@ func assignee(st store.Stored) string {
 
 // authorizeAny answers an AnyGrant request: the controller root first, then
 // every delegation to the caller, or to an org it acts for, that a chain from the
-// vehicle's controllers leads to (grantsTo), until one covers the vehicle with
+// vehicle's controllers leads to, until one covers the vehicle with
 // every ability asked for. The coverage's chain says which one did.
 //
 // When none does, the refusal is the one that says the most about the vehicle
@@ -396,21 +384,54 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	case !errors.Is(err, delegation.ErrNotCovered):
 		return nil, err
 	}
-	grants, all, err := s.grantsTo(ctx, state, req, live, former, at)
+	// covering is the first of grants to the caller that covers, nil for none.
+	covering := func(grants []store.Stored) (*delegation.Coverage, error) {
+		grants, err := s.toCaller(ctx, req.Caller, grants)
+		if err != nil {
+			return nil, err
+		}
+		for i := range grants {
+			cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
+			switch {
+			case err == nil:
+				return cov, nil
+			case errors.Is(err, ErrResolve):
+				return nil, err
+			case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
+				hold = err
+			case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
+				deleted = err
+			}
+		}
+		return nil, nil
+	}
+
+	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
+	grants, all, err := s.resolver.shared(ctx, q, live)
 	if err != nil {
 		return nil, err
 	}
-	for i := range grants {
-		cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-		switch {
-		case err == nil:
-			return cov, nil
-		case errors.Is(err, ErrResolve):
+	// Former controllers' grants are looked at separately, and one by one only when
+	// nothing else covers: whoever has a grant from the controller now doesn't wait
+	// for all that a former one wrote.
+	tooMany := false
+	if historical(state, req) {
+		more, err := s.resolver.under(ctx, q, from(former...), 1)
+		if tooMany = errors.Is(err, store.ErrTooMany); err != nil && !tooMany {
 			return nil, err
-		case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
-			hold = err
-		case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
-			deleted = err
+		}
+		grants = append(grants, more...)
+	}
+	if cov, err := covering(grants); cov != nil || err != nil {
+		return cov, err
+	}
+	if tooMany {
+		all = false
+		if grants, err = s.resolver.apart(ctx, q, former); err != nil {
+			return nil, err
+		}
+		if cov, err := covering(grants); cov != nil || err != nil {
+			return cov, err
 		}
 	}
 	if !all {

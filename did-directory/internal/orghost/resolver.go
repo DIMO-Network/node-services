@@ -376,7 +376,7 @@ func (r *Resolver) controllers(ctx context.Context, state *control.State, vehicl
 
 // maxGrants is the most delegations that are looked at together. When there are
 // more, whoever can write that many must not keep others from an answer that has
-// nothing to do with them (grantsTo, exclusives), and where they may matter the
+// nothing to do with them (apart, exclusives), and where they may matter the
 // answer is an error.
 const maxGrants = 1000
 
@@ -425,28 +425,57 @@ func (r *Resolver) under(ctx context.Context, q search, links []store.Link, dept
 	return found, nil
 }
 
-// shared is under from roots, and when that is too much, the same for each root and
-// for each grant that it lets be passed on by itself. all is false then.
+// shared is under from roots, and apart when that is too much. all is false then.
 func (r *Resolver) shared(ctx context.Context, q search, roots []string) (found []store.Stored, all bool, err error) {
 	found, err = r.under(ctx, q, from(roots...), 1)
-	if !errors.Is(err, store.ErrTooMany) {
-		return found, true, err
+	if errors.Is(err, store.ErrTooMany) {
+		found, err = r.apart(ctx, q, roots)
+		return found, false, err
 	}
+	return found, true, err
+}
+
+// maxApart is the most lookups that apart makes. One takes some milliseconds, and
+// whoever asks may have written the grants, to keep the store busy.
+const maxApart = 50
+
+// apart is for when there are too many grants under roots: it looks at each root,
+// and then at each grant that it lets be passed on, by itself, so that one of them
+// who wrote too many takes no room from the others. The roots take turns, up to
+// maxApart. What it returns is never all there is, so it may grant and not refuse.
+func (r *Resolver) apart(ctx context.Context, q search, roots []string) (found []store.Stored, err error) {
+	left := maxApart
+	var links [][]store.Link
 	for _, root := range roots {
+		if left == 0 {
+			return found, nil
+		}
+		left--
 		sts, next, err := r.level(ctx, q, from(root), r.limit())
 		if err != nil && !errors.Is(err, store.ErrTooMany) {
-			return nil, false, err
+			return nil, err
 		}
-		found = append(found, sts...)
-		for _, link := range next {
-			more, err := r.under(ctx, q, []store.Link{link}, 2)
-			if err != nil && !errors.Is(err, store.ErrTooMany) {
-				return nil, false, err
+		found, links = append(found, sts...), append(links, next)
+	}
+	for turn, more := 0, true; more; turn++ {
+		more = false
+		for _, next := range links {
+			if turn >= len(next) {
+				continue
 			}
-			found = append(found, more...)
+			if left == 0 {
+				return found, nil
+			}
+			left--
+			more = true
+			sts, err := r.under(ctx, q, []store.Link{next[turn]}, 2)
+			if err != nil && !errors.Is(err, store.ErrTooMany) {
+				return nil, err
+			}
+			found = append(found, sts...)
 		}
 	}
-	return found, false, nil
+	return found, nil
 }
 
 // level is one step of under: the grants at links, at most room, and where the

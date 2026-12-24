@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -214,4 +215,69 @@ func TestAuthorize_Floods(t *testing.T) {
 		assert.Equal(t, "error", f.any("owner", unlock))
 		assert.Equal(t, "error", f.says(AuthorizeRequest{URI: both, Caller: "both", Abilities: []string{write}}), "it was exclusive_hold")
 	})
+}
+
+// lookups counts how often a store is asked for grants.
+type lookups struct {
+	store.Store
+	n int
+}
+
+func (l *lookups) GrantsUnder(ctx context.Context, q store.GrantQuery) ([]store.Stored, error) {
+	l.n++
+	return l.Store.GrantsUnder(ctx, q)
+}
+
+// Who sold the car wrote as much as is looked at together, each to be passed on.
+// Nobody with a grant from the controller now waits for that, and neither that nor
+// what is written now makes one question many lookups. A former controller who
+// wrote little is heard all the same, whichever of them comes first.
+func TestAuthorize_FormerControllersFlood(t *testing.T) {
+	const read, most = "telemetry:read", 4 * maxApart
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "second", "third", "owner")
+			asked := &lookups{Store: st}
+			f.s.resolver.Store, f.s.resolver.most = asked, most
+			any := func(who string) (string, int) {
+				asked.n = 0
+				return f.any(who, read), asked.n
+			}
+			many := func(who string) {
+				for i := range most {
+					to := f.grant(who, who+"-x", fmt.Sprint("g", i), delegation.Record{Abilities: []string{read}, Redelegate: passesOn(3, false)})
+					if i == 0 {
+						f.grant(who+"-x", "z", "over", delegation.Record{Abilities: []string{read}, Basis: []string{to}})
+					}
+				}
+			}
+			f.grant("owner", "app", "app", delegation.Record{Abilities: []string{read}})
+			for _, who := range []string{"first", "third"} {
+				partner := f.grant(who, who+"-partner", "a-partner", delegation.Record{Abilities: []string{read}, Redelegate: passesOn(2, false)})
+				f.grant(who+"-partner", who+"-reader", "r", delegation.Record{Abilities: []string{read}, Basis: []string{partner}})
+			}
+			said, before := any("app")
+			require.Equal(t, "yes", said)
+
+			many("second")
+			said, n := any("app")
+			assert.Equal(t, "yes", said)
+			assert.LessOrEqual(t, n, before+1, "the controller's own grants come first")
+			for _, who := range []string{"first-reader", "third-reader"} {
+				said, _ = any(who)
+				assert.Equal(t, "yes", said, who)
+			}
+			const steps = 5 // of a chain, at most
+			said, n = any("nobody")
+			assert.Equal(t, "error", said)
+			assert.LessOrEqual(t, n, (maxApart+2)*steps)
+
+			many("owner")
+			said, _ = any("app")
+			assert.Equal(t, "error", said, "over what is looked at even alone")
+			said, n = any("nobody")
+			assert.Equal(t, "error", said)
+			assert.LessOrEqual(t, n, 2*(maxApart+2)*steps)
+		})
+	}
 }
