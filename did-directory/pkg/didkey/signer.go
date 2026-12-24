@@ -84,8 +84,9 @@ func NewECDSASigner(key *ecdsa.PrivateKey) (Signer, error) {
 // one its private scalar derives. A signer built from any other key would name
 // a did:key that none of its signatures verify under.
 func checkECDSAKey(key *ecdsa.PrivateKey) error {
-	// The standard library's encoders dereference these.
-	if key.X == nil || key.Y == nil || key.D == nil {
+	// Every encoder in the standard library panics on a nil one of these, and
+	// nothing else tells whether they are set.
+	if key.X == nil || key.Y == nil || key.D == nil { //nolint:staticcheck // SA1019: only the deprecated fields show a missing point or scalar
 		return errors.New("missing public point or private scalar")
 	}
 	if _, err := key.PublicKey.Bytes(); err != nil {

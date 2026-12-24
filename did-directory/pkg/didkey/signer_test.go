@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"encoding/json"
 	"math/big"
 	"strings"
 	"testing"
@@ -100,15 +101,30 @@ func TestECDSASignerRefusesBrokenKey(t *testing.T) {
 	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	offCurve := new(big.Int).Add(key.Y, big.NewInt(1))
+	// A P-224 point is not on P-256.
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	offCurve := p224.PublicKey
+	offCurve.Curve = elliptic.P256()
+	// One coordinate without the other.
+	half := ecdsa.PublicKey{Curve: elliptic.P256()}
+	require.NoError(t, json.Unmarshal([]byte(`{"X":1}`), &half))
+
+	// with is key's private scalar beside another public key.
+	with := func(key *ecdsa.PrivateKey, pub ecdsa.PublicKey) *ecdsa.PrivateKey {
+		k := *key
+		k.PublicKey = pub
+		return &k
+	}
 	for name, broken := range map[string]*ecdsa.PrivateKey{
 		"nil key":           nil,
 		"zero key":          {},
-		"no public point":   {PublicKey: ecdsa.PublicKey{Curve: elliptic.P256()}, D: key.D},
-		"off-curve point":   {PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: key.X, Y: offCurve}, D: key.D},
+		"no public point":   with(key, ecdsa.PublicKey{Curve: elliptic.P256()}),
+		"half a point":      with(key, half),
+		"off-curve point":   with(key, offCurve),
 		"no private scalar": {PublicKey: key.PublicKey},
 		"zero scalar":       {PublicKey: key.PublicKey, D: new(big.Int)},
-		"another key's D":   {PublicKey: key.PublicKey, D: other.D},
+		"another key's D":   with(other, key.PublicKey),
 	} {
 		assert.NotPanics(t, func() {
 			s, err := NewECDSASigner(broken)
