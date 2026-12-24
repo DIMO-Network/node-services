@@ -92,8 +92,7 @@ func New(t *testing.T) *World {
 	return w
 }
 
-// Down makes directory, identity, orghost or nodecontrol fail, or work again, or
-// newest alone: what identity-api says of its newest vehicle.
+// Down makes directory, identity, orghost or nodecontrol fail, or work again.
 func (w *World) Down(name string, down bool) { w.mu.Lock(); defer w.mu.Unlock(); w.down[name] = down }
 
 // SetNodes is node-control's list.
@@ -196,15 +195,6 @@ func (w *World) identity(rw http.ResponseWriter, r *http.Request) {
 	defer w.mu.Unlock()
 	w.Asked = append(w.Asked, req.Query)
 	data, errs := map[string]any{}, []any{}
-	if strings.Contains(req.Query, "vehicles(first: 1)") && !w.down["newest"] {
-		newest, nodes := uint64(0), []any{}
-		for token, owner := range w.owners {
-			if owner != "" && token >= newest {
-				newest, nodes = token, []any{map[string]any{"tokenId": token}}
-			}
-		}
-		data["vehicles"] = map[string]any{"nodes": nodes}
-	}
 	for _, m := range aliased.FindAllStringSubmatch(req.Query, -1) {
 		n, _ := strconv.ParseUint(m[2], 10, 64)
 		alias := "v" + m[1]

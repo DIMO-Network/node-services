@@ -45,9 +45,6 @@ type Link struct {
 	LinkedAt   time.Time
 	CreatedAt  time.Time
 	LastSentAt *time.Time
-	// SeenOwner is whom identity-api named at the last check: an address, NoOwner, or
-	// nothing before the first.
-	SeenOwner string
 }
 
 // Sendable says whether l's vehicle goes to node now. Everything that decides

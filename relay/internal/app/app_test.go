@@ -175,7 +175,6 @@ func TestNew_ProductionsLimits(t *testing.T) {
 	assert.Equal(t, contract, w.Contract)
 	assert.Equal(t, intervals{feed: 5 * time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
 	assert.Equal(t, 24*time.Hour, goneAfter)
-	assert.Equal(t, 2*a.every.owners, links.UndoGap)
 }
 
 // The leader does each of its jobs, by itself.

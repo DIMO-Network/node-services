@@ -16,15 +16,6 @@ CREATE TABLE IF NOT EXISTS links (
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
--- Of a link that was stopped because its owner changed: when, the newest vehicle that identity-api knew then, since when it
--- has named the old owner again in every check, when it last did, and whether a check has begun and not ended.
-ALTER TABLE links ADD COLUMN IF NOT EXISTS sold_at timestamptz;
-ALTER TABLE links ADD COLUMN IF NOT EXISTS sold_newest bigint NOT NULL DEFAULT 0;
-ALTER TABLE links ADD COLUMN IF NOT EXISTS back_since timestamptz;
-ALTER TABLE links ADD COLUMN IF NOT EXISTS back_last timestamptz;
-ALTER TABLE links ADD COLUMN IF NOT EXISTS back_open bool NOT NULL DEFAULT false;
--- Whom identity-api named at the last check: an address, 'none', or nothing before the first.
-ALTER TABLE links ADD COLUMN IF NOT EXISTS seen_owner text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS links_node_idx ON links (node_id) WHERE state = 'linked';
 CREATE INDEX IF NOT EXISTS links_controller_idx ON links (controller_did);
 CREATE INDEX IF NOT EXISTS links_owner_idx ON links (owner_address);

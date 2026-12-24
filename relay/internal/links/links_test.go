@@ -131,7 +131,7 @@ func TestStore_Connect(t *testing.T) {
 	l.Owner = wallet(2)
 	sold := connect(t, s, l)
 	assert.True(t, sold.Since().After(moved.Since()))
-	require.NoError(t, s.StopOwner(t.Context(), sold, 1))
+	require.NoError(t, s.StopOwner(t.Context(), sold))
 	back := connect(t, s, l)
 	assert.True(t, back.Since().After(sold.Since()), "a link that was stopped")
 	assert.Equal(t, Linked, back.State)
@@ -155,7 +155,7 @@ func TestStore_ConnectConflicts(t *testing.T) {
 
 	// A stopped row doesn't keep it either.
 	l, _ := get(t, s, 2)
-	require.NoError(t, s.StopOwner(t.Context(), l, 1))
+	require.NoError(t, s.StopOwner(t.Context(), l))
 	third := same
 	third.TokenID = 3
 	connect(t, s, third)
@@ -264,7 +264,7 @@ func TestStore_Purge(t *testing.T) {
 	connect(t, s, link(1, "a"))
 	connect(t, s, link(2, "a"))
 	l, _ := get(t, s, 1)
-	require.NoError(t, s.StopOwner(t.Context(), l, 1))
+	require.NoError(t, s.StopOwner(t.Context(), l))
 	require.NoError(t, s.Purge(t.Context(), time.Hour))
 	_, ok := get(t, s, 1)
 	assert.True(t, ok)
@@ -319,8 +319,6 @@ func TestSet_Routes(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// The relay stops by itself when it can't tell any more: the links not reread
-// for 5 minutes, or a check not completed for an hour.
 // Two reads of the links overlap, and the one that began first ends last. It knows
 // less, and changes nothing.
 func TestSet_OlderReadEndsLast(t *testing.T) {
@@ -361,6 +359,8 @@ func TestSet_OlderReadEndsLast(t *testing.T) {
 	assert.Empty(t, set.byToken, "it is disconnected")
 }
 
+// The relay stops by itself when it can't tell any more: the links not reread
+// for 5 minutes, or a check not completed for an hour.
 func TestLinks_ReloadFailureStopsSending(t *testing.T) {
 	old := waitStep
 	waitStep = time.Millisecond

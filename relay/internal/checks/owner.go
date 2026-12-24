@@ -4,14 +4,11 @@ package checks
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
-	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -45,11 +42,22 @@ func Address(s string) string {
 	return s
 }
 
-// ask is identity-api's answer to query.
-func (i *Identity) ask(ctx context.Context, query string) ([]byte, error) {
+// Owners is the owner of each token, in lower case, "" for a token that does not
+// exist or no longer does. Any other doubt about any of them is an error, and
+// then nothing is known.
+func (i *Identity) Owners(ctx context.Context, tokens []uint64) (map[uint64]string, error) {
+	if len(tokens) == 0 {
+		return nil, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	body, err := json.Marshal(map[string]string{"query": query})
+	var q strings.Builder
+	q.WriteString("{")
+	for _, t := range tokens {
+		fmt.Fprintf(&q, " v%d: vehicle(tokenId: %d) { tokenId owner }", t, t)
+	}
+	q.WriteString(" }")
+	body, err := json.Marshal(map[string]string{"query": q.String()})
 	if err != nil {
 		return nil, err
 	}
@@ -72,26 +80,6 @@ func (i *Identity) ask(ctx context.Context, query string) ([]byte, error) {
 	}
 	if len(b) > maxAnswer {
 		return nil, errors.New("identity-api: the answer is too large")
-	}
-	return b, nil
-}
-
-// Owners is the owner of each token, in lower case, "" for a token that does not
-// exist or no longer does. Any other doubt about any of them is an error, and
-// then nothing is known.
-func (i *Identity) Owners(ctx context.Context, tokens []uint64) (map[uint64]string, error) {
-	if len(tokens) == 0 {
-		return nil, nil
-	}
-	var q strings.Builder
-	q.WriteString("{")
-	for _, t := range tokens {
-		fmt.Fprintf(&q, " v%d: vehicle(tokenId: %d) { tokenId owner }", t, t)
-	}
-	q.WriteString(" }")
-	b, err := i.ask(ctx, q.String())
-	if err != nil {
-		return nil, err
 	}
 	var out struct {
 		Data map[string]*struct {
@@ -176,34 +164,6 @@ func (i *Identity) OwnerNow(ctx context.Context, s *links.Store, token uint64) (
 	return owners[token], nil
 }
 
-// newest is the newest vehicle that identity-api knows, 0 for none.
-func (i *Identity) newest(ctx context.Context) (uint64, error) {
-	var out struct {
-		Data struct {
-			Vehicles *struct {
-				Nodes []struct {
-					TokenID uint64 `json:"tokenId"`
-				} `json:"nodes"`
-			} `json:"vehicles"`
-		} `json:"data"`
-	}
-	b, err := i.ask(ctx, `{ vehicles(first: 1) { nodes { tokenId } } }`)
-	if err != nil {
-		return 0, err
-	}
-	if err := json.Unmarshal(b, &out); err != nil || out.Data.Vehicles == nil {
-		return 0, errors.New("identity-api: no list of vehicles")
-	}
-	if len(out.Data.Vehicles.Nodes) == 0 {
-		return 0, nil
-	}
-	return out.Data.Vehicles.Nodes[0].TokenID, nil
-}
-
-// enoughToCompare is how many other vehicles have to be as they were before
-// anything is taken for identity-api having caught up.
-const enoughToCompare = 10
-
 // OwnerPass asks for the owner of every linked vehicle and stops those that
 // belong to somebody else now, or to nobody. A request that fails marks nothing,
 // and the pass goes on; only a pass without one counts as complete.
@@ -214,31 +174,20 @@ const enoughToCompare = 10
 // comes by every former owner. That stops none, and is no complete pass either. But
 // when all of them went from one wallet to another, that is one owner's doing.
 //
-// While it is behind it may also name the seller of a car that was sold long ago.
-// So a stop is undone only when it is recent, and every pass for an hour named the
-// same owner, and found nothing else changed among enough others: not a stopped
-// one either, since the check before (OwnersEnd).
+// A stop is final, also when identity-api names the old owner again: it may be
+// behind, and the car sold.
 func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
-	if err := s.OwnersBegin(ctx); err != nil {
-		return err
-	}
-	all, err := s.Returning(ctx)
+	linked, err := s.Checked(ctx)
 	if err != nil {
 		return err
 	}
-	seen := make(map[uint64]string, len(all))
-	newest, err := i.newest(ctx)
-	if err != nil {
-		newest = math.MaxInt64 // not known, so no stop of now is undone
-	}
-	known := err == nil
 	var failed error
 	var changed []links.Link
-	var back []uint64
-	asked, missing, moves, moving := 0, 0, map[[2]string]bool{}, false
-	for len(all) > 0 {
-		some := all[:min(ownersAtOnce, len(all))]
-		all = all[len(some):]
+	missing, moves := 0, map[[2]string]bool{}
+	asked := len(linked)
+	for len(linked) > 0 {
+		some := linked[:min(ownersAtOnce, len(linked))]
+		linked = linked[len(some):]
 		tokens := make([]uint64, len(some))
 		for n, l := range some {
 			tokens[n] = l.TokenID
@@ -249,44 +198,27 @@ func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 				return ctx.Err()
 			}
 			failed = err
+			asked -= len(some) // it said nothing of these
 			continue
 		}
 		for _, l := range some {
-			now := owners[l.TokenID]
-			if l.SeenOwner != "" && l.SeenOwner != cmp.Or(now, links.NoOwner) {
-				moving = true
-			}
-			if l.State == links.Stopped {
-				if now == l.Owner {
-					back = append(back, l.TokenID)
-				}
-				continue
-			}
-			asked++
-			if now == "" {
+			if owners[l.TokenID] == "" {
 				missing++
 			}
-			if now != l.Owner {
+			if owners[l.TokenID] != l.Owner {
 				changed = append(changed, l)
-				moves[[2]string{l.Owner, now}] = true
+				moves[[2]string{l.Owner, owners[l.TokenID]}] = true
 			}
 		}
-		maps.Copy(seen, owners)
 		if err := s.OwnersSeen(ctx, tokens); err != nil {
 			return err
 		}
-	}
-	if !known || failed != nil || moving || len(changed) > 0 || asked < enoughToCompare {
-		back = nil
-	}
-	if err := s.OwnersEnd(ctx, seen, back, newest); err != nil {
-		return err
 	}
 	if doubtful(len(changed), asked) && (missing > 0 || len(moves) > 1) {
 		return fmt.Errorf("owner pass: of %d vehicles identity-api knows nothing of %d and another owner of %d; none is stopped", asked, missing, len(changed)-missing)
 	}
 	for _, l := range changed {
-		if err := s.StopOwner(ctx, l, newest); err != nil {
+		if err := s.StopOwner(ctx, l); err != nil {
 			return err
 		}
 	}
