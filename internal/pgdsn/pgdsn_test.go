@@ -1,14 +1,14 @@
-package duck
+package pgdsn
 
 import "testing"
 
-// TestWithCatalogConnectTimeout pins the options added to a Postgres catalog
+// TestWithTimeouts pins the options added to a Postgres catalog
 // DSN: connect_timeout, so a boot against an unreachable catalog fails in
 // seconds, and libpq TCP keepalives, which turn a dead peer or dropped network
 // path on an idle connection into an error in about a minute (30s idle +
 // 3 x 10s probes). Options the DSN already sets are kept; only missing ones
 // are added.
-func TestWithCatalogConnectTimeout(t *testing.T) {
+func TestWithTimeouts(t *testing.T) {
 	const ka = "keepalives=1 keepalives_idle=30 keepalives_interval=10 keepalives_count=3"
 	const kaURL = "keepalives=1&keepalives_idle=30&keepalives_interval=10&keepalives_count=3"
 	cases := []struct {
@@ -39,8 +39,8 @@ func TestWithCatalogConnectTimeout(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := withCatalogConnectTimeout(c.in); got != c.want {
-				t.Errorf("withCatalogConnectTimeout(%q)\n got: %q\nwant: %q", c.in, got, c.want)
+			if got := WithTimeouts(c.in); got != c.want {
+				t.Errorf("WithTimeouts(%q)\n got: %q\nwant: %q", c.in, got, c.want)
 			}
 		})
 	}

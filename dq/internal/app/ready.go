@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/internal/pgdsn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -160,7 +161,7 @@ func singleFlight(check func(context.Context) error, timeout time.Duration) func
 // pgx can't parse, or a server that answers with an error (see
 // catalogAnswered).
 func pingCatalog(ctx context.Context, dsn string) bool {
-	if !duck.IsPostgresDSN(dsn) {
+	if !pgdsn.Is(dsn) {
 		return false
 	}
 	cfg, err := catalogPingConfig(dsn)

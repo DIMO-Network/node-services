@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 )
@@ -44,6 +45,9 @@ type Maintainer struct {
 	// mixedPathsExplained makes explainCompactorErr log its explanation once per
 	// process; the failure repeats every cycle (see ErrMixedPartitionPaths).
 	mixedPathsExplained sync.Once
+	// guard watches the running cycle: stallLimit for each step.
+	guard      *stall.Guard
+	stallLimit time.Duration
 }
 
 // MaintConfig tunes the maintenance cadence. Zero values take defaults.
@@ -107,6 +111,9 @@ type MaintConfig struct {
 	// multi-subject flush file accretes deletes a few subjects at a time and
 	// would sit fragmented for a long tail of flushes before crossing 0.95.
 	RewriteDeleteThreshold float64
+	// Stalled is called when a step is out for twice maintStepTimeout. Nil ends the
+	// process.
+	Stalled func(what string)
 }
 
 // defaultRewriteDeleteThreshold rewrites a file once at least half its rows are
@@ -330,6 +337,7 @@ func NewMaintainer(l *Lake, cfg MaintConfig, log zerolog.Logger) *Maintainer {
 		cfg:            cfg,
 		log:            log.With().Str("component", "lake-maintainer").Logger(),
 		mergeRamp:      mergeRampStartFiles,
+		stallLimit:     2 * maintStepTimeout,
 		memBudgetBytes: parseByteSize(cfg.MemoryLimit),
 	}
 }
@@ -367,6 +375,8 @@ func (m *Maintainer) Run(ctx context.Context) error {
 
 // Cycle runs one full maintenance pass.
 func (m *Maintainer) Cycle(ctx context.Context) error {
+	m.guard = stall.Watch("lake maintenance", m.stallLimit, m.cfg.Stalled)
+	defer m.guard.Stop()
 	var firstErr error
 	recordErr := func(name string, err error) {
 		if err != nil && firstErr == nil {
@@ -512,6 +522,7 @@ func (m *Maintainer) runStep(ctx context.Context, step maintStep) (int, error) {
 
 func (m *Maintainer) runStepWith(ctx context.Context, step maintStep, exec func(context.Context, string) (int, error)) (int, error) {
 	start := time.Now()
+	m.guard.Progress()
 	stepCtx, cancel := context.WithTimeout(ctx, maintStepTimeout)
 	defer cancel()
 	var n int
@@ -565,6 +576,7 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 				Msg("merge budget for this cycle spent; remaining small files merge next cycle")
 			return subCalls, nil
 		}
+		m.guard.Progress()
 		filesCap := min(max(m.mergeRamp, mergeMinFilesPerCall), ceiling)
 		query := fmt.Sprintf(
 			"CALL ducklake_merge_adjacent_files('lake', max_compacted_files => %d)", filesCap)

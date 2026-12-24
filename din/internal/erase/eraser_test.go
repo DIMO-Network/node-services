@@ -1255,3 +1255,22 @@ func TestEraser_RealLakeLateRowsAfterRewrite(t *testing.T) {
 	require.NotNil(t, x.PhysicalDoneAt)
 	assert.Zero(t, onDisk(), "no data file holds an erased row")
 }
+
+// A call that hangs in the catalog never fails, so no counted error shows it.
+func TestEraser_NoticesAStall(t *testing.T) {
+	r := newRig(t, time.Hour)
+	saveErasure(t, r.db, Erasure{Subject: subjS, ConfirmedAt: eraseT0})
+	resume, stalled, done := make(chan struct{}), make(chan string, 1), make(chan struct{})
+	r.e.cfg.Stalled = func(what string) { stalled <- what }
+	r.e.stallLimit = 100 * time.Millisecond
+	r.e.wal = func(context.Context, string) (bool, error) { <-resume; return true, nil }
+	go func() { r.e.tick(context.Background()); close(done) }()
+	select {
+	case what := <-stalled:
+		assert.Equal(t, "erasure", what)
+	case <-time.After(10 * time.Second):
+		t.Error("nobody noticed")
+	}
+	close(resume)
+	<-done
+}

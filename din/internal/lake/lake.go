@@ -22,6 +22,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/internal/duckext"
 	"github.com/DIMO-Network/node-services/internal/gcsauth"
+	"github.com/DIMO-Network/node-services/internal/pgdsn"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	zlog "github.com/rs/zerolog/log"
 	"golang.org/x/oauth2"
@@ -182,7 +183,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 		return nil, fmt.Errorf("lake: CatalogDSN and DataPath are required")
 	}
 	// DuckDB creates a local catalog file but not its parent directory.
-	if !isPostgresDSN(cfg.CatalogDSN) {
+	if !pgdsn.Is(cfg.CatalogDSN) {
 		if err := os.MkdirAll(filepath.Dir(cfg.CatalogDSN), 0o755); err != nil {
 			return nil, fmt.Errorf("lake: creating catalog dir: %w", err)
 		}
@@ -223,7 +224,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 	// never reaps one mid-use.
 	db.SetConnMaxLifetime(lakeConnMaxLifetime)
 
-	l := &Lake{db: db, encrypted: cfg.Encrypted, pgCatalog: isPostgresDSN(cfg.CatalogDSN)}
+	l := &Lake{db: db, encrypted: cfg.Encrypted, pgCatalog: pgdsn.Is(cfg.CatalogDSN)}
 	if err := l.bootstrap(ctx, cfg); err != nil {
 		_ = l.Close() // also stops a GCS token refresher bootstrap started
 		return nil, err
@@ -268,7 +269,7 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	setup = append(setup, "SET preserve_insertion_order = false")
 	load("ducklake", "httpfs") // httpfs on a local disk too: DuckDB needs it to write an encrypted lake
 
-	if isPostgresDSN(cfg.CatalogDSN) {
+	if pgdsn.Is(cfg.CatalogDSN) {
 		load("postgres")
 	}
 	if strings.HasPrefix(cfg.DataPath, "s3://") {
@@ -277,7 +278,7 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	}
 	// A GCS lake's bearer secret is written below, between these statements and the
 	// ATTACH, because its token is fetched at run time.
-	catalogDSN := withCatalogConnectTimeout(cfg.CatalogDSN)
+	catalogDSN := pgdsn.WithTimeouts(cfg.CatalogDSN)
 	// Same parts/Join shape as s3SecretSQL so adding a third ATTACH option later
 	// can't trip on a hand-managed separator.
 	version := cfg.DuckLakeVersion
@@ -490,14 +491,14 @@ func compressionLiteral(v string) string {
 // progress: the catalog Postgres DSN itself, or a DuckDB file beside a
 // local catalog.
 func metaTarget(catalogDSN string) string {
-	if isPostgresDSN(catalogDSN) {
+	if pgdsn.Is(catalogDSN) {
 		return catalogDSN
 	}
 	return catalogDSN + ".progress.db"
 }
 
 func metaAttachOpts(catalogDSN string) string {
-	if isPostgresDSN(catalogDSN) {
+	if pgdsn.Is(catalogDSN) {
 		return " (TYPE postgres)"
 	}
 	return ""
@@ -712,36 +713,10 @@ func (l *Lake) isSorted(ctx context.Context) (bool, error) {
 
 // catalogURI maps a config DSN onto a ducklake ATTACH URI.
 func catalogURI(dsn string) string {
-	if isPostgresDSN(dsn) {
+	if pgdsn.Is(dsn) {
 		return "ducklake:postgres:" + dsn
 	}
 	return "ducklake:" + dsn
-}
-
-func isPostgresDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") ||
-		strings.Contains(dsn, "host=") || strings.Contains(dsn, "dbname=")
-}
-
-// pgCatalogConnectTimeout bounds the libpq connect on the catalog/meta ATTACH (seconds).
-const pgCatalogConnectTimeout = 10
-
-// withCatalogConnectTimeout adds a libpq connect_timeout to a Postgres catalog DSN so a
-// boot against an unreachable catalog fails in seconds — letting the pod restart and
-// retry — instead of blocking on the OS TCP timeout. A no-op when the operator already
-// set one or for a file catalog, and it preserves isPostgresDSN (it only appends).
-func withCatalogConnectTimeout(dsn string) string {
-	if !isPostgresDSN(dsn) || strings.Contains(dsn, "connect_timeout") {
-		return dsn
-	}
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		sep := "?"
-		if strings.ContainsRune(dsn, '?') {
-			sep = "&"
-		}
-		return fmt.Sprintf("%s%sconnect_timeout=%d", dsn, sep, pgCatalogConnectTimeout)
-	}
-	return fmt.Sprintf("%s connect_timeout=%d", dsn, pgCatalogConnectTimeout)
 }
 
 // startGCSAuth writes the GCS bearer secret for a gs:// DataPath and keeps it

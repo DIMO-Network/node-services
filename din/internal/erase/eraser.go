@@ -10,6 +10,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	"github.com/rs/zerolog"
 )
 
@@ -26,11 +27,15 @@ type Config struct {
 	// expire, so the physical-done catalog scans are skipped until
 	// rewrite_done_at + SnapshotRetention. Zero checks every tick.
 	SnapshotRetention time.Duration
+	// Stalled is called when nothing moves for defaultStallLimit. Nil ends the process.
+	Stalled func(what string)
 }
 
 const (
 	defaultInterval = 30 * time.Second
 	defaultSettle   = 10 * time.Minute
+	// defaultStallLimit is what the lake's maintenance allows the same rewrite.
+	defaultStallLimit = time.Hour
 )
 
 // Lake is the lake surface the eraser drives; *lake.Lake implements it.
@@ -66,6 +71,9 @@ type Eraser struct {
 	wal   WAL
 	now   func() time.Time
 	log   zerolog.Logger
+
+	guard      *stall.Guard // of the running tick
+	stallLimit time.Duration
 }
 
 // New wires an Eraser. Constructing one registers the din_erase_* metrics.
@@ -79,7 +87,7 @@ func New(cfg Config, feed *Feed, lk Lake, blobs objstore.Store, wal WAL, log zer
 	registerMetrics()
 	return &Eraser{
 		cfg: cfg, feed: feed, lake: lk, blobs: blobs, wal: wal, now: time.Now,
-		log: log.With().Str("component", "eraser").Logger(),
+		log: log.With().Str("component", "eraser").Logger(), stallLimit: defaultStallLimit,
 	}
 }
 
@@ -100,6 +108,8 @@ func (e *Eraser) Run(ctx context.Context) error {
 }
 
 func (e *Eraser) tick(ctx context.Context) {
+	e.guard = stall.Watch("erasure", e.stallLimit, e.cfg.Stalled)
+	defer e.guard.Stop()
 	if e.feed != nil {
 		added, err := e.feed.Poll(ctx)
 		eraseConfirmedTotal.Add(float64(added))
@@ -159,6 +169,7 @@ func (e *Eraser) ageSeconds(t time.Time) float64 {
 // stage it stops there, still saving the stages already done, counts the
 // failure under that stage, and returns the error; the next Step resumes.
 func (e *Eraser) Step(ctx context.Context, x Erasure) (Erasure, error) {
+	e.guard.Progress()
 	stage, err := e.advance(ctx, &x)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", stage, err)
@@ -239,6 +250,7 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 		// car, so its replaced set would miss them. A second rewrite in a tick
 		// finds little to do, and RewriteTables' ended-file union still covers
 		// what an earlier one replaced.
+		e.guard.Progress()
 		replaced, rerr := e.lake.RewriteTables(ctx, lake.EraseTables)
 		// Kept even when the rewrite failed part-way: the tables that did commit
 		// replaced files that still hold the erased bytes.
@@ -255,6 +267,7 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 	}
 
 	if x.PhysicalDoneAt == nil {
+		e.guard.Progress()
 		ready, files, perr := e.physicalReady(ctx, *x)
 		// Every tick, whether or not the catalog was scanned, and last before
 		// the stamp: rows that landed after the rewrite sit in files it never

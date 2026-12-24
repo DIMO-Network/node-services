@@ -344,6 +344,37 @@ func TestMaintainer_MergeOOMBacksOffWithoutFailingCycle(t *testing.T) {
 	assert.Equal(t, rampBefore, m.mergeRamp, "a non-OOM error must not move the ramp")
 }
 
+// A step that hangs in the catalog never fails. The cycle must say so, and a cycle of
+// many steps that all go on must not.
+func TestMaintainer_NoticesAStalledStep(t *testing.T) {
+	// Not Parallel: mutates the package-level fault hook.
+	l, _ := openTestLake(t)
+	stalled := make(chan string, 1)
+	m := NewMaintainer(l, MaintConfig{Stalled: func(what string) { stalled <- what }}, zerolog.Nop())
+	m.stallLimit = 2 * time.Second
+	defer func() { mergeExecFaultHook = nil }()
+
+	mergeExecFaultHook = func(subCall int) (int, error) {
+		time.Sleep(300 * time.Millisecond)
+		return max(0, 10-subCall), nil
+	}
+	require.NoError(t, m.Cycle(t.Context()))
+	require.Empty(t, stalled, "ten steps in 3 s, none of them long")
+
+	resume := make(chan struct{})
+	mergeExecFaultHook = func(int) (int, error) { <-resume; return 0, nil }
+	done := make(chan error, 1)
+	go func() { done <- m.Cycle(t.Context()) }()
+	select {
+	case what := <-stalled:
+		assert.Equal(t, "lake maintenance", what)
+	case <-time.After(20 * time.Second):
+		t.Error("nobody noticed")
+	}
+	close(resume)
+	require.NoError(t, <-done)
+}
+
 // DuckDB 1.5.x's compactor refuses a partition that mixes hive and flat file
 // paths with an INTERNAL error carrying a full C++ stack trace. That failure is
 // deterministic, so every cycle hits it again: the maintainer must explain the
