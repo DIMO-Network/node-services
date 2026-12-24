@@ -200,8 +200,8 @@ const (
 )
 
 // DefaultProofsPerSubject bounds how many live proofs one caller may hold: a
-// proof lives six minutes, so this is about 28 requests a second, sustained.
-const DefaultProofsPerSubject = 10_000
+// proof lives six minutes, so this is about 41 requests a second, sustained.
+const DefaultProofsPerSubject = 15_000
 
 // UseProofStore makes ps where accepted proofs are remembered: the host's
 // Postgres store, so a proof one replica accepted is refused by the others.

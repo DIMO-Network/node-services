@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -159,7 +160,7 @@ func TestNodeLimit_BusyNodesDoNotStarveAnother(t *testing.T) {
 				}
 			}
 		}
-		// Comes late, and stays under an equal share, 50/7.
+		// Comes late, and stays under an equal share, 100/7.
 		if ms > 5000 && ms%200 == 1 {
 			asked++
 			if ok, _, _ := l.allow("quiet", at); ok {
@@ -235,4 +236,46 @@ func TestNodeLimit_Defaults(t *testing.T) {
 		}
 		assert.Equal(t, DefaultNodeBurst, passed)
 	}
+}
+
+// late is the share of the time that a car's answer is missing, on a node whose
+// replicas each remember one for a minute, give or take a tenth, and ask again
+// when the host says they may.
+func late(l *nodeLimits, cars, replicas int) float64 {
+	const warmUp, seconds = 180, 900
+	r := rand.New(rand.NewPCG(1, 1))
+	start := time.Now()
+	type asker struct{ next, until float64 } // seconds from the start
+	askers := make([]asker, cars*replicas)
+	missing := 0.0
+	const step = 0.25
+	for now := 0.0; now < seconds; now += step {
+		for i := range askers {
+			a := &askers[(i+int(now*977))%len(askers)]
+			if now >= a.until && now >= warmUp {
+				missing += step
+			}
+			if now < a.next {
+				continue
+			}
+			ok, wait, _ := l.allow("n1", start.Add(time.Duration(now*float64(time.Second))))
+			if ok {
+				a.until = now + 54 + 12*r.Float64()
+				a.next = a.until
+			} else {
+				a.next = now + float64(retryAfterSeconds(wait))
+			}
+		}
+	}
+	return missing / (seconds - warmUp) / float64(len(askers))
+}
+
+// The defaults are enough for as many cars as DIMO's relay connects to one node by
+// default (MAX_VEHICLES_PER_NODE), each with a webhook: both replicas of vt ask
+// about every one of them, and both of din.
+func TestNodeLimit_DefaultsCarryANode(t *testing.T) {
+	const cars, replicas = 1000, 2 + 2
+	assert.Less(t, late(newNodeLimits(0, 0, 0), cars, replicas), 0.01)
+	perDID := cars * 2 * int((proofMaxAge+proofSkew)/time.Minute)
+	assert.Greater(t, DefaultProofsPerSubject, perDID, "each of vt's and din's DIDs signs for its two replicas")
 }

@@ -53,7 +53,8 @@ env:
   SESSION_CLIENT_ID: node-relay
   CHAIN_ID: "80002"
   VEHICLE_NFT_ADDRESS: "0x45fbCD3ef7361d156e8b16F5538AE36DEdf61Da8"
-  # din checks each vehicle at the org host once a minute, at no more than 20 a second for one relay.
+  # What the org host carries for one node by default, with that node's own webhooks (did-directory/docs/README.md,
+  # "Capacity"). For all nodes together that is 1,500: raise its limits before more vehicles are active.
   MAX_VEHICLES_PER_NODE: "1000"
   MAX_VEHICLES: "5000"
 secret:

@@ -137,7 +137,7 @@ func TestLoadSettings_DPoPProofsPerSubject(t *testing.T) {
 	assert.Equal(t, DefaultProofsPerSubject, s.DPoPMaxProofsPerSubject)
 	s, err = LoadSettings("/nonexistent")
 	require.NoError(t, err)
-	assert.Equal(t, 10_000, s.DPoPMaxProofsPerSubject)
+	assert.Equal(t, 15_000, s.DPoPMaxProofsPerSubject)
 	t.Setenv("DPOP_MAX_PROOFS_PER_SUBJECT", "50")
 	s, err = LoadSettings("/nonexistent")
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestLoadSettings_NodeRateLimits(t *testing.T) {
 	for _, path := range []string{"/nonexistent", "../../org-host.sample.yaml"} {
 		s, err := LoadSettings(path)
 		require.NoError(t, err)
-		assert.Equal(t, []int{20, 40, 50}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS}, path)
+		assert.Equal(t, []int{70, 140, 100}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS}, path)
 	}
 	for _, name := range []string{"NODE_RATE_LIMIT_RPS", "NODE_RATE_LIMIT_BURST", "ALL_NODES_RATE_LIMIT_RPS"} {
 		t.Run(name, func(t *testing.T) {

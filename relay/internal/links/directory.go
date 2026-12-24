@@ -28,7 +28,7 @@ type Directory struct {
 	Log   *slog.Logger
 	// PageSize is the lines asked for at once; 0 is 500.
 	PageSize int
-	// Pace bounds the sweep's reads; nil is 20 a second, a fifth of what the
+	// Pace bounds the sweep's reads; nil is 20 a second, a tenth of what the
 	// directory allows one address.
 	Pace *rate.Limiter
 }

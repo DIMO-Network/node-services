@@ -62,7 +62,9 @@ type Settings struct {
 }
 
 // maxPerNode is what a node's din can check: each sending vehicle at the org
-// host once a minute, at no more than 20 a second for one relay.
+// host once a minute, at no more than 20 a second for one relay. The org host's own
+// limit for a node carries 1,000 by default, the default of MaxPerNode, as the
+// node's vt asks out of the same (did-directory/docs/README.md, "Capacity").
 const maxPerNode = 1200
 
 // Check refuses settings the relay can't run with, a placeholder DID included,

@@ -91,7 +91,7 @@ ORG_REGISTER_MAX_PER_DAY: 200
 # refused by the others. One caller DID may hold this many live proofs; past
 # it, that caller alone gets 429. ISSUER_DIDS are not bounded;
 # registered issuers' DIDs are, per node. 0 disables it.
-DPOP_MAX_PROOFS_PER_SUBJECT: 10000
+DPOP_MAX_PROOFS_PER_SUBJECT: 15000
 # The DID directory, for control state and for the org DIDs register checks.
 DIRECTORY_URL: "http://localhost:8082"
 # How long a vehicle's control state read from the directory is served before
@@ -113,15 +113,14 @@ ISSUER_ADMIN_DIDS: []
 # request may read the directory, so keep it at half the directory's
 # RATE_LIMIT_RPS or less. Each replica counts by itself, as the directory counts
 # it. They cannot be turned off. ISSUER_DIDS are not limited.
-# Capacity: with two vt replicas, 20 a second is enough for about 600 active cars
-# on one node. Past about 700, raise it to active cars / 25: 40 for 1,000 cars,
-# 100 for 2,500, 200 for 5,000, and the burst to twice that. For more than 1,000
-# cars ALL_NODES_RATE_LIMIT_RPS and the directory's RATE_LIMIT_RPS must go up
-# too, and DPOP_MAX_PROOFS_PER_SUBJECT from 1,000 cars on. docs/README.md has the
+# Capacity: each replica of vt and of din asks about every active car once a
+# minute. With two of each, 70 a second is enough for 1,000 active cars on one
+# node, and 100 for 1,500 on all of them. For more, raise it to active cars / 15,
+# the burst to twice that, and the other limits in step. docs/README.md has the
 # table.
-NODE_RATE_LIMIT_RPS: 20
-NODE_RATE_LIMIT_BURST: 40
-ALL_NODES_RATE_LIMIT_RPS: 50
+NODE_RATE_LIMIT_RPS: 70
+NODE_RATE_LIMIT_BURST: 140
+ALL_NODES_RATE_LIMIT_RPS: 100
 # Where Prometheus metrics are served (/metrics), such as 0.0.0.0:9090, on a
 # port other than PORT: they are never on the public one. Empty serves none.
 OPS_ADDRESS: ""

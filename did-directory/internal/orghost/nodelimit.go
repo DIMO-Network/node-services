@@ -8,14 +8,17 @@ import (
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
-// Defaults for the rates at which registered nodes may call /authorize. Each
-// request can cost one read of the directory, which gives a client address
-// DefaultRateLimitRPS, 100 a second, and a replica is one address: the nodes
+// Defaults for the rates at which registered nodes may call /authorize. One node
+// may ask about 1,000 active cars, as many as DIMO's relay connects to one: each
+// replica of its vt and its din, two of each, asks about every car once a minute.
+//
+// Each request can cost one read of the directory, which gives a client address
+// DefaultRateLimitRPS, 200 a second, and a replica is one address: the nodes
 // together get half, so this host's own issuers always have the other half.
 const (
-	DefaultNodeRatePerSecond     = 20
-	DefaultNodeBurst             = 40
-	DefaultAllNodesRatePerSecond = 50
+	DefaultNodeRatePerSecond     = 70
+	DefaultNodeBurst             = 140
+	DefaultAllNodesRatePerSecond = 100
 	// maxLimitedNodes bounds the nodes a limiter keeps a bucket for.
 	maxLimitedNodes = 10_000
 )
