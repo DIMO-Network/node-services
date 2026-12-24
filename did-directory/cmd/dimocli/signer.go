@@ -10,33 +10,41 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// opSigner signs DID operations. The file keystore and Turnkey both
-// implement it, so a command doesn't care where the key lives.
-type opSigner interface {
-	// DIDKey is the did:key of the signing key.
-	DIDKey() string
-	// Sign returns the base64url r||s signature over the SHA-256 of data, the
-	// same bytes dimocrypto.SignOperation signs.
-	Sign(ctx context.Context, data []byte) (string, error)
+// opSigner signs DID operations and custody acceptances. The file keystore and
+// Turnkey both implement it, so a command doesn't care where the key lives.
+type opSigner = didkey.Signer
+
+// rootSigner is an opSigner that can also sign in to dauth with the key.
+type rootSigner interface {
+	opSigner
+	// SignChallenge signs dauth's challenge: base64url r||s over the SHA-256 of
+	// text itself. Package signin names no domain, so SignDomain can't make
+	// this signature.
+	SignChallenge(ctx context.Context, text []byte) (string, error)
 }
 
 // fileSigner signs with a key from the local keystore: key, a P-256 key, or
 // k1, a secp256k1 org root.
 type fileSigner struct {
-	key    *ecdsa.PrivateKey
-	k1     *secp256k1.PrivateKey
-	didKey string
+	didkey.Signer
+	key *ecdsa.PrivateKey
+	k1  *secp256k1.PrivateKey
 }
 
 func newFileSigner(key *ecdsa.PrivateKey) (*fileSigner, error) {
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	s, err := didkey.NewECDSASigner(key)
 	if err != nil {
-		return nil, fmt.Errorf("encode did:key: %w", err)
+		return nil, err
 	}
-	return &fileSigner{key: key, didKey: didKey}, nil
+	return &fileSigner{Signer: s, key: key}, nil
+}
+
+func newK1FileSigner(k *secp256k1.PrivateKey) *fileSigner {
+	return &fileSigner{Signer: didkey.NewSecp256k1Signer(k), k1: k}
 }
 
 // newFileSignerNew generates a fresh P-256 key.
@@ -48,13 +56,11 @@ func newFileSignerNew() (*fileSigner, error) {
 	return newFileSigner(key)
 }
 
-func (s *fileSigner) DIDKey() string { return s.didKey }
-
-func (s *fileSigner) Sign(_ context.Context, data []byte) (string, error) {
+func (s *fileSigner) SignChallenge(_ context.Context, text []byte) (string, error) {
 	if s.k1 != nil {
-		return signSecp256k1(s.k1, data), nil
+		return signSecp256k1(s.k1, text), nil
 	}
-	return dimocrypto.SignOperation(s.key, data)
+	return dimocrypto.SignOperation(s.key, text)
 }
 
 // signPurpose is what a resolved signer is about to authorize.
@@ -208,7 +214,7 @@ func (t *turnkeyFlags) existingSigner(ctx context.Context, didKey string) (*turn
 
 // resolveSigner returns the signer for an existing DID's current rotation key:
 // a Turnkey account when Turnkey flags are set, else the keystore key.
-func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (opSigner, error) {
+func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (rootSigner, error) {
 	if !tk.enabled() {
 		s, err := loadSigner(didStr)
 		if err != nil {

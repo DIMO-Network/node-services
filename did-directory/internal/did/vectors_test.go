@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,17 +26,24 @@ func TestVectorsUpToDate(t *testing.T) {
 	require.NoError(t, err)
 	want := readVectorFile(t, "../../testdata/vectors/did-ops.json")
 	require.Len(t, want.Cases, 47)
+	assert.Equal(t, 2, want.Version)
 	assert.Equal(t, want, got)
 }
 
 func TestVectorSignaturesVerify(t *testing.T) {
 	f := readVectorFile(t, "../../testdata/vectors/did-ops.json")
 	for _, c := range f.Cases {
-		payload, err := hex.DecodeString(c.PayloadHex)
+		op := vectorOp(c)
+		key, err := VerifyOperationSignature(op, []string{c.SignerDIDKey})
 		require.NoError(t, err, c.Name)
-		assert.NoError(t, dimocrypto.VerifyWithDIDKey(c.SignerDIDKey, payload, c.Sig), c.Name)
-		marshalled, _ := json.Marshal(c.Unsigned)
-		assert.Equal(t, c.PayloadHex, hex.EncodeToString(marshalled), c.Name)
+		assert.Equal(t, key.Algorithm(), c.Alg, c.Name)
+		assert.Equal(t, c.Alg, c.Unsigned.Alg, c.Name)
+		payload, err := op.SigningBytes()
+		require.NoError(t, err, c.Name)
+		assert.Equal(t, c.PayloadHex, hex.EncodeToString(payload), c.Name)
+		// The frame, written out: a zero byte, the context's length, the
+		// context, the payload.
+		assert.Equal(t, "000e"+hex.EncodeToString([]byte("did:dimo/op/v1"))+c.PayloadHex, c.FramedHex, c.Name)
 	}
 }
 
@@ -47,8 +53,7 @@ func TestGenesisVectorsDeriveDID(t *testing.T) {
 		if c.DID == "" {
 			continue
 		}
-		op := &Operation{Type: c.Unsigned.Type, RotationKeys: c.Unsigned.RotationKeys, VerificationMethods: c.Unsigned.VerificationMethods, AlsoKnownAs: c.Unsigned.AlsoKnownAs, Services: c.Unsigned.Services, ControlCommitment: c.Unsigned.ControlCommitment}
-		d, err := DeriveFromGenesis(op)
+		d, err := DeriveFromGenesis(vectorOp(c))
 		require.NoError(t, err)
 		assert.Equal(t, c.DID, d, c.Name)
 	}
@@ -79,13 +84,11 @@ func TestOrgVectorsPassValidation(t *testing.T) {
 		if c.Name != "org-genesis" && c.Name != "org-update-add-dimo-org" {
 			continue
 		}
-		u := c.Unsigned
-		ops[c.Name] = &Operation{Type: u.Type, RotationKeys: u.RotationKeys, VerificationMethods: u.VerificationMethods,
-			AlsoKnownAs: u.AlsoKnownAs, Services: u.Services, Prev: u.Prev, Sig: c.Sig}
+		ops[c.Name] = vectorOp(c)
 	}
 	require.Len(t, ops, 2)
 	genesis, update := ops["org-genesis"], ops["org-update-add-dimo-org"]
-	require.NoError(t, ValidateCreate(genesis))
+	require.NoError(t, ValidateCreate(genesis, NetworkProd))
 	require.NoError(t, ValidateUpdate(update))
 	assert.Equal(t, []string{genesis.RotationKeys[0]}, update.RotationKeys)
 	assert.Equal(t, "https://org-host.example.com", update.Services["dimo_org_host"].Endpoint)
@@ -111,8 +114,6 @@ func TestCarGenesisVectorMatchesControlVector(t *testing.T) {
 	assert.Empty(t, car.Unsigned.AlsoKnownAs)
 	assert.Empty(t, car.Unsigned.Services)
 
-	op := &Operation{Type: car.Unsigned.Type, RotationKeys: car.Unsigned.RotationKeys, VerificationMethods: car.Unsigned.VerificationMethods,
-		AlsoKnownAs: car.Unsigned.AlsoKnownAs, Services: car.Unsigned.Services, ControlCommitment: car.Unsigned.ControlCommitment, Sig: car.Sig}
-	require.NoError(t, ValidateCreate(op))
+	require.NoError(t, ValidateCreate(vectorOp(*car), NetworkProd))
 	require.NoError(t, control.Verify(*car.Unsigned.ControlCommitment, control.Opening{Controller: person.DID, Era: 0, Salt: VectorCarSalt}))
 }

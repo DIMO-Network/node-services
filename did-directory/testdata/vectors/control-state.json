@@ -1,21 +1,21 @@
 {
-  "version": 1,
+  "version": 2,
   "cases": [
     {
       "name": "genesis-soft",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-tombstone-soft"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           }
         ],
         "deactivated": true
@@ -23,19 +23,19 @@
     },
     {
       "name": "genesis-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           }
         ],
         "deactivated": true,
@@ -44,26 +44,26 @@
     },
     {
       "name": "genesis-transfer-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer",
         "car-transfer-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -73,20 +73,20 @@
     },
     {
       "name": "genesis-revokesince-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-revoke-since",
         "car-revoke-since-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-09-02T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4",
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -98,7 +98,7 @@
             "number": 1,
             "start": "2026-09-02T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:QGuNipH5wJUhKyqzci5G4pGRHJPXvUbFR-IvMpfV_rU",
+            "controlCommitment": "sha256:0Kbb4SouKxy9cJqzdE25sOwCtha7CsbOWsURqWufZCk",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -113,26 +113,26 @@
     },
     {
       "name": "genesis-transfer-protected-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-protected",
         "car-transfer-protected-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -142,26 +142,26 @@
     },
     {
       "name": "genesis-transfer-erasable-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-erasable",
         "car-transfer-erasable-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -170,26 +170,26 @@
     },
     {
       "name": "genesis-transfer-erasable-soft",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-erasable",
         "car-transfer-erasable-tombstone-soft"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true
@@ -197,7 +197,7 @@
     },
     {
       "name": "genesis-transfer-resale-erasable-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer",
@@ -205,25 +205,25 @@
         "car-transfer-resale-erasable-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-10-01T00:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           },
           {
             "number": 2,
             "start": "2026-10-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:AHlbWpA4RUtbJeWelF4cMg5ZNgDijnVNUcqPKWd9kZc"
+            "controlCommitment": "sha256:mTJByfSyIG39Av8nqvpbXiFioQ40bh8fD_YNpq6ufSE"
           }
         ],
         "deactivated": true,
@@ -233,7 +233,7 @@
     },
     {
       "name": "genesis-transfer-erasable-resale-protected-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-erasable",
@@ -241,25 +241,25 @@
         "car-transfer-erasable-resale-protected-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-10-01T00:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           },
           {
             "number": 2,
             "start": "2026-10-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:AHlbWpA4RUtbJeWelF4cMg5ZNgDijnVNUcqPKWd9kZc"
+            "controlCommitment": "sha256:mTJByfSyIG39Av8nqvpbXiFioQ40bh8fD_YNpq6ufSE"
           }
         ],
         "deactivated": true,
@@ -269,7 +269,7 @@
     },
     {
       "name": "genesis-transfer-revokesince-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer",
@@ -277,19 +277,19 @@
         "car-transfer-revoke-since-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-09-02T00:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc",
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -301,7 +301,7 @@
             "number": 2,
             "start": "2026-09-02T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:EqKRkUI0mue0_ty9D2wwMPLByDG_COUppDUTF7qjl4c",
+            "controlCommitment": "sha256:kiAoHIj3cBAZusKr9iIabRhYCl1uCjsQwbMJlyOXtUo",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -317,7 +317,7 @@
     },
     {
       "name": "genesis-transfer-erasable-revokesince-resale-erasable-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-erasable",
@@ -326,19 +326,19 @@
         "car-transfer-erasable-revoke-since-resale-erasable-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-09-02T00:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc",
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -350,7 +350,7 @@
             "number": 2,
             "start": "2026-09-02T00:00:00Z",
             "end": "2026-10-01T00:00:00Z",
-            "controlCommitment": "sha256:EqKRkUI0mue0_ty9D2wwMPLByDG_COUppDUTF7qjl4c",
+            "controlCommitment": "sha256:kiAoHIj3cBAZusKr9iIabRhYCl1uCjsQwbMJlyOXtUo",
             "revocations": [
               {
                 "from": "2026-09-01T00:00:00Z",
@@ -362,7 +362,7 @@
             "number": 3,
             "start": "2026-10-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:p2hLW6f5RTkJJ1vFQCWaGzr-CjeKc9z6XbxXmFCCe6w"
+            "controlCommitment": "sha256:3xmewOt6Uvdbsvo4m_pl4bsjaIR0kTZG2JDeuoAa7Vs"
           }
         ],
         "deactivated": true,
@@ -371,26 +371,26 @@
     },
     {
       "name": "genesis-transfer-marker-wrong-type-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-marker-wrong-type",
         "car-transfer-marker-wrong-type-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -400,26 +400,26 @@
     },
     {
       "name": "genesis-transfer-marker-not-alone-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-marker-not-alone",
         "car-transfer-marker-not-alone-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -429,26 +429,26 @@
     },
     {
       "name": "genesis-transfer-marker-capitalized-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-marker-capitalized",
         "car-transfer-marker-capitalized-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:9_TbP-O8iyr72DClWtngErfhM9GXRMAYMlDRpSHC-lc"
+            "controlCommitment": "sha256:Rkb6XAJm3JPX1K1g5mDJ4CylJ2995y_0tXPErcbP0cc"
           }
         ],
         "deactivated": true,
@@ -458,20 +458,20 @@
     },
     {
       "name": "genesis-move-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-move",
         "car-move-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:bisxin1rCmVbgZdQwu4_3EQhlpgwy4z1UNft5xpoECE"
+            "controlCommitment": "sha256:K-r5yVKaPm4ZlMsVNwas0y1TuEt3Azz6QIG6pIA-Ycs"
           }
         ],
         "deactivated": true,
@@ -480,7 +480,7 @@
     },
     {
       "name": "genesis-transfer-move-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer",
@@ -488,19 +488,19 @@
         "car-transfer-move-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:0o5j53n25cZ8mKl0SvMEZ-bENCyDE_eknxtQ1GPEJu4"
+            "controlCommitment": "sha256:oxgBTXPTUU4TinwHVr51HPDlyDsgNF24CxRueTXFTOQ"
           }
         ],
         "deactivated": true,
@@ -510,7 +510,7 @@
     },
     {
       "name": "genesis-transfer-erasable-move-hard",
-      "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+      "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
       "ops": [
         "car-genesis-k1-custody",
         "car-transfer-erasable",
@@ -518,19 +518,19 @@
         "car-transfer-erasable-move-tombstone-hard"
       ],
       "state": {
-        "did": "did:dimo:kywzyh2cydvybgcx3pevq3hm",
+        "did": "did:dimo:f66iebsln2o7uhnnav2r6ukw",
         "eras": [
           {
             "number": 0,
             "start": null,
             "end": "2026-06-01T00:00:00Z",
-            "controlCommitment": "sha256:6zqyw2reGF7F3NOrc7CmHRgiONtDeo_ElvJlwHhwOD4"
+            "controlCommitment": "sha256:Lp9sEqR7XhCiOVx4UZTvJyuwqCPs3lO_bwtRA4rlJTU"
           },
           {
             "number": 1,
             "start": "2026-06-01T00:00:00Z",
             "end": "2026-12-08T12:00:00Z",
-            "controlCommitment": "sha256:0o5j53n25cZ8mKl0SvMEZ-bENCyDE_eknxtQ1GPEJu4"
+            "controlCommitment": "sha256:oxgBTXPTUU4TinwHVr51HPDlyDsgNF24CxRueTXFTOQ"
           }
         ],
         "deactivated": true,

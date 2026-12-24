@@ -2,18 +2,15 @@ package handlers
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,26 +23,19 @@ func appServices(name, redirect string) map[string]did.Service {
 }
 
 type appKey struct {
-	priv *ecdsa.PrivateKey
-	did  string
+	didkey.Signer
+	did string
 }
 
 func newAppKey(t *testing.T) appKey {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	d, err := dimocrypto.EncodeDIDKey(&k.PublicKey)
-	require.NoError(t, err)
+	k, d := newSigner(t)
 	return appKey{k, d}
 }
 
 func (k appKey) sign(t *testing.T, op *did.Operation) *did.Operation {
 	t.Helper()
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(k.priv, data)
-	require.NoError(t, err)
-	return op
+	return signOp(t, k.Signer, op)
 }
 
 func (k appKey) genesis(t *testing.T, services map[string]did.Service) (*did.Operation, string) {
@@ -122,7 +112,7 @@ func TestSubmit_AppProfile(t *testing.T) {
 // (CheckReplay): an operation the registry accepted before the rules existed
 // must not halt a mirror. Everything else is the same on both paths.
 func TestValidator_AppProfile(t *testing.T) {
-	v := NewValidator(store.NewMemoryStore(), 0)
+	v := NewValidator(store.NewMemoryStore(), did.NetworkProd, 0)
 	k := newAppKey(t)
 
 	op, d := k.genesis(t, appServices("Fleet Example", "https://fleet.example/cb"))
@@ -175,7 +165,7 @@ func TestValidator_AppProfile(t *testing.T) {
 // carried no profile.
 func TestValidator_AppProfileUpdateReplays(t *testing.T) {
 	st := store.NewMemoryStore()
-	v := NewValidator(st, 0)
+	v := NewValidator(st, did.NetworkProd, 0)
 	k := newAppKey(t)
 	gen, d := k.genesis(t, map[string]did.Service{})
 	acc, err := v.CheckSubmission(context.Background(), d, gen, time.Now())

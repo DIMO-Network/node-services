@@ -1,27 +1,12 @@
 package did
 
 import (
-	"crypto/ecdsa"
 	"encoding/json"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func signOperation(t *testing.T, key *ecdsa.PrivateKey, op *Operation) string {
-	t.Helper()
-
-	unsigned := op.ToUnsigned()
-	data, err := json.Marshal(unsigned)
-	require.NoError(t, err)
-
-	sig, err := dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
-
-	return sig
-}
 
 func TestValidateCreate_Valid(t *testing.T) {
 	key, didKey := generateTestKey(t)
@@ -36,23 +21,22 @@ func TestValidateCreate_Valid(t *testing.T) {
 		Services:    map[string]Service{},
 		Prev:        nil,
 	}
-	op.Sig = signOperation(t, key, op)
+	sign(t, key, op)
 
-	err := ValidateCreate(op)
+	err := ValidateCreate(op, NetworkProd)
 	assert.NoError(t, err)
 }
 
 func TestValidateCreate_NoRotationKeys(t *testing.T) {
-	op := &Operation{
+	op := wellSigned(&Operation{
 		Type:         OpTypeCreate,
 		RotationKeys: []string{},
 		VerificationMethods: map[string]string{
 			"signing": "did:key:zDnaerDaTF5BXEavCrfRZEk316dpbLsfPDZ3WJ5hRTPFU2169",
 		},
-		Sig: "test",
-	}
+	})
 
-	err := ValidateCreate(op)
+	err := ValidateCreate(op, NetworkProd)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "rotation key")
 }
@@ -60,14 +44,13 @@ func TestValidateCreate_NoRotationKeys(t *testing.T) {
 func TestValidateCreate_NoVerificationMethods(t *testing.T) {
 	_, didKey := generateTestKey(t)
 
-	op := &Operation{
+	op := wellSigned(&Operation{
 		Type:                OpTypeCreate,
 		RotationKeys:        []string{didKey},
 		VerificationMethods: map[string]string{},
-		Sig:                 "test",
-	}
+	})
 
-	err := ValidateCreate(op)
+	err := ValidateCreate(op, NetworkProd)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "verification method")
 }
@@ -76,42 +59,39 @@ func TestValidateCreate_WithPrev(t *testing.T) {
 	_, didKey := generateTestKey(t)
 	prev := "bafyrei..."
 
-	op := &Operation{
+	op := wellSigned(&Operation{
 		Type:         OpTypeCreate,
 		RotationKeys: []string{didKey},
 		VerificationMethods: map[string]string{
 			"signing": didKey,
 		},
 		Prev: &prev,
-		Sig:  "test",
-	}
+	})
 
-	err := ValidateCreate(op)
+	err := ValidateCreate(op, NetworkProd)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "nil prev")
 }
 
 func TestValidateCreate_InvalidRotationKey(t *testing.T) {
-	op := &Operation{
+	op := wellSigned(&Operation{
 		Type:         OpTypeCreate,
 		RotationKeys: []string{"not-a-did-key"},
 		VerificationMethods: map[string]string{
 			"signing": "also-not-a-did-key",
 		},
-		Sig: "test",
-	}
+	})
 
-	err := ValidateCreate(op)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid rotation key")
+	err := ValidateCreate(op, NetworkProd)
+	require.ErrorIs(t, err, ErrInvalidKey)
+	assert.Contains(t, err.Error(), "rotation key [0]")
 }
 
 func TestValidateUpdate_NoPrev(t *testing.T) {
-	op := &Operation{
+	op := wellSigned(&Operation{
 		Type: OpTypeCreate,
 		Prev: nil,
-		Sig:  "test",
-	}
+	})
 
 	err := ValidateUpdate(op)
 	assert.Error(t, err)
@@ -130,10 +110,11 @@ func TestVerifyOperationSignature(t *testing.T) {
 		AlsoKnownAs: []string{},
 		Services:    map[string]Service{},
 	}
-	op.Sig = signOperation(t, key, op)
+	sign(t, key, op)
 
-	err := VerifyOperationSignature(op, []string{didKey})
-	assert.NoError(t, err)
+	key2, err := VerifyOperationSignature(op, []string{didKey})
+	require.NoError(t, err)
+	assert.Equal(t, didKey, key2.DIDKey())
 }
 
 func TestVerifyOperationSignature_WrongKey(t *testing.T) {
@@ -149,11 +130,11 @@ func TestVerifyOperationSignature_WrongKey(t *testing.T) {
 		AlsoKnownAs: []string{},
 		Services:    map[string]Service{},
 	}
-	op.Sig = signOperation(t, key, op)
+	sign(t, key, op)
 
 	// Verify against a different key should fail.
-	err := VerifyOperationSignature(op, []string{otherDIDKey})
-	assert.Error(t, err)
+	_, err := VerifyOperationSignature(op, []string{otherDIDKey})
+	assert.ErrorIs(t, err, ErrBadSignature)
 }
 
 func TestOperation_IsGenesis(t *testing.T) {

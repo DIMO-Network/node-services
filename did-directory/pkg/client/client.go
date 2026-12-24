@@ -313,6 +313,25 @@ func (c *Client) Health(ctx context.Context) error {
 	return nil
 }
 
+// Network returns the name of the network the directory serves, "prod" or
+// another. A genesis for any other than prod carries it.
+func (c *Client) Network(ctx context.Context) (string, error) {
+	body, err := c.RawGet(ctx, c.baseURL+"/health")
+	if err != nil {
+		return "", err
+	}
+	var health struct {
+		Network string `json:"network"`
+	}
+	if err := json.Unmarshal(body, &health); err != nil {
+		return "", fmt.Errorf("decode health: %w", err)
+	}
+	if health.Network == "" {
+		return "", errors.New("the directory does not name its network")
+	}
+	return health.Network, nil
+}
+
 // BaseURL returns the client's base URL.
 func (c *Client) BaseURL() string {
 	return strings.TrimSuffix(c.baseURL, "/")

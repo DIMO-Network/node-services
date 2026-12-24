@@ -2,23 +2,20 @@ package handlers
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // signedGenesis builds a signed genesis with the given rotation key and
 // #signing method, signed by key.
-func signedGenesis(t *testing.T, key *ecdsa.PrivateKey, rotationKey, signingKey string) (*did.Operation, string) {
+func signedGenesis(t *testing.T, key didkey.Signer, rotationKey, signingKey string) (*did.Operation, string) {
 	t.Helper()
 	op := &did.Operation{
 		Type:                did.OpTypeCreate,
@@ -27,10 +24,7 @@ func signedGenesis(t *testing.T, key *ecdsa.PrivateKey, rotationKey, signingKey 
 		AlsoKnownAs:         []string{},
 		Services:            map[string]did.Service{},
 	}
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	signOp(t, key, op)
 	didStr, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	return op, didStr
@@ -40,9 +34,8 @@ func signedGenesis(t *testing.T, key *ecdsa.PrivateKey, rotationKey, signingKey 
 // a padded multicodec varint) is refused, so a stored key has one string.
 func TestSubmit_RefusesNonCanonicalDIDKeys(t *testing.T) {
 	f := newFixture(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	pub, err := dimocrypto.FromECDSA(&key.PublicKey)
+	key, dk := newSigner(t)
+	pub, err := didkey.Decode(dk)
 	require.NoError(t, err)
 	hexForm := "did:key:f" + hex.EncodeToString(append([]byte{0x80, 0x24}, pub.Compressed()...))
 	paddedForm := "did:key:f" + hex.EncodeToString(append([]byte{0x80, 0xa4, 0x00}, pub.Compressed()...))
@@ -74,16 +67,13 @@ func TestSubmit_RefusesNonCanonicalDIDKeys(t *testing.T) {
 type owned struct {
 	did  string
 	head string
-	key  *ecdsa.PrivateKey
+	key  didkey.Signer
 	dk   string
 }
 
 func (f *fixture) ownedDID() *owned {
 	f.t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(f.t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(f.t, err)
+	key, dk := newSigner(f.t)
 	op, didStr := signedGenesis(f.t, key, dk, dk)
 	raw, err := json.Marshal(op)
 	require.NoError(f.t, err)
@@ -100,10 +90,7 @@ func (f *fixture) ownedDID() *owned {
 func (o *owned) signed(f *fixture, op *did.Operation) []byte {
 	f.t.Helper()
 	op.Prev = &o.head
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(f.t, err)
-	op.Sig, err = dimocrypto.SignOperation(o.key, data)
-	require.NoError(f.t, err)
+	signOp(f.t, o.key, op)
 	raw, err := json.Marshal(op)
 	require.NoError(f.t, err)
 	return raw
@@ -133,12 +120,12 @@ func TestSubmit_UpdateWithBadKeyRefused(t *testing.T) {
 	status, body := o.submit(f, &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{"did:key:zNotAKey"},
 		VerificationMethods: map[string]string{"signing": o.dk}, AlsoKnownAs: []string{}, Services: map[string]did.Service{}})
 	assert.Equal(t, http.StatusBadRequest, status, string(body))
-	assert.Contains(t, string(body), "invalid rotation key")
+	assert.Contains(t, string(body), "invalid key: rotation key [0]")
 
 	status, body = o.submit(f, &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{o.dk},
 		VerificationMethods: map[string]string{"signing": "did:key:zNotAKey"}, AlsoKnownAs: []string{}, Services: map[string]did.Service{}})
 	assert.Equal(t, http.StatusBadRequest, status, string(body))
-	assert.Contains(t, string(body), "invalid verification method")
+	assert.Contains(t, string(body), "invalid key: verification method")
 
 	assert.Equal(t, before, o.head)
 	status, _ = f.get("/" + o.did)

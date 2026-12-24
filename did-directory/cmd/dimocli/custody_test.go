@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,6 +56,55 @@ func TestCustodyAcceptanceV2_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, verifyCustodyProof(key, v1, carDID, "did:dimo:second", 4))
 	assert.Error(t, verifyCustodyProofV2(key, v1, carDID, "did:dimo:second", 4, custodyKindMove, commitment))
+}
+
+// Both acceptances are signatures under did:dimo/custody/v1 over their text,
+// which stays as it was. One over the bare text, or under another purpose, is
+// refused, on a P-256 and on a secp256k1 key.
+func TestCustodyProofsAreFramed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, commitment, err := newCommitment("did:dimo:buyer", 1, false)
+	require.NoError(t, err)
+	v1 := custodyAcceptance(carDID, "did:dimo:buyer", 1)
+	v2 := custodyAcceptanceV2(carDID, "did:dimo:buyer", 1, custodyKindTransfer, commitment)
+	assert.Equal(t, "DIMO custody acceptance v1\nCar: "+carDID+"\nTo: did:dimo:buyer\nEra: 1", string(v1))
+
+	p256, err := newFileSignerNew()
+	require.NoError(t, err)
+	k1, err := newFileSignerK1()
+	require.NoError(t, err)
+	for _, s := range []*fileSigner{p256, k1} {
+		pub, err := didkey.Decode(s.DIDKey())
+		require.NoError(t, err)
+		for _, c := range []struct {
+			text  []byte
+			check func(proof string) error
+		}{
+			{v1, func(p string) error { return verifyCustodyProof(s.DIDKey(), p, carDID, "did:dimo:buyer", 1) }},
+			{v2, func(p string) error {
+				return verifyCustodyProofV2(s.DIDKey(), p, carDID, "did:dimo:buyer", 1, custodyKindTransfer, commitment)
+			}},
+		} {
+			framed, err := s.SignDomain(context.Background(), didkey.DomainCustody, c.text)
+			require.NoError(t, err)
+			require.NoError(t, c.check(framed))
+
+			bare, err := s.SignChallenge(context.Background(), c.text)
+			require.NoError(t, err)
+			require.NoError(t, pub.Verify(c.text, bare), "a good signature, over the bare text")
+			assert.Error(t, c.check(bare), s.Algorithm())
+			asOp, err := s.SignDomain(context.Background(), didkey.DomainOp, c.text)
+			require.NoError(t, err)
+			assert.Error(t, c.check(asOp), s.Algorithm())
+		}
+	}
+
+	// What dimocli custody-proof writes is the framed form.
+	key, proof, err := executeCustodyProof(filepath.Join(t.TempDir(), "k.json"), true, carDID, v1)
+	require.NoError(t, err)
+	pub, err := didkey.Decode(key)
+	require.NoError(t, err)
+	assert.NoError(t, pub.VerifyDomain(didkey.DomainCustody, v1, proof))
 }
 
 // dimocli custody-proof: without a commitment it signs v1 for the next era,

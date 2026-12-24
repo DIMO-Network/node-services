@@ -5,13 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
 )
 
 // Operation types.
@@ -63,10 +65,14 @@ const (
 // grantees of history they were entitled to.
 const MaxClockSkew = 5 * time.Minute
 
-// Limits on a submitted operation. The directory takes operations from anyone,
-// and ValidateCreate and ValidateUpdate check these before any key is decoded
-// or any signature tried, so an anonymous request cannot buy CPU with a long
-// key list or a long key.
+// NetworkProd is the production registry's network. A genesis there leaves its
+// network field out; on every other network it carries the name.
+const NetworkProd = "prod"
+
+// Limits on an operation. The directory takes operations from anyone, and
+// ValidateCreate and ValidateUpdate check these before any key is decoded or
+// any signature tried, so an anonymous request cannot buy CPU with a long key
+// list or a long key. base58 decoding is quadratic.
 const (
 	// MaxRotationKeys bounds rotationKeys.
 	MaxRotationKeys = 5
@@ -82,33 +88,33 @@ const (
 	// MaxPQVerificationMethods bounds the post-quantum verification methods
 	// of one operation, so a long key list cannot buy CPU before signatures.
 	MaxPQVerificationMethods = 4
-	// MaxOperationBytes bounds an operation's stored (JSON) encoding, so no
-	// log row is large and a whole log is at most MAX_OPERATIONS_PER_DID times
-	// this.
+	// MaxOperationBytes bounds an operation's stored (JSON) encoding.
 	MaxOperationBytes = 64 << 10
-	// MaxSubmittedOperationBytes is the cap on an operation's stored encoding
-	// when it is submitted to the registry (ValidateSubmissionSize). It is
-	// below MaxOperationBytes, which replay and the mirror keep, because
-	// MaxOperationBytes times MAX_OPERATIONS_PER_DID would let one DID's log
-	// reach 62.5 MiB, served anonymously by GET /:did/log/audit, and PQ keys
-	// that need the room are refused before M3 anyway. M3 raises this
-	// together with a per-DID log byte budget or a paginated audit log.
-	MaxSubmittedOperationBytes = 16 << 10
+	// MaxLogBytes bounds the stored encodings of one DID's operations, summed.
+	// The registry applies it to a new operation, never to a tombstone and
+	// never to history a mirror replays. MAX_OPERATIONS_PER_DID operations of
+	// MaxOperationBytes would be 62.5 MiB, which anyone may fetch with
+	// GET /:did/log/audit.
+	MaxLogBytes = 16 << 20
+
+	// maxAlgBytes bounds alg before an error quotes it. The longest known one
+	// is 9 bytes.
+	maxAlgBytes = 16
+	// maxNetworkBytes bounds network, as networkPattern does.
+	maxNetworkBytes = 32
+	// maxRevealRefBytes bounds the two identifiers of a controlReveal. A DID is
+	// 33 bytes and a CID 46.
+	maxRevealRefBytes = 64
+	// saltChars is a 32-byte salt in base64url without padding.
+	saltChars = 43
 )
 
-// ErrOperationTooLarge is wrapped by ValidateCreate's and ValidateUpdate's
-// error for an operation whose encoding exceeds MaxOperationBytes.
-var ErrOperationTooLarge = errors.New("operation too large")
-
-// ErrTooManyPQKeys is wrapped by ValidateCreate's and ValidateUpdate's error
-// for an operation with more than MaxPQVerificationMethods post-quantum
-// verification methods.
-var ErrTooManyPQKeys = errors.New("too many post-quantum verification methods")
-
-// ErrPQNotYetAccepted is wrapped by the error for an operation that carries a
-// post-quantum rotation key or verification method. The key types decode, but
-// no DID may hold one until the state machine rules for them exist.
-var ErrPQNotYetAccepted = errors.New("post-quantum keys are not accepted yet")
+var (
+	networkPattern = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+	// idPattern keeps the order of a JSON object's keys the same in Go, which
+	// sorts by UTF-8 bytes, and in JavaScript, which sorts by UTF-16 units.
+	idPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
 
 // Service represents a DID service endpoint.
 type Service struct {
@@ -117,45 +123,122 @@ type Service struct {
 }
 
 // Operation represents a signed DID operation in the operation log.
+//
+// The order of the fields is part of the format: SigningBytes is the JSON of
+// every field but Sig, in this order. A new field goes into UnsignedOperation,
+// ToUnsigned and Signed as well.
 type Operation struct {
-	Type                string             `json:"type"`
+	Type string `json:"type"`
+	// Network is on a genesis alone, and names the registry's network unless
+	// that is NetworkProd.
+	Network             string             `json:"network,omitempty"`
 	RotationKeys        []string           `json:"rotationKeys"`
 	VerificationMethods map[string]string  `json:"verificationMethods"`
 	AlsoKnownAs         []string           `json:"alsoKnownAs"`
 	Services            map[string]Service `json:"services"`
 	ControlCommitment   *string            `json:"controlCommitment,omitempty"`
-	EffectiveAt         *string            `json:"effectiveAt,omitempty"`
-	RevokeSince         *string            `json:"revokeSince,omitempty"`
-	Prev                *string            `json:"prev"`
-	Sig                 string             `json:"sig"`
+	// PQCommits are commitments to ML-DSA keys that may take the DID over after
+	// the sunset (package pqcommit). They are state: an update that leaves
+	// them out removes them.
+	PQCommits []string `json:"pqCommits,omitempty"`
+	// PQReveal and ControlReveal each authorize the one operation that carries
+	// them, and are not state.
+	PQReveal      *PQReveal      `json:"pqReveal,omitempty"`
+	ControlReveal *ControlReveal `json:"controlReveal,omitempty"`
+	EffectiveAt   *string        `json:"effectiveAt,omitempty"`
+	RevokeSince   *string        `json:"revokeSince,omitempty"`
+	Prev          *string        `json:"prev"`
+	// Alg is the algorithm of Sig, one of the didkey.Alg constants. It is
+	// inside the signed bytes, the CID and the DID.
+	Alg string `json:"alg"`
+	Sig string `json:"sig"`
 }
 
-// UnsignedOperation is an operation without a signature, used for signing.
+// UnsignedOperation is an operation without its signature: what is signed, and
+// what the CID and the DID hash.
 type UnsignedOperation struct {
 	Type                string             `json:"type"`
+	Network             string             `json:"network,omitempty"`
 	RotationKeys        []string           `json:"rotationKeys"`
 	VerificationMethods map[string]string  `json:"verificationMethods"`
 	AlsoKnownAs         []string           `json:"alsoKnownAs"`
 	Services            map[string]Service `json:"services"`
 	ControlCommitment   *string            `json:"controlCommitment,omitempty"`
+	PQCommits           []string           `json:"pqCommits,omitempty"`
+	PQReveal            *PQReveal          `json:"pqReveal,omitempty"`
+	ControlReveal       *ControlReveal     `json:"controlReveal,omitempty"`
 	EffectiveAt         *string            `json:"effectiveAt,omitempty"`
 	RevokeSince         *string            `json:"revokeSince,omitempty"`
 	Prev                *string            `json:"prev"`
+	Alg                 string             `json:"alg"`
 }
 
-// ToUnsigned strips the signature from an operation for verification.
+// PQReveal opens one of an uncontrolled DID's pqCommits.
+type PQReveal struct {
+	Key  string `json:"key"`  // did:key of the committed ML-DSA-65 or ML-DSA-87 key
+	Salt string `json:"salt"` // its salt, 32 bytes in canonical base64url
+}
+
+// ControlReveal opens a controlled DID's controlCommitment, for its
+// controller's post-quantum rotation keys to sign.
+type ControlReveal struct {
+	Controller     string `json:"controller"`     // the DID the commitment opens to
+	ControllerHead string `json:"controllerHead"` // CID of the controller operation whose rotation keys sign
+	Era            uint64 `json:"era"`            // the era number in the opening
+	Salt           string `json:"salt"`           // the opening's salt, 32 bytes in canonical base64url
+}
+
+// ToUnsigned strips the signature from an operation.
 func (o *Operation) ToUnsigned() *UnsignedOperation {
 	return &UnsignedOperation{
 		Type:                o.Type,
+		Network:             o.Network,
 		RotationKeys:        o.RotationKeys,
 		VerificationMethods: o.VerificationMethods,
 		AlsoKnownAs:         o.AlsoKnownAs,
 		Services:            o.Services,
 		ControlCommitment:   o.ControlCommitment,
+		PQCommits:           o.PQCommits,
+		PQReveal:            o.PQReveal,
+		ControlReveal:       o.ControlReveal,
 		EffectiveAt:         o.EffectiveAt,
 		RevokeSince:         o.RevokeSince,
 		Prev:                o.Prev,
+		Alg:                 o.Alg,
 	}
+}
+
+// Signed is u with alg and sig set. The two share u's maps and slices.
+func (u *UnsignedOperation) Signed(alg, sig string) *Operation {
+	return &Operation{
+		Type:                u.Type,
+		Network:             u.Network,
+		RotationKeys:        u.RotationKeys,
+		VerificationMethods: u.VerificationMethods,
+		AlsoKnownAs:         u.AlsoKnownAs,
+		Services:            u.Services,
+		ControlCommitment:   u.ControlCommitment,
+		PQCommits:           u.PQCommits,
+		PQReveal:            u.PQReveal,
+		ControlReveal:       u.ControlReveal,
+		EffectiveAt:         u.EffectiveAt,
+		RevokeSince:         u.RevokeSince,
+		Prev:                u.Prev,
+		Alg:                 alg,
+		Sig:                 sig,
+	}
+}
+
+// SigningBytes is the message an operation's signature covers, under
+// didkey.DomainOp: the JSON of the operation without sig, exactly as
+// encoding/json writes it (fields in order, map keys sorted, HTML-safe escapes,
+// no white space).
+func (o *Operation) SigningBytes() ([]byte, error) {
+	data, err := json.Marshal(o.ToUnsigned())
+	if err != nil {
+		return nil, fmt.Errorf("marshal unsigned operation: %w", err)
+	}
+	return data, nil
 }
 
 // IsGenesis returns true if this operation is a genesis (create) operation.
@@ -174,9 +257,26 @@ func (o *Operation) IsControlled() bool {
 	return o.ControlCommitment != nil
 }
 
-// ValidateCreate checks that a genesis operation has all required fields.
-func ValidateCreate(op *Operation) error {
+// ValidateNetwork checks a registry's own network name (REGISTRY_NETWORK).
+func ValidateNetwork(network string) error {
+	if !networkPattern.MatchString(network) {
+		return fmt.Errorf("network must be %q or match %s, got %q", NetworkProd, networkPattern, network)
+	}
+	return nil
+}
+
+// ValidateCreate checks that a genesis operation is well-formed on its own, for
+// a registry of the given network. An operation that breaks several rules
+// reports the first of: limits, alg, sig, network, type, reveal, then
+// validateState's.
+func ValidateCreate(op *Operation, network string) error {
 	if err := validateLimits(op); err != nil {
+		return err
+	}
+	if _, err := didkey.CheckSignature(op.Alg, op.Sig); err != nil {
+		return err
+	}
+	if err := validateGenesisNetwork(op, network); err != nil {
 		return err
 	}
 	if op.Type != OpTypeCreate {
@@ -188,48 +288,163 @@ func ValidateCreate(op *Operation) error {
 	if len(op.RotationKeys) == 0 {
 		return errors.New("genesis operation must have at least one rotation key")
 	}
-	if op.Sig == "" {
-		return errors.New("operation must be signed")
-	}
 	if op.EffectiveAt != nil || op.RevokeSince != nil {
 		return errors.New("genesis operation must not set effectiveAt or revokeSince")
+	}
+	if op.PQReveal != nil || op.ControlReveal != nil {
+		return ErrRevealOnGenesis
 	}
 	return validateState(op)
 }
 
-// validateState checks an operation that carries DID state: its shape, then
-// that every rotation key and verification method decodes. A key that does
-// not decode would freeze the DID (no later op could verify) or make it
-// unresolvable, so it is refused on every type that sets state, not only on
-// the genesis.
+// validateGenesisNetwork checks that a genesis was made for this registry's
+// network. The DID derives from the genesis, so the same keys have another DID
+// on every network and one network's log cannot be replayed onto another. A
+// prod genesis leaves the field out, and has no second form that spells it.
+func validateGenesisNetwork(op *Operation, network string) error {
+	if err := ValidateNetwork(network); err != nil {
+		return fmt.Errorf("%w: this registry's own is not set: %v", ErrNetwork, err)
+	}
+	if network == NetworkProd {
+		if op.Network != "" {
+			return fmt.Errorf("%w: a genesis on prod carries no network, this one names %q", ErrNetwork, op.Network)
+		}
+		return nil
+	}
+	if op.Network != network {
+		return fmt.Errorf("%w: the genesis names %q, this registry is %q", ErrNetwork, op.Network, network)
+	}
+	return nil
+}
+
+// validateState checks an operation that carries DID state, in this order: the
+// form of its commitments and reveals, its ids, its shape as a controlled or
+// uncontrolled DID, then its keys. It runs on every type that sets state, not
+// only on the genesis.
 func validateState(op *Operation) error {
+	if err := pqcommit.Validate(op.PQCommits); err != nil {
+		return err
+	}
+	if err := validateReveals(op); err != nil {
+		return err
+	}
+	if err := validateIDs(op); err != nil {
+		return err
+	}
 	if err := validateStateShape(op); err != nil {
 		return err
 	}
-	for i, rk := range op.RotationKeys {
-		k, err := dimocrypto.DecodeDIDKey(rk)
+	return validateKeys(op)
+}
+
+// validateReveals checks the form of a reveal, not what it opens. An operation
+// carries at most one. validateLimits has checked the salts' length, and the
+// one canonical spelling of that length is 32 bytes.
+func validateReveals(op *Operation) error {
+	if op.PQReveal != nil && op.ControlReveal != nil {
+		return fmt.Errorf("%w: pqReveal and controlReveal exclude each other", ErrBadPQReveal)
+	}
+	if r := op.PQReveal; r != nil {
+		k, err := didkey.Decode(r.Key)
 		if err != nil {
-			return fmt.Errorf("invalid rotation key [%d]: %w", i, err)
+			return fmt.Errorf("%w: pqReveal.key: %v", ErrBadPQReveal, err)
 		}
-		if k.IsPostQuantum() {
-			return fmt.Errorf("rotation key [%d]: %w", i, ErrPQNotYetAccepted)
+		if !k.IsPostQuantum() {
+			return fmt.Errorf("%w: pqReveal.key is an %s key, not an ML-DSA one", ErrBadPQReveal, k.Algorithm())
+		}
+		if _, err := b64url.Decode(r.Salt); err != nil {
+			return fmt.Errorf("%w: pqReveal.salt: %v", ErrBadPQReveal, err)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
-		k, err := dimocrypto.DecodeDIDKey(op.VerificationMethods[id])
-		if err != nil {
-			return fmt.Errorf("invalid verification method %q: %w", id, err)
+	if r := op.ControlReveal; r != nil {
+		if !IsValidDID(r.Controller) {
+			return fmt.Errorf("%w: controlReveal.controller %q is not a did:dimo DID", ErrBadPQReveal, r.Controller)
 		}
-		if k.IsPostQuantum() {
-			return fmt.Errorf("verification method %q: %w", id, ErrPQNotYetAccepted)
+		if !isCID(r.ControllerHead) {
+			return fmt.Errorf("%w: controlReveal.controllerHead %q is not an operation's CID", ErrBadPQReveal, r.ControllerHead)
+		}
+		if _, err := b64url.Decode(r.Salt); err != nil {
+			return fmt.Errorf("%w: controlReveal.salt: %v", ErrBadPQReveal, err)
 		}
 	}
 	return nil
 }
 
-// validateLimits checks the key counts (including the post-quantum budget,
-// by length), the length of every did:key and the operation's encoded size. It decodes nothing, so it runs first.
+// validateIDs checks the id of every verification method and service.
+func validateIDs(op *Operation) error {
+	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("%w: verification method %s must match %s", ErrBadID, quoteID(id), idPattern)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(op.Services)) {
+		if !idPattern.MatchString(id) {
+			return fmt.Errorf("%w: service %s must match %s", ErrBadID, quoteID(id), idPattern)
+		}
+	}
+	return nil
+}
+
+// quoteID returns id as an error shows it, cut when it is longer than any valid
+// one: the caller chose it, and gets the error back.
+func quoteID(id string) string {
+	const most = 64
+	if len(id) > most {
+		return fmt.Sprintf("%q...", id[:most])
+	}
+	return fmt.Sprintf("%q", id)
+}
+
+// validateKeys checks that every rotation key and verification method decodes,
+// that the rotation keys are of one class, and that only classical ones stand
+// beside commitments. A key that does not decode would freeze the DID (no later
+// operation could verify) or make it unresolvable.
+func validateKeys(op *Operation) error {
+	pqRotation := 0
+	for i, rk := range op.RotationKeys {
+		k, err := didkey.Decode(rk)
+		if err != nil {
+			return fmt.Errorf("%w: rotation key [%d]: %v", ErrInvalidKey, i, err)
+		}
+		if k.IsPostQuantum() {
+			pqRotation++
+		}
+	}
+	pqMethod := ""
+	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
+		k, err := didkey.Decode(op.VerificationMethods[id])
+		if err != nil {
+			return fmt.Errorf("%w: verification method %q: %v", ErrInvalidKey, id, err)
+		}
+		if k.IsPostQuantum() {
+			pqMethod = id
+		}
+	}
+	if pqRotation != 0 && pqRotation != len(op.RotationKeys) {
+		return fmt.Errorf("%w: %d of %d are post-quantum", ErrMixedRotationKeys, pqRotation, len(op.RotationKeys))
+	}
+	if pqRotation != 0 && len(op.PQCommits) != 0 {
+		return ErrCommitOnLockedDID
+	}
+	if pqRotation != 0 {
+		return fmt.Errorf("rotation keys: %w", ErrPQNotYetAccepted)
+	}
+	if pqMethod != "" {
+		return fmt.Errorf("verification method %q: %w", pqMethod, ErrPQNotYetAccepted)
+	}
+	return nil
+}
+
+// validateLimits checks every count and length and the operation's encoded
+// size. It decodes nothing, so it runs first. A field whose length alone makes
+// it malformed gets the error its own rule would give.
 func validateLimits(op *Operation) error {
+	if n := len(op.Alg); n > maxAlgBytes {
+		return fmt.Errorf("%w: %d bytes long", ErrUnknownAlg, n)
+	}
+	if n := len(op.Network); n > maxNetworkBytes {
+		return fmt.Errorf("%w: network is %d bytes, at most %d", ErrNetwork, n, maxNetworkBytes)
+	}
 	if n := len(op.RotationKeys); n > MaxRotationKeys {
 		return fmt.Errorf("at most %d rotation keys, got %d", MaxRotationKeys, n)
 	}
@@ -245,7 +460,7 @@ func validateLimits(op *Operation) error {
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
 		n := len(op.VerificationMethods[id])
 		if n > MaxDIDKeyBytes {
-			return fmt.Errorf("verification method %q is longer than %d bytes", id, MaxDIDKeyBytes)
+			return fmt.Errorf("verification method %s is longer than %d bytes", quoteID(id), MaxDIDKeyBytes)
 		}
 		if n > ClassicalDIDKeyBytes {
 			pq++
@@ -253,6 +468,20 @@ func validateLimits(op *Operation) error {
 	}
 	if pq > MaxPQVerificationMethods {
 		return fmt.Errorf("%w: at most %d, got %d", ErrTooManyPQKeys, MaxPQVerificationMethods, pq)
+	}
+	if c := op.ControlCommitment; c != nil && len(*c) != control.CommitmentLen {
+		return fmt.Errorf("%w: controlCommitment is %d characters, not %d", ErrNonCanonical, len(*c), control.CommitmentLen)
+	}
+	if n := len(op.PQCommits); n > pqcommit.Max {
+		return fmt.Errorf("%w: %d commitments, at most %d", ErrBadPQCommit, n, pqcommit.Max)
+	}
+	for i, c := range op.PQCommits {
+		if len(c) != pqcommit.Len {
+			return fmt.Errorf("%w: entry %d is %d characters, not %d", ErrBadPQCommit, i, len(c), pqcommit.Len)
+		}
+	}
+	if err := validateRevealLimits(op); err != nil {
+		return err
 	}
 	// The encoding the store keeps.
 	encoded, err := json.Marshal(op)
@@ -265,17 +494,22 @@ func validateLimits(op *Operation) error {
 	return nil
 }
 
-// ValidateSubmissionSize refuses an operation whose stored encoding exceeds
-// MaxSubmittedOperationBytes. It applies to registry submissions only; replay
-// of accepted history is held to MaxOperationBytes (in ValidateCreate and
-// ValidateUpdate).
-func ValidateSubmissionSize(op *Operation) error {
-	encoded, err := json.Marshal(op)
-	if err != nil {
-		return fmt.Errorf("encode operation: %w", err)
+func validateRevealLimits(op *Operation) error {
+	if r := op.PQReveal; r != nil {
+		if len(r.Key) > MaxDIDKeyBytes {
+			return fmt.Errorf("%w: pqReveal.key is longer than %d bytes", ErrBadPQReveal, MaxDIDKeyBytes)
+		}
+		if n := len(r.Salt); n != saltChars {
+			return fmt.Errorf("%w: pqReveal.salt is %d characters, not %d", ErrBadPQReveal, n, saltChars)
+		}
 	}
-	if len(encoded) > MaxSubmittedOperationBytes {
-		return fmt.Errorf("%w: %d bytes encoded, at most %d bytes (16 KiB) on submission", ErrOperationTooLarge, len(encoded), MaxSubmittedOperationBytes)
+	if r := op.ControlReveal; r != nil {
+		if len(r.Controller) > maxRevealRefBytes || len(r.ControllerHead) > maxRevealRefBytes {
+			return fmt.Errorf("%w: controlReveal.controller and controllerHead are at most %d bytes", ErrBadPQReveal, maxRevealRefBytes)
+		}
+		if n := len(r.Salt); n != saltChars {
+			return fmt.Errorf("%w: controlReveal.salt is %d characters, not %d", ErrBadPQReveal, n, saltChars)
+		}
 	}
 	return nil
 }
@@ -295,6 +529,11 @@ func validateStateShape(op *Operation) error {
 	// A controlled asset never signs grants or data; its controller acts for it.
 	if len(op.VerificationMethods) != 0 {
 		return errors.New("controlled DIDs must not have verification methods")
+	}
+	// After the sunset its controller's keys take it over, through
+	// controlCommitment.
+	if len(op.PQCommits) != 0 {
+		return ErrPQCommitOnControlled
 	}
 	return nil
 }
@@ -445,17 +684,72 @@ func (o eraOpening) joinsHardDelete() bool {
 }
 
 // ValidateUpdate checks that an update operation is well-formed on its own,
-// including, for every type that carries state, that its keys decode. Use
-// ValidateTransition to check it against the current state.
+// including, for every type that carries state, that its keys decode. An
+// operation that breaks several rules reports the first of: limits, alg, sig,
+// network, type, then validateState's, or for a tombstone its fields and its
+// reveal. Use ValidateTransition to check it against the current state.
 func ValidateUpdate(op *Operation) error {
 	if err := validateLimits(op); err != nil {
 		return err
 	}
+	if _, err := didkey.CheckSignature(op.Alg, op.Sig); err != nil {
+		return err
+	}
+	if op.Network != "" {
+		return fmt.Errorf("%w: only a genesis carries network", ErrNetwork)
+	}
+	if err := validateUpdateType(op); err != nil {
+		return err
+	}
+	if op.IsTombstone() {
+		if err := validateTombstone(op); err != nil {
+			return err
+		}
+		if err := validateReveals(op); err != nil {
+			return err
+		}
+	} else if err := validateState(op); err != nil {
+		return err
+	}
+	// No rule says yet what a reveal authorizes, so none enters a log.
+	if op.PQReveal != nil || op.ControlReveal != nil {
+		return fmt.Errorf("reveal: %w", ErrPQNotYetAccepted)
+	}
+	return nil
+}
+
+// validateTombstone checks that a tombstone sets no state: whatever it carried
+// would never be read, and its signer may believe otherwise. Its services may
+// hold the delete marker alone. What the marker says, and that the DID is a
+// car, is ValidateDeleteMarker's to check.
+func validateTombstone(op *Operation) error {
+	field := ""
+	switch {
+	case len(op.RotationKeys) != 0:
+		field = "rotationKeys"
+	case len(op.VerificationMethods) != 0:
+		field = "verificationMethods"
+	case len(op.AlsoKnownAs) != 0:
+		field = "alsoKnownAs"
+	case op.ControlCommitment != nil:
+		field = "controlCommitment"
+	case len(op.PQCommits) != 0:
+		field = "pqCommits"
+	}
+	if field != "" {
+		return fmt.Errorf("%w: it sets %s", ErrTombstoneState, field)
+	}
+	if _, marker := op.Services[control.DeleteServiceID]; len(op.Services) > 1 || len(op.Services) == 1 && !marker {
+		return fmt.Errorf("%w: its only service is the delete marker %q", ErrTombstoneState, control.DeleteServiceID)
+	}
+	return nil
+}
+
+// validateUpdateType checks the fields each operation type needs and those it
+// must not set.
+func validateUpdateType(op *Operation) error {
 	if op.Prev == nil {
 		return errors.New("update operation must reference a previous CID")
-	}
-	if op.Sig == "" {
-		return errors.New("operation must be signed")
 	}
 
 	switch op.Type {
@@ -466,7 +760,7 @@ func ValidateUpdate(op *Operation) error {
 		if len(op.RotationKeys) == 0 {
 			return errors.New("update operation must have at least one rotation key")
 		}
-		return validateState(op)
+		return nil
 	case OpTypeTransfer:
 		if len(op.RotationKeys) == 0 {
 			return errors.New("transfer must set the new controller's rotation keys")
@@ -480,7 +774,7 @@ func ValidateUpdate(op *Operation) error {
 		if _, err := parseTimestamp(op.EffectiveAt, "effectiveAt"); err != nil {
 			return err
 		}
-		return validateState(op)
+		return nil
 	case OpTypeRevokeSince:
 		if len(op.RotationKeys) == 0 {
 			return errors.New("revoke_since must keep at least one rotation key")
@@ -499,7 +793,7 @@ func ValidateUpdate(op *Operation) error {
 		if !since.Before(issued) {
 			return errors.New("revokeSince must be before effectiveAt")
 		}
-		return validateState(op)
+		return nil
 	case OpTypeMove:
 		if len(op.RotationKeys) == 0 {
 			return errors.New("dimo_move must set the new controller's rotation keys")
@@ -513,7 +807,7 @@ func ValidateUpdate(op *Operation) error {
 		if _, err := parseTimestamp(op.EffectiveAt, "effectiveAt"); err != nil {
 			return err
 		}
-		return validateState(op)
+		return nil
 	case OpTypeTombstone:
 		if op.RevokeSince != nil {
 			return errors.New("tombstone must not set revokeSince")
@@ -754,30 +1048,32 @@ func ResolveControlState(didStr string, ops []Operation) *control.State {
 	return state
 }
 
-// VerifyOperationSignature verifies that the operation's signature is valid
-// against one of the provided authorized keys (rotation keys from the current state).
-func VerifyOperationSignature(op *Operation, authorizedKeys []string) error {
-	unsigned := op.ToUnsigned()
-
-	data, err := json.Marshal(unsigned)
+// VerifyOperationSignature checks op's signature against the keys that may sign
+// it and returns the one that verified. Only keys of op's alg are tried, so a
+// signature always counts in the class alg names. With none it is
+// ErrNoKeyForAlg; when none of them verifies, ErrBadSignature.
+func VerifyOperationSignature(op *Operation, keys []string) (*didkey.PublicKey, error) {
+	m, err := op.SigningBytes()
 	if err != nil {
-		return fmt.Errorf("marshal unsigned operation: %w", err)
+		return nil, err
 	}
-
-	// Try each authorized key until one verifies.
-	var lastErr error
-	for _, key := range authorizedKeys {
-		if err := dimocrypto.VerifyWithDIDKey(key, data, op.Sig); err == nil {
-			return nil
-		} else {
-			lastErr = err
+	var refused error
+	for _, key := range keys {
+		k, err := didkey.Decode(key)
+		if err != nil {
+			return nil, fmt.Errorf("%w: authorized key: %v", ErrInvalidKey, err)
+		}
+		if k.Algorithm() != op.Alg {
+			continue
+		}
+		if refused = k.VerifyDomain(didkey.DomainOp, m, op.Sig); refused == nil {
+			return k, nil
 		}
 	}
-
-	if lastErr != nil {
-		return fmt.Errorf("no authorized key verified the signature: %w", lastErr)
+	if refused == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoKeyForAlg, op.Alg)
 	}
-	return errors.New("no authorized keys provided")
+	return nil, fmt.Errorf("no authorized %s key verifies the operation: %w", op.Alg, refused)
 }
 
 func parseTimestamp(s *string, field string) (time.Time, error) {

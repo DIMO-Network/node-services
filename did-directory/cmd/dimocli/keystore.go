@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
@@ -111,8 +110,7 @@ func readSigner(path string) (*fileSigner, error) {
 		if len(keyBytes) != 32 {
 			return nil, fmt.Errorf("secp256k1 key in %s is not 32 bytes", path)
 		}
-		k := secp256k1.PrivKeyFromBytes(keyBytes)
-		return &fileSigner{k1: k, didKey: dimocrypto.FromSecp256k1(k.PubKey()).DIDKey()}, nil
+		return newK1FileSigner(secp256k1.PrivKeyFromBytes(keyBytes)), nil
 	}
 
 	// Try PKCS8 first.

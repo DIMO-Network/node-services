@@ -120,6 +120,7 @@ func buildRotate(current *did.Operation, prevCID, newDIDKey string) *did.Unsigne
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 }
@@ -144,6 +145,7 @@ func buildRotateTo(current *did.Operation, prevCID, newDIDKey string) *did.Unsig
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 }

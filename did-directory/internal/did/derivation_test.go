@@ -7,21 +7,22 @@ import (
 	"encoding/json"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func generateTestKey(t *testing.T) (*ecdsa.PrivateKey, string) {
+// generateTestKey returns a signer for a new P-256 key, and its did:key.
+func generateTestKey(t *testing.T) (didkey.Signer, string) {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	s, err := didkey.NewECDSASigner(key)
 	require.NoError(t, err)
 
-	return key, didKey
+	return s, s.DIDKey()
 }
 
 func TestDeriveFromGenesis(t *testing.T) {

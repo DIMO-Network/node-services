@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -18,13 +17,12 @@ type SubmitHandler struct {
 	log       zerolog.Logger
 }
 
-// NewSubmitHandler creates a new SubmitHandler. maxOps is the most operations
-// one DID's log may hold (MAX_OPERATIONS_PER_DID); zero or less means
-// config.DefaultMaxOperationsPerDID.
-func NewSubmitHandler(s store.Store, maxOps int, log zerolog.Logger) *SubmitHandler {
+// NewSubmitHandler creates a new SubmitHandler. network and maxOps are
+// NewValidator's.
+func NewSubmitHandler(s store.Store, network string, maxOps int, log zerolog.Logger) *SubmitHandler {
 	return &SubmitHandler{
 		store:     s,
-		validator: NewValidator(s, maxOps),
+		validator: NewValidator(s, network, maxOps),
 		log:       log.With().Str("handler", "submit").Logger(),
 	}
 }
@@ -33,8 +31,8 @@ func NewSubmitHandler(s store.Store, maxOps int, log zerolog.Logger) *SubmitHand
 func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 	didParam := c.Params("did")
 
-	var op did.Operation
-	if err := json.Unmarshal(c.Body(), &op); err != nil {
+	op, err := did.DecodeOperation(c.Body())
+	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
 			"error": fmt.Sprintf("invalid operation JSON: %v", err),
 		})
@@ -42,7 +40,7 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	acc, err := h.validator.CheckSubmission(ctx, didParam, &op, time.Now().UTC())
+	acc, err := h.validator.CheckSubmission(ctx, didParam, op, time.Now().UTC())
 	if rej, ok := IsRejection(err); ok {
 		return c.Status(rej.Status).JSON(rej.Body)
 	}
@@ -57,7 +55,7 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 	// concurrent writer may have moved on since. The store enforces that, so
 	// it does not rest on the checks alone. A genesis lands only while the log
 	// is still empty.
-	seq, err := h.store.AppendAfter(ctx, didParam, acc.ExpectedHead, acc.CID, &op)
+	seq, err := h.store.AppendAfter(ctx, didParam, acc.ExpectedHead, acc.CID, op)
 	if err != nil {
 		if store.IsHeadChanged(err) {
 			if acc.Genesis {

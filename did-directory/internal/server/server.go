@@ -95,7 +95,9 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 				log.Info().Msg("health check: store reachable, ready")
 			}
 		}
-		out := fiber.Map{"status": "ok"}
+		// A client that builds a genesis for this registry reads the network
+		// here.
+		out := fiber.Map{"status": "ok", "network": cfg.RegistryNetwork}
 		if o.mirror != nil {
 			out["mode"] = "mirror"
 			out["mirror"] = o.mirror.Status()
@@ -111,7 +113,7 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	})
 
 	// Initialize handlers.
-	submitHandler := handlers.NewSubmitHandler(st, cfg.MaxOperationsPerDID, log)
+	submitHandler := handlers.NewSubmitHandler(st, cfg.RegistryNetwork, cfg.MaxOperationsPerDID, log)
 	resolveHandler := handlers.NewResolveHandler(st, log)
 	auditHandler := handlers.NewAuditHandler(st, log)
 	exportHandler := handlers.NewExportHandler(st, cfg.ExportPageSize, log)

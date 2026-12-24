@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
@@ -309,6 +310,7 @@ func newRecordingDirectory(t *testing.T) (*recordingDirectory, *httptest.Server)
 		defer d.mu.Unlock()
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		switch {
+		case serveHealth(w, r, did.NetworkProd):
 		case r.Method == http.MethodPost:
 			d.posts++
 			if d.posts == d.failPost {

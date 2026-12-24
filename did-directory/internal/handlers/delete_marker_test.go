@@ -160,7 +160,7 @@ func TestSubmitDeleteMarker(t *testing.T) {
 func TestReplayIgnoresMarkerRules(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
-	v := NewValidator(st, 0)
+	v := NewValidator(st, did.NetworkProd, 0)
 
 	land := func(d string, op *did.Operation, prev string) string {
 		t.Helper()
@@ -180,10 +180,24 @@ func TestReplayIgnoresMarkerRules(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rej.Status)
 	land(gd, gen, "")
 
+	// Any other service is state, which no tombstone carries, replayed or not.
 	for label, services := range map[string]map[string]did.Service{
-		"endpoint HARD":          deleteMarker("HARD"),
 		"beside another service": {control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: "hard"}, "x": {Type: "Other", Endpoint: "y"}},
 		"type under another id":  {"delete": {Type: control.DeleteServiceType, Endpoint: "hard"}},
+	} {
+		t.Run(label, func(t *testing.T) {
+			k := newAppKey(t)
+			op, d := carGenesis(t, k)
+			_, err := v.CheckReplay(ctx, d, tombstone(k, t, land(d, op, ""), services), time.Now())
+			rej, ok := IsRejection(err)
+			require.True(t, ok, "%v", err)
+			assert.Contains(t, rej.Body["error"], did.ErrTombstoneState.Error())
+		})
+	}
+
+	for label, services := range map[string]map[string]did.Service{
+		"endpoint HARD": deleteMarker("HARD"),
+		"another type":  {control.DeleteServiceID: {Type: "Other", Endpoint: "hard"}},
 	} {
 		t.Run(label, func(t *testing.T) {
 			k := newAppKey(t)
@@ -278,7 +292,7 @@ func TestSubmitPriorEraMarkerRefusedOnGenesis(t *testing.T) {
 			assert.Contains(t, string(body), "invalid create operation")
 			assert.Contains(t, string(body), control.PriorEraServiceID)
 
-			_, err = NewValidator(f.st, 0).CheckReplay(context.Background(), d, op, time.Now())
+			_, err = NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), d, op, time.Now())
 			require.NoError(t, err, "replay does not run the marker rules")
 		})
 	}

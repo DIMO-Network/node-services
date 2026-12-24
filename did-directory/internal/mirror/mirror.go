@@ -79,6 +79,9 @@ type Options struct {
 	PollInterval time.Duration
 	// MaxLag is how stale the mirror may be before reads go to the upstream.
 	MaxLag time.Duration
+	// Network is REGISTRY_NETWORK, the central registry's. A genesis made for
+	// another halts the mirror.
+	Network string
 	// MaxOps is MAX_OPERATIONS_PER_DID. Set it to the central registry's.
 	MaxOps int
 	// Client fetches from the upstream. Defaults to a 10 s timeout client
@@ -115,6 +118,16 @@ type Status struct {
 	// Stale is true when reads go to the upstream.
 	Stale  bool  `json:"stale"`
 	Halted *Halt `json:"halted,omitempty"`
+}
+
+// exportLine is a store.ExportRecord whose operation is not decoded yet: only
+// did.DecodeOperation may do that.
+type exportLine struct {
+	Seq       int64           `json:"seq"`
+	DID       string          `json:"did"`
+	CID       string          `json:"cid"`
+	Operation json.RawMessage `json:"operation"`
+	CreatedAt string          `json:"createdAt"`
 }
 
 // Mirror replicates the central registry into a store.
@@ -157,7 +170,7 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 		opts:     opts,
 		upstream: upstream,
 		st:       st,
-		check:    handlers.NewValidator(st, opts.MaxOps),
+		check:    handlers.NewValidator(st, opts.Network, opts.MaxOps),
 		log:      log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
 	}
 	m.wasStale.Store(true)
@@ -246,7 +259,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 			// The upstream holds less than the mirror applied from it: it was
 			// reset or replaced. Nothing it serves now can chain on what the
 			// mirror holds.
-			return false, m.stop(&store.ExportRecord{Seq: head}, fmt.Sprintf(
+			return false, m.stop(&exportLine{Seq: head}, fmt.Sprintf(
 				"the upstream's head seq %d is below the %d this mirror applied from it: the upstream was reset or is another registry; reset this mirror's store to follow it", head, after))
 		}
 	}
@@ -259,7 +272,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		if len(line) == 0 {
 			continue
 		}
-		var rec store.ExportRecord
+		var rec exportLine
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return false, fmt.Errorf("decode the export line after seq %d: %w", m.applied.Load(), err)
 		}
@@ -286,7 +299,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 }
 
 // apply verifies one exported record and stores it.
-func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
+func (m *Mirror) apply(ctx context.Context, rec *exportLine) error {
 	after := m.applied.Load()
 	if rec.Seq == 0 {
 		return m.stop(rec, "the export line carries no seq: the upstream predates mirroring")
@@ -299,13 +312,20 @@ func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
 		return m.stop(rec, fmt.Sprintf("createdAt %q is not an RFC 3339 time", rec.CreatedAt))
 	}
 
+	// The line is whole, so an operation that does not decode never will: it
+	// holds a field this mirror does not know, and applying the rest would
+	// serve something its owner did not sign.
+	op, err := did.DecodeOperation(rec.Operation)
+	if err != nil {
+		return m.stop(rec, fmt.Sprintf("the operation does not decode: %v", err))
+	}
+
 	// The checks stored history is held to, at the time the central registry
 	// accepted the operation: a transfer's effectiveAt was within the clock
 	// skew of then, not of now. The rules for new operations (the app
 	// profile) are not among them: an operation accepted before such a rule
 	// existed must not halt the mirror.
-	op := rec.Operation
-	acc, err := m.check.CheckReplay(ctx, rec.DID, &op, createdAt)
+	acc, err := m.check.CheckReplay(ctx, rec.DID, op, createdAt)
 	if rej, ok := handlers.IsRejection(err); ok {
 		return m.stop(rec, fmt.Sprintf("the registry's checks refuse it (%d): %v", rej.Status, rej.Body["error"]))
 	}
@@ -317,7 +337,7 @@ func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
 	}
 
 	err = m.st.Replicate(ctx, store.OperationRecord{
-		Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Operation: op, CreatedAt: createdAt,
+		Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Operation: *op, CreatedAt: createdAt,
 	}, acc.ExpectedHead)
 	if errors.Is(err, store.ErrSeqOrder) || store.IsHeadChanged(err) {
 		// Another replica sharing this store applied it first: resume from
@@ -334,7 +354,7 @@ func (m *Mirror) apply(ctx context.Context, rec *store.ExportRecord) error {
 	return nil
 }
 
-func (m *Mirror) stop(rec *store.ExportRecord, reason string) error {
+func (m *Mirror) stop(rec *exportLine, reason string) error {
 	h := &Halt{Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Reason: reason, At: m.opts.Now().UTC()}
 	if m.halt.CompareAndSwap(nil, h) {
 		m.log.Error().

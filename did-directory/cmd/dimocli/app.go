@@ -241,19 +241,13 @@ func buildAppSet(current *did.Operation, prevCID string, name *string, redirects
 		VerificationMethods: current.VerificationMethods,
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            services,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 	if err := checkAppDID(next); err != nil {
 		return nil, err
 	}
-	return &did.UnsignedOperation{
-		Type:                next.Type,
-		RotationKeys:        next.RotationKeys,
-		VerificationMethods: next.VerificationMethods,
-		AlsoKnownAs:         next.AlsoKnownAs,
-		Services:            next.Services,
-		Prev:                next.Prev,
-	}, nil
+	return next.ToUnsigned(), nil
 }
 
 // executeAppSet publishes the plc update buildAppSet makes for didStr.

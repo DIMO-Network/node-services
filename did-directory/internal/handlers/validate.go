@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -26,18 +27,21 @@ import (
 //     they read it, and resolution reads a marker the rules refuse as a plain
 //     tombstone.
 type Validator struct {
-	store  store.Store
-	maxOps int
+	store   store.Store
+	network string
+	maxOps  int
 }
 
-// NewValidator checks operations against st. maxOps is the most operations
-// one DID's log may hold (MAX_OPERATIONS_PER_DID); zero or less means
+// NewValidator checks operations against st. network is the registry's own
+// (REGISTRY_NETWORK), which every genesis is held to; without one no genesis is
+// accepted. maxOps is the most operations one DID's log may hold
+// (MAX_OPERATIONS_PER_DID); zero or less means
 // config.DefaultMaxOperationsPerDID.
-func NewValidator(st store.Store, maxOps int) *Validator {
+func NewValidator(st store.Store, network string, maxOps int) *Validator {
 	if maxOps <= 0 {
 		maxOps = config.DefaultMaxOperationsPerDID
 	}
-	return &Validator{store: st, maxOps: maxOps}
+	return &Validator{store: st, network: network, maxOps: maxOps}
 }
 
 // Accepted is an operation that passed every check. Append it after
@@ -114,13 +118,10 @@ func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation,
 }
 
 func (v *Validator) checkCreate(didStr string, op *did.Operation, submission bool) (*Accepted, error) {
-	if err := did.ValidateCreate(op); err != nil {
+	if err := did.ValidateCreate(op, v.network); err != nil {
 		return nil, invalid("create", err)
 	}
 	if submission {
-		if err := did.ValidateSubmissionSize(op); err != nil {
-			return nil, invalid("create", err)
-		}
 		if err := did.ValidateAppProfile(op); err != nil {
 			return nil, invalid("create", err)
 		}
@@ -143,8 +144,8 @@ func (v *Validator) checkCreate(didStr string, op *did.Operation, submission boo
 	}
 
 	// Verify the signature against the rotation keys declared in this operation.
-	if err := did.VerifyOperationSignature(op, op.RotationKeys); err != nil {
-		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid signature: %v", err))
+	if _, err := did.VerifyOperationSignature(op, op.RotationKeys); err != nil {
+		return nil, reject(fiber.StatusBadRequest, err.Error())
 	}
 
 	cid, err := did.ComputeCID(op)
@@ -159,9 +160,6 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, invalid("update", err)
 	}
 	if submission {
-		if err := did.ValidateSubmissionSize(op); err != nil {
-			return nil, invalid("update", err)
-		}
 		if err := did.ValidateAppProfile(op); err != nil {
 			return nil, invalid("update", err)
 		}
@@ -196,8 +194,8 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	}
 
 	// Verify signature against the current rotation keys.
-	if err := did.VerifyOperationSignature(op, head.Operation.RotationKeys); err != nil {
-		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid signature: %v", err))
+	if _, err := did.VerifyOperationSignature(op, head.Operation.RotationKeys); err != nil {
+		return nil, reject(fiber.StatusBadRequest, err.Error())
 	}
 
 	// MAX_OPERATIONS_PER_DID, on a count, so a full log is refused without
@@ -239,6 +237,19 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	for i, r := range records {
 		ops[i] = r.Operation
 	}
+	// The log's byte budget, on a new operation alone: a mirror follows what
+	// the registry stored. As with the count, a tombstone is still accepted.
+	if submission && !op.IsTombstone() {
+		size, err := encodedSize(append(ops, *op))
+		if err != nil {
+			return nil, err
+		}
+		if size > did.MaxLogBytes {
+			return nil, reject(fiber.StatusUnprocessableEntity,
+				fmt.Sprintf("operation log is full: a DID's operations hold at most %d bytes", did.MaxLogBytes))
+		}
+	}
+
 	state := did.ResolveControlState(didStr, ops)
 
 	if err := did.ValidateTransition(&current.Operation, state, op, now); err != nil {
@@ -254,4 +265,17 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, reject(fiber.StatusInternalServerError, "failed to compute CID")
 	}
 	return &Accepted{ExpectedHead: head.CID, CID: cid}, nil
+}
+
+// encodedSize sums the stored encodings of ops.
+func encodedSize(ops []did.Operation) (int, error) {
+	n := 0
+	for i := range ops {
+		data, err := json.Marshal(&ops[i])
+		if err != nil {
+			return 0, fmt.Errorf("encode operation: %w", err)
+		}
+		n += len(data)
+	}
+	return n, nil
 }

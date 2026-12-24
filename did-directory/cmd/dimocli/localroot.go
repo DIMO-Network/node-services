@@ -33,11 +33,11 @@ func newFileSignerK1() (*fileSigner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate key: %w", err)
 	}
-	return &fileSigner{k1: k, didKey: dimocrypto.FromSecp256k1(k.PubKey()).DIDKey()}, nil
+	return newK1FileSigner(k), nil
 }
 
-// signSecp256k1 is SignOperation for a secp256k1 key: base64url r||s over the
-// SHA-256 of data, each half 32 bytes.
+// signSecp256k1 is dimocrypto.SignOperation for a secp256k1 key: base64url r||s
+// over the SHA-256 of data, each half 32 bytes.
 func signSecp256k1(k *secp256k1.PrivateKey, data []byte) string {
 	h := sha256.Sum256(data)
 	sig := dcrecdsa.Sign(k, h[:])

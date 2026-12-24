@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"gopkg.in/yaml.v3"
 )
@@ -21,6 +23,12 @@ type Settings struct {
 	LogLevel            string `yaml:"LOG_LEVEL"`
 	MaxOperationsPerDID int    `yaml:"MAX_OPERATIONS_PER_DID"`
 	ExportPageSize      int    `yaml:"EXPORT_PAGE_SIZE"`
+
+	// RegistryNetwork names the registry this process is, or mirrors: "prod",
+	// or another name matching ^[a-z0-9-]{1,32}$. It is required. A genesis
+	// made for another network is refused, so a mirror with the wrong one
+	// halts on the first.
+	RegistryNetwork string `yaml:"REGISTRY_NETWORK"`
 
 	// UpstreamURL, when set, runs the directory as a verified read-only
 	// mirror of the central registry at that URL: it pulls GET /export,
@@ -109,6 +117,9 @@ func LoadConfig(path string) (*Settings, error) {
 	if v := os.Getenv("DATABASE_URL"); v != "" {
 		s.DatabaseURL = v
 	}
+	if v := os.Getenv("REGISTRY_NETWORK"); v != "" {
+		s.RegistryNetwork = v
+	}
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			s.Port = p
@@ -177,6 +188,13 @@ func LoadConfig(path string) (*Settings, error) {
 			}
 			*d.dst = n
 		}
+	}
+
+	if s.RegistryNetwork == "" {
+		return nil, errors.New("REGISTRY_NETWORK is required: prod, or the name of the network this registry serves")
+	}
+	if err := did.ValidateNetwork(s.RegistryNetwork); err != nil {
+		return nil, fmt.Errorf("REGISTRY_NETWORK: %w", err)
 	}
 
 	if s.UpstreamURL != "" {

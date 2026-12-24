@@ -37,6 +37,7 @@ func main() {
 	log.Info().
 		Int("port", cfg.Port).
 		Int("monitoring_port", cfg.MonitoringPort).
+		Str("network", cfg.RegistryNetwork).
 		Msg("Starting did-directory")
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -68,6 +69,7 @@ func main() {
 			PageSize:     cfg.ExportPageSize,
 			PollInterval: cfg.MirrorPollInterval,
 			MaxLag:       cfg.MirrorMaxLag,
+			Network:      cfg.RegistryNetwork,
 			MaxOps:       cfg.MaxOperationsPerDID,
 		}, log)
 		if err := m.Init(ctx); err != nil {

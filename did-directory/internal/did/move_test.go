@@ -15,7 +15,7 @@ import (
 func moveAfter(t *testing.T, head *Operation, controller string, era uint64, at time.Time) *Operation {
 	t.Helper()
 	_, custody := generateTestKey(t)
-	return &Operation{
+	return wellSigned(&Operation{
 		Type:                OpTypeMove,
 		RotationKeys:        []string{custody},
 		VerificationMethods: head.VerificationMethods,
@@ -24,8 +24,7 @@ func moveAfter(t *testing.T, head *Operation, controller string, era uint64, at 
 		ControlCommitment:   ptr(testCommitment(t, controller, era)),
 		EffectiveAt:         ptr(at.Format(time.RFC3339)),
 		Prev:                ptr("cid"),
-		Sig:                 "sig",
-	}
+	})
 }
 
 func TestValidateUpdate_Move(t *testing.T) {
@@ -40,13 +39,13 @@ func TestValidateUpdate_Move(t *testing.T) {
 	}{
 		"no rotation keys": {func(o *Operation) { o.RotationKeys = nil }, "rotation keys"},
 		"no commitment":    {func(o *Operation) { o.ControlCommitment = nil }, "controlCommitment"},
-		"bad commitment":   {func(o *Operation) { o.ControlCommitment = ptr("did:dimo:second-account") }, "invalid controlCommitment"},
+		"bad commitment":   {func(o *Operation) { o.ControlCommitment = ptr("did:dimo:second-account") }, "controlCommitment is"},
 		"revokeSince":      {func(o *Operation) { o.RevokeSince = ptr(now.Add(-time.Hour).Format(time.RFC3339)) }, "revokeSince"},
 		"no effectiveAt":   {func(o *Operation) { o.EffectiveAt = nil }, "effectiveAt is required"},
 		"effectiveAt not RFC 3339": {func(o *Operation) { o.EffectiveAt = ptr("2026-12-13 12:00:00") },
 			"invalid effectiveAt"},
 		"a rotation key that does not decode": {func(o *Operation) { o.RotationKeys = []string{"did:key:zNotAKey"} },
-			"invalid rotation key"},
+			"invalid key: rotation key [0]"},
 		"verification methods": {func(o *Operation) { o.VerificationMethods = map[string]string{"signing": o.RotationKeys[0]} },
 			"must not have verification methods"},
 	} {
@@ -75,7 +74,7 @@ func TestValidateTransition_Move(t *testing.T) {
 		key, k := generateTestKey(t)
 		person := &Operation{Type: OpTypeCreate, RotationKeys: []string{k}, VerificationMethods: map[string]string{"signing": k},
 			AlsoKnownAs: []string{}, Services: map[string]Service{}}
-		person.Sig = signOperation(t, key, person)
+		sign(t, key, person)
 		op := *move
 		op.VerificationMethods = person.VerificationMethods
 		err := ValidateTransition(person, ResolveControlState("did:dimo:person", []Operation{*person}), &op, now)
@@ -361,7 +360,7 @@ func TestResolveControlState_Move(t *testing.T) {
 	t.Run("on an uncontrolled DID", func(t *testing.T) {
 		key, k := generateTestKey(t)
 		person := &Operation{Type: OpTypeCreate, RotationKeys: []string{k}, VerificationMethods: map[string]string{"signing": k}}
-		person.Sig = signOperation(t, key, person)
+		sign(t, key, person)
 		move := moveAfter(t, person, "did:dimo:x", 0, moved)
 		st := ResolveControlState("did:dimo:person", []Operation{*person, *move})
 		assert.Empty(t, st.Eras)

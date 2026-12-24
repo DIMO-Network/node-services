@@ -15,6 +15,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -49,9 +50,7 @@ func carDirectoryAt(t *testing.T, head did.Operation, cur control.Era) (*client.
 		case r.Method == http.MethodGet && r.URL.Path == "/did:dimo:gone":
 			http.Error(w, `{"error":"deactivated"}`, http.StatusGone)
 		case r.Method == http.MethodPost:
-			var op did.Operation
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&op))
-			ops = append(ops, &op)
+			ops = append(ops, readOp(t, r))
 			_, _ = w.Write([]byte(`{"did":"` + carDID + `","cid":"bafynew"}`))
 		default:
 			http.NotFound(w, r)
@@ -135,7 +134,7 @@ func TestTransfer_FilePathStillGeneratesAKeyAndAcceptsAGivenOne(t *testing.T) {
 // signature over the car, the new controller and the next era.
 func custodyProofBy(t *testing.T, s opSigner, car, to string, era uint64) string {
 	t.Helper()
-	proof, err := s.Sign(context.Background(), custodyAcceptance(car, to, era))
+	proof, err := s.SignDomain(context.Background(), didkey.DomainCustody, custodyAcceptance(car, to, era))
 	require.NoError(t, err)
 	return proof
 }
@@ -290,7 +289,7 @@ func directoryAccepts(t *testing.T, head did.Operation, cur control.Era, op *did
 	require.NoError(t, did.ValidateUpdate(op))
 	require.NoError(t, did.ValidateTransferMarker(op, &head))
 	require.NoError(t, did.ValidateTransition(&head, &control.State{DID: carDID, Eras: []control.Era{cur}}, op, time.Now()))
-	require.NoError(t, did.VerifyOperationSignature(op, head.RotationKeys))
+	verifyOp(t, head.RotationKeys[0], op)
 }
 
 // P2: a transfer always writes the seller's choice explicitly, and the
@@ -415,7 +414,7 @@ func TestTransfer_V2ProofUsesTheBuyersCommitment(t *testing.T) {
 	_, otherCommitment, err := newCommitment("did:dimo:buyer", 1, false)
 	require.NoError(t, err)
 	v2 := func(era uint64, kind, commitment string) string {
-		proof, err := buyer.Sign(context.Background(), custodyAcceptanceV2(carDID, "did:dimo:buyer", era, kind, commitment))
+		proof, err := buyer.SignDomain(context.Background(), didkey.DomainCustody, custodyAcceptanceV2(carDID, "did:dimo:buyer", era, kind, commitment))
 		require.NoError(t, err)
 		return proof
 	}

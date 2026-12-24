@@ -69,7 +69,7 @@ func TestCreateOrg_LocalRootIsSecp256k1(t *testing.T) {
 	assert.Equal(t, []string{sg.DIDKey()}, op.RotationKeys)
 	assert.Equal(t, sg.DIDKey(), op.VerificationMethods["signing"])
 	verifyOp(t, sg.DIDKey(), op)
-	require.NoError(t, did.ValidateCreate(op))
+	require.NoError(t, did.ValidateCreate(op, did.NetworkProd))
 
 	// The keystore keeps it, and the commands that sign with it load it back.
 	loaded, err := resolveSigner(context.Background(), &turnkeyFlags{}, derived, op, purposeUpdate)

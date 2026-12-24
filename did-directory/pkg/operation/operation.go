@@ -1,18 +1,19 @@
 // Package operation is the part of a DID's operation log a client outside
-// this module needs: the operation types, how one is signed, and how a DID
-// and a CID are derived from one. dimocli has the same logic over the
+// this module needs: the operation types, how one is signed and decoded, and
+// how a DID and a CID are derived from one. dimocli has the same logic over the
 // internal packages; a service that holds keys for others (a console) uses
 // this.
 package operation
 
 import (
+	"context"
 	"crypto/ecdsa"
-	"encoding/json"
 	"fmt"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 const (
@@ -31,39 +32,88 @@ const (
 )
 
 type (
-	Operation = did.Operation
-	Unsigned  = did.UnsignedOperation
-	Service   = did.Service
-	Document  = did.DIDDocument
+	Operation     = did.Operation
+	Unsigned      = did.UnsignedOperation
+	Service       = did.Service
+	PQReveal      = did.PQReveal
+	ControlReveal = did.ControlReveal
+	Document      = did.DIDDocument
 )
 
-// Sign signs an operation with a rotation key of the DID it is for.
-func Sign(key *ecdsa.PrivateKey, u *Unsigned) (*Operation, error) {
-	data, err := json.Marshal(u)
-	if err != nil {
-		return nil, fmt.Errorf("marshal operation: %w", err)
+// NetworkProd is the production network. A genesis for it leaves Network empty;
+// a genesis for any other names it (client.Network reads the directory's).
+const NetworkProd = did.NetworkProd
+
+// The reasons the registry refuses an operation, for errors.Is. Package did
+// says when each applies.
+var (
+	ErrUnknownField         = did.ErrUnknownField
+	ErrUnknownAlg           = did.ErrUnknownAlg
+	ErrNonCanonical         = did.ErrNonCanonical
+	ErrBadSignature         = did.ErrBadSignature
+	ErrOperationTooLarge    = did.ErrOperationTooLarge
+	ErrTooManyPQKeys        = did.ErrTooManyPQKeys
+	ErrNetwork              = did.ErrNetwork
+	ErrTombstoneState       = did.ErrTombstoneState
+	ErrBadID                = did.ErrBadID
+	ErrInvalidKey           = did.ErrInvalidKey
+	ErrMixedRotationKeys    = did.ErrMixedRotationKeys
+	ErrPQNotYetAccepted     = did.ErrPQNotYetAccepted
+	ErrBadPQCommit          = did.ErrBadPQCommit
+	ErrCommitOnLockedDID    = did.ErrCommitOnLockedDID
+	ErrPQCommitOnControlled = did.ErrPQCommitOnControlled
+	ErrBadPQReveal          = did.ErrBadPQReveal
+	ErrRevealOnGenesis      = did.ErrRevealOnGenesis
+	ErrNothingToReveal      = did.ErrNothingToReveal
+	ErrRevealMismatch       = did.ErrRevealMismatch
+	ErrStaleControllerHead  = did.ErrStaleControllerHead
+	ErrControllerNotLocked  = did.ErrControllerNotLocked
+	ErrNoKeyForAlg          = did.ErrNoKeyForAlg
+	ErrClassicalOnLocked    = did.ErrClassicalOnLocked
+	ErrRevealBeforeSunset   = did.ErrRevealBeforeSunset
+	ErrClassicalAfterSunset = did.ErrClassicalAfterSunset
+	ErrNoPQPath             = did.ErrNoPQPath
+	ErrTransferKeepsKeys    = did.ErrTransferKeepsKeys
+	ErrClassicalFrozen      = did.ErrClassicalFrozen
+	ErrWriteGate            = did.ErrWriteGate
+	ErrReceiptKeyNotInForce = did.ErrReceiptKeyNotInForce
+	ErrClockSkew            = did.ErrClockSkew
+	ErrReceipt              = did.ErrReceipt
+	ErrReceiptRevoked       = did.ErrReceiptRevoked
+	ErrCreatedAtOrder       = did.ErrCreatedAtOrder
+	ErrCreatedAtFormat      = did.ErrCreatedAtFormat
+	ErrCreatedAtFuture      = did.ErrCreatedAtFuture
+	ErrRegistryEntry        = did.ErrRegistryEntry
+	ErrSunsetChange         = did.ErrSunsetChange
+)
+
+// Sign signs an operation with a key that may change the DID: one of its
+// rotation keys. Alg is set to the key's, whatever u says, and is part of what
+// is signed. A nil AlsoKnownAs goes out as [], since the SDK's verified reads
+// refuse null. u is not changed.
+func Sign(ctx context.Context, s didkey.Signer, u *Unsigned) (*Operation, error) {
+	op := u.Signed(s.Algorithm(), "")
+	if op.AlsoKnownAs == nil {
+		op.AlsoKnownAs = []string{}
 	}
-	sig, err := SignBytes(key, data)
+	m, err := op.SigningBytes()
 	if err != nil {
+		return nil, err
+	}
+	if op.Sig, err = s.SignDomain(ctx, didkey.DomainOp, m); err != nil {
 		return nil, fmt.Errorf("sign operation: %w", err)
 	}
-	return &Operation{
-		Type:                u.Type,
-		RotationKeys:        u.RotationKeys,
-		VerificationMethods: u.VerificationMethods,
-		AlsoKnownAs:         u.AlsoKnownAs,
-		Services:            u.Services,
-		ControlCommitment:   u.ControlCommitment,
-		EffectiveAt:         u.EffectiveAt,
-		RevokeSince:         u.RevokeSince,
-		Prev:                u.Prev,
-		Sig:                 sig,
-	}, nil
+	return op, nil
 }
 
-// SignBytes is the signature every DID-keyed act uses: ECDSA over SHA-256,
-// base64url r||s. It signs operations, sign-in challenges and ES256 JWS
-// signing inputs alike.
+// Decode decodes an operation strictly, as the registry does: a key that is
+// unknown, in the wrong case or repeated is ErrUnknownField. Use it rather than
+// encoding/json, which would drop the field.
+func Decode(data []byte) (*Operation, error) { return did.DecodeOperation(data) }
+
+// SignBytes signs data as a JWS does: ECDSA over its SHA-256, base64url r||s,
+// with no domain. It is for ES256 JWS signing inputs and today's sign-in
+// challenges. An operation is signed by Sign.
 func SignBytes(key *ecdsa.PrivateKey, data []byte) (string, error) {
 	return dimocrypto.SignOperation(key, data)
 }

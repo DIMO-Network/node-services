@@ -1,10 +1,47 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain names a network for every test that is not about it: LoadConfig
+// needs one.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("REGISTRY_NETWORK", "prod"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+// A process without a network would check no genesis against the right one, so
+// it does not start.
+func TestLoadConfigRegistryNetwork(t *testing.T) {
+	t.Setenv("REGISTRY_NETWORK", "")
+	_, err := LoadConfig("/dev/null")
+	require.ErrorContains(t, err, "REGISTRY_NETWORK is required")
+
+	file := filepath.Join(t.TempDir(), "settings.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("REGISTRY_NETWORK: const1\n"), 0o600))
+	s, err := LoadConfig(file)
+	require.NoError(t, err)
+	require.Equal(t, "const1", s.RegistryNetwork)
+
+	t.Setenv("REGISTRY_NETWORK", "prod")
+	s, err = LoadConfig(file)
+	require.NoError(t, err)
+	require.Equal(t, "prod", s.RegistryNetwork, "the environment wins")
+
+	for _, bad := range []string{"Prod", "const_1", "a network", strings.Repeat("a", 33)} {
+		t.Setenv("REGISTRY_NETWORK", bad)
+		_, err = LoadConfig("/dev/null")
+		require.ErrorContains(t, err, "REGISTRY_NETWORK", bad)
+	}
+}
 
 func TestLoadConfigLimitEnv(t *testing.T) {
 	t.Setenv("MAX_OPERATIONS_PER_DID", "42")

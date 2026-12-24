@@ -3,9 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
@@ -41,7 +37,7 @@ func newFixtureWith(t *testing.T, st store.Store, maxOps int) *fixture {
 	log := zerolog.Nop()
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/export", NewExportHandler(st, 100, log).Handle)
-	app.Post("/:did", NewSubmitHandler(st, maxOps, log).Handle)
+	app.Post("/:did", NewSubmitHandler(st, did.NetworkProd, maxOps, log).Handle)
 	resolve := NewResolveHandler(st, log)
 	app.Get("/:did", resolve.HandleResolve)
 	app.Get("/:did/data", resolve.HandleData)
@@ -75,10 +71,7 @@ func (f *fixture) post(path string, body []byte) (int, []byte) {
 func (f *fixture) newDID() (string, string) {
 	f.t.Helper()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(f.t, err)
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(f.t, err)
+	key, didKey := newSigner(f.t)
 
 	op := &did.Operation{
 		Type:                did.OpTypeCreate,
@@ -87,10 +80,7 @@ func (f *fixture) newDID() (string, string) {
 		AlsoKnownAs:         []string{"at://alice.dimo.zone"},
 		Services:            map[string]did.Service{"storage": {Type: "DimoStorageNode", Endpoint: "https://node7.dimo.zone"}},
 	}
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(f.t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(f.t, err)
+	signOp(f.t, key, op)
 
 	didStr, err := did.DeriveFromGenesis(op)
 	require.NoError(f.t, err)
@@ -207,19 +197,13 @@ func TestSubmit_Rejections(t *testing.T) {
 	assert.Contains(t, string(body), "invalid operation JSON")
 
 	// Genesis whose derived DID is not the one in the URL.
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	key, didKey := newSigner(t)
 	op := &did.Operation{
 		Type:                did.OpTypeCreate,
 		RotationKeys:        []string{didKey},
 		VerificationMethods: map[string]string{"signing": didKey},
 	}
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	signOp(t, key, op)
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 	status, body = f.post("/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", raw)
@@ -233,7 +217,7 @@ func TestSubmit_Rejections(t *testing.T) {
 	require.NoError(t, err)
 	status, body = f.post("/did:dimo:bbbbbbbbbbbbbbbbbbbbbbbb", raw)
 	assert.Equal(t, http.StatusBadRequest, status)
-	assert.Contains(t, string(body), "must be signed")
+	assert.Contains(t, string(body), "invalid signature")
 
 	// Update with a stale prev.
 	stale := &did.Operation{
@@ -242,10 +226,7 @@ func TestSubmit_Rejections(t *testing.T) {
 		VerificationMethods: map[string]string{"signing": didKey},
 		Prev:                strPtr("bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 	}
-	data, err = json.Marshal(stale.ToUnsigned())
-	require.NoError(t, err)
-	stale.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	signOp(t, key, stale)
 	raw, err = json.Marshal(stale)
 	require.NoError(t, err)
 	status, body = f.post("/"+didStr, raw)
@@ -253,14 +234,10 @@ func TestSubmit_Rejections(t *testing.T) {
 	assert.Contains(t, string(body), cid)
 
 	// Update signed by a key that is not a rotation key of the current state.
-	intruderKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	intruderKey, _ := newSigner(t)
 	intruder := *stale
 	intruder.Prev = &cid
-	data, err = json.Marshal(intruder.ToUnsigned())
-	require.NoError(t, err)
-	intruder.Sig, err = dimocrypto.SignOperation(intruderKey, data)
-	require.NoError(t, err)
+	signOp(t, intruderKey, &intruder)
 	raw, err = json.Marshal(&intruder)
 	require.NoError(t, err)
 	status, body = f.post("/"+didStr, raw)

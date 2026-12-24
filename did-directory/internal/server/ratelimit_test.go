@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
@@ -18,7 +19,7 @@ import (
 const testDID = "did:dimo:abc"
 
 func limitedApp(read, write config.RateLimit, trusted ...string) *fiber.App {
-	cfg := &config.Settings{ExportPageSize: 100, ReadLimit: read, WriteLimit: write}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100, ReadLimit: read, WriteLimit: write}
 	for _, p := range trusted {
 		cfg.TrustedProxyPrefixes = append(cfg.TrustedProxyPrefixes, netip.MustParsePrefix(p))
 	}

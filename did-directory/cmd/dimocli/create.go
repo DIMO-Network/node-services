@@ -165,7 +165,7 @@ func runCreate(args []string) {
 	// org, the type of a Turnkey org root, P-256 otherwise. A controlled DID's
 	// key only authorizes DID operations.
 	ctx := context.Background()
-	var signer opSigner
+	var signer rootSigner
 	if tk.enabled() {
 		sg, err := tk.newSigner(ctx)
 		if err != nil {
@@ -187,14 +187,23 @@ func runCreate(args []string) {
 	}
 }
 
-// executeCreate builds, signs and submits the genesis operation, then keeps
+// executeCreate builds, signs and submits the genesis operation for the
+// network c's directory serves, then keeps
 // what the CLI has to keep: the keystore key when signer is a fileSigner
 // (a Turnkey key is never copied out of Turnkey), the control opening, and a
 // generated #dimo_org key. It returns the new DID.
-func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer opSigner, out io.Writer) (string, error) {
+func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer rootSigner, out io.Writer) (string, error) {
 	plan, err := buildCreate(opts, signer.DIDKey())
 	if err != nil {
 		return "", err
+	}
+	// The network is inside the DID, so a genesis is good for one registry.
+	network, err := c.Network(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the directory's network: %w", err)
+	}
+	if network != did.NetworkProd {
+		plan.Op.Network = network
 	}
 	op, err := signOpWith(ctx, signer, plan.Op)
 	if err != nil {
@@ -259,7 +268,7 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 // #dimo_org key the host holds unless current already does. It is what create
 // --org-host runs after the genesis and what dimocli register runs to finish
 // a run that failed, so every failure says to run dimocli register.
-func finishRegistration(ctx context.Context, c *client.Client, dauth, org string, current *did.Operation, prevCID string, signer opSigner, out io.Writer) error {
+func finishRegistration(ctx context.Context, c *client.Client, dauth, org string, current *did.Operation, prevCID string, signer rootSigner, out io.Writer) error {
 	finish := "to finish, run: dimocli register --did " + org + " (with the same key flags)"
 	host, ok := current.Services[OrgHostServiceID]
 	if !ok || host.Endpoint == "" {
@@ -313,13 +322,13 @@ var retryWait = func(ctx context.Context, d time.Duration) error {
 // Retry-After. A 409, an org already registered by an earlier run, reads the
 // key back with GET /orgs/:org. The token is bound to a fresh P-256 key,
 // whatever the root is, and every request carries a fresh proof from it.
-func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigner) (string, error) {
+func registerOnHost(ctx context.Context, dauth, host, org string, signer rootSigner) (string, error) {
 	dpopKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return "", err
 	}
 	t, err := signin.SignIn(ctx, signin.Request{
-		Dauth: dauth, DID: org, Signer: signer.Sign, DPoPKey: dpopKey, KeyFragment: "signing",
+		Dauth: dauth, DID: org, Signer: signer.SignChallenge, DPoPKey: dpopKey, KeyFragment: "signing",
 		Audience: []string{host}, Scope: identity.ScopeRead + " " + identity.ScopeApprove,
 	})
 	if err != nil {

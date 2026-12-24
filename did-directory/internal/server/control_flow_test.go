@@ -2,9 +2,6 @@ package server
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,10 +13,10 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -32,16 +29,12 @@ type flow struct {
 }
 
 func newFlow(t *testing.T) *flow {
-	cfg := &config.Settings{ExportPageSize: 100}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 	return &flow{t: t, app: New(cfg, store.NewMemoryStore(), zerolog.Nop())}
 }
 
-func (f *flow) key() (*ecdsa.PrivateKey, string) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(f.t, err)
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(f.t, err)
-	return key, didKey
+func (f *flow) key() (didkey.Signer, string) {
+	return newSigner(f.t)
 }
 
 func (f *flow) commitment(controller string, era uint64) string {
@@ -52,12 +45,8 @@ func (f *flow) commitment(controller string, era uint64) string {
 	return c
 }
 
-func (f *flow) sign(key *ecdsa.PrivateKey, op *did.Operation) *did.Operation {
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(f.t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(f.t, err)
-	return op
+func (f *flow) sign(key didkey.Signer, op *did.Operation) *did.Operation {
+	return signOp(f.t, key, op)
 }
 
 func (f *flow) submit(didStr string, op *did.Operation) (int, map[string]any) {

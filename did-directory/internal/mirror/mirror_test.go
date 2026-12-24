@@ -4,9 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,12 +16,12 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/server"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/adaptor"
 	"github.com/rs/zerolog"
@@ -47,7 +44,7 @@ func newCentral(t *testing.T) *central { return newCentralOn(t, store.NewMemoryS
 // what an older registry accepted.
 func newCentralOn(t *testing.T, st store.Store) *central {
 	t.Helper()
-	app := server.New(&config.Settings{ExportPageSize: 3}, st, zerolog.Nop())
+	app := server.New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.Nop())
 	srv := httptest.NewServer(adaptor.FiberApp(app))
 	t.Cleanup(srv.Close)
 	return &central{t: t, srv: srv}
@@ -112,10 +109,11 @@ func newMirror(t *testing.T, upstream string, st store.Store) *mirrored {
 	}
 	clk := newClock()
 	m := mirror.New(st, mirror.Options{
+		Network:  did.NetworkProd,
 		Upstream: upstream, PageSize: 100, PollInterval: 10 * time.Millisecond, MaxLag: 5 * time.Second, Now: clk.now,
 	}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
-	app := server.New(&config.Settings{ExportPageSize: 3}, st, zerolog.Nop(), server.WithMirror(m))
+	app := server.New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.Nop(), server.WithMirror(m))
 	return &mirrored{t: t, m: m, app: app, st: st, clock: clk}
 }
 
@@ -164,26 +162,19 @@ func (mi *mirrored) getWith(path, cacheControl string) reply {
 // ---------------------------------------------------------------- operations
 
 type key struct {
-	priv *ecdsa.PrivateKey
-	did  string
+	didkey.Signer
+	did string
 }
 
 func newKey(t *testing.T) key {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&priv.PublicKey)
-	require.NoError(t, err)
-	return key{priv, dk}
+	s, dk := newSigner(t)
+	return key{s, dk}
 }
 
 func sign(t *testing.T, k key, op *did.Operation) *did.Operation {
 	t.Helper()
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(k.priv, data)
-	require.NoError(t, err)
-	return op
+	return signOp(t, k.Signer, op)
 }
 
 func commitment(t *testing.T, controller string, era uint64) *string {
@@ -593,6 +584,38 @@ func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 	}
 }
 
+// A field this mirror does not know stops it: dropping the field would serve
+// something other than what the owner signed. So does a genesis made for
+// another network.
+func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
+	c := newCentral(t)
+	story(t, c)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := c.get(r.URL.String()).body
+		// The third line is an update.
+		lines := strings.SplitAfter(body, "\n")
+		if len(lines) > 2 {
+			lines[2] = strings.Replace(lines[2], `"prev":`, `"pqcommitments":[],"prev":`, 1)
+		}
+		_, _ = io.WriteString(w, strings.Join(lines, ""))
+	}))
+	t.Cleanup(srv.Close)
+
+	mi := newMirror(t, srv.URL, nil)
+	_, err := mi.m.SyncPage(context.Background())
+	var h *mirror.Halt
+	require.ErrorAs(t, err, &h)
+	assert.Equal(t, int64(3), h.Seq)
+	assert.Contains(t, h.Reason, "pqcommitments")
+	assert.Equal(t, int64(2), mi.m.Applied())
+
+	other := mirror.New(store.NewMemoryStore(), mirror.Options{Network: "const1", Upstream: c.srv.URL, MaxLag: time.Second}, zerolog.Nop())
+	_, err = other.SyncPage(context.Background())
+	require.ErrorAs(t, err, &h)
+	assert.Equal(t, int64(1), h.Seq)
+	assert.Contains(t, h.Reason, did.ErrNetwork.Error())
+}
+
 // Seqs may skip (the central registry's sequence has gaps), and a restarted
 // mirror resumes after the last seq it applied.
 func TestMirrorFollowsGapsAndResumes(t *testing.T) {
@@ -739,7 +762,7 @@ func TestRunFollowsTheCentralRegistry(t *testing.T) {
 	c := newCentral(t)
 	story(t, c)
 	st := store.NewMemoryStore()
-	m := mirror.New(st, mirror.Options{Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
+	m := mirror.New(st, mirror.Options{Network: did.NetworkProd, Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

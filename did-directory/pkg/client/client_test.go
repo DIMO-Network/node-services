@@ -50,6 +50,33 @@ func TestTypedErrors(t *testing.T) {
 	}
 }
 
+// Network reads the directory's /health. One that names none would leave a
+// genesis on the wrong network, so that is an error.
+func TestNetwork(t *testing.T) {
+	status, body := 200, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/health", r.URL.Path)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+
+	body = `{"status":"ok","network":"const1","seq":4}`
+	got, err := c.Network(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "const1", got)
+
+	for _, bad := range []string{`{"status":"ok"}`, `{"network":""}`, `not json`} {
+		body = bad
+		_, err = c.Network(context.Background())
+		assert.Error(t, err, bad)
+	}
+	status, body = 503, `{"network":"const1"}`
+	_, err = c.Network(context.Background())
+	assert.Error(t, err)
+}
+
 // ResolveLatest asks past a mirror's copy with Cache-Control: no-cache;
 // Resolve does not.
 func TestResolveLatestAsksForTheLatest(t *testing.T) {

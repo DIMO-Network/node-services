@@ -30,9 +30,9 @@ const (
 	// CommitmentPrefix prefixes every encoded commitment.
 	CommitmentPrefix = "sha256:"
 
-	// commitmentLen is the length of every encoded commitment: the prefix and
+	// CommitmentLen is the length of every encoded commitment: the prefix and
 	// the 43 base64url characters of a SHA-256 digest.
-	commitmentLen = len(CommitmentPrefix) + 43
+	CommitmentLen = len(CommitmentPrefix) + 43
 
 	// SaltLen is the required salt length in bytes.
 	SaltLen = 32
@@ -299,8 +299,8 @@ func Verify(commitment string, o Opening) error {
 // has one such string, so the directory can compare commitments as strings.
 // Every error wraps b64url.ErrNonCanonical, which pkg/didkey exports.
 func ValidateFormat(s string) error {
-	if len(s) != commitmentLen {
-		return fmt.Errorf("%w: control commitment must be %d characters, got %d", b64url.ErrNonCanonical, commitmentLen, len(s))
+	if len(s) != CommitmentLen {
+		return fmt.Errorf("%w: control commitment must be %d characters, got %d", b64url.ErrNonCanonical, CommitmentLen, len(s))
 	}
 	digest, ok := strings.CutPrefix(s, CommitmentPrefix)
 	if !ok {

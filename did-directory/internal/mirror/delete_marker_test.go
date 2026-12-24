@@ -64,15 +64,12 @@ func TestMirrorReplaysHardTombstone(t *testing.T) {
 		EffectiveAt: ptr(now.Format(time.RFC3339)), Prev: &head,
 	}))
 
-	// A marker beside another service, which the registry refuses now, as a
-	// registry from before the rule stored it.
+	// A marker with an endpoint the registry refuses, as a registry from before
+	// the rule stored it.
 	custody, preRule, head := newCar()
 	bad := sign(t, custody, &did.Operation{
-		Type: did.OpTypeTombstone,
-		Services: map[string]did.Service{
-			control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: control.DeleteModeHard},
-			"x":                     {Type: "Other", Endpoint: "y"},
-		},
+		Type:        did.OpTypeTombstone,
+		Services:    map[string]did.Service{control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: "HARD"}},
 		EffectiveAt: ptr(now.Format(time.RFC3339)), Prev: &head,
 	})
 	body, err := json.Marshal(bad)

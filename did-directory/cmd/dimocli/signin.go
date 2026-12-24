@@ -21,8 +21,8 @@ import (
 )
 
 // runSignin drives dauth's DID sign-in: it asks for a challenge, signs it with
-// the DID's #signing key (the same r||s signature the directory checks on
-// operations) and prints the identity token, which is what the org host and
+// the DID's #signing key (an r||s signature over the text, with no domain)
+// and prints the identity token, which is what the org host and
 // dauth's /exchange take. Every request that presents the token carries a
 // proof from its DPoP key (see `dimocli dpop`). For a key in the local
 // keystore, a P-256 key is the DPoP key too. For a key in Turnkey (the
@@ -88,7 +88,7 @@ func executeSignin(ctx context.Context, dauth, didStr, key string, aud []string,
 	if err != nil {
 		return "", 0, err
 	}
-	token, expiresIn, _, err := signInBound(ctx, dauth, didStr, key, aud, scope, signer.Sign)
+	token, expiresIn, _, err := signInBound(ctx, dauth, didStr, key, aud, scope, signer.SignChallenge)
 	return token, expiresIn, err
 }
 
@@ -107,7 +107,7 @@ func signInKeystore(ctx context.Context, dauth, didStr, key string, aud []string
 		token, expiresIn, err := signIn(dauth, didStr, local.key, key, aud, scope)
 		return token, expiresIn, local.key, err
 	}
-	return signInBound(ctx, dauth, didStr, key, aud, scope, local.Sign)
+	return signInBound(ctx, dauth, didStr, key, aud, scope, local.SignChallenge)
 }
 
 // signInBound signs in as didStr with sign signing the challenge, and binds

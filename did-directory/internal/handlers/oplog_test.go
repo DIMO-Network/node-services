@@ -2,9 +2,6 @@ package handlers
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -14,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -77,57 +74,73 @@ func TestSubmit_OperationCapEnforced(t *testing.T) {
 	assert.Len(t, log, 4)
 }
 
-// A 20 KiB classical operation is under the replay cap but over the 16 KiB
-// submission cap: the registry refuses it and names the cap.
-func TestSubmit_OperationOverSubmissionCapRefused(t *testing.T) {
-	f := newFixture(t)
-	mid := "at://" + strings.Repeat("a", 20<<10)
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// fillLog appends operations straight to the store, as DIDs with long documents
+// would over time, until o's log has room bytes left in its budget.
+func fillLog(t *testing.T, st store.Store, o *owned, room int) {
+	t.Helper()
+	ctx := context.Background()
+	log, err := st.GetLog(ctx, o.did)
 	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
-	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
-		AlsoKnownAs: []string{mid}, Services: map[string]did.Service{}}
-	data, err := json.Marshal(gen.ToUnsigned())
-	require.NoError(t, err)
-	gen.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
-	id, err := did.DeriveFromGenesis(gen)
-	require.NoError(t, err)
-	raw, err := json.Marshal(gen)
-	require.NoError(t, err)
-	require.Less(t, len(raw), did.MaxOperationBytes)
-	status, body := f.post("/"+id, raw)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
-	assert.Contains(t, string(body), "at most 16384 bytes (16 KiB)")
-
-	o := f.ownedDID()
-	status, body = o.submit(f, plainUpdate(o, mid))
-	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
-	assert.Contains(t, string(body), "16 KiB")
+	used := encodedLen(t, &log[0].Operation)
+	for i := 0; used < did.MaxLogBytes-room; i++ {
+		prev := o.head
+		op := plainUpdate(o, "")
+		op.Prev, op.Alg = &prev, didkey.AlgES256
+		size := min(did.MaxOperationBytes, did.MaxLogBytes-room-used)
+		// The last one takes what is left, unless that is less than an
+		// operation: then this one leaves it enough.
+		if left := did.MaxLogBytes - room - used - size; left > 0 && left < 1024 {
+			size -= 1024
+		}
+		op.AlsoKnownAs[0] = strings.Repeat("a", size-encodedLen(t, op))
+		used += encodedLen(t, op)
+		cid := "filler-" + strconv.Itoa(i)
+		require.NoError(t, errOf(st.AppendAfter(ctx, o.did, o.head, cid, op)))
+		o.head = cid
+	}
+	require.Equal(t, did.MaxLogBytes-room, used)
 }
 
-// Mirror replay holds stored history to the 64 KiB cap only: a 20 KiB
-// operation is refused on submission and accepted on replay.
-func TestValidator_SubmissionSizeCapNotOnReplay(t *testing.T) {
-	v := NewValidator(store.NewMemoryStore(), 0)
-	k := newAppKey(t)
-	op, _ := k.genesis(t, map[string]did.Service{})
-	op.AlsoKnownAs = []string{"at://" + strings.Repeat("a", 20<<10)}
-	k.sign(t, op)
-	d, err := did.DeriveFromGenesis(op)
+func encodedLen(t *testing.T, op *did.Operation) int {
+	t.Helper()
+	raw, err := json.Marshal(op)
 	require.NoError(t, err)
+	return len(raw)
+}
 
-	_, err = v.CheckSubmission(context.Background(), d, op, time.Now())
-	rej, ok := IsRejection(err)
-	require.True(t, ok, "%v", err)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, rej.Status)
-	assert.Contains(t, rej.Body["error"], "at most 16384 bytes (16 KiB)")
+// One DID's log holds at most MaxLogBytes, its operations' stored encodings
+// summed: anyone may fetch it whole. The boundary is exact, a tombstone still
+// lands on a full log, and a mirror follows what the registry stored.
+func TestSubmit_LogByteBudget(t *testing.T) {
+	f := newFixture(t)
+	o := f.ownedDID()
+	const room = 5000
+	fillLog(t, f.st, o, room)
 
-	acc, err := v.CheckReplay(context.Background(), d, op, time.Now())
-	require.NoError(t, err)
-	assert.True(t, acc.Genesis)
+	sized := func(size int) *did.Operation {
+		op := plainUpdate(o, "")
+		op.Prev = &o.head
+		op.AlsoKnownAs[0] = strings.Repeat("a", size-encodedLen(t, signOp(t, o.key, op)))
+		return op
+	}
+	over := sized(room + 1)
+	raw := o.signed(f, over)
+	require.Len(t, raw, room+1)
+	status, body := f.post("/"+o.did, raw)
+	assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))
+	assert.Contains(t, string(body), "operation log is full")
+	assert.Contains(t, string(body), strconv.Itoa(did.MaxLogBytes))
+	acc, err := NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), o.did, over, time.Now())
+	require.NoError(t, err, "history is not held to the budget")
+	assert.Equal(t, o.head, acc.ExpectedHead)
+
+	status, body = o.submit(f, sized(room))
+	require.Equal(t, http.StatusOK, status, string(body))
+	status, body = o.submit(f, plainUpdate(o))
+	assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))
+
+	status, body = o.submit(f, &did.Operation{Type: did.OpTypeTombstone})
+	assert.Equal(t, http.StatusOK, status, string(body))
 }
 
 // R3-F2: an operation's stored (JSON) encoding is capped at 64 KiB, on a
@@ -136,16 +149,10 @@ func TestSubmit_OperationSizeCapped(t *testing.T) {
 	f := newFixture(t)
 	big := "at://" + strings.Repeat("a", did.MaxOperationBytes)
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	key, dk := newSigner(t)
 	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 		AlsoKnownAs: []string{big}, Services: map[string]did.Service{}}
-	data, err := json.Marshal(gen.ToUnsigned())
-	require.NoError(t, err)
-	gen.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	signOp(t, key, gen)
 	id, err := did.DeriveFromGenesis(gen)
 	require.NoError(t, err)
 	raw, err := json.Marshal(gen)
@@ -158,7 +165,7 @@ func TestSubmit_OperationSizeCapped(t *testing.T) {
 	status, body = o.submit(f, plainUpdate(o, big))
 	assert.Equal(t, http.StatusRequestEntityTooLarge, status, string(body))
 
-	status, body = o.submit(f, plainUpdate(o, "at://"+strings.Repeat("a", 15_000)))
+	status, body = o.submit(f, plainUpdate(o, "at://"+strings.Repeat("a", 60_000)))
 	assert.Equal(t, http.StatusOK, status, string(body))
 }
 
@@ -207,20 +214,14 @@ func TestResolve_HeadOnlyPathsReadOneRow(t *testing.T) {
 func TestResolve_ControlledDIDReadsTheLog(t *testing.T) {
 	st := &countingStore{Store: store.NewMemoryStore()}
 	f := newFixtureWith(t, st, 0)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	key, dk := newSigner(t)
 	salt, err := control.NewSalt()
 	require.NoError(t, err)
 	commitment, err := control.Commit(control.Opening{Controller: "did:dimo:avis", Era: 0, Salt: salt})
 	require.NoError(t, err)
 	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, AlsoKnownAs: []string{},
 		Services: map[string]did.Service{}, ControlCommitment: &commitment}
-	data, err := json.Marshal(gen.ToUnsigned())
-	require.NoError(t, err)
-	gen.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	signOp(t, key, gen)
 	id, err := did.DeriveFromGenesis(gen)
 	require.NoError(t, err)
 	raw, err := json.Marshal(gen)
@@ -250,14 +251,10 @@ func TestSubmit_UnsignedUpdateReadsOnlyTheHead(t *testing.T) {
 	f := newFixtureWith(t, st, 0)
 	o := f.ownedDID()
 
-	intruder, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	intruder, _ := newSigner(t)
 	op := plainUpdate(o)
 	op.Prev = &o.head
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(intruder, data)
-	require.NoError(t, err)
+	signOp(t, intruder, op)
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 
@@ -311,16 +308,10 @@ func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
 	o := f.ownedDID() // K1 is the rotation key
 	genesis := o.head
 
-	k2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk2, err := dimocrypto.EncodeDIDKey(&k2.PublicKey)
-	require.NoError(t, err)
+	_, dk2 := newSigner(t)
 	rotation := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk2},
 		VerificationMethods: map[string]string{"signing": dk2}, AlsoKnownAs: []string{}, Services: map[string]did.Service{}, Prev: &genesis}
-	data, err := json.Marshal(rotation.ToUnsigned())
-	require.NoError(t, err)
-	rotation.Sig, err = dimocrypto.SignOperation(o.key, data)
-	require.NoError(t, err)
+	signOp(t, o.key, rotation)
 	rotationCID, err := did.ComputeCID(rotation)
 	require.NoError(t, err)
 	st.inject = func() error {

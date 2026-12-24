@@ -95,6 +95,7 @@ func buildUpdate(current *did.Operation, prevCID string, opts updateOptions) (*u
 			AlsoKnownAs:         aliases,
 			Services:            services,
 			ControlCommitment:   current.ControlCommitment,
+			PQCommits:           current.PQCommits,
 			Prev:                &prevCID,
 		},
 		OrgKey: orgKey,
@@ -197,14 +198,19 @@ func getLatestCIDAndOp(ctx context.Context, c *client.Client, didStr string) (st
 		return "", nil, fmt.Errorf("no operations found for %s", didStr)
 	}
 
-	// Parse the last entry to get the CID and operation.
+	// Parse the last entry to get the CID and operation. The operation is
+	// decoded strictly: the next one is built from it, and would silently
+	// remove a field this dimocli does not know.
 	var entry struct {
-		CID       string        `json:"cid"`
-		Operation did.Operation `json:"operation"`
+		CID       string          `json:"cid"`
+		Operation json.RawMessage `json:"operation"`
 	}
 	if err := json.Unmarshal(entries[len(entries)-1], &entry); err != nil {
 		return "", nil, fmt.Errorf("unmarshal audit entry: %w", err)
 	}
-
-	return entry.CID, &entry.Operation, nil
+	op, err := did.DecodeOperation(entry.Operation)
+	if err != nil {
+		return "", nil, fmt.Errorf("the latest operation of %s: %w", didStr, err)
+	}
+	return entry.CID, op, nil
 }

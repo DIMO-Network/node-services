@@ -22,7 +22,7 @@ type pingStore struct {
 func (p pingStore) Ping(context.Context) error { return p.err }
 
 func TestHealthFailsWhenStoreDown(t *testing.T) {
-	cfg := &config.Settings{ExportPageSize: 100}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 
 	down := New(cfg, pingStore{Store: store.NewMemoryStore(), err: errors.New("db down")}, zerolog.Nop())
 	resp, err := down.Test(httptest.NewRequest("GET", "/health", nil))
@@ -40,6 +40,16 @@ func TestHealthFailsWhenStoreDown(t *testing.T) {
 	require.Equal(t, 200, resp.StatusCode)
 }
 
+// A client that builds a genesis reads the network from /health.
+func TestHealthNamesTheNetwork(t *testing.T) {
+	app := New(&config.Settings{RegistryNetwork: "const1", ExportPageSize: 100}, store.NewMemoryStore(), zerolog.Nop())
+	resp, err := app.Test(httptest.NewRequest("GET", "/health", nil))
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+	require.Equal(t, "const1", out["network"])
+}
+
 type busyStore struct {
 	store.Store
 	busy bool
@@ -50,7 +60,7 @@ func (b busyStore) Busy() bool                 { return b.busy }
 func (b busyStore) Ping(context.Context) error { return b.err }
 
 func TestHealthReadyWhenPoolSaturated(t *testing.T) {
-	cfg := &config.Settings{ExportPageSize: 100}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 
 	// Every connection busy: a Ping would fail or queue, but busy proves the DB is up.
 	app := New(cfg, busyStore{Store: store.NewMemoryStore(), busy: true, err: errors.New("pool exhausted")}, zerolog.Nop())
@@ -78,7 +88,7 @@ func (h hangStore) Ping(ctx context.Context) error {
 }
 
 func TestHealthStuckSaturatedPoolFailsOnPing(t *testing.T) {
-	cfg := &config.Settings{ExportPageSize: 100}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 	// Saturated with a flat AcquireCount: Busy is false, so Ping runs and times out.
 	app := New(cfg, hangStore{Store: store.NewMemoryStore()}, zerolog.Nop())
 	resp, err := app.Test(httptest.NewRequest("GET", "/health", nil), 5000)
@@ -95,7 +105,7 @@ func TestHealthStuckSaturatedPoolFailsOnPing(t *testing.T) {
 // Readiness reports the head seq, so a writer can compare it with the seq
 // its submit returned.
 func TestHealthReportsHeadSeq(t *testing.T) {
-	cfg := &config.Settings{ExportPageSize: 100}
+	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 	st := store.NewMemoryStore()
 	_, err := st.AppendAfter(context.Background(), "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", "", "cid", &did.Operation{Type: did.OpTypeCreate})
 	require.NoError(t, err)
