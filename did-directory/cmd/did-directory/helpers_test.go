@@ -135,7 +135,7 @@ func (c *cli) clean(r result) {
 	out := r.stdout + r.stderr
 	for _, seed := range c.secrets {
 		for _, form := range []string{hex.EncodeToString(seed), strings.ToUpper(hex.EncodeToString(seed)), string(seed),
-			base64.StdEncoding.EncodeToString(seed), base64.RawURLEncoding.EncodeToString(seed), strings.Trim(fmt.Sprint(seed), "[]")} {
+			base64.StdEncoding.EncodeToString(seed), base64.RawURLEncoding.EncodeToString(seed), strings.Trim(fmt.Sprintf("%d", seed), "[]")} {
 			if strings.Contains(out, form) {
 				c.t.Fatal("a command printed a seed")
 			}
@@ -160,7 +160,7 @@ func (c *cli) run(args ...string) result {
 func (c *cli) ok(args ...string) result {
 	c.t.Helper()
 	r := c.run(args...)
-	require.Equal(c.t, 0, r.code, "%v: %s", args, r.stderr)
+	require.Equal(c.t, 0, r.code, "%s: %s", args[0], r.stderr)
 	return r
 }
 
@@ -169,9 +169,9 @@ func (c *cli) ok(args ...string) result {
 func (c *cli) refused(says string, args ...string) result {
 	c.t.Helper()
 	r := c.run(args...)
-	assert.Equal(c.t, 1, r.code, "%v: %s", args, r.stderr)
-	assert.Contains(c.t, r.stderr, says, "%v", args)
-	assert.Empty(c.t, r.stdout, "%v", args)
+	assert.Equal(c.t, 1, r.code, "%s: %s", args[0], r.stderr)
+	assert.Contains(c.t, r.stderr, says, "%s", args[0])
+	assert.Empty(c.t, r.stdout, "%s", args[0])
 	return r
 }
 
@@ -212,7 +212,7 @@ func (c *cli) entries() []did.SignedEntry {
 
 func (c *cli) writeEntries(list []did.SignedEntry) {
 	c.t.Helper()
-	raw, err := json.Marshal(list)
+	raw, err := json.Marshal(append([]did.SignedEntry{}, list...))
 	require.NoError(c.t, err)
 	require.NoError(c.t, os.WriteFile(c.path("entries.json"), raw, 0o600))
 }

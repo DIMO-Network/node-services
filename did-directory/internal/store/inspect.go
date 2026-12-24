@@ -15,7 +15,7 @@ import (
 
 // ErrNoRegistry is returned by Inspect for a database without a registry's
 // tables.
-var ErrNoRegistry = errors.New("the database holds no registry: it does not have the tables of one")
+var ErrNoRegistry = errors.New("the database holds no registry: it does not have the tables, which the first registry apply makes")
 
 // Inspector is a registry's database for a person who examines it or stops it.
 //

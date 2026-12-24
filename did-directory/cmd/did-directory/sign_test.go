@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,6 +82,9 @@ func TestInit(t *testing.T) {
 	assert.Equal(t, 2, c.run("init", "--network", "local").code)
 	assert.Equal(t, 2, c.run("init", "--dir", fresh).code)
 	c.ok("init", "--network", "local", "--dir", fresh, "--if-missing")
+
+	assert.ErrorIs(t, writeNew(c.path("receipt.seed"), "x", 0o600), os.ErrExist, "nor when the file came in between")
+	unchanged()
 
 	// Files of two registries do not make one.
 	raw, err = os.ReadFile(filepath.Join(fresh, "receipt.seed"))
@@ -214,8 +218,8 @@ func TestSignCommandLines(t *testing.T) {
 	usage := func(says string, args ...string) {
 		t.Helper()
 		r := c.run(args...)
-		assert.Equal(t, 2, r.code, "%v: %s", args, r.stderr)
-		assert.Contains(t, r.stderr, says, "%v", args)
+		assert.Equal(t, 2, r.code, "%s", r.stderr)
+		assert.Contains(t, r.stderr, says)
 		assert.Empty(t, r.stdout)
 	}
 	usage("--entries", "sign", "--kind", "pqSunset", "--clear", "--seed-file", c.path("root-1.seed"))
@@ -258,8 +262,11 @@ func TestSignRefusals(t *testing.T) {
 	_, stranger := c.newReceiptKey(0x23)
 	name := fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", stranger).stdout))
 	args := []string{"sign", "--entries", c.path("entries.json"), "--seed-file", stranger, "--yes", "--kind", "pqSunset", "--value", future}
-	r := c.refused("no root in force", args...)
-	assert.Contains(t, r.stderr, name)
+	for _, what := range [][]string{args, append(args[:len(args)-4:len(args)-4], "--kind", "rootKey", "--key", seeded(t, mldsa.MLDSA87(), 0x44).DIDKey())} {
+		r := c.refused("no root in force", what...)
+		assert.Contains(t, r.stderr, name)
+		assert.NotContains(t, r.stderr, "In force before", "nobody is asked about it")
+	}
 
 	c.refused("entries", append(c.signArgs("--kind", "pqSunset", "--value", future), "--entries", c.path("none"))...)
 	c.refused("in order", append(c.signArgs("--kind", "pqSunset", "--value", future), "--entries",
@@ -343,7 +350,8 @@ func TestSignCosign(t *testing.T) {
 	// The first signature is checked before the second key is used.
 	bad := half
 	bad.Sigs = []did.RootSig{{Root: half.Sigs[0].Root, Sig: half.Sigs[0].Sig[:10] + "AAAA" + half.Sigs[0].Sig[14:]}}
-	c.refused("root signature [0]", c.cosignArgs(c.file(string(marshal(t, bad))))...)
+	r2 := c.refused("root signature [0]", c.cosignArgs(c.file(string(marshal(t, bad))))...)
+	assert.NotContains(t, r2.stderr, "In force before", "nobody is asked about it")
 	swapped := half
 	other := seeded(t, mldsa.MLDSA87(), 0x45).DIDKey()
 	swapped.Entry.Key = &other
@@ -424,4 +432,35 @@ func TestSignAgainstTheStore(t *testing.T) {
 	// An old copy of the list would give the new entry a number that is taken.
 	c.writeEntries(c.entries()[:1])
 	c.refused("the database holds entry 2", c.signArgs("--kind", "pqSunset", "--value", future)...)
+}
+
+// The file does not say when its entries were applied. One that loosened a sunset
+// in time stays good after that sunset would have passed. An entry that is still
+// to be applied has no such excuse.
+func TestSignTakesAListThatWasApplied(t *testing.T) {
+	c := newCLI(t)
+	raw, err := config.ReadSeed(c.path("root-1.seed"))
+	require.NoError(t, err)
+	root, err := rootKey(raw)
+	require.NoError(t, err)
+	add := func(value *string) {
+		t.Helper()
+		list := c.entries()
+		last := list[len(list)-1].Entry
+		e, err := did.SignEntry(context.Background(), did.RegistryEntry{N: last.N + 1, Network: "local", Prev: last.Hash(), Kind: "pqSunset", Value: value}, root)
+		require.NoError(t, err)
+		c.writeEntries(append(list, *e))
+	}
+	passed := "2020-01-01T00:00:00Z"
+	add(&passed)
+	add(nil)
+	c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...)
+
+	dsn := c.database()
+	st := c.pod(dsn, c.path("receipt.seed"))
+	for _, e := range c.entries()[:2] {
+		_, err := st.ApplyEntry(context.Background(), e, false)
+		require.NoError(t, err)
+	}
+	c.refused("entry 3 of the list", c.signArgs("--kind", "pqSunset", "--value", future)...)
 }

@@ -26,6 +26,7 @@ type fakeDecrypter struct {
 
 	calls    int
 	deadline bool
+	answer   []byte // the plaintext that the caller was given
 }
 
 func (f *fakeDecrypter) Decrypt(ctx context.Context, in *kms.DecryptInput, _ ...func(*kms.Options)) (*kms.DecryptOutput, error) {
@@ -34,7 +35,8 @@ func (f *fakeDecrypter) Decrypt(ctx context.Context, in *kms.DecryptInput, _ ...
 	if !bytes.Equal(in.CiphertextBlob, f.ciphertext) {
 		return nil, &types.InvalidCiphertextException{}
 	}
-	return &kms.DecryptOutput{Plaintext: bytes.Clone(f.plaintext)}, nil
+	f.answer = bytes.Clone(f.plaintext)
+	return &kms.DecryptOutput{Plaintext: f.answer}, nil
 }
 
 // receiptKeySettings loads the settings of a registry with those two of the
@@ -75,6 +77,7 @@ func TestReceiptKeyUnwrap(t *testing.T) {
 		assert.Equal(t, want.DIDKey(), key.DIDKey())
 		assert.Equal(t, 1, f.calls)
 		assert.True(t, f.deadline, "a stalled call must not hold the start for good")
+		assert.Equal(t, make([]byte, 32), f.answer, "no second copy of the seed stays in memory")
 	})
 
 	t.Run("wrong length", func(t *testing.T) {

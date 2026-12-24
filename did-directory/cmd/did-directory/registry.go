@@ -22,6 +22,10 @@ import (
 
 const registryUsage = `usage: did-directory registry <command> [flags]
 
+  status     show what the registry's database holds and what is in force
+  freeze     refuse every classical signature from now on (on call; needs only DATABASE_URL)
+  unfreeze   lift the freeze
+  apply      store the listed entries that the database does not hold
   sign       sign a registry entry with a root key, and print it as JSON
   key        print the did:key of a root key, or of this process's receipt key
   init       make the keys and the first entry of a local or test registry
@@ -80,6 +84,14 @@ func (t *registryTool) run(ctx context.Context, args []string) int {
 	}
 	var command func(context.Context, []string) error
 	switch args[0] {
+	case "status":
+		command = t.status
+	case "freeze":
+		command = t.freeze
+	case "unfreeze":
+		command = t.unfreeze
+	case "apply":
+		command = t.apply
 	case "sign":
 		command = t.sign
 	case "key":
