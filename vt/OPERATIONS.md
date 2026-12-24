@@ -28,7 +28,7 @@ Prometheus namespace: `vt`.
 | Metric | Use |
 |---|---|
 | `vt_nats_publish_total{stream, outcome}` | Per-stream publish health (`ok` / `error`). |
-| `vt_nats_consume_total{stream, outcome}` | Consume outcomes (`ack`, `nak`, `dlq`). A non-zero `dlq` rate means poison messages are accumulating - inspect with `triggers-dlq list`. |
+| `vt_nats_consume_total{stream, outcome}` | Consume outcomes (`ack`, `nak`, `dlq`). `dlq`: messages that vt gave up on, because an owner's queue was full, the org host didn't answer, or they can't be read. The series begins with the first one, so `increase()` doesn't count a first burst. `triggers-dlq get` shows the reason. |
 | `vt_nats_eval_latency_seconds{stream, outcome}` | Histogram, JetStream timestamp to handler return. SLO surface. |
 | `vt_state_cas_conflicts_total{bucket, outcome}` | Concurrent writers on the same `(trigger, vehicle)`. `retry` = resolved on retry; `fallback` = persistent, ended in unconditional Put. A steady non-zero rate means duplicate webhook fires are happening; receivers must dedup via the deterministic CloudEvent ID. |
 | `vt_condition_over_cost_total{service}` | Conditions that stopped at the cost limit for a reading, and so count as not met. The webhook stays `enabled` and its owner sees nothing: the log line `failed to process webhook` with `actual cost limit exceeded` has its `trigger_id`. Its condition has to get shorter, or look at less of a long `metadata`. |
@@ -154,10 +154,14 @@ read the database or a backup of it can sign calls as vt.
 
 ### An owner's queue is full
 
-`vt_dispatcher_queue_full_total` rises. Each owner (DID) can have
+`vt_dispatcher_queue_full_total` rises. An owner (DID) alone can have
 `NATS_DISPATCHER_WORKERS` calls under way (32) and `NATS_DISPATCHER_QUEUE_SIZE`
-waiting (4,096), in each replica. The usual cause is one customer's endpoint that
-answers slowly or not at all; other owners' webhooks go on.
+waiting (4,096), in each replica. Each may have three times what is free, so with
+more owners in the queue it is less: about 2,340 waiting for each of two, 530 for
+each of ten. The usual cause is one customer's endpoint that answers slowly or not
+at all; other owners' webhooks go on. With a good endpoint it is a burst, such as
+the readings that waited while vt or the node was away: at 100 ms a call, 32 workers
+make about 320 a second.
 
 1. Whose is it? The log lines `webhook delivery failed` have the `triggerId`:
    `SELECT owner_did, target_uri, status FROM vt.triggers WHERE id = '...'`. An

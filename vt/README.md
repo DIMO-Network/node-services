@@ -316,12 +316,12 @@ A delivery succeeds when your endpoint answers with a 2xx status within 20 secon
 
 **A call that failed is not sent again later.** The next reading that meets the condition makes a new one.
 
-**An endpoint should answer fast, and do its work afterwards.** Each owner can have 32 calls under way and 4,096 more waiting, in each vt replica (`NATS_DISPATCHER_WORKERS`, `NATS_DISPATCHER_QUEUE_SIZE`), so a slow endpoint holds up the webhooks of its own owner and nobody else's. For a reading over that, vt makes no call at first. What happens then is decided for the message that the reading came in, which may have readings of several signals:
+**An endpoint should answer fast, and do its work afterwards.** An owner whose webhooks are the only ones with calls can have 32 under way and 4,096 more waiting, in each vt replica (`NATS_DISPATCHER_WORKERS`, `NATS_DISPATCHER_QUEUE_SIZE`). Owners who have many at the same moment share the places, about 2,340 waiting for each of two and 530 for each of ten, so a slow endpoint holds up the webhooks of its own owner and nobody else's. An endpoint that answers in 100 ms takes about 320 calls a second from a replica: when very many readings come at once, as after an outage, a good endpoint can be too slow as well. For a reading over that, vt makes no call at first. What happens then is decided for the message that the reading came in, which may have readings of several signals:
 
 - If it called another owner's webhook too, the call is dropped, and `vt_dispatcher_over_share_dropped_total` counts it: delivered again, the message could call the others twice.
 - If not, the message is delivered to vt again after 30 seconds and then after longer and longer waits, as when the org host can't be reached. It ends in the dead-letter stream if there is still no place after `NATS_MAX_DELIVER` deliveries, or at once when half of `NATS_MAX_ACK_PENDING` (2,500 messages by default) are waiting that way.
 
-Neither counts as a failed delivery.
+Neither counts as a failed delivery, so `GET /v1/webhooks` shows nothing of it. vt doesn't send what is in the dead-letter stream by itself: whoever runs the node can (`triggers-dlq replay`), for 7 days by default.
 
 **With a cooldown there is one call at a time for a vehicle.** The cooldown begins when a call is delivered, and while one is under way or waiting no other is made for that webhook and vehicle: readings that meet the condition meanwhile are not sent later, also when the call then fails. So with an endpoint that takes longer than the cooldown, calls come as fast as it answers. For every reading that meets the condition, use a cooldown of 0. Each vt replica looks at its own calls, so with two of them two calls can go out at the same time.
 
