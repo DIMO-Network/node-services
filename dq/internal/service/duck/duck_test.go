@@ -73,7 +73,7 @@ func TestCreateS3SecretSQL(t *testing.T) {
 
 	t.Run("credential chain", func(t *testing.T) {
 		got := createS3SecretSQL(Config{S3AWSRegion: "us-east-1"})
-		want := "CREATE OR REPLACE SECRET dq_s3 (TYPE s3, PROVIDER credential_chain, REGION 'us-east-1')"
+		want := "CREATE OR REPLACE SECRET dq_s3 (TYPE s3, PROVIDER credential_chain, REFRESH auto, REGION 'us-east-1')"
 		assert.Equal(t, want, got)
 	})
 

@@ -361,7 +361,11 @@ func createS3SecretSQL(cfg Config) string {
 			fmt.Sprintf("SECRET %s", sqlString(cfg.S3AWSSecretAccessKey)),
 		)
 	} else {
-		params = append(params, "PROVIDER credential_chain")
+		// A role's credentials run out, after an hour unless it is set otherwise, and
+		// DuckDB keeps those it got. Every new pooled connection writes this secret
+		// again (ConnMaxLifetime). REFRESH is the net under that: a request refused
+		// for its credentials gets new ones and is sent again.
+		params = append(params, "PROVIDER credential_chain", "REFRESH auto")
 	}
 
 	if cfg.S3AWSRegion != "" {

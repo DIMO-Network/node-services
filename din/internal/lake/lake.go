@@ -51,6 +51,9 @@ type Config struct {
 	// GCSRefreshInterval is how often the token is checked; zero means
 	// gcsauth.DefaultInterval.
 	GCSRefreshInterval time.Duration
+	// S3RefreshInterval is how often the S3 secret is written again when no keys
+	// are set; zero means defaultS3RefreshInterval. Tests shorten it.
+	S3RefreshInterval time.Duration
 
 	// S3 credentials/endpoint, reused from the existing S3_* settings.
 	// Endpoint (e.g. http://localhost:9000) switches to path-style
@@ -162,7 +165,7 @@ type Lake struct {
 	// pgCatalog records whether the catalog is PostgreSQL-backed, gating the
 	// boot-time connection-budget probe (CatalogMaxConnections).
 	pgCatalog bool
-	// stopRefresh ends the GCS token refresher (gs:// DataPath only).
+	// stopRefresh ends the refresher of the storage credentials, where there is one.
 	stopRefresh context.CancelFunc
 }
 
@@ -317,6 +320,7 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("lake bootstrap %q: %w", redact(q), redactErr(q, err))
 		}
 	}
+	l.startS3Refresh(cfg)
 	// The ATTACH above only *requests* ENCRYPTED; it does not make an existing
 	// plaintext catalog encrypted (nor vice versa). Encryption is a one-way door
 	// fixed at catalog creation, so a config/catalog mismatch must fail fast here
@@ -769,6 +773,41 @@ func (l *Lake) startGCSAuth(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+// defaultS3RefreshInterval leaves several tries before temporary credentials end:
+// a role's last an hour unless it is set otherwise, and never less than 15 minutes.
+const defaultS3RefreshInterval = 10 * time.Minute
+
+// startS3Refresh writes the S3 secret again and again for the life of the Lake, so
+// that DuckDB always holds credentials with time left. DuckDB keeps the ones that
+// the chain gave when the secret was made, and a role's run out. No-op with keys in
+// cfg or a DataPath elsewhere.
+func (l *Lake) startS3Refresh(cfg Config) {
+	if !strings.HasPrefix(cfg.DataPath, "s3://") || cfg.S3AccessKeyID != "" {
+		return
+	}
+	interval := cfg.S3RefreshInterval
+	if interval <= 0 {
+		interval = defaultS3RefreshInterval
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	l.stopRefresh = cancel
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				q := s3SecretSQL(cfg)
+				if _, err := l.db.ExecContext(ctx, q); err != nil && ctx.Err() == nil {
+					zlog.Warn().Err(redactErr(q, err)).Msg("lake: renewing the S3 credentials failed; trying again")
+				}
+			}
+		}
+	}()
+}
+
 // s3SecretSQL builds the DuckDB secret for the DataPath bucket. Static
 // credentials when configured, otherwise the SDK default chain (IRSA et
 // al.) — mirroring s3client.New.
@@ -780,7 +819,9 @@ func s3SecretSQL(cfg Config) string {
 			"KEY_ID "+sqlString(cfg.S3AccessKeyID),
 			"SECRET "+sqlString(cfg.S3SecretAccessKey))
 	} else {
-		parts = append(parts, "PROVIDER credential_chain")
+		// REFRESH: a request refused because the credentials ran out gets new ones
+		// and is sent again. The net under startS3Refresh.
+		parts = append(parts, "PROVIDER credential_chain", "REFRESH auto")
 	}
 	if cfg.S3Region != "" {
 		parts = append(parts, "REGION "+sqlString(cfg.S3Region))
