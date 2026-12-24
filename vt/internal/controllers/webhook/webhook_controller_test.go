@@ -117,6 +117,36 @@ func TestWebhookController_RegisterWebhook(t *testing.T) {
 		assert.Equal(t, "Webhook registered successfully", response.Message)
 	})
 
+	// The status may be left out, and nothing but the two is taken when it is not.
+	t.Run("status", func(t *testing.T) {
+		testServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, "test-token")
+		}))
+		defer testServer.Close()
+		for sent, want := range map[string]string{
+			``: "enabled", `"status":"",`: "enabled", `"status":"enabled",`: "enabled", `"status":"disabled",`: "disabled",
+			`"status":"Disabled",`: "", `"status":"failed",`: "", `"status":"deleted",`: "",
+		} {
+			controller, mockRepo, _ := newWebhookControllerAndMocks(t)
+			app := newApp()
+			app.Use(tokenInjector("did:dimo:owner1234567890abcdef"))
+			app.Post("/webhooks", controller.RegisterWebhook)
+			status := fiber.StatusBadRequest
+			if want != "" {
+				status = fiber.StatusCreated
+				mockRepo.EXPECT().CreateTrigger(gomock.Any(), gomock.Cond(func(r triggersrepo.CreateTriggerRequest) bool { return r.Status == want })).
+					Return(&models.Trigger{ID: "id", Status: want}, nil).Times(1)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/webhooks", strings.NewReader(`{`+sent+`"service":"signals","metricName":"vss.speed","condition":"valueNumber > 55",
+				"coolDownPeriod":30,"targetURL":"`+testServer.URL+`","verificationToken":"test-token"}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, status, resp.StatusCode, sent)
+		}
+	})
+
 	t.Run("invalid request payload", func(t *testing.T) {
 		controller, _, _ := newWebhookControllerAndMocks(t)
 

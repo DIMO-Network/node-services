@@ -65,8 +65,8 @@ definitions:
         example: signals
         type: string
       status:
-        description: Status sets the initial state for the webhook (e.g. "enabled"
-          or "Disabled").
+        description: Status is the initial state of the webhook, "enabled" or "disabled".
+          Without it the webhook is enabled.
         example: enabled
         type: string
       targetURL:
@@ -151,8 +151,8 @@ definitions:
         description: DisplayName updates the user-friendly unique name per owner.
         type: string
       status:
-        description: Status updates the current state of the webhook (e.g. "enabled"
-          or "Disabled").
+        description: Status updates the current state of the webhook, "enabled" or
+          "disabled".
         type: string
       targetURL:
         description: |-
@@ -210,8 +210,8 @@ definitions:
           "events".'
         type: string
       status:
-        description: Status is the current state of the webhook (e.g. "enabled" or
-          "Disabled").
+        description: 'Status is the current state of the webhook: "enabled", "disabled",
+          or "failed" after too many failed deliveries in a row.'
         type: string
       targetURL:
         description: TargetURL is the HTTPS endpoint that receives webhook callbacks.

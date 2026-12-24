@@ -773,7 +773,7 @@ const docTemplate = `{
                     "example": "signals"
                 },
                 "status": {
-                    "description": "Status sets the initial state for the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "description": "Status is the initial state of the webhook, \"enabled\" or \"disabled\". Without it the webhook is enabled.",
                     "type": "string",
                     "example": "enabled"
                 },
@@ -868,7 +868,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status updates the current state of the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "description": "Status updates the current state of the webhook, \"enabled\" or \"disabled\".",
                     "type": "string"
                 },
                 "targetURL": {
@@ -935,7 +935,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "status": {
-                    "description": "Status is the current state of the webhook (e.g. \"enabled\" or \"Disabled\").",
+                    "description": "Status is the current state of the webhook: \"enabled\", \"disabled\", or \"failed\" after too many failed deliveries in a row.",
                     "type": "string"
                 },
                 "targetURL": {

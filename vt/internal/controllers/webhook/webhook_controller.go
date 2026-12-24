@@ -140,6 +140,9 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 		return err
 	}
 
+	if payload.Status == "" {
+		payload.Status = triggersrepo.StatusEnabled
+	}
 	if err := validateStatus(payload.Status); err != nil {
 		return err
 	}
