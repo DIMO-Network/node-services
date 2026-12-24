@@ -86,6 +86,14 @@ func TestIssuerStore_PutListDelete(t *testing.T) {
 			}
 			require.NotNil(t, findIssuer(t, s, node), "and the list is in order")
 
+			same := reg
+			same.UpdatedAt = time.Now().Add(time.Hour)
+			prev, err = s.PutIssuer(ctx, same)
+			require.NoError(t, err)
+			require.NotNil(t, prev)
+			assert.Equal(t, got.UpdatedAt, prev.UpdatedAt)
+			assert.Equal(t, got, findIssuer(t, s, node), "it says the same, so it stays as it was")
+
 			changed := reg
 			changed.JWKSURL = reg.DauthIssuer + "/v2/keys"
 			prev, err = s.PutIssuer(ctx, changed)

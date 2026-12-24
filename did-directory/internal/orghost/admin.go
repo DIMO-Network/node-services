@@ -87,6 +87,9 @@ func (s *Server) putIssuer(c *fiber.Ctx) error {
 	default:
 		return s.fail(c, err)
 	}
+	if prev != nil && prev.Same(reg) {
+		reg = *prev
+	}
 	line := audit(s.log.Info(), c, "put", nodeID).
 		Str("dauth_issuer", logName(reg.DauthIssuer)).Str("jwks_url", logName(reg.JWKSURL)).Strs("issuer_dids", logNames(reg.IssuerDIDs))
 	if prev != nil {

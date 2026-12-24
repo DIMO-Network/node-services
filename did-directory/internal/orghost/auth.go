@@ -123,9 +123,10 @@ type remoteCache struct {
 	*jwksCache
 }
 
-// isFor reports whether the key set belongs to reg. Every write of a
-// registration sets UpdatedAt, so a node removed and registered again is
-// another one even on a replica that never saw it gone.
+// isFor reports whether the key set belongs to reg. UpdatedAt is when a
+// registration last became another, so a node removed and registered again is
+// another one even on a replica that never saw it gone, and one that is only
+// registered again as it is stays the same.
 func (rc *remoteCache) isFor(reg store.IssuerRegistration) bool {
 	return rc.reg.NodeID == reg.NodeID && rc.reg.JWKSURL == reg.JWKSURL && rc.reg.UpdatedAt.Equal(reg.UpdatedAt)
 }

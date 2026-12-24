@@ -1057,6 +1057,9 @@ func (s *PostgresStore) PutIssuer(ctx context.Context, reg IssuerRegistration) (
 	if err != nil {
 		return nil, fmt.Errorf("query issuer: %w", err)
 	}
+	if prev != nil && prev.Same(reg) {
+		return prev, nil
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO issuer_registrations (`+issuerColumns+`) VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (node_id) DO UPDATE SET dauth_issuer = EXCLUDED.dauth_issuer, jwks_url = EXCLUDED.jwks_url,
 			issuer_dids = EXCLUDED.issuer_dids, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,

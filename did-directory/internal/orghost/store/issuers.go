@@ -37,7 +37,8 @@ var (
 // ProofStore is: only the registry needs it.
 type IssuerStore interface {
 	// PutIssuer inserts or replaces reg by NodeID and returns the registration
-	// it replaced, nil for a new node. It returns ErrIssuerTaken when another
+	// it replaced, nil for a new node. When nothing differs but the time, nothing
+	// is written: the one that is there stays. It returns ErrIssuerTaken when another
 	// node holds reg.DauthIssuer, and ErrDIDTaken when another node holds any
 	// of reg.IssuerDIDs other than SharedIssuerDID; on either, nothing changes.
 	PutIssuer(ctx context.Context, reg IssuerRegistration) (*IssuerRegistration, error)
@@ -53,6 +54,12 @@ var (
 	_ IssuerStore = (*MemoryStore)(nil)
 	_ IssuerStore = (*PostgresStore)(nil)
 )
+
+// Same is whether other says the same, whenever it was written.
+func (r IssuerRegistration) Same(other IssuerRegistration) bool {
+	return r.NodeID == other.NodeID && r.DauthIssuer == other.DauthIssuer && r.JWKSURL == other.JWKSURL &&
+		r.UpdatedBy == other.UpdatedBy && slices.Equal(r.IssuerDIDs, other.IssuerDIDs)
+}
 
 // clone returns a copy that shares no memory with r.
 func (r IssuerRegistration) clone() IssuerRegistration {
@@ -92,6 +99,10 @@ func (s *MemoryStore) PutIssuer(_ context.Context, reg IssuerRegistration) (*Iss
 	}
 	var prev *IssuerRegistration
 	if old, ok := s.issuers[reg.NodeID]; ok {
+		if old.Same(reg) {
+			old = old.clone()
+			return &old, nil
+		}
 		prev = &old // no longer in the map, so nothing else holds its slice
 	}
 	s.issuers[reg.NodeID] = reg

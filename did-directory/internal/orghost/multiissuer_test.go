@@ -622,7 +622,8 @@ func TestMultiIssuer_RegisteredAgainForgetsItsKeys(t *testing.T) {
 			require.NoError(t, f.reg.Reload(t.Context()))
 		},
 		"replaced": func(t *testing.T, f *regFixture) {
-			_, err := f.reg.Put(t.Context(), reg)
+			other := nodeReg("n1", din1DID, "did:dimo:another")
+			_, err := f.reg.Put(t.Context(), other)
 			require.NoError(t, err)
 		},
 	} {
@@ -649,6 +650,21 @@ func TestMultiIssuer_RegisteredAgainForgetsItsKeys(t *testing.T) {
 			assert.ErrorIs(t, err, ErrUnauthenticated)
 		})
 	}
+}
+
+// node-control registers every node again once a day. That is no other node: its
+// keys stay good, also when its dauth can't be reached just then.
+func TestMultiIssuer_SameRegistrationKeepsItsKeys(t *testing.T) {
+	f := newRegFixture(t)
+	_, err := f.nodeToken(t, din1DID)
+	require.NoError(t, err)
+	f.remote.fail(errors.New("down"))
+	again := nodeReg("n1", din1DID)
+	again.UpdatedAt = time.Now().Add(24 * time.Hour)
+	_, err = f.reg.Put(t.Context(), again)
+	require.NoError(t, err)
+	_, err = f.nodeToken(t, din1DID)
+	assert.NoError(t, err)
 }
 
 // Why a node's tokens are refused is in the log, once per fetch.
