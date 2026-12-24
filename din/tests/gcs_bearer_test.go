@@ -2,7 +2,7 @@
 // httpfs reaches the lake with a GCS bearer token only (no HMAC keys), the
 // token is replaced before it is revoked, and a lake first written through
 // s3:// keys is read back as gs:// with OVERRIDE_DATA_PATH. GCS is played by
-// MinIO behind a proxy that accepts only the bearer tokens the test allows.
+// an S3 server behind a proxy that accepts only the bearer tokens the test allows.
 package tests
 
 import (
@@ -17,6 +17,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/internal/gcsauth/gcsauthtest"
+	"github.com/DIMO-Network/node-services/internal/s3test"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/rs/zerolog"
@@ -61,19 +62,17 @@ func countRaw(t *testing.T, lk *lake.Lake) int {
 }
 
 func TestGCSBearer_LakeKeylessMigrationAndRotation(t *testing.T) {
-	endpoint := gcsauthtest.StartMinIO(t)
 	const bucket = "din-gcs"
-	gcsauthtest.CreateBucket(t, endpoint, bucket)
+	endpoint := s3test.Start(t, bucket)
 	proxy := gcsauthtest.StartProxy(t, endpoint)
 	ctx := context.Background()
 	catalog := filepath.Join(t.TempDir(), "meta.ducklake")
 	base := time.Date(2026, 6, 8, 0, 0, 0, 0, time.UTC)
 
 	// 1. The lake as GCP nodes run it today: s3:// URLs signed with keys.
-	keyID, secret, region := gcsauthtest.MinIOKeys()
 	old, err := lake.Open(ctx, lake.Config{
 		CatalogDSN: catalog, DataPath: "s3://" + bucket + "/lake/",
-		S3Region: region, S3AccessKeyID: keyID, S3SecretAccessKey: secret, S3Endpoint: endpoint,
+		S3Region: s3test.Region, S3AccessKeyID: s3test.KeyID, S3SecretAccessKey: s3test.Secret, S3Endpoint: endpoint,
 	})
 	require.NoError(t, err)
 	writeAndFlush(t, old, gcsBundle("old", 3000, base))
@@ -129,7 +128,7 @@ func TestGCSBearer_LakeKeylessMigrationAndRotation(t *testing.T) {
 	assert.NotContains(t, err.Error(), "tok-", "errors never carry a token")
 
 	// The objects are where the old s3:// layout put them.
-	out, err := gcsauthtest.S3Client(endpoint).ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+	out, err := s3test.Client(endpoint).ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket), Prefix: aws.String("lake/"),
 	})
 	require.NoError(t, err)
