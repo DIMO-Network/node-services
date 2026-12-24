@@ -171,6 +171,7 @@ func TestAdminIssuers_AuditLinesAreBoundedAndPlain(t *testing.T) {
 	status, _ := h.putReg(h.nc(), bad)
 	assert.Equal(t, http.StatusBadRequest, status)
 	good := nodeReg("n1", longDID(maxDIDLength), longDID(maxDIDLength-1), "did:x:"+strings.Repeat("\u202e\n", 400))
+	h.makeDIDs(good)
 	for range 2 {
 		status, body := h.putReg(h.nc(), good)
 		require.Equal(t, http.StatusOK, status, body)

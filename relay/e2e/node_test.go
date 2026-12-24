@@ -202,13 +202,13 @@ func startDirectory(t *testing.T) *dimo {
 	return d
 }
 
-func (d *dimo) identity(t *testing.T) identity {
+func (d *dimo) identity(t *testing.T, aliases ...string) identity {
 	t.Helper()
 	key := must(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
 	pub := must(didkey.FromECDSA(&key.PublicKey)).DIDKey()
 	op, err := operation.Sign(key, &operation.Unsigned{
 		Type: operation.TypeCreate, RotationKeys: []string{pub}, VerificationMethods: map[string]string{"signing": pub},
-		AlsoKnownAs: []string{}, Services: map[string]operation.Service{},
+		AlsoKnownAs: append([]string{}, aliases...), Services: map[string]operation.Service{},
 	})
 	require.NoError(t, err)
 	did := must(operation.DID(op))

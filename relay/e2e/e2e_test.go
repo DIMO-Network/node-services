@@ -195,7 +195,7 @@ func newRigOf(t *testing.T, c *customer) *rig {
 	db, catalog := postgresDB(t), postgresDB(t)
 	r := &rig{t: t, dimo: startDirectory(t), w: worldtest.New(t), dex: newDex(t)}
 	r.relay = r.identity(t)
-	din := r.identity(t)
+	din := r.identity(t, "din."+hostname) // as the node's own create makes it
 	listener := httptest.NewUnstartedServer(nil)
 	r.api = "http://" + listener.Listener.Addr().String()
 	if c != nil {

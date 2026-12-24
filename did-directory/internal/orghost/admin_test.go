@@ -2,14 +2,17 @@ package orghost
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -165,6 +168,27 @@ func (h *host) raw(method, path, token, body string) (int, string) {
 	return resp.StatusCode, string(out)
 }
 
+// publishAlias makes didStr's document name these aliases.
+func (d *fakeDirectory) publishAlias(didStr string, aliases ...string) {
+	d.publishDoc(didStr)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.docs[didStr].AlsoKnownAs = aliases
+}
+
+// makeDIDs publishes reg's DIDs as a node's create makes them: each is known as
+// a service beside the node's dauth.
+func (h *host) makeDIDs(reg store.IssuerRegistration) {
+	h.t.Helper()
+	issuer, err := url.Parse(reg.DauthIssuer)
+	require.NoError(h.t, err)
+	for _, d := range reg.IssuerDIDs {
+		if d != store.SharedIssuerDID {
+			h.directory.publishAlias(d, strings.Replace(issuer.Hostname(), "dauth.", "service.", 1))
+		}
+	}
+}
+
 // nc mints node-control's token: one with both scopes serves every admin route.
 func (h *host) nc() string { return h.issuer.scoped(h.t, ncDID, "read write") }
 
@@ -210,6 +234,7 @@ func TestAdminIssuers_PutAndDelete(t *testing.T) {
 	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n1", din1DID)})
 	n2 := h.serveNode("n2")
 	reg := nodeReg("n2", "did:dimo:din2", "did:dimo:vt2")
+	h.makeDIDs(reg)
 	status, body := h.putReg(h.nc(), reg)
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Equal(t, "n2", body["nodeId"])
@@ -239,6 +264,7 @@ func TestAdminIssuers_PutAndDelete(t *testing.T) {
 func TestAdminIssuers_PathNamesTheNode(t *testing.T) {
 	h := newRegistryHost(t, nil)
 	reg := nodeReg("n2", "did:dimo:din2")
+	h.makeDIDs(reg)
 	reg.NodeID, reg.UpdatedBy = "n9", "did:dimo:mallory"
 	data, err := json.Marshal(reg)
 	require.NoError(t, err)
@@ -250,6 +276,7 @@ func TestAdminIssuers_PathNamesTheNode(t *testing.T) {
 
 func TestAdminIssuers_List(t *testing.T) {
 	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n1", din1DID)})
+	h.makeDIDs(nodeReg("n2", "did:dimo:din2"))
 	status, body := h.putReg(h.nc(), nodeReg("n2", "did:dimo:din2"))
 	require.Equal(t, http.StatusOK, status, body)
 
@@ -367,6 +394,7 @@ func TestAdminIssuers_Validation(t *testing.T) {
 func TestAdminIssuers_IssuerTakenIs409(t *testing.T) {
 	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n2", "did:dimo:din2")})
 	n3 := nodeReg("n2", "did:dimo:din3")
+	h.makeDIDs(n3)
 	n3.NodeID = "n3"
 	status, body := h.putReg(h.nc(), n3)
 	assert.Equal(t, http.StatusConflict, status, body)
@@ -382,6 +410,7 @@ func TestAdminIssuers_DIDTakenIs409(t *testing.T) {
 	h := newRegistryHost(t, []store.IssuerRegistration{nodeReg("n1", din1DID)}, logTo(&buf),
 		func(o *Options) { o.Issuers = []string{dauthDID, dimoDin} })
 	for _, taken := range []string{din1DID, dimoDin} {
+		h.makeDIDs(nodeReg("n3", taken)) // whoever has its key may say so
 		status, body := h.putReg(h.nc(), nodeReg("n3", taken))
 		assert.Equal(t, http.StatusConflict, status, body)
 		assert.Equal(t, "did_taken", body["code"])
@@ -396,14 +425,159 @@ func TestAdminIssuers_DIDTakenIs409(t *testing.T) {
 		assert.Equal(t, "n3", l["node"])
 		assert.Equal(t, ncDID, l["by"])
 	}
+	h.makeDIDs(nodeReg("n3", "did:dimo:din3"))
 	status, body := h.putReg(h.nc(), nodeReg("n3", "did:dimo:din3"))
 	assert.Equal(t, http.StatusOK, status, "the dauth DID is shared, though it is configured here too: %v", body)
+}
+
+// A DID says itself which node it is for: its document has an alias beside the
+// node's dauth, and only the DID's key can write that. Until it does, the node is
+// not registered, and the next try may succeed.
+func TestAdminIssuers_DIDNamesItsNode(t *testing.T) {
+	const din, vt = "did:dimo:din2", "did:dimo:vt2"
+	reg := nodeReg("n2", din, vt) // https://dauth.n2.example/signin
+	for name, tc := range map[string]struct {
+		aliases []string
+		ok      bool
+	}{
+		"beside the dauth":          {[]string{"din.n2.example"}, true},
+		"among others":              {[]string{"at://handle.example", "din.n2.example"}, true},
+		"any one label":             {[]string{"evildauth.n2.example"}, true}, // still n2's name, and the DID's own word
+		"none":                      {nil, false},
+		"another node's":            {[]string{"din.n1.example"}, false},
+		"the same last letters":     {[]string{"din.xn2.example"}, false},
+		"the node's host itself":    {[]string{"n2.example"}, false},
+		"further down":              {[]string{"a.din.n2.example"}, false},
+		"an empty label":            {[]string{".n2.example"}, false},
+		"upper case":                {[]string{"DIN.N2.EXAMPLE"}, false},
+		"a scheme":                  {[]string{"https://din.n2.example"}, false},
+		"a port":                    {[]string{"din.n2.example:443"}, false},
+		"a path":                    {[]string{"din.n2.example/"}, false},
+		"the root":                  {[]string{"din.n2.example."}, false},
+		"the host inside a longer":  {[]string{"din.n2.example.evil.example"}, false},
+		"all of them in one string": {[]string{"din.n1.example,din.n2.example"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf lockedBuffer
+			h := newRegistryHost(t, nil, logTo(&buf))
+			h.directory.publishAlias(vt, "vt.n2.example")
+			h.directory.publishAlias(din, tc.aliases...)
+			status, body := h.putReg(h.nc(), reg)
+			if tc.ok {
+				assert.Equal(t, http.StatusOK, status, body)
+				return
+			}
+			assert.Equal(t, http.StatusBadRequest, status, body)
+			assert.Equal(t, "did_unnamed", body["code"])
+			assert.Contains(t, body["error"], din)
+			assert.Contains(t, body["error"], "n2.example")
+			assert.Empty(t, h.listed())
+			audits := buf.audits(t)
+			require.Len(t, audits, 1)
+			assert.Equal(t, "put_refused", audits[0]["action"])
+			assert.Equal(t, "did_unnamed", audits[0]["code"])
+
+			h.directory.publishAlias(din, "din.n2.example")
+			status, body = h.putReg(h.nc(), reg)
+			assert.Equal(t, http.StatusOK, status, "nothing is remembered: %v", body)
+		})
+	}
+}
+
+// An issuer without a domain has nothing beside it.
+func TestAdminIssuers_IssuerWithoutADomain(t *testing.T) {
+	h := newRegistryHost(t, nil)
+	reg := nodeReg("n2", "did:dimo:din2")
+	reg.DauthIssuer, reg.JWKSURL = "https://dauth/signin", "https://dauth/signin/keys"
+	h.directory.publishAlias("did:dimo:din2", "din", "din.", "")
+	status, body := h.putReg(h.nc(), reg)
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	assert.Equal(t, "did_unnamed", body["code"])
+}
+
+// Whoever is first gets nothing by it: the DID's document decides.
+func TestAdminIssuers_DIDOfANodeNotRegisteredYet(t *testing.T) {
+	h := newRegistryHost(t, nil)
+	h.makeDIDs(nodeReg("n2", "did:dimo:din2"))
+	status, body := h.putReg(h.nc(), nodeReg("n1", "did:dimo:din2"))
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	status, body = h.putReg(h.nc(), nodeReg("n2", "did:dimo:din2"))
+	assert.Equal(t, http.StatusOK, status, body)
+}
+
+// A registration that is sent again, as each is every day, stands whatever has
+// become of the documents. A DID that is new to the node, or a node that is on
+// another host now, is checked.
+func TestAdminIssuers_DocumentsAreReadOnce(t *testing.T) {
+	h := newRegistryHost(t, nil)
+	reg := nodeReg("n2", "did:dimo:din2")
+	h.makeDIDs(reg)
+	status, body := h.putReg(h.nc(), reg)
+	require.Equal(t, http.StatusOK, status, body)
+
+	h.directory.publishAlias("did:dimo:din2")
+	h.directory.resolveErr = errors.New("the directory is away")
+	status, body = h.putReg(h.nc(), reg)
+	assert.Equal(t, http.StatusOK, status, "the same again: %v", body)
+	h.directory.resolveErr = nil
+
+	more := nodeReg("n2", "did:dimo:din2", "did:dimo:vt2")
+	h.directory.publishAlias("did:dimo:vt2", "vt.n1.example")
+	status, body = h.putReg(h.nc(), more)
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	assert.Contains(t, body["error"], "did:dimo:vt2")
+	h.directory.publishAlias("did:dimo:vt2", "vt.n2.example")
+	status, body = h.putReg(h.nc(), more)
+	assert.Equal(t, http.StatusOK, status, "a service that an upgrade added: %v", body)
+
+	moved := nodeReg("n3", "did:dimo:din2")
+	moved.NodeID = "n2"
+	status, body = h.putReg(h.nc(), moved)
+	assert.Equal(t, http.StatusBadRequest, status, "n2 on another host: %v", body)
+
+	require.NoError(t, h.reg.Reload(t.Context()))
+	_, err := h.st.DeleteIssuer(t.Context(), "n2")
+	require.NoError(t, err)
+	require.NoError(t, h.reg.Reload(t.Context()))
+	status, body = h.putReg(h.nc(), reg)
+	assert.Equal(t, http.StatusBadRequest, status, "once it is gone, it is new again: %v", body)
+}
+
+// A directory that doesn't answer is no verdict on the node.
+func TestAdminIssuers_DirectoryAway(t *testing.T) {
+	reg := nodeReg("n2", "did:dimo:din2")
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		code   string
+	}{
+		"away":            {errors.New("connection refused"), http.StatusServiceUnavailable, "temporarily_unavailable"},
+		"an error of its": {&client.StatusError{Status: http.StatusInternalServerError}, http.StatusServiceUnavailable, "temporarily_unavailable"},
+		"too busy":        {&client.StatusError{Status: http.StatusTooManyRequests}, http.StatusServiceUnavailable, "temporarily_unavailable"},
+		"no DID of its":   {&client.StatusError{Status: http.StatusBadRequest}, http.StatusBadRequest, "did_unnamed"},
+		"not there":       {client.ErrNotFound, http.StatusBadRequest, "did_unnamed"},
+		"deactivated":     {client.ErrGone, http.StatusBadRequest, "did_unnamed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRegistryHost(t, nil)
+			h.makeDIDs(reg)
+			h.directory.resolveErr = tc.err
+			status, body := h.putReg(h.nc(), reg)
+			assert.Equal(t, tc.status, status, body)
+			assert.Equal(t, tc.code, body["code"])
+			assert.Empty(t, h.listed())
+			h.directory.resolveErr = nil
+			status, body = h.putReg(h.nc(), reg)
+			assert.Equal(t, http.StatusOK, status, body)
+		})
+	}
 }
 
 func TestAdminIssuers_AuditLines(t *testing.T) {
 	var buf lockedBuffer
 	h := newRegistryHost(t, nil, logTo(&buf))
 	reg := nodeReg("n2", "did:dimo:din2")
+	h.makeDIDs(reg)
 	first := reg.JWKSURL
 	status, body := h.putReg(h.nc(), reg)
 	require.Equal(t, http.StatusOK, status, body)
@@ -447,6 +621,7 @@ func TestAdminIssuers_NotMountedWithoutRegistry(t *testing.T) {
 
 func TestAdminIssuers_ReadWriteTokenServesAll(t *testing.T) {
 	h := newRegistryHost(t, nil)
+	h.makeDIDs(nodeReg("n2", "did:dimo:din2"))
 	token := h.nc()
 	status, raw := h.raw(http.MethodGet, "/admin/issuers", token, "")
 	assert.Equal(t, http.StatusOK, status, raw)

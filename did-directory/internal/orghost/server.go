@@ -778,10 +778,12 @@ func (s *Server) limit(c *fiber.Ctx) int {
 	return n
 }
 
-// The codes of a registration refused because another holds what it claims.
+// The codes of a registration refused because another holds what it claims, or
+// because a DID it claims doesn't name the node.
 const (
 	codeIssuerTaken = "issuer_taken"
 	codeDIDTaken    = "did_taken"
+	codeDIDUnnamed  = "did_unnamed"
 )
 
 // codeTooMuch is for what takes more records to judge than are read for one request.
