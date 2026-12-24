@@ -308,6 +308,31 @@ func TestFeed_DirectoryWentBack(t *testing.T) {
 	assert.Contains(t, log.String(), `"cursor":9,"head":6`)
 }
 
+// The reading from the start stops half-way, and by the next poll the directory has
+// passed the old cursor, so that its head tells nothing any more. The reading goes on
+// from the start all the same.
+func TestFeed_WentBackAndStopped(t *testing.T) {
+	db := openTestDB(t)
+	c := &fakeControl{state: map[string]*control.State{"did:dimo:aaaa": {DID: "did:dimo:aaaa", Deactivated: true, HardDeleted: true}}}
+	d := &fakeDirectory{lines: []dirLine{createLine(1, "did:dimo:c"), createLine(2, "did:dimo:d"), createLine(3, "did:dimo:e")}}
+	f := newFeed(t, db, d, c)
+	_, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int64(3), cursor(t, db))
+
+	d.lines = []dirLine{tombLine(1, "did:dimo:aaaa", "hard")}
+	c.setErr(errors.New("away"))
+	_, err = f.Poll(t.Context())
+	require.Error(t, err)
+
+	c.setErr(nil)
+	d.lines = append(d.lines, createLine(2, "did:dimo:d"), createLine(3, "did:dimo:e"), createLine(4, "did:dimo:f"))
+	added, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, added)
+	assert.Equal(t, int64(4), cursor(t, db))
+}
+
 // A low head for a moment costs one more reading: nothing is recorded twice, no
 // progress is lost, and a directory that keeps changing its mind isn't followed
 // round and round.
