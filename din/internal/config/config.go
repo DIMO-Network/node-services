@@ -199,6 +199,9 @@ type Settings struct {
 	// than this survive the sweep. Negative disables the sweep (post-restore
 	// guard). Default 7 days (lake.MaintConfig).
 	LakeOrphanRetention time.Duration // LAKE_ORPHAN_RETENTION
+	// LakeSweepOlderFiles lets the sweep delete files older than the catalog, for the
+	// catalog with this id. The log names it when the sweep holds back for such files.
+	LakeSweepOlderFiles string // LAKE_SWEEP_OLDER_FILES
 	// LakeCleanupGrace is how long a superseded data file (merged away,
 	// rewritten, or released by expiry) survives before its bytes are
 	// deleted. Must exceed the slowest reader transaction against the lake —
@@ -264,6 +267,7 @@ func Load() (Settings, error) {
 		NATSURL:                  env("NATS_URL", "nats://localhost:4222"),
 		NATSStoreDir:             env("NATS_STORE_DIR", "/data/nats"),
 		BlobBucket:               os.Getenv("BLOB_BUCKET"),
+		LakeSweepOlderFiles:      os.Getenv("LAKE_SWEEP_OLDER_FILES"),
 		BlobPrefix:               env("BLOB_PREFIX", "cloudevent/blobs/"),
 		BlobEncryptionKey:        os.Getenv("BLOB_ENCRYPTION_KEY"),
 		LakeCatalogDSN:           os.Getenv("DUCKLAKE_CATALOG_DSN"),

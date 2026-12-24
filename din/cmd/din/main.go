@@ -419,6 +419,7 @@ func maintConfig(settings config.Settings) lake.MaintConfig {
 		SnapshotKeep:           settings.LakeSnapshotKeep,
 		ConsumerStaleness:      settings.LakeConsumerStaleness,
 		OrphanRetention:        settings.LakeOrphanRetention,
+		SweepOlderFiles:        settings.LakeSweepOlderFiles,
 		FileCleanupGrace:       settings.LakeCleanupGrace,
 		MergeMaxFilesPerCall:   settings.LakeMergeMaxFilesPerCall,
 		RewriteDeleteThreshold: settings.LakeRewriteDeleteThreshold,

@@ -48,6 +48,9 @@ type Maintainer struct {
 	// guard watches the running cycle: stallLimit for each step.
 	guard      *stall.Guard
 	stallLimit time.Duration
+	// noOlderFiles is the id of the catalog that was seen to have no files older than
+	// itself (see sweepHeld).
+	noOlderFiles string
 }
 
 // MaintConfig tunes the maintenance cadence. Zero values take defaults.
@@ -73,6 +76,9 @@ type MaintConfig struct {
 	// LAKE_ORPHAN_RETENTION=-1s while re-registering restored-era files).
 	// See docs/catalog-backup-restore.md.
 	OrphanRetention time.Duration
+	// SweepOlderFiles is the id of a catalog whose sweep may also delete files that
+	// were in the data path before the catalog was made. See sweepHeld.
+	SweepOlderFiles string
 	// FileCleanupGrace is the ducklake_cleanup_old_files older_than window:
 	// a file scheduled for deletion (merged away, rewritten, or released by
 	// snapshot expiry) survives at least this long before the bytes are
@@ -253,6 +259,12 @@ var (
 		Name: "din_lake_last_successful_cycle_timestamp_seconds",
 		Help: "Unix time of the last fully successful maintenance cycle.",
 	})
+	// maintOrphansHeld is 1 while the orphan sweep leaves everything alone because of
+	// files that it must not judge. See sweepHeld.
+	maintOrphansHeld = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "din_lake_orphan_sweep_held",
+		Help: "1 while no orphaned file is deleted because the data path holds files older than the catalog: its database may have been lost.",
+	})
 	// maintFloorBinding is 1 when a live consumer's cursor is holding the
 	// expiry cutoff back below the retention horizon — i.e. a consumer has
 	// fallen behind retention and expiry is protecting it. Alert on it:
@@ -321,7 +333,7 @@ func registerMaintenanceMetrics() {
 		prometheus.MustRegister(
 			maintCycles, maintErrors, maintStepSeconds, maintOldestSnapshotAge,
 			maintLastSuccess, maintFloorBinding, staleConsumers, consumerDropped,
-			maintDataFiles, maintAvgDataFileBytes, mergeOOMBackoffs, mergeFilesPerCall,
+			maintDataFiles, maintAvgDataFileBytes, mergeOOMBackoffs, mergeFilesPerCall, maintOrphansHeld,
 		)
 	})
 }
@@ -480,11 +492,13 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 	// holding the per-file encryption keys, the step that turns a catalog
 	// restore into permanent data loss (B6) — see MaintConfig.OrphanRetention
 	// and docs/catalog-backup-restore.md. Skippable for post-restore recovery.
-	if m.cfg.OrphanRetention >= 0 {
+	held, heldErr := m.sweepHeld(ctx)
+	recordErr("delete_orphaned_files", heldErr)
+	if m.cfg.OrphanRetention >= 0 && !held {
 		postSteps = append(postSteps, maintStep{"delete_orphaned_files",
 			fmt.Sprintf("CALL ducklake_delete_orphaned_files('lake', older_than => now() - INTERVAL '%d seconds')",
 				int64(m.cfg.OrphanRetention.Seconds()))})
-	} else {
+	} else if !held {
 		m.log.Warn().Msg("orphan-file deletion DISABLED (LAKE_ORPHAN_RETENTION < 0) — re-enable after post-restore recovery completes")
 	}
 

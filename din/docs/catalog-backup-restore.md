@@ -19,6 +19,35 @@ on, it IS the data:
   unreferenced orphan whose key was in the lost catalog delta — and the next
   maintenance cycle past the window destroys those bytes permanently (B6).
 
+## The sweep only judges files of its own time
+
+A catalog can say of a file written while it was there that nothing needs it. It can't
+say so of an older one. So the maintainer deletes no orphan at all while the data path
+holds files that the catalog doesn't know and that are older than the catalog itself. It
+logs `orphan-file deletion HELD` in every cycle, with their number, one path and the
+catalog's id, and `din_lake_orphan_sweep_held` is 1. Ingest, queries and the rest of the
+maintenance go on beside the old files. The catalog's age is in the ids of its schema and
+tables, so it is known after its first snapshots have expired, and a restored catalog has
+the age of the original.
+
+It happens when the database was lost and din made a new, empty catalog on the old
+bucket:
+
+1. **The old database can be restored** (a final snapshot, a retained backup, a copy
+   under another name): do that. First set `LAKE_ORPHAN_RETENTION=-1s`: to the old catalog,
+   what was written while the new one was in place are orphans younger than itself, which
+   it deletes after `LAKE_ORPHAN_RETENTION`. With encryption, their keys are in the new
+   database: keep a dump of it for as long as you may want that data.
+2. **It can't:** with encryption the old files can't be read by anybody. When you are sure,
+   set `LAKE_SWEEP_OLDER_FILES` to the `catalog_id` from the log on the maintenance process.
+   The next cycle deletes every orphan past `LAKE_ORPHAN_RETENTION`. The id is of that
+   catalog only, so the setting does nothing for one that is made later. Until then the old
+   files stay and cost storage, those of cars that were erased since included.
+
+What this doesn't see is a catalog restored from a backup of itself. The files written
+after the backup are younger than the catalog, like the leftovers of a crash, and only
+`LAKE_ORPHAN_RETENTION` and the steps below protect them.
+
 ## Backup requirements (non-negotiable with encryption on)
 
 1. **Continuous archiving / PITR** (WAL-G, RDS PITR, Cloud SQL PITR — whatever
@@ -56,6 +85,11 @@ Order matters — step 1 before anything else:
    - *Encrypted files written after T−Δ*: **unrecoverable** (keys lost).
      Record the subject/time ranges from filenames/partitions for the gap
      report; devices with retention may re-send.
+   Expect missing files too: compaction replaces small files all day, and they are deleted
+   `LAKE_CLEANUP_GRACE` (default 30m) after that. A catalog restored to a point before a
+   merge still names them, and a query that needs one fails with "No such file". The merged
+   file that replaced them is there, but its key is only in the newer catalog. So restore to
+   the latest point that is good, and never further back than you must.
 4. **Re-point consumers**: dq's cursor (`lake.ingest_progress`) came back at
    its T−Δ value — it will re-read from there; the insert anti-join dedups
    re-decoded rows. Verify `meta.din_consumer_progress` floor rows are sane.

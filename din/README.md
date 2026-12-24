@@ -40,6 +40,8 @@ Run **exactly one** maintenance process per catalog:
 - single-node: `LAKE_MAINTENANCE_ENABLED=true` in the service (runs every `LAKE_MAINTENANCE_INTERVAL`, default 15m), or
 - multi-replica: the chart's `maintenance.enabled` runs a dedicated single-replica Deployment (`din maintain`) — long-lived, so its health gauge `din_lake_oldest_unexpired_snapshot_age_seconds` stays scrapable. Alert when it approaches `LAKE_SNAPSHOT_RETENTION`.
 
+The maintainer deletes files that the catalog doesn't know after `LAKE_ORPHAN_RETENTION`. If some are older than the catalog itself, its database was probably lost and made anew, and the old one may still be restored: then none are deleted, and `din_lake_orphan_sweep_held` is 1. Alert on that (`DinOrphanSweepHeld`). See [docs/catalog-backup-restore.md](docs/catalog-backup-restore.md).
+
 ### Erasure on hard delete
 
 With `ERASE_DIRECTORY_URL` set, the maintenance process tails did-directory's `/export` feed. A tombstone counts only when `/control` confirms `hardDeleted`; a soft delete or an unconfirmed line erases nothing. Progress lives in `meta.din_erasures`, so a restart resumes.
@@ -196,6 +198,8 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `NATS_MODE` | no | `embedded` (single-node) or `external` (default) + `NATS_URL` |
 | `LAKE_MAINTENANCE_ENABLED` | no | default false; one maintenance process per catalog |
 | `LAKE_MAINTENANCE_INTERVAL` / `LAKE_SNAPSHOT_RETENTION` | no | defaults 15m / 72h; retention must exceed consumer lag |
+| `LAKE_ORPHAN_RETENTION` | no | default 168h; how long a file that the catalog doesn't know is kept. Negative: for good, as after a restore |
+| `LAKE_SWEEP_OLDER_FILES` | no | the id of a catalog whose maintainer may also delete files older than the catalog (the log names it, see [docs/catalog-backup-restore.md](docs/catalog-backup-restore.md)) |
 | `LAKE_CONSUMER_STALENESS` | no | default 1h; a consumer quiet this long is dropped from the expiry floor |
 | `ERASE_DIRECTORY_URL` | no | did-directory base URL (a trailing `/` is trimmed); setting it turns on [erasure on hard delete](#erasure-on-hard-delete). Unset (default) = off. Needs `NATS_MODE=external` for `din maintain` |
 | `ERASE_POLL_INTERVAL` / `ERASE_SETTLE` | no | defaults 30s / 10m; settle must be at least `SINK_MAX_AGE_HARD` + the sink flush timeout `min(5m, SINK_MAX_AGE_HARD+2m)`, and at least `SINK_MAX_AGE_HARD` + 3m: 10m at the default 5m hard cap |
