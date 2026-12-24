@@ -294,7 +294,7 @@ func (l *lookups) GrantsUnder(ctx context.Context, q store.GrantQuery) ([]store.
 // what is written now makes one question many lookups. A former controller who
 // wrote little is heard all the same, whichever of them comes first.
 func TestAuthorize_FormerControllersFlood(t *testing.T) {
-	const read, most = "telemetry:read", 4 * maxApart
+	const read, most = "telemetry:read", 8 * maxApart // so one each would be too many lookups
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := newFlood(t, st, "first", "second", "third", "owner")

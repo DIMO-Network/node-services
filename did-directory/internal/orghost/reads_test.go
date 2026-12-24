@@ -209,6 +209,19 @@ func TestMe_Pages(t *testing.T) {
 			}
 			got, _, _ := h.pages("/me/delegations", me, "delegations")
 			assert.Len(t, got, 5)
+			// One right after the other, and pages end between them.
+			f := &flood{t: t, s: &Server{repo: h.repo}}
+			uris := map[any]bool{}
+			for i := range 7 {
+				uris[f.grant(own, base+"-him", fmt.Sprint("large", i), delegation.Record{Covers: delegation.Covers{Vehicle: carOf(own)}, Abilities: []string{"telemetry:read"}, Terms: strings.Repeat("x", store.MaxPageBytes*2/5)})] = true
+			}
+			got, _, pages = h.pages("/me/delegations", base+"-him", "delegations")
+			assert.Len(t, got, len(uris))
+			assert.Equal(t, 4, pages)
+			for _, d := range got {
+				delete(uris, d.(map[string]any)["uri"])
+			}
+			assert.Empty(t, uris, "none is missing")
 			status, body := h.do(http.MethodGet, "/me/delegations?after=nonsense", me, nil)
 			assert.Equal(t, http.StatusBadRequest, status, body)
 		})

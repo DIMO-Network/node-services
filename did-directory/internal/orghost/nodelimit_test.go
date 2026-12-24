@@ -219,6 +219,18 @@ func TestNodeLimit_RefusedRequestsDoNotReachTheProofStore(t *testing.T) {
 	h.admitted(h.node("n1", din1DID), "one a second")
 }
 
+// A node only asks, so past its live proofs there is no second share for it.
+func TestNodeLimit_NodesHaveOneShareOfProofs(t *testing.T) {
+	var buf lockedBuffer
+	h := newLimitedHost(t, &buf)
+	h.auth.UseProofStore(store.NewMemoryProofs(0), 2, []string{dauthDID})
+	for range 2 {
+		h.admitted(h.node("n1", din1DID), "within its share")
+	}
+	h.limited(h.node("n1", din1DID), "past it")
+	h.admitted(h.node("n2", "did:dimo:din2"), "another node")
+}
+
 // The defaults leave at least half of the directory's limit to DIMO's own
 // issuers, and no value turns a limit off.
 func TestNodeLimit_Defaults(t *testing.T) {
