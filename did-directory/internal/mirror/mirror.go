@@ -44,6 +44,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,7 +55,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
-	"golang.org/x/sync/singleflight"
 )
 
 // Response headers a mirror sets on every read.
@@ -163,9 +163,9 @@ type Mirror struct {
 	client    atomic.Pointer[http.Client]
 	newClient func() *http.Client // nil if Options.Client is set
 
-	lookups singleflight.Group // by what is looked up
-	places  *places
-	bytes   budget
+	limits    *limits
+	lookupsMu sync.Mutex
+	lookups   map[string]*lookup // by what is looked up
 
 	applied     atomic.Int64
 	upstreamSeq atomic.Int64
@@ -199,14 +199,14 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 		opts.MaxOps = config.DefaultMaxOperationsPerDID
 	}
 	m := &Mirror{
-		opts:   opts,
-		st:     st,
-		replay: replay.New(st, opts.Network, opts.MaxOps, opts.Now),
-		log:    log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
-		places: newPlaces(),
-		noted:  errBehind,
+		opts:    opts,
+		st:      st,
+		replay:  replay.New(st, opts.Network, opts.MaxOps, opts.Now),
+		log:     log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
+		limits:  newLimits(),
+		lookups: map[string]*lookup{},
+		noted:   errBehind,
 	}
-	m.bytes.left.Store(maxReplayBytes)
 	if m.client.Store(opts.Client); opts.Client == nil {
 		m.newClient = newClient
 		m.client.Store(newClient())
@@ -702,9 +702,12 @@ func (m *Mirror) Read(client func(c *fiber.Ctx) string, route func(st store.Stor
 			return route(st)(c)
 		case errors.Is(err, errUnknownDID):
 			return local(c) // It does not hold the DID either, so this is a 404.
-		case errors.Is(err, errBusy), errors.Is(err, errOverBudget):
-			if !errors.Is(err, errBusy) {
-				// This can be one read alone, and then to try again is no use.
+		case errors.Is(err, errTooOften):
+			c.Set(fiber.HeaderRetryAfter, "1")
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "too many requests, retry shortly"})
+		case errors.Is(err, errBusy), errors.Is(err, errTooLarge):
+			if errors.Is(err, errTooLarge) {
+				// Nobody can read this DID here until the mirror holds it.
 				m.log.Warn().Err(err).Str("path", c.Path()).Bool("latest", latest).Msg("Read refused for its size")
 			}
 			c.Set(fiber.HeaderRetryAfter, "1")

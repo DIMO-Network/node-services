@@ -1,6 +1,7 @@
 package mirror_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -221,7 +223,7 @@ func TestAFloodOfOneClientIsItsOwnProblem(t *testing.T) {
 				time.Sleep(time.Duration(i) * 40 * time.Millisecond)
 				// Some for what the honest client asks for: its reads must not share the fate of these.
 				d := append(big, honest)[i%9]
-				if b.readAs("192.0.2.66", "/"+d, "no-cache").status == http.StatusServiceUnavailable {
+				if b.readAs("192.0.2.66", "/"+d, "no-cache").status != http.StatusOK {
 					refused.Add(1)
 				}
 			})
@@ -238,30 +240,9 @@ func TestAFloodOfOneClientIsItsOwnProblem(t *testing.T) {
 	})
 }
 
-// A read that finds another client's one for the same DID out of places does not
-// share its refusal.
-func TestNobodySharesARefusal(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBubble(t, storetest.New(t).Log(t, hourAgo()), nil, zerolog.Nop())
-		var wg sync.WaitGroup
-		until := make(chan struct{})
-		wg.Go(func() { b.m.LookUpWithoutAPlace("another", nobody, until) })
-		synctest.Wait()
-		for range 3 {
-			wg.Go(func() {
-				start := time.Now()
-				assert.Equal(t, http.StatusNotFound, b.read("/"+nobody, "").status)
-				assert.Zero(t, time.Since(start))
-			})
-		}
-		synctest.Wait()
-		assert.Empty(t, b.feed.requests(), "they have joined it")
-		close(until)
-		wg.Wait()
-	})
-}
-
 const mib = 1 << 20
+
+var spaces = bytes.Repeat([]byte{' '}, 64<<10)
 
 // blanks is a body of n blanks, and then what comes once hold is closed.
 type blanks struct {
@@ -273,10 +254,7 @@ type blanks struct {
 
 func (b *blanks) Read(p []byte) (int, error) {
 	if b.n > 0 {
-		n := min(b.n, len(p))
-		for i := range p[:n] {
-			p[i] = ' '
-		}
+		n := copy(p[:min(b.n, len(p))], spaces)
 		b.n -= n
 		return n, nil
 	}
@@ -297,7 +275,19 @@ func jsonAnswer(r *http.Request, body io.Reader) *http.Response {
 // comes once the channel is closed.
 func (b *bubble) pads(n int, dids ...string) chan struct{} {
 	hold := make(chan struct{})
-	b.answer = func(r *http.Request) *http.Response {
+	b.answer = b.answersPadded(n, hold, dids...)
+	return hold
+}
+
+func closed() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+// answersPadded is pads for one of several, with a channel of the test's.
+func (b *bubble) answersPadded(n int, hold chan struct{}, dids ...string) func(r *http.Request) *http.Response {
+	return func(r *http.Request) *http.Response {
 		if !slices.Contains(dids, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/log/audit")) {
 			return nil
 		}
@@ -305,92 +295,366 @@ func (b *bubble) pads(n int, dids ...string) chan struct{} {
 		b.feed.ServeHTTP(w, r)
 		return jsonAnswer(r, &blanks{ctx: r.Context(), n: n, hold: hold, then: w.Result().Body})
 	}
+}
+
+const (
+	allBytes    = 64 * mib // what all replays may hold
+	clientBytes = 32 * mib // what those of one client may
+)
+
+// budget is a log with DIDs whose logs a test pads, and a small one.
+type budget struct {
+	*bubble
+	t      *testing.T
+	dids   []string
+	small  string
+	logged *logBuffer
+	wg     sync.WaitGroup
+}
+
+func newBudget(t *testing.T) *budget {
+	t.Helper()
+	log := storetest.New(t).Log(t, hourAgo())
+	b := &budget{t: t, logged: &logBuffer{}}
+	b.bubble = newBubble(t, log, nil, zerolog.New(b.logged))
+	for range 4 {
+		b.dids = append(b.dids, person(t, log).DID)
+	}
+	b.small = person(t, log).DID
+	b.feed.serve(slices.Clone(log.Lines))
+	require.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+	return b
+}
+
+// begin has each of the first clients read n bytes of a DID's log, and the rest is
+// not there yet. want checks the answer.
+func (b *budget) begin(n, clients int, want func(reply)) (hold chan struct{}) {
+	b.t.Helper()
+	hold = b.pads(n, b.dids...)
+	for i := range clients {
+		b.wg.Go(func() { want(b.readAs(fmt.Sprintf("192.0.2.%d", i), "/"+b.dids[i], "")) })
+	}
+	synctest.Wait()
+	assert.Equal(b.t, int64(allBytes-clients*n), b.m.ReplayBytesLeft())
 	return hold
 }
 
-// All that verified reads have fetched and not yet verified is at most 64 MiB. A
-// read gives back what it took, however it ends.
-func TestReplaysShareAByteBudget(t *testing.T) {
-	const all = 64 * mib
-	synctest.Test(t, func(t *testing.T) {
-		log := storetest.New(t).Log(t, hourAgo())
-		logged := &logBuffer{}
-		b := newBubble(t, log, nil, zerolog.New(logged))
-		require.Equal(t, int64(all), b.m.ReplayBytesLeft())
-		dids := []string{person(t, log).DID, person(t, log).DID, person(t, log).DID}
-		small := person(t, log).DID
-		b.feed.serve(slices.Clone(log.Lines))
+func (b *budget) served(got reply) {
+	b.t.Helper()
+	assert.Equal(b.t, http.StatusOK, got.status, got.body)
+}
 
-		var wg sync.WaitGroup
-		// begin has two clients read 22 MiB each, and the rest is not there yet.
-		begin := func(status int, message string) chan struct{} {
-			t.Helper()
-			hold := b.pads(22*mib, dids...)
-			for i := range 2 {
-				wg.Go(func() {
-					got := b.readAs(fmt.Sprintf("192.0.2.%d", i), "/"+dids[i], "")
-					assert.Equal(t, status, got.status, got.body)
-					assert.Contains(t, got.body, message)
-				})
+func (b *budget) refused(got reply) {
+	b.t.Helper()
+	assert.Equal(b.t, http.StatusServiceUnavailable, got.status)
+	assert.Contains(b.t, got.body, unverified)
+}
+
+// firstOf answers with the first of answers that has one.
+func firstOf(answers ...func(r *http.Request) *http.Response) func(r *http.Request) *http.Response {
+	return func(r *http.Request) *http.Response {
+		for _, answer := range answers {
+			if resp := answer(r); resp != nil {
+				return resp
 			}
-			synctest.Wait()
-			assert.Equal(t, int64(all-44*mib), b.m.ReplayBytesLeft())
-			return hold
 		}
+		return nil
+	}
+}
 
-		hold := begin(http.StatusOK, "did:dimo:")
+// All that verified reads have fetched and not yet verified is at most 64 MiB. A
+// read that finds nothing left waits a second for it. It gives back what it took,
+// however it ends.
+func TestReplaysShareAByteBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBudget(t)
+		hold := b.begin(22*mib, 2, b.served)
 		start := time.Now()
-		b.busy(b.readAs("192.0.2.9", "/"+dids[2], ""))
-		assert.Zero(t, time.Since(start))
-		assert.Equal(t, 1, logged.count("more than the mirror takes in at a time"))
-		assert.Equal(t, int64(all-44*mib), b.m.ReplayBytesLeft(), "given back by the one that got no more")
-		assert.Equal(t, http.StatusOK, b.readAs("192.0.2.9", "/"+small, "").status, "there is room for a small one")
+		b.busy(b.readAs("192.0.2.9", "/"+b.dids[2], ""))
+		assert.Equal(t, time.Second, time.Since(start))
+		assert.Equal(t, int64(allBytes-44*mib), b.m.ReplayBytesLeft(), "given back by the one that got no more")
+		b.served(b.readAs("192.0.2.9", "/"+b.small, ""))
 		close(hold)
-		wg.Wait()
-		assert.Equal(t, int64(all), b.m.ReplayBytesLeft(), "after success")
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft(), "after success")
+		assert.Zero(t, b.logged.count("for its size"), "none was too large")
 
-		begin(http.StatusServiceUnavailable, unverified)
+		b.begin(22*mib, 2, b.refused)
 		time.Sleep(5 * time.Second)
-		wg.Wait()
-		assert.Equal(t, int64(all), b.m.ReplayBytesLeft(), "after a timeout")
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft(), "after a timeout")
 
-		b.feed.serve(log.Lines[:1])
 		b.feed.answers(func(w http.ResponseWriter, _ *http.Request) bool {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[{}]`)
 			return true
 		})
-		hold = begin(http.StatusServiceUnavailable, unverified)
+		hold = b.begin(22*mib, 2, b.refused)
 		close(hold)
-		wg.Wait()
-		assert.Equal(t, int64(all), b.m.ReplayBytesLeft(), "after a failure")
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft(), "after a failure")
 	})
 }
 
-// One read may not take in more than that either, over all the logs it needs.
-func TestOneReplayStaysInTheByteBudget(t *testing.T) {
+// A read that waits for bytes goes on as soon as another one gives them back.
+func TestAReadWaitsForBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBudget(t)
+		// The two that are first need no more bytes to end: their answers break off.
+		first := make(chan struct{})
+		b.answer = func(r *http.Request) *http.Response {
+			return jsonAnswer(r, &blanks{ctx: r.Context(), n: 22 * mib, hold: first, then: iotest.ErrReader(io.ErrUnexpectedEOF)})
+		}
+		for i := range 2 {
+			b.wg.Go(func() { b.refused(b.readAs(fmt.Sprintf("192.0.2.%d", i), "/"+b.dids[i], "")) })
+		}
+		synctest.Wait()
+		close(b.pads(22*mib, b.dids...))
+		b.wg.Go(func() {
+			start := time.Now()
+			b.served(b.readAs("192.0.2.9", "/"+b.dids[2], ""))
+			assert.Equal(t, 900*time.Millisecond, time.Since(start))
+		})
+		time.Sleep(900 * time.Millisecond)
+		close(first)
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+	})
+}
+
+// The second that a read waits is one for all: for its place and for its bytes.
+func TestAReadWaitsOneSecondInAll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBudget(t)
+		places := b.holds()
+		for i := range 2 {
+			b.wg.Go(func() { b.readAs("192.0.2.9", unknown(i), "") })
+		}
+		synctest.Wait()
+		b.hold.Store(nil)
+		others := b.begin(22*mib, 2, b.served) // for more than a second
+		b.wg.Go(func() {
+			start := time.Now()
+			b.busy(b.readAs("192.0.2.9", "/"+b.dids[2], ""))
+			assert.Equal(t, time.Second, time.Since(start))
+		})
+		time.Sleep(600 * time.Millisecond)
+		close(places)
+		time.Sleep(600 * time.Millisecond)
+		close(others)
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+	})
+}
+
+// ownedCar adds a car whose operations n controllers signed, and returns its DID and
+// theirs.
+func ownedCar(t *testing.T, log *storetest.Log, n int) (string, []string) {
+	t.Helper()
+	of := log.Controller()
+	car, dids := log.Car(of), []string{of.Head.DID}
+	if log.Sunset == nil {
+		log.SunsetNow()
+	}
+	for range n - 1 {
+		of = log.Controller()
+		dids = append(dids, of.Head.DID)
+		log.Reveal(car, of)
+	}
+	log.Reveal(car, nil)
+	return car.Head.DID, dids
+}
+
+// A read that needs more than one client may hold is refused at once, over all the
+// logs it needs. To wait would not help, and the log says so.
+func TestOneReplayStaysInItsClientsShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := storetest.New(t).Log(t, hourAgo())
+		logged := &logBuffer{}
+		b := newBubble(t, log, nil, zerolog.New(logged))
+		car, dids := ownedCar(t, log, 3)
+		b.feed.serve(log.Lines)
+		close(b.pads(15*mib, dids[:2]...))
+		assert.Equal(t, http.StatusOK, b.read("/"+car, "").status)
+		assert.Zero(t, logged.count("for its size"))
+		close(b.pads(15*mib, dids...))
+		start := time.Now()
+		b.busy(b.read("/"+car, ""))
+		assert.Zero(t, time.Since(start))
+		assert.Equal(t, 1, logged.count("for its size"))
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+	})
+}
+
+// The reviewer's client: it reads a car whose controllers' logs add up to nearly all
+// that the mirror takes in, over and over, and each time the upstream lets it hang.
+// Then one with two reads at a time of nearly all that is its own. Nobody else is
+// refused.
+func TestTheLargestReplaysOfOneClientRefuseNobodyElse(t *testing.T) {
+	for name, tc := range map[string]struct{ size, atOnce int }{
+		"one of 63 MiB": {21 * mib, 1}, "two of 15 MiB": {5 * mib, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log := storetest.New(t).Log(t, hourAgo())
+				b := newBubble(t, log, nil, zerolog.Nop())
+				honest := person(t, log).DID
+				var cars, whole, hanging []string
+				for range tc.atOnce {
+					car, dids := ownedCar(t, log, 3)
+					cars, whole, hanging = append(cars, car), append(whole, dids[:2]...), append(hanging, dids[2])
+				}
+				b.feed.serve(slices.Clone(log.Lines))
+				b.answer = firstOf(b.answersPadded(1500<<10, closed(), honest),
+					b.answersPadded(tc.size, closed(), whole...), b.answersPadded(tc.size, make(chan struct{}), hanging...))
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var wg sync.WaitGroup
+				for _, car := range cars {
+					wg.Go(func() {
+						for ctx.Err() == nil {
+							b.readAs("192.0.2.66", "/"+car, "no-cache")
+							time.Sleep(500 * time.Millisecond)
+						}
+					})
+				}
+				refused := 0
+				for range 100 {
+					time.Sleep(150 * time.Millisecond)
+					if b.readAs("192.0.2.1", "/"+honest, "no-cache").status != http.StatusOK {
+						refused++
+					}
+				}
+				assert.Zero(t, refused)
+				cancel()
+				wg.Wait()
+				assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+			})
+		})
+	}
+}
+
+// Two reads of one client each hold half of its share and need more. Neither can go
+// on before the other gives up. Both have ended a second later, and a third read
+// finds everything given back.
+func TestReplaysThatWaitForEachOtherEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log := storetest.New(t).Log(t, hourAgo())
 		b := newBubble(t, log, nil, zerolog.Nop())
-		var controllers []*storetest.Controller
-		var dids []string
-		for range 4 {
-			c := log.Controller()
-			controllers, dids = append(controllers, c), append(dids, c.Head.DID)
+		var cars, firsts, seconds []string
+		for range 2 {
+			car, dids := ownedCar(t, log, 2)
+			cars, firsts, seconds = append(cars, car), append(firsts, dids[0]), append(seconds, dids[1])
 		}
-		car := log.Car(controllers[0])
-		log.SunsetNow()
-		for _, next := range controllers[1:] {
-			log.Reveal(car, next)
+		b.feed.serve(slices.Clone(log.Lines))
+		hold := make(chan struct{})
+		b.answer = firstOf(b.answersPadded(15*mib, hold, firsts...), b.answersPadded(10*mib, closed(), seconds...))
+		var wg sync.WaitGroup
+		var refused atomic.Int32
+		for _, car := range cars {
+			wg.Go(func() {
+				start := time.Now()
+				if got := b.read("/"+car, ""); got.status != http.StatusOK {
+					b.busy(got)
+					refused.Add(1)
+				}
+				assert.Equal(t, time.Second, time.Since(start))
+			})
 		}
-		b.feed.serve(log.Lines)
-		close(b.pads(20*mib, dids[:3]...))
-		assert.Equal(t, http.StatusOK, b.read("/"+car.Head.DID, "").status)
-		log.Reveal(car, nil)
-		b.feed.serve(log.Lines)
-		close(b.pads(20*mib, dids...))
-		b.busy(b.read("/"+car.Head.DID, ""))
-		assert.Equal(t, int64(64*mib), b.m.ReplayBytesLeft())
+		synctest.Wait()
+		require.Less(t, b.m.ReplayBytesLeft(), int64(allBytes-30*mib), "each has its first controller's log")
+		close(hold)
+		wg.Wait()
+		assert.NotZero(t, refused.Load(), "at least one has to give way")
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+		assert.Equal(t, http.StatusOK, b.read("/"+cars[0], "").status)
+	})
+}
+
+// A client's reads may be refused for what else that client reads. Another client
+// that joined one of them is not, and reads for itself.
+func TestNobodySharesARefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBudget(t)
+		hold := b.begin(22*mib, 1, b.served) // of 192.0.2.0
+		b.answer = b.answersPadded(12*mib, closed(), b.dids[1])
+		b.wg.Go(func() { b.busy(b.readAs("192.0.2.0", "/"+b.dids[1], "")) })
+		synctest.Wait()
+		for i := range 3 {
+			b.wg.Go(func() { b.served(b.readAs(fmt.Sprintf("192.0.2.%d", 1+i), "/"+b.dids[1], "")) })
+		}
+		time.Sleep(1100 * time.Millisecond)
+		close(hold)
+		b.wg.Wait()
+		assert.Equal(t, int64(allBytes), b.m.ReplayBytesLeft())
+	})
+}
+
+// ---------------------------------------------------------------- rate
+
+func (b *bubble) tooMany(got reply) {
+	b.t.Helper()
+	assert.Equal(b.t, http.StatusTooManyRequests, got.status, got.body)
+	assert.Contains(b.t, got.body, "too many requests")
+	assert.Equal(b.t, "1", got.header.Get("Retry-After"))
+}
+
+// Every replay costs the registry a few requests, and it counts them all for the
+// mirror's one address. So a client begins 10 a second at most, and 20 at once.
+func TestAClientsReplaysAreRateLimited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := storetest.New(t).Log(t, hourAgo())
+		held := person(t, log).DID
+		b := newBubble(t, log, nil, zerolog.Nop())
+		plain := func() {
+			t.Helper()
+			for range 100 {
+				assert.Equal(t, http.StatusOK, b.read("/"+held, "").status)
+			}
+		}
+		plain()
+		for i := range 20 {
+			assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status, "read %d", i)
+		}
+		b.feed.requests()
+		b.tooMany(b.read(unknown(20), ""))
+		b.tooMany(b.read("/"+held, "no-cache"))
+		b.tooMany(b.read("/registry/entries", "no-cache"))
+		assert.Empty(t, b.feed.requests(), "the upstream is not asked")
+		plain()
+		assert.Equal(t, http.StatusNotFound, b.readAs("192.0.2.2", unknown(20), "").status, "another client")
+
+		time.Sleep(100 * time.Millisecond)
+		assert.Equal(t, http.StatusNotFound, b.read(unknown(20), "").status)
+		b.tooMany(b.read(unknown(21), ""))
+		time.Sleep(time.Minute)
+		for i := range 20 {
+			assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status, "read %d", i)
+		}
+		b.tooMany(b.read(unknown(20), ""))
+	})
+}
+
+// A read that joins another one costs nothing, whether that one is under way or
+// waits for its place.
+func TestJoinedReadsAreNotCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBubble(t, storetest.New(t).Log(t, hourAgo()), nil, zerolog.Nop())
+		hold := b.holds()
+		var wg sync.WaitGroup
+		for i := range 3 { // the third has no place yet
+			for range 30 {
+				wg.Go(func() { assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status) })
+			}
+			synctest.Wait()
+		}
+		b.hold.Store(nil)
+		close(hold)
+		wg.Wait()
+		for i := range 17 {
+			assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status, "read %d", i)
+		}
+		b.tooMany(b.read(unknown(17), ""))
 	})
 }
 

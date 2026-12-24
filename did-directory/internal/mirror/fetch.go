@@ -37,62 +37,89 @@ const (
 // errUnknownDID means that neither the mirror nor the upstream has the DID.
 var errUnknownDID = errors.New("the upstream does not have the DID")
 
-// answer is what a verified replay came to. Several reads may share it, so nobody
-// writes to its store.
-type answer struct {
-	began time.Time
+// lookup is one replay, or the attempt to make one, and what it came to. Reads of
+// the same thing that overlap share it, so nobody writes to its store.
+type lookup struct {
+	client string        // of the read that began it
+	made   time.Time     // when that read came
+	done   chan struct{} // closed at the end. What follows is set by then.
+
+	began time.Time // when the first request to the upstream could go out
 	st    *store.MemoryStore
 	err   error
-	// There was no place for client, and freed is closed when there may be one.
-	client string
-	freed  <-chan struct{}
 }
+
+// refused reports whether there was no answer because of what else its client reads.
+func (l *lookup) refused() bool { return errors.Is(l.err, errBusy) || errors.Is(l.err, errTooOften) }
 
 // lookup returns a verified copy of what the upstream has of a DID, or of the
 // registry entries alone if didStr is "". Reads of the same thing that overlap
-// share one replay, in a place of the client whose read began it.
+// share one replay, which counts for the client whose read began it.
 //
 // A read never gets the answer of a replay that began before it. That one may
 // have fetched the log just before the update that this read is here to see. It
-// waits for the end of it, and then begins the next or joins it.
+// waits for the end of it, and then begins the next or joins it. Nor is it refused
+// for what another client reads: it then reads by itself, or with others of its own
+// client.
 func (m *Mirror) lookup(client, didStr string, latest bool) (*store.MemoryStore, error) {
-	asked, key := time.Now(), lookupKey(didStr, latest)
-	var patience <-chan time.Time
+	asked := time.Now()
+	key := fmt.Sprintf("%t %s", latest, didStr)
 	for {
-		v, _, _ := m.lookups.Do(key, func() (any, error) {
-			a := &answer{began: time.Now(), client: client}
-			var ok bool
-			if ok, a.freed = m.places.take(client); ok {
-				defer m.places.give(client)
-				a.st, a.err = m.replayUpstream(didStr, latest)
-			}
-			return a, nil
-		})
-		switch a := v.(*answer); {
-		case a.began.Before(asked):
-		case a.freed == nil:
-			return a.st, a.err
-		case a.client != client:
-			// Another client has used up its places. This one may have some.
-		default:
-			if patience == nil {
-				patience = time.After(placeWait)
-			}
-			select {
-			case <-a.freed:
-			case <-patience:
-				return nil, errBusy
-			}
+		l, first := m.join(client, key)
+		if first {
+			m.run(l, key, didStr, latest)
+			return l.st, l.err
+		}
+		<-l.done
+		switch {
+		case l.refused() && l.client != client:
+			key = client + " " + key
+		case l.refused() && !l.made.Before(asked):
+			return nil, l.err
+		case !l.refused() && !l.began.Before(asked):
+			return l.st, l.err
 		}
 	}
 }
 
-func lookupKey(didStr string, latest bool) string { return fmt.Sprintf("%t %s", latest, didStr) }
+// join returns the lookup of key that is under way or waits for room. If there is
+// none it makes one, for the caller to run.
+func (m *Mirror) join(client, key string) (l *lookup, first bool) {
+	m.lookupsMu.Lock()
+	defer m.lookupsMu.Unlock()
+	if l, ok := m.lookups[key]; ok {
+		return l, false
+	}
+	l = &lookup{client: client, made: time.Now(), done: make(chan struct{})}
+	m.lookups[key] = l
+	return l, true
+}
+
+// run makes the replay of l once there is room for it.
+func (m *Mirror) run(l *lookup, key, didStr string, latest bool) {
+	defer func() {
+		m.lookupsMu.Lock()
+		delete(m.lookups, key)
+		m.lookupsMu.Unlock()
+		close(l.done)
+	}()
+	if !m.limits.rate.Allow(l.client) {
+		l.err = errTooOften
+		return
+	}
+	s := m.limits.share(l.client)
+	defer s.give()
+	if l.err = s.take(context.Background(), room{places: 1}); l.err != nil {
+		return
+	}
+	l.began = time.Now()
+	l.st, l.err = m.replayUpstream(s, didStr, latest)
+}
 
 // replayUpstream is lookup's work. It has a time limit of its own and nothing of
 // the request that began it, whose caller may hang up while others wait.
-func (m *Mirror) replayUpstream(didStr string, latest bool) (st *store.MemoryStore, err error) {
-	// singleflight would hand a panic to every waiting request, stack and all.
+func (m *Mirror) replayUpstream(s *share, didStr string, latest bool) (st *store.MemoryStore, err error) {
+	// The server would answer a panic with its text.
 	defer func() {
 		if p := recover(); p != nil {
 			m.log.Error().Str("did", didStr).Interface("panic", p).Bytes("stack", debug.Stack()).Msg("Verifying a read panicked")
@@ -102,8 +129,7 @@ func (m *Mirror) replayUpstream(didStr string, latest bool) (st *store.MemorySto
 	ctx, cancel := context.WithTimeout(context.Background(), replayTimeout)
 	defer cancel()
 
-	u := &upstream{Mirror: m, latest: latest, bytes: share{of: &m.bytes}}
-	defer u.bytes.give()
+	u := &upstream{Mirror: m, latest: latest, share: s}
 	if u.seq, u.at, err = m.replay.End(ctx); err != nil {
 		return nil, err
 	}
@@ -145,7 +171,7 @@ type upstream struct {
 	seq      int64
 	at       time.Time
 	registry *did.RegistryState // after the entries that the mirror held
-	bytes    share
+	share    *share
 }
 
 // logs returns the log of didStr, and of each controller that a controlReveal in
@@ -178,7 +204,7 @@ func (u *upstream) logs(ctx context.Context, didStr string) ([][]did.OpLine, err
 				return nil, err
 			}
 			// It is as much to hold as if it had been fetched.
-			if err := u.bytes.take(int64(len(line))); err != nil {
+			if err := u.share.take(ctx, room{bytes: int64(len(line))}); err != nil {
 				return nil, err
 			}
 		}
@@ -369,7 +395,7 @@ func (u *upstream) get(ctx context.Context, path string) ([]byte, error) {
 	}
 	// As long as the longest log that the registry takes.
 	limit := int64(did.MaxLogBytes + did.MaxOperationBytes + (u.opts.MaxOps+1)*lineOverhead)
-	body, err := io.ReadAll(io.LimitReader(u.bytes.reader(resp.Body), limit+1))
+	body, err := io.ReadAll(io.LimitReader(u.share.reader(ctx, resp.Body), limit+1))
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -102,6 +103,8 @@ type mirrored struct {
 	app   *fiber.App
 	st    store.Store
 	clock *clock
+
+	clients atomic.Int64
 }
 
 // mirrorStore is the empty store of a mirror, which has no receipt key.
@@ -141,8 +144,24 @@ func newMirrorWith(t *testing.T, st store.Store, opts mirror.Options, log zerolo
 	}
 	m := mirror.New(st, opts, log)
 	require.NoError(t, m.Init(context.Background()))
-	app := server.New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.Nop(), server.WithMirror(m))
+	// The peer of an app.Test is a proxy here, which names the client.
+	app := server.New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3,
+		TrustedProxyPrefixes: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/32")}}, st, zerolog.Nop(), server.WithMirror(m))
 	return &mirrored{t: t, m: m, app: app, st: st, clock: clk}
+}
+
+// test sends r. Each request is another client's, so that what one client may do is
+// no part of a test that is not about it.
+func (mi *mirrored) test(r *http.Request) reply {
+	mi.t.Helper()
+	n := mi.clients.Add(1)
+	r.Header.Set("X-Forwarded-For", fmt.Sprintf("198.18.%d.%d", n>>8, n&0xff))
+	resp, err := mi.app.Test(r, -1)
+	require.NoError(mi.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	require.NoError(mi.t, err)
+	return reply{resp.StatusCode, resp.Header, string(raw)}
 }
 
 // sync pages until caught up.
@@ -164,12 +183,7 @@ func (mi *mirrored) do(method, path string, body io.Reader) reply {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := mi.app.Test(req, -1)
-	require.NoError(mi.t, err)
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	require.NoError(mi.t, err)
-	return reply{resp.StatusCode, resp.Header, string(raw)}
+	return mi.test(req)
 }
 
 func (mi *mirrored) get(path string) reply { return mi.do(http.MethodGet, path, nil) }
@@ -179,12 +193,7 @@ func (mi *mirrored) getWith(path, cacheControl string) reply {
 	mi.t.Helper()
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Header.Set("Cache-Control", cacheControl)
-	resp, err := mi.app.Test(req, -1)
-	require.NoError(mi.t, err)
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	require.NoError(mi.t, err)
-	return reply{resp.StatusCode, resp.Header, string(raw)}
+	return mi.test(req)
 }
 
 // ---------------------------------------------------------------- operations
