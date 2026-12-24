@@ -114,8 +114,8 @@ var (
 	})
 	// rawTypesRefreshSeconds / rawTypesRefreshErrorsTotal cover the interval full
 	// rebuild of lake.raw_types_latest (dq#40; raw_types.go). The rebuild is one
-	// whole-table pass over raw_events (~4.5 s in production), so the gauge is
-	// also a proxy for that table's file count; sustained errors mean
+	// whole-table pass over raw_events, so the gauge grows with that table; above 1/20
+	// of the interval the next rebuild waits longer. Sustained errors mean
 	// availableCloudEventTypes is serving stale (or falling back to the scan).
 	rawTypesRefreshSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dq_materializer_raw_types_refresh_seconds",

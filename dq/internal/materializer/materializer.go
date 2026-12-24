@@ -349,7 +349,7 @@ func (r *Runner) maybeFlushRollup(ctx context.Context, last *time.Time) {
 // missing/empty, and the rebuild self-heals at the next interval, so a
 // transient failure must not wedge the decode loop.
 func (r *Runner) maybeRefreshRawTypes(ctx context.Context) {
-	if err := r.lake.maybeRefreshRawTypes(ctx, r.cfg.RawTypesInterval, false); err != nil && ctx.Err() == nil {
+	if err := r.lake.maybeRefreshRawTypes(ctx, r.cfg.RawTypesInterval); err != nil && ctx.Err() == nil {
 		rawTypesRefreshErrorsTotal.Inc()
 		r.log.Error().Err(err).Msg("raw_types_latest rebuild failed; type summaries serve stale (or fall back to the scan) until the next interval")
 	}
@@ -358,7 +358,7 @@ func (r *Runner) maybeRefreshRawTypes(ctx context.Context) {
 // eraseRetryBackoff spaces erase passes after a failed one. Every step is
 // redone on retry, and a failure that persists (a NATS outage, a DELETE that
 // keeps racing compaction) would otherwise repeat the car's deletes, rollup
-// recomputes and the whole-table raw_types_latest rebuild, plus a KV timeout,
+// recomputes, for raw_types_latest over all days of the lake, plus a KV timeout,
 // on every caught-up pass.
 const eraseRetryBackoff = time.Minute
 

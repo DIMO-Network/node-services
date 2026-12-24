@@ -127,15 +127,20 @@ const rawEventDedupQualify = ` QUALIFY ROW_NUMBER() OVER` +
 
 // RawTypesRollupSelect builds the SELECT the materializer writes into
 // lake.raw_types_latest (dq#40): per-(subject,type) count/first_seen/last_seen
-// over the whole of lake.raw_events, tombstone-voided and redelivery-deduped
-// with the very predicates the live scan uses (voidingClause +
+// over the rows of lake.raw_events that match where, tombstone-voided and
+// redelivery-deduped with the very predicates the live scan uses (voidingClause +
 // rawEventDedupQualify) — so the rollup is a materialized view of
 // GetCloudEventTypeSummariesAdvanced by construction. It lives here, next to
 // those predicates, rather than in the materializer, so parity survives edits
 // to either.
-func RawTypesRollupSelect() string {
-	deduped := fmt.Sprintf(`SELECT subject, type, time FROM %s WHERE 1=1%s%s`,
-		lakeRawEvents, voidingClause(lakeRawEvents, false), rawEventDedupQualify)
+//
+// where must keep the redeliveries of an event together: select by subject, or by a
+// time range that starts and ends on a full second (timeBounded, see voidingClause).
+// The results of ranges that don't overlap can then be added up. Tombstones count
+// wherever they are.
+func RawTypesRollupSelect(where string, timeBounded bool) string {
+	deduped := fmt.Sprintf(`SELECT subject, type, time FROM %s WHERE %s%s%s`,
+		lakeRawEvents, where, voidingClause(lakeRawEvents, timeBounded), rawEventDedupQualify)
 	return fmt.Sprintf(`SELECT subject, type, CAST(count(*) AS BIGINT) AS count,`+
 		` min(time) AS first_seen, max(time) AS last_seen FROM (%s) GROUP BY subject, type`, deduped)
 }

@@ -73,7 +73,7 @@ func (e dueErasure) fromArg() any {
 //     for this attempt and it is retried;
 //  3. recompute its signals_latest rows (bounded at the daily watermark);
 //  4. recompute its events_latest rows;
-//  5. rebuild raw_types_latest (forced, once per pass for all cars), now that
+//  5. recompute their raw_types_latest rows (once per pass for all cars), now that
 //     din has deleted the raw rows it summarizes;
 //  6. verify the rollups: the recompute DELETEs can lose the same race as
 //     step 1's, leaving an erased-era rollup row beside the recomputed one, so
@@ -136,9 +136,13 @@ func (m *DuckLakeMaterializer) EraseDue(ctx context.Context) (int, error) {
 	if len(ready) == 0 {
 		return 0, errors.Join(errs...)
 	}
-	if err := m.maybeRefreshRawTypes(ctx, 0, true); err != nil {
+	subjects := make([]string, len(ready))
+	for i, e := range ready {
+		subjects[i] = e.subject
+	}
+	if err := m.recomputeRawTypesSubjects(ctx, subjects); err != nil {
 		for _, e := range ready {
-			fail(e, "raw_types_latest rebuild", err)
+			fail(e, "raw_types_latest", err)
 		}
 		return 0, errors.Join(errs...)
 	}

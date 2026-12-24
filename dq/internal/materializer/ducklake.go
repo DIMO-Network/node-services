@@ -79,9 +79,12 @@ type DuckLakeMaterializer struct {
 	// Zero, not boot time: the first pass rebuilds it immediately. That is what
 	// backfills a freshly created table (the rebuild IS the backfill, one
 	// whole-table pass either way), and after a restart it caps staleness at
-	// one boot instead of boot + interval. One ~4.5 s scan per boot.
+	// one boot instead of boot + interval.
 	// Single-writer, so unsynchronized like the progress fields.
 	lastRawTypes time.Time
+	rawTypesTook time.Duration // the last rebuild
+	// rawTypesChunkRows: see defaultRawTypesChunkRows.
+	rawTypesChunkRows int64
 	// erasures is meta.din_erasures as of the current pass (loadErasures); rows
 	// of those subjects are not materialized. Single-writer, unsynchronized.
 	erasures erasureSet
@@ -258,6 +261,7 @@ func NewDuckLakeMaterializer(ctx context.Context, db *sql.DB, log zerolog.Logger
 		dirtySubjects:      map[string]struct{}{},
 		dirtyEventSubjects: map[string]struct{}{},
 		maxDirtySubjects:   defaultMaxDirtySubjects,
+		rawTypesChunkRows:  defaultRawTypesChunkRows,
 		windowByteBudget:   defaultWindowByteBudget,
 		maxRowsPerWindow:   defaultWindowMaxRows,
 	}
@@ -857,9 +861,8 @@ func setupStatements(exists map[string]bool, sigTmp, evTmp string, grain Partiti
 		// lake.raw_events (dq#40): it serves availableCloudEventTypes in one small
 		// file instead of a ~62-file all-partition scan (the summary is the one
 		// query that can use neither of raw_events' partition keys). Rebuilt in
-		// full on an interval by RecomputeRawTypesRollup — no dirty tracking,
-		// because raw_events prunes on nothing, so one whole-table pass costs the
-		// same as any per-subject recompute and also self-heals retention drift.
+		// full on an interval by RecomputeRawTypesRollup — no dirty tracking
+		// (raw_types.go says why).
 		// Deliberately UNPARTITIONED (~subjects × types rows), hence no ALTER and
 		// no first-creation gating: this CREATE is genuinely idempotent.
 		`CREATE TABLE IF NOT EXISTS lake.raw_types_latest (

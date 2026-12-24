@@ -209,8 +209,9 @@ type Settings struct {
 	// MaterializerRawTypesInterval is a Go duration: how often the materializer
 	// fully rebuilds lake.raw_types_latest, the rollup that serves
 	// availableCloudEventTypes (dq#40). Each rebuild is one whole-table pass over
-	// lake.raw_events (~4.5 s), so the interval trades S3 scan traffic against
-	// type-summary staleness. Empty uses the default (15m). Materializer-only.
+	// lake.raw_events, so the interval trades S3 scan traffic against type-summary
+	// staleness. Empty uses the default (15m). A rebuild that takes more than 1/20 of
+	// it makes the next one wait 20 times as long as it took. Materializer-only.
 	MaterializerRawTypesInterval string `yaml:"MATERIALIZER_RAW_TYPES_INTERVAL"`
 	// MaterializerStallTimeout is a Go duration: a materializer loop iteration
 	// (pass plus flush, prune, raw-types, erase, daily refresh) running longer
