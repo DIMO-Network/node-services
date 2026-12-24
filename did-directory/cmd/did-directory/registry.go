@@ -298,7 +298,7 @@ func missing(state *did.RegistryState, list []did.SignedEntry) ([]did.SignedEntr
 		}
 	}
 	if n := int64(len(list)); state.N() > n {
-		return nil, fmt.Errorf("the database holds entry %d, and the list ends at %d: an entry was taken out of the list, or the list is an old one", n+1, n)
+		return nil, fmt.Errorf("the database holds entry %d, and the list ends at %d: it was taken out of the list, the list is an old one, or somebody else applied it", n+1, n)
 	}
 	return list[state.N():], nil
 }

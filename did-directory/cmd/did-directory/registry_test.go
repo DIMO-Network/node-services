@@ -153,7 +153,8 @@ func TestApplyFailsWhenTheChartDroppedAnEntry(t *testing.T) {
 
 	whole := c.entries()
 	c.writeEntries(whole[:1])
-	c.refused("the database holds entry 2", "apply")
+	r := c.refused("the database holds entry 2", "apply")
+	assert.Contains(t, r.stderr, "somebody else applied it", "a thief of a root key, for one")
 
 	// Another entry 2, with a third after it that would fit.
 	c.writeEntries(whole[:1])
@@ -161,7 +162,7 @@ func TestApplyFailsWhenTheChartDroppedAnEntry(t *testing.T) {
 	other := c.list(c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...).stdout)
 	c.list(c.ok(c.signArgs("--kind", "receiptKey", "--key", *add.Entry.Key)...).stdout)
 	t.Setenv("DATABASE_URL", dsn)
-	r := c.refused("entry 2 of the list is not the one the database holds", "apply")
+	r = c.refused("entry 2 of the list is not the one the database holds", "apply")
 	assert.Contains(t, r.stderr, other.Entry.Hash())
 	assert.Equal(t, before, headSeq(t, st))
 	c.writeEntries(whole)

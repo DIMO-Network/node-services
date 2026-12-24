@@ -6,10 +6,11 @@ If something is wrong right now, start with the table below.
 
 | What you see or suspect | Go to |
 |---|---|
-| Somebody can forge classical signatures, or it looks like it | [Freeze](#freeze-stop-classical-signatures-now). It takes seconds and needs nobody's approval. |
+| Somebody can forge classical signatures, or it looks like it | [Freeze](#freeze-stop-classical-signatures-now). It takes seconds and needs nobody's approval: `kubectl -n NAMESPACE exec deploy/did-directory -- directory registry freeze --reason "why"` |
 | `registry apply` (the sync Job) failed | [When the Job fails](#when-the-job-fails) |
 | The registry answers 503 to writes, or is not ready | [When the registry takes no writes](#when-the-registry-takes-no-writes) |
-| The database was restored from a backup | [After a restore](#after-a-restore) |
+| The registry's database is lost or damaged, or was restored from a backup | [When the database is lost](#when-the-database-is-lost), **before** you restore anything or empty a mirror |
+| The log has an entry that none of you made, or no pod's receipt key is in force and nobody rotated it | [A stolen root key that was used](#a-stolen-root-key-that-was-used) |
 | The receipt key may have leaked | [A stolen receipt key](#a-stolen-receipt-key) |
 | Nobody can unwrap the receipt key any more | [A lost receipt key](#a-lost-receipt-key) |
 | A root key may have leaked, or is gone | [A stolen root key](#a-stolen-root-key), [A lost root key](#a-lost-root-key) |
@@ -34,14 +35,19 @@ A few records are **registry entries**. They belong to no DID. They change the r
 
 Most entries take the signature of one root. A change of the root keys and a `receiptRecovery` take both. A signed entry does nothing by itself: somebody has to be able to run the Job. No HTTP route takes an entry.
 
-That leaves one risk you should know. Whoever has **one stolen root key and can also run `registry apply`** with the registry's settings can set a sunset that has already passed, and nothing can undo that. So treat the right to change the registry's chart, or to start a Job with its credentials, as you treat a root key.
+That leaves one risk you should know. Whoever has **one stolen root key and can also run `registry apply`** with the registry's settings can do two things alone:
+
+- Set a sunset that has already passed. Nothing can undo that.
+- Authorize a receipt key of their own and retire yours. Your pods then take no writes, and theirs would. Both roots together can undo that: [A stolen root key that was used](#a-stolen-root-key-that-was-used).
+
+So treat the right to change the registry's chart, to start a Job with its credentials, or to write to its database, as you treat a root key.
 
 ## The commands
 
 `did-directory registry <command>`. In the image the program is called `directory`, so in a pod it is:
 
 ```
-kubectl exec deploy/did-directory -- directory registry status
+kubectl -n NAMESPACE exec deploy/did-directory -- directory registry status
 ```
 
 | Command | What it does | What it needs |
@@ -53,9 +59,112 @@ kubectl exec deploy/did-directory -- directory registry status
 | `key` | Prints the `did:key` of a root key or of the receipt key. | the key |
 | `init` | Makes the keys and the first entry of a local or test registry. Refuses `prod`. | nothing |
 
-They read the same environment variables and settings file as the server, so in a pod they need no flags for that. They exit with 0 when they did what you asked, with 1 when they refused or failed, and with 2 when the command line is wrong.
+The examples on this page say `did-directory registry ...`, as on your own computer. In the image it is always `directory registry ...`. `NAMESPACE`, `MIRROR` and other words in capitals stand for names of your cluster.
+
+The commands read the same environment variables and settings file as the server, so in a pod they need no flags for that. They exit with 0 when they did what you asked, with 1 when they refused or failed, and with 2 when the command line is wrong.
 
 Keys are thousands of characters long. Wherever a person has to compare them, the commands show a **fingerprint** such as `7a1c-2f08-35e6-5d09-0328`. It is the start of the SHA-256 of the `did:key`, so you can compute it yourself, without the dashes: `printf %s "$KEY" | shasum -a 256 | cut -c1-20`.
+
+### A pod for one command
+
+`kubectl exec` needs a pod that runs. Some procedures want a command to run while all of the registry's pods are stopped, or with another setting than theirs. And a server whose settings are wrong exits at once, so there may be no container to enter. The image has no shell, so you cannot change a setting inside it either.
+
+For all of that you start a pod that runs one command and ends. **Fill in these two manifests today, keep them next to the chart, and try the first one with `registry status`.** The night when you need them is too late to look up the names of secrets. The values come from the pod template of the registry's deployment (`kubectl -n NAMESPACE get deploy did-directory -o yaml`).
+
+`once.yaml`, for any command:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: did-directory-once
+  namespace: NAMESPACE
+  labels:
+    app: did-directory-once        # not the labels of the deployment: its Service would send requests here
+spec:
+  restartPolicy: Never
+  serviceAccountName: SERVICE_ACCOUNT   # the registry's own, which may call kms:Decrypt
+  containers:
+    - name: once
+      image: IMAGE                 # the registry's, with the same tag
+      args: ["registry", "status"] # the command
+      stdin: true                  # for a command that asks something
+      tty: true
+      env:
+        - name: DATABASE_URL
+          valueFrom: {secretKeyRef: {name: SECRET, key: KEY}}
+        - name: REGISTRY_NETWORK
+          valueFrom: {configMapKeyRef: {name: CONFIGMAP, key: KEY}}
+        - name: REGISTRY_ROOT_KEYS
+          valueFrom: {configMapKeyRef: {name: CONFIGMAP, key: KEY}}
+        - name: REGISTRY_ENTRIES_FILE
+          value: /registry/entries.json
+        - name: RECEIPT_KEY_KMS_CIPHERTEXT
+          valueFrom: {secretKeyRef: {name: SECRET, key: KEY}}
+      volumeMounts:
+        - {name: entries, mountPath: /registry, readOnly: true}
+  volumes:
+    - name: entries
+      configMap:
+        name: CONFIGMAP_OF_THE_LIST
+        items: [{key: KEY, path: entries.json}]
+```
+
+```
+kubectl apply -f once.yaml
+kubectl -n NAMESPACE get pod did-directory-once -w     # until it says Completed or Error, then Ctrl-C
+kubectl -n NAMESPACE logs did-directory-once
+kubectl -n NAMESPACE delete pod did-directory-once     # before the next one: a pod cannot be changed
+```
+
+- **Another command** goes into `args`, one word for each item: `["registry", "apply", "--after-restore"]`.
+- **Another setting**: put `value: "..."` in the place of `valueFrom`, for example the old value of `RECEIPT_KEY_KMS_CIPHERTEXT`. For the database of a mirror, name the mirror's secret.
+- **What else the deployment gives its pods**, this one needs too: a settings file under `/config`, for example, or `AWS_REGION`.
+- **A command that asks something** waits for you. Read what it says with `kubectl logs`, then `kubectl -n NAMESPACE attach -it did-directory-once`, type `yes` and press Enter.
+- **If a network policy guards the database**, it has to let this pod in too, by a label of its own.
+
+`freeze.yaml`, for the freeze alone. It needs only the database, so it works when everything else is wrong:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: did-directory-freeze
+  namespace: NAMESPACE
+spec:
+  restartPolicy: Never
+  containers:
+    - name: freeze
+      image: IMAGE
+      args: ["registry", "freeze", "--reason", "on call, see the incident channel"]
+      env:
+        - name: DATABASE_URL
+          valueFrom: {secretKeyRef: {name: SECRET, key: KEY}}
+```
+
+**What has been tested.** Every command of the program on this page was run on a local registry, with key files in the place of KMS. The two manifests were filled in and run with `podman kube play` on one computer, and the question of `--after-restore` was answered through `attach`. **Nothing here has been run on a cluster**: not the `kubectl` lines, and not the service account, the secrets and the network policies of yours that the manifests name. The `aws` commands were only checked against the reference of the AWS CLI. Try all of these on a test network first.
+
+### Emptying a database
+
+A mirror whose log is not the registry's any more does not repair that by itself. The procedures then tell you to empty its database. **Never do this to the registry's database**, except when you [reset the network](#resetting-a-network). And never do it to a mirror while it is still open whether that mirror has records that the registry lost ([When the database is lost](#when-the-database-is-lost)).
+
+**1. Stop the mirror**: turn off auto-sync, `kubectl -n NAMESPACE scale deploy/MIRROR --replicas=0`, and wait until its pods are gone. A running mirror copies its log back within seconds, or fails at every poll because its tables are gone.
+
+**2. Keep a copy**, unless you know exactly why the mirror stopped. After an attack it is the only evidence:
+
+```sh
+pg_dump "$DATABASE_URL" > mirror-before-it-was-emptied.sql
+```
+
+**3. Empty it**, with the mirror's `DATABASE_URL`:
+
+```sh
+psql "$DATABASE_URL" -c 'DROP TABLE IF EXISTS operations, registry_entries, registry_freeze'
+```
+
+**4. Start it again.** It makes the tables, copies the whole log, and refuses reads until it has all of it. Check on its `/health` that `mirror.seq` is the registry's `seq` and that there is no `halted`.
+
+A mirror without a database (`ALLOW_MEMORY_STORE`) holds nothing after a restart, so for it a restart is all of this.
 
 ### Practice first
 
@@ -110,8 +219,6 @@ aws kms generate-data-key-without-plaintext --key-id alias/did-directory-receipt
 
 The output is the value of `RECEIPT_KEY_KMS_CIPHERTEXT`.
 
-The `aws` commands on this page were checked against the reference of the AWS CLI and have not been run. Try them on a test network first.
-
 **3. Write down the public keys.** For the root keys, with access to each:
 
 ```sh
@@ -124,7 +231,7 @@ root key, ML-DSA-87, fingerprint 440c-74fb-ed9f-4b99-2cab
 root key, ML-DSA-87, fingerprint de82-84ae-2029-b952-ff23
 ```
 
-For the receipt key the command has to run with the registry's role, because it asks KMS to unwrap the key. Run it once in a pod with the registry's service account and `RECEIPT_KEY_KMS_CIPHERTEXT` set:
+For the receipt key the command has to run with the registry's role, because it asks KMS to unwrap the key. Run it in [a pod for one command](#a-pod-for-one-command), with `args: ["registry", "key"]` and the new value of `RECEIPT_KEY_KMS_CIPHERTEXT`. That is all the command needs. On a new network, where the secrets and ConfigMaps do not exist yet, take the other settings and the volume out, or the pod never starts. The key is in the pod's log:
 
 ```sh
 RECEIPT=$(did-directory registry key)
@@ -151,7 +258,7 @@ jq --slurpfile e signed.json '. + $e' entries.json > new.json && mv new.json ent
 
 `REGISTRY_NETWORK` has to be set to the network's name here too. What `sign` shows and asks is described under [Signing an entry](#signing-an-entry).
 
-**6. Deploy** with the pins, the wrapped receipt key and the list. The Job stores entry 1:
+**6. Deploy** with the pins, the wrapped receipt key and the list. Before the very first sync, the service account and the secrets that the Job uses must exist already ([why](#what-the-chart-must-render)). The Job stores entry 1:
 
 ```text
 entry 1 (receiptKey) stored at seq 1, createdAt 2026-12-24T22:35:30.594650Z
@@ -171,6 +278,7 @@ There is no chart for `did-directory` in this repository. Whoever writes one nee
 
 - **The list as a file.** `registryEntries` in the values, rendered with `toJson` into a ConfigMap and mounted; `REGISTRY_ENTRIES_FILE` is its path. The keys of the JSON may come in any order.
 - **The Job.** `directory registry apply` as an ArgoCD `PreSync` hook, with the same `DATABASE_URL`, network, pins, list and receipt key as the pods, and the same service account, which may call `kms:Decrypt`. It writes to the database directly and needs no running pod. A hook runs before the sync changes anything else, so give it a ConfigMap of its own, as a `PreSync` hook in an earlier wave. Otherwise it reads the list of the last deployment.
+- **What the Job needs, before the first sync.** On the first sync of a new network nothing of the chart exists yet when the hook runs. A Job whose service account or secrets come with the same sync never starts, and the sync waits for it. Create them beforehand, outside of this chart. Do not make them hooks: ArgoCD deletes a hook and makes it again at each sync, and the running pods use them.
 - **A restart when the list, the pins or the receipt key change.** A pod reads them when it starts. A checksum of them in the pod's annotations does it.
 - **Probes.** Readiness on `GET /ready`, every 1 to 2 seconds. Liveness on `GET /ping`. Do not use `/health` for readiness: on a mirror it keeps answering 200, with the reason in its body, while the mirror refuses every read. When all mirrors behind a Service refuse reads, the Service is empty and dauth gets no answer. dauth takes that as "not known", never as "no sunset".
 - **Memory.** At least 1.5 GiB for a mirror. Checking the longest log that the registry allows takes about 0.5 GiB, and a mirror may check several logs at a time.
@@ -227,9 +335,11 @@ Sign entry 2 with this root? Type yes to go on:
 
 Compare the fingerprints of the keys with the ones you were told by another way than the message that asked you to sign. Then type `yes`. Only the signed entry goes to `signed.json`. Without a terminal the command refuses, unless you add `--yes`.
 
+**Read what is marked WARNING.** It is there when the entry cannot be taken back: a sunset that has passed or is less than 24 hours away, a key that is retired, a change of the root keys, and a `receiptRecovery`, in particular one that is not dated now.
+
 The part that starts with NOT CHECKED is normal. You are not expected to have access to the registry's database. If you do, set `DATABASE_URL`, and `sign` checks the entry against the real log.
 
-**3. If the entry takes two roots** (`rootKey`, `receiptRecovery`), the output says so. Send `signed.json` and the list to the holder of the other root, who sees the same picture and adds a signature:
+**3. If the entry takes two roots** (`rootKey`, `receiptRecovery`), the output says so. Send `signed.json` and the list to the holder of the other root, who sees the same picture and the same warnings, and adds a signature:
 
 ```
 did-directory registry sign --entries entries.json --cosign signed.json --kms-key "$ROOT2" > both.json
@@ -243,7 +353,7 @@ Go on with `both.json`.
 jq --slurpfile e signed.json '. + $e' entries.json > new.json && mv new.json entries.json
 ```
 
-Never remove an entry from the list, and never change one. If you do, the Job fails.
+Never remove an entry from the list, and never change one, unless a procedure on this page says so. If you do, the Job fails.
 
 **5. Check.** The Job's log has a line such as `entry 2 (pqSunset) stored at seq 3, createdAt ...`. `/health` of the registry shows the new `entryN`. `registry status` shows all of it:
 
@@ -267,6 +377,9 @@ RECEIPT KEY               AUTHORIZED BY  VALIDITY           LAST SEQ IT SIGNED
 1526-2c4e-97d2-9695-1ed0  entry 1        valid up to seq 5  5
 1734-05d5-d5d2-3476-3e1e  entry 2        in force           9
 
+CHECKPOINT KEY  AUTHORIZED BY  VALIDITY
+none
+
 ROOT KEYS THAT MAY SIGN ENTRY 5
 5249-5a57-43fc-1dc2-06df
 1176-c98b-c544-2b91-aaf0
@@ -280,11 +393,11 @@ The Job stops at the first entry that it cannot store. The ones before it stay s
 
 | The Job says | What happened | What to do |
 |---|---|---|
-| `entry N of the list is not the one the database holds` | An entry in the list was changed. | Put the original back. `/registry/entries` has it. |
-| `the database holds entry N, and the list ends at M` | An entry was removed from the list, or an old version of the chart was synced. | Put it back. |
-| `the receipt key is not in force` | The Job has a receipt key that cannot sign this entry's receipt. Usually the entry that adds a key and the switch to that key were deployed together. | Run the Job with the key that it names. See [Rotating the receipt key](#rotating-the-receipt-key). |
+| `entry N of the list is not the one the database holds` | An entry in the list was changed. Or somebody else applied one of their own under that number. | Look at the entry with `registry status`. If one of you made it, put the original back: `/registry/entries` has it. If nobody did: [A stolen root key that was used](#a-stolen-root-key-that-was-used). |
+| `the database holds entry N, and the list ends at M` | An entry was removed from the list, or an old version of the chart was synced. Or somebody else applied it. | The same: put it back if it is yours. |
+| `the receipt key is not in force` | The Job has a receipt key that cannot sign this entry's receipt. Usually the entry that adds a key and the switch to that key were deployed together. | Run the Job with the key that it names. See [Rotating the receipt key](#rotating-the-receipt-key). If it names a key that none of you made: [A stolen root key that was used](#a-stolen-root-key-that-was-used). |
 | `lastSeq is X, but the key signed up to seq Y` | A pod stored a record with the old key after you read its last seq. | Check that no pod signs with it any more, and sign the entry again. Replace it in the list: it was never stored. |
-| `run registry apply --after-restore` | The entry was signed for a longer log than this one. | [After a restore](#after-a-restore) if there was one. If not, the `lastSeq` was mistyped: sign the entry again. |
+| `run registry apply --after-restore` | The entry was signed for a longer log than this one. | [When the database is lost](#when-the-database-is-lost), step 9, if it was restored. If not, the `lastSeq` was mistyped: sign the entry again. |
 | `it was signed for a log that ends at X` | A record came after a `receiptRecovery` was signed, and made it void. | [A lost receipt key](#a-lost-receipt-key), again, with a new key. |
 | `a sunset that has passed cannot be loosened` | The entry clears or postpones a sunset that passed before the entry was applied. | Take the entry out of the list and sign those after it again. The sunset stays. |
 | `do not fit this process's settings` | The pins or the network are not those that this log was started with, or `DATABASE_URL` leads to another registry. | Compare them with the last deployment. |
@@ -337,11 +450,12 @@ A key can never come back. Always make a new one.
 
 ### A stolen receipt key
 
-The key cannot change a DID. What a thief can do is stand between one mirror and the registry, and show that mirror records that the registry never stored. So act quickly, but in the same order as above.
+The key cannot change a DID. What a thief can do is stand between one mirror and the registry, and show that mirror records that the registry never stored. So act quickly, but in this order.
 
-1. Rotate the key, all three deployments, right away. The pods switch in the second, and the third ends the stolen key.
-2. For the third, take the last seq from the registry's own database (`registry status`), never from a mirror.
-3. Watch the mirrors. One that took a false record notices when the honest log contradicts it: it refuses reads, and halts. Empty its database and restart it, and it copies the log again.
+1. **Close the way it leaked**, or the new key leaks the same way. If somebody could call `kms:Decrypt` with the wrapping key (CloudTrail shows who did), or could act as the registry's role, take that right away first. If you are not sure who has it, make a new wrapping key that nobody but the registry's role may use, and wrap the new receipt key with that one. If somebody got into a pod or into the namespace, close that first.
+2. **Rotate the key**, all three deployments as above, right away. The pods switch in the second, and the third ends the stolen key.
+3. For the third, take the last seq from the registry's own database (`registry status`), never from a mirror.
+4. **Watch the mirrors.** One that took a false record notices when the honest log contradicts it: it refuses reads, and halts. [Empty its database](#emptying-a-database), but keep the copy that step 2 there makes. The false record is in it, with a receipt that only the thief can have signed.
 
 Until signed checkpoints exist, a mirror whose connection the thief controls can be kept from seeing the retirement. If you suspect that, compare `seq` and `entryN` on `/health` of the registry with `mirror.seq` on `/health` of the mirror over a connection that you trust.
 
@@ -349,11 +463,18 @@ Until signed checkpoints exist, a mirror whose connection the thief controls can
 
 The key is lost when no running or stored copy can be used any more: the wrapped value is gone, or the KMS key that unwraps it was deleted. No key can then sign the receipt of a new entry, so an ordinary entry cannot help. A `receiptRecovery` does. It takes both roots.
 
-**1. Stop every pod of the registry**, and keep them stopped until step 5. Scale the deployment to 0 and wait until the pods are gone. This matters: a single record stored after the entry was signed makes it void. Reads go on through the mirrors, which soon refuse them, too, as they cannot reach the registry (after `MIRROR_MAX_LAG`).
+**1. Stop every pod of the registry**, and keep them stopped until step 5. This matters: a single record stored after the entry was signed makes it void. Do not do it with a sync: the Job runs first, and without a receipt key it fails, even if it has nothing to store. Turn off auto-sync of the ArgoCD application, or it starts the pods again. Then:
+
+```
+kubectl -n NAMESPACE scale deploy/did-directory --replicas=0
+kubectl -n NAMESPACE get pods -w        # until none of them is left
+```
+
+The mirrors refuse reads soon after, when they have not reached the registry for `MIRROR_MAX_LAG`. So nobody can read or write until step 5. Have the holders of both roots ready before you begin.
 
 **2. Make a new receipt key** and get its `did:key`, as in [First start](#first-start), steps 2 and 3.
 
-**3. Read where the log ends**, from a pod that has the registry's settings and runs only this command:
+**3. Read where the log ends**, in [a pod for one command](#a-pod-for-one-command):
 
 ```sh
 did-directory registry status
@@ -363,6 +484,8 @@ did-directory registry status
 log ends at              seq 4
 ```
 
+It may also complain that it cannot unwrap the receipt key, and exit with 1. That is what you expect here.
+
 **4. Sign**, first one root, then the other. The entry holds the time of signing and the end of the log. The command fills in the time by itself, and it takes the end from `--head-seq`, or from the database if `DATABASE_URL` is set. Check that your clock is right.
 
 ```sh
@@ -370,7 +493,16 @@ did-directory registry sign --entries entries.json --kind receiptRecovery --key 
 did-directory registry sign --entries entries.json --cosign signed.json --kms-key "$ROOT2" > both.json
 ```
 
-**5. Deploy in one step:** the entry at the end of the list, the new `RECEIPT_KEY_KMS_CIPHERTEXT`, and the old number of replicas. The Job stores the entry, and then the pods start.
+**The second signer is the only check on the date.** Nothing else notices one that is too early, and it would let whoever gets hold of the new receipt key pass off forged records as older than they are, from before a sunset for example. If the date is more than five minutes old, or still to come, the command says so:
+
+```text
+WARNING: it is dated 2026-12-24T23:21:49Z, which is 1h0m0s before now (2026-12-25T00:21:49Z). A date that is too early is
+dangerous: whoever gets hold of the new receipt key could show a mirror this entry, and forged records after it, as
+being that old, from before a sunset for example. Sign only if the holder of the other root tells you that they
+signed it then, and no sunset has passed since. Otherwise answer no, and have the entry made again.
+```
+
+**5. Deploy in one step:** the entry at the end of the list, the new `RECEIPT_KEY_KMS_CIPHERTEXT`, and the old number of replicas. Sync by hand. The Job stores the entry, and then the pods start. Turn auto-sync on again.
 
 ```text
 entry 2 (receiptRecovery) stored at seq 7, createdAt 2026-12-24T22:36:06.921286Z
@@ -398,6 +530,34 @@ A root can also come and go by entries in the log. Then nobody has to change a p
 - **Only one can**, or none: change the pins.
 
 A registry takes no writes, and a mirror serves nothing, until its log has reached every `toN` in its pins.
+
+### Closing a pin
+
+Two procedures below close the window of a root. For both you need two files: `roots.json`, the pins as the registry has them now (`REGISTRY_ROOT_KEYS`), and `entries.json`, the list. A root that came by an entry of the log has no pin whose window you could close: it needs one of its own, from the entry after the one that added it. This does the right thing for both, and fails when there is nothing to close. Save it next to the pins:
+
+```sh
+cat > close-pin.jq <<'EOF'
+# Closes the window of the root $key at entry $n, whose hash is $hash. $list is the list of entries.
+def added: [$list[0][].entry | select(.kind == "rootKey" and .key == $key and .lastSeq == null).n][0];
+if any(.key == $key and .toN != null) then error("the pin of this key is closed already")
+elif any(.key == $key) then map(if .key == $key then . + {toN: $n, hashAtToN: $hash} else . end)
+elif added then . + [{key: $key, fromN: ([added + 1, $n] | min), toN: $n, hashAtToN: $hash}]
+else error("neither a pin nor an entry has this key") end
+EOF
+```
+
+You need the `did:key` of the root. If its KMS key does not answer any more, take it from the pins and the list. This prints all of them with their fingerprints, which `registry status` shows too:
+
+```sh
+{ jq -r '.[].key' roots.json; jq -r '.[].entry | select(.kind == "rootKey" and .lastSeq == null).key' entries.json; } |
+  while read -r key; do echo "$(printf %s "$key" | shasum -a 256 | cut -c1-20) $key"; done
+```
+
+```text
+c5318a8eb02626914dbe did:key:z5fh...
+7f0360a16b0c4cc2c9f1 did:key:z5fh...
+a5c8834150f73842a029 did:key:z5fh...
+```
 
 ### Replacing a root key
 
@@ -437,7 +597,9 @@ At least two roots must stay in force, so add first and retire second.
 
 ### A stolen root key
 
-The thief alone can change nothing in the registry (see [what there is to operate](#what-there-is-to-operate) for the exception), and cannot change the roots with one key. But a thief who controls the connection of a **new** mirror could show it a made-up log from entry 1 on. New pins prevent that.
+**First see whether the thief has used it.** `registry status` lists every entry. If there is one that none of you made, the thief can run `registry apply` too: go to [A stolen root key that was used](#a-stolen-root-key-that-was-used), which leads back here.
+
+If there is none, the thief can change nothing in the registry with the key alone, and cannot change the roots. But a thief who controls the connection of a **new** mirror could show it a made-up log from entry 1 on. New pins prevent that.
 
 **1.** Follow [Replacing a root key](#replacing-a-root-key) at once. The key was stolen, not lost, so it can still give its signature for its own end.
 
@@ -449,31 +611,85 @@ The thief alone can change nothing in the registry (see [what there is to operat
 | 2 | adds root 3 | roots 1 and 2 |
 | 3 | retires root 2 | roots 1 and 3 |
 
-Entry 3 retires it, so `toN` is 3, and `hashAtToN` is the hash of entry 3, from the HASH column of `registry status`:
+Entry 3 retires it, so `n` is 3, and `hash` is the hash of entry 3, from the HASH column of `registry status`. `entries.json` is the whole list, these entries included:
 
 ```sh
-jq --arg stolen "$KEY2" --arg hash "cBt9QnCAHvVByplc2cCsGVV2HZSWWfsBHsIgGkcsLMA" \
-  'map(if .key == $stolen then . + {toN: 3, hashAtToN: $hash} else . end)' roots.json > new-roots.json
+jq --slurpfile list entries.json --arg key "$KEY2" --argjson n 3 --arg hash "cBt9QnCAHvVByplc2cCsGVV2HZSWWfsBHsIgGkcsLMA" \
+  -f close-pin.jq roots.json > new-roots.json
+```
+
+**3. Check the result.** `registry status` cannot do it for you: it stops listing the root once an entry has retired it, whether its pin is closed or not.
+
+```sh
+jq -e --arg key "$KEY2" 'any(.key == $key and .toN != null)' new-roots.json
+jq -r '.[] | "...\(.key[-12:])  entries \(.fromN) to \(.toN // "any")  \(.hashAtToN // "")"' new-roots.json
 ```
 
 ```text
-root 1: {"key": "did:key:z...", "fromN": 1}
-root 2: {"key": "did:key:z...", "fromN": 1, "toN": 3, "hashAtToN": "cBt9QnCAHvVByplc2cCsGVV2HZSWWfsBHsIgGkcsLMA"}
+true
+...M7nvSf7GDDdE  entries 1 to any
+...FM1PjmLuYQK1  entries 1 to 3  cBt9QnCAHvVByplc2cCsGVV2HZSWWfsBHsIgGkcsLMA
 ```
 
-Root 3 needs no pin, because entry 2 added it.
+Root 3 needs no pin, because entry 2 added it. If root 3 is stolen one day, it is replaced in the same way, say by entry 4, which adds root 4, and entry 5, which retires root 3. The same command with `n` 5 then gives root 3 a pin of its own:
 
-**`toN` must be the entry that retires the root, not the one before.** With `toN` 2 in this example, root 2 is already out when entry 3 retires it. A mirror with such a pin halts on the honest log: `invalid registry entry: the rootKey it retires is not in force`.
+```text
+...M7nvSf7GDDdE  entries 1 to any
+...FM1PjmLuYQK1  entries 1 to any
+...KDDg91hAdUCW  entries 3 to 5  MWR_vguiwpIyLxYh4RB2Ride0iABbgU_RK8MPLB--wI
+```
 
-**3. Ship the new pins** to the registry and to every mirror, and tell everybody who runs one. A mirror that runs already goes on with the old pins. It is the ones that start from nothing that need the new ones.
+**`n` must be the entry that retires the root, not the one before.** With 2 in the first example, root 2 is already out when entry 3 retires it. A mirror with such a pin halts on the honest log: `invalid registry entry: the rootKey it retires is not in force`.
+
+**4. Ship the new pins** to the registry and to every mirror, and tell everybody who runs one. A mirror that runs already goes on with the old pins. It is the ones that start from nothing that need the new ones.
+
+### A stolen root key that was used
+
+**What you see.** The registry's pods answer 503 with `the receipt key is not in force at the next seq`, and nobody rotated the key. The Job says `the database holds entry N, and the list ends at M`. And `registry status` lists entries that none of you made:
+
+```text
+ENTRY  SEQ  CREATED AT                   KIND        HASH                                         WHAT IT DOES
+1      1    2026-12-24T23:00:09.007200Z  receiptKey  uQF_BDbkNmoO-syStjytoWWCyGnO6LAQjk4Ds4WC1Bc  authorizes eb84-8068-c30d-73a1-5ca1
+2      3    2026-12-24T23:00:10.905266Z  receiptKey  UmgEAf7KtwCo53JRzYE3V3nY7z3CuZlxXGcu2PpM2xE  authorizes 9c8c-479c-edcb-2e7b-3b5d
+3      4    2026-12-24T23:00:10.988065Z  receiptKey  LKKWooRPFKXplIjSBmTkVMHiWyqk6yYHAOdrrJeJYVk  retires eb84-8068-c30d-73a1-5ca1 at seq 3
+```
+
+**What it means.** Somebody has one of the root keys and can run `registry apply` with the registry's database. They authorized a receipt key of their own and retired yours. [Rotating the receipt key](#rotating-the-receipt-key) cannot help: every ordinary entry needs a receipt by the key in force, and that is the thief's. A `receiptRecovery` does not need one. It takes both roots, and the thief has one.
+
+If one of the entries is a sunset that has passed, that part is permanent. Tell the registry's owner, and go on.
+
+**1. Close the way in.** Take away the rights to the chart, to the Job and to the namespace from everybody who does not need them tonight. Change the password of the database, and end the connections that are open, which a new password does not do. Put the new password into the registry's secret and restart its pods: they start, and still take no writes. As long as the thief can write to the database, one more record of theirs makes each recovery void. And if they could act as the registry's role, they can unwrap the new receipt key as well: do step 1 of [A stolen receipt key](#a-stolen-receipt-key), too.
+
+**2. Get the whole list, the thief's entries included**, while a pod still runs. They are part of the log now, and the list has to hold them. No Service leads to pods that are not ready, so ask one directly (`kubectl -n NAMESPACE port-forward deploy/did-directory 8080:8080`, then `REGISTRY=http://localhost:8080`), or a mirror. This also checks that your own entries are still the first ones in it:
+
+```sh
+curl -s "$REGISTRY/registry/entries" | jq '[.[] | {entry, sigs}]' > full.json
+jq -e --slurpfile ours entries.json '.[:($ours[0] | length)] == $ours[0]' full.json && mv full.json entries.json
+```
+
+If it prints `false`, one of your entries never got into the log, because the thief's took its number. Keep your list under another name, go on with `full.json` as `entries.json`, and sign what is missing again when you are through with all of this.
+
+**3. Recover the receipt key**: [A lost receipt key](#a-lost-receipt-key), all six steps, with this list. Its step 5 puts the thief's entries and the recovery into the chart. The stolen root signs, too. Its holder still has it, and its signature counts until the root is retired.
+
+**4. Only then replace the stolen root and close its pin**: [A stolen root key](#a-stolen-root-key), steps 1 to 4. The other way round is impossible. A change of the roots is an ordinary entry, so before the recovery its receipt would have to be by the thief's key. And the pin has to stay open up to the entry that retires the root, which comes after the recovery.
+
+**5. Go through the thief's entries one by one.** The recovery ends their receipt keys and nothing else. A sunset that they cleared or postponed has to be set again. A checkpoint key of theirs has to be retired (`--kind checkpointKey --key ... --last-seq ...`, with the end of the log).
+
+**6. Look at what was stored in between.** `registry status` shows the last seq that the thief's key signed. The thief cannot forge an operation of a DID. But for the records from their first entry to that seq, they chose which operations got in, and the order and time of them. Compare them with what owners say they sent.
+
+**If the stolen root cannot sign any more**, because the thief had its KMS key deleted for example, a recovery with it is impossible. Then the pins come first:
+
+1. Do steps 1 and 2 above, and then stop the registry's pods.
+2. Make new pins as for [a lost root key](#a-lost-root-key), steps 1 to 4: the stolen root ends at the last entry of the log, the thief's included, and a new root begins at the next. Ship them to every mirror. In the registry's chart, change them without a sync.
+3. Sign the recovery with the root that you have left and the new one, with the new pins in `REGISTRY_ROOT_KEYS_FILE`, and deploy it together with the new pins. The stolen root is out already. Go on with steps 5 and 6.
 
 ### A lost root key
 
 With one signature the log cannot change its roots. So the change is made in the pins of everybody who checks the log. Do it soon: with one root left, losing that one too is worse, and no `receiptRecovery` is possible in the meantime.
 
-**1. Make the new root key** and read its `did:key`.
+**1. Make the new root key** and read its `did:key`. Find the `did:key` of the lost one as in [Closing a pin](#closing-a-pin).
 
-**2. Find the last entry of the log**, whoever signed it, with `registry status`. In this example it is entry 2. Do not sign or apply anything until step 4 is done.
+**2. Find the last entry of the log**, whoever signed it, with `registry status`. In this example it is entry 2. The list must end there, too: if it has an entry more, sync first. Do not sign or apply anything until step 5 is done.
 
 ```text
 ENTRY  SEQ  CREATED AT                   KIND        HASH                                         WHAT IT DOES
@@ -484,21 +700,36 @@ ENTRY  SEQ  CREATED AT                   KIND        HASH                       
 **3. Write the new pins.** The lost root ends at entry 2, and the new root begins at entry 3, the very next one. A gap between them would leave honest entries with too few roots.
 
 ```sh
-jq --arg lost "$KEY2" --arg new "$KEY3" --arg hash "8LUwiVZEGKLR-IAjTHPazuBDakBlPd-Ib-nr6aL8I9g" \
-  'map(if .key == $lost then . + {toN: 2, hashAtToN: $hash} else . end) + [{key: $new, fromN: 3}]' roots.json > new-roots.json
+jq --slurpfile list entries.json --arg key "$KEY2" --argjson n 2 --arg hash "8LUwiVZEGKLR-IAjTHPazuBDakBlPd-Ib-nr6aL8I9g" \
+  -f close-pin.jq roots.json > closed.json &&
+jq --arg new "$KEY3" --argjson n 2 '. + [{key: $new, fromN: ($n + 1)}]' closed.json > new-roots.json
+```
+
+**4. Check the result**:
+
+```sh
+jq -r '.[] | "...\(.key[-12:])  entries \(.fromN) to \(.toN // "any")  \(.hashAtToN // "")"' new-roots.json
 ```
 
 ```text
-root 1: {"key": "did:key:z...", "fromN": 1}
-root 2: {"key": "did:key:z...", "fromN": 1, "toN": 2, "hashAtToN": "8LUwiVZEGKLR-IAjTHPazuBDakBlPd-Ib-nr6aL8I9g"}
-root 3: {"key": "did:key:z...", "fromN": 3}
+...M7nvSf7GDDdE  entries 1 to any
+...FM1PjmLuYQK1  entries 1 to 2  8LUwiVZEGKLR-IAjTHPazuBDakBlPd-Ib-nr6aL8I9g
+...VUwH4Lf2YgGe  entries 3 to any
 ```
 
-**4. Ship them** to every mirror and to the registry, before the new root signs anything. A mirror with the old pins halts at the first entry that the new root signs, with `no root in force at entry 3`. It has taken nothing wrong by then: give it the new pins and restart it, and it goes on.
+If the lost root was one that an entry had added, it is not in your old pins, and it has a line of its own here. Then run `registry status` with the new pins, in [a pod for one command](#a-pod-for-one-command) with their JSON as the value of `REGISTRY_ROOT_KEYS`. It must list two roots, and not the lost one:
 
-**5. Check** that `registry status` lists the two roots, now under `ROOT KEYS THAT MAY SIGN ENTRY 3`.
+```text
+ROOT KEYS THAT MAY SIGN ENTRY 3
+c531-8a8e-b026-2691-4dbe
+a5c8-8341-50f7-3842-a029
+```
 
-If both roots are lost, do the same for both: close both pins at the last entry, and pin two new roots from the next one on.
+If it lists three, the lost root is still in force. If it lists the lost one, you closed another.
+
+**5. Ship them** to every mirror and to the registry, before the new root signs anything. A mirror with the old pins halts at the first entry that the new root signs, with `no root in force at entry 3`. It has taken nothing wrong by then: give it the new pins and restart it, and it goes on.
+
+If both roots are lost, do the same for both: run the first command of step 3 for each of them, both with the last entry, and pin two new roots from the next one on.
 
 ## Freeze: stop classical signatures now
 
@@ -506,7 +737,22 @@ If both roots are lost, do the same for both: close both pins at the last entry,
 
 **What it does:** every pod of the registry refuses classical signatures from the next write on, with a 503. Post-quantum signatures and registry entries go on, and reads are not touched. It leaves no trace in the log, and mirrors do not see it. If it was a false alarm you lift it, and all it cost is the writes that were refused meanwhile. So you do not need anybody's approval.
 
-**1. Freeze.** It needs the registry's `DATABASE_URL` and nothing else. It works in a pod whose other settings are wrong, too.
+**1. Freeze.** On the cluster, with your own reason:
+
+```
+kubectl -n NAMESPACE exec deploy/did-directory -- directory registry freeze --reason "forged signature on did:dimo:example, see incident 42"
+```
+
+If that fails because no pod of the registry runs, start the pod that only freezes, and read what it says:
+
+```
+kubectl apply -f freeze.yaml
+kubectl -n NAMESPACE get pod did-directory-freeze -w   # until it says Completed or Error, then Ctrl-C
+kubectl -n NAMESPACE logs did-directory-freeze
+kubectl -n NAMESPACE delete pod did-directory-freeze   # or it cannot be used again
+```
+
+Its manifest is under [A pod for one command](#a-pod-for-one-command). Without that at hand, anything that can run the program and reach the database will do. The command needs the registry's `DATABASE_URL` and no other setting:
 
 ```sh
 did-directory registry freeze --reason "forged signature on did:dimo:example, see incident 42"
@@ -519,6 +765,8 @@ The log of this database ends at seq 5
 ```
 
 If it warns that `UPSTREAM_URL` is set, you are in a mirror, and nothing was stopped. Run it in a pod of the registry.
+
+If the command fails, it says that the registry may not be frozen. Run it again: that never does harm. Once it says `Frozen`, it is.
 
 **2. Check** `/health` of the registry, and that the `seq` there is about the one the command printed. If they are far apart, `DATABASE_URL` was another database.
 
@@ -539,7 +787,7 @@ Lifted the freeze that was set 2026-12-24T22:35:45Z: forged signature on did:dim
 The registry takes classical signatures again, unless a sunset has passed.
 ```
 
-A freeze is a row in the database. It does not come along when a mirror is promoted, and a restore brings back what the backup had. Set it again after either.
+A freeze is a row in the registry's database. It does not come along when a mirror is promoted, and a restore brings back what the backup had. Set it again after either.
 
 ### From the freeze to the sunset
 
@@ -560,9 +808,20 @@ classical signature, and nothing can clear the sunset or postpone it: no entry, 
 
 **2. Add it to the list and sync.** From the moment the Job has stored it, every pod refuses classical signatures, old pods too, because each write reads the sunset from the database.
 
-**3. Check** that `/health` of the registry shows the time as `pqSunset`, and then the same on each mirror. They get it at their next poll.
+**3. Check** that `/health` of the registry shows the time as `pqSunset`, and then the same on each mirror. They get it at their next poll. That it is shown does not mean that it has passed: see the next step.
 
-**4. Lift the freeze** with `registry unfreeze`. The sunset now refuses what the freeze refused, with a 400 and `classical signatures ended at the sunset`. Lifting it matters: a new DID that is made with a classical key and commits to a post-quantum one is refused by the freeze and allowed after the sunset.
+**4. Lift the freeze, but only once the sunset has passed by the database's clock.** The time that you signed came from your computer. If its clock is ahead, the sunset is still to come, and between the freeze and the sunset the registry would take forged signatures again. `registry status` shows both times:
+
+```sh
+did-directory registry status
+```
+
+```text
+database clock           2026-12-24T22:36:12Z
+pqSunset                 2026-12-24T22:35:45Z
+```
+
+If `pqSunset` is there and is the earlier one, run `registry unfreeze`. If it is the later one, wait. The sunset now refuses what the freeze refused, with a 400 and `classical signatures ended at the sunset`. Lifting it matters: a new DID that is made with a classical key and commits to a post-quantum one is refused by the freeze and allowed after the sunset.
 
 **5. Announce it**, with instructions for owners whose DID has a commitment to a post-quantum key: they go on by revealing that key. DIDs without one, and without a controller that has one, cannot change any more.
 
@@ -576,19 +835,61 @@ This is the ordinary way, without an emergency.
 4. Until that time an entry can still move the sunset (`--value`) or clear it (`--clear`). It has to be **applied** before the old time, not only signed.
 5. When the time comes, nothing is deployed. Check that the registry refuses a classical operation on a test DID, and that it takes one with a post-quantum signature.
 
-## After a restore
+## When the database is lost
 
-A database that was restored from a backup has lost its last records, and maybe its last registry entries. If an entry is missing, the registry notices that its list holds more than its database, and takes no writes:
+This is for a registry whose database is gone or damaged, or was restored from a backup. If somebody restored one already, read this before the registry takes another write.
 
-```text
-{"error":"the registry's entries are not all in place"}
+There are two ways to go on. A **backup** lacks everything that was stored after it was made. A **mirror's database** lacks only what the registry stored in its last second or two. It holds the whole log, entries and receipts included, so it can become the registry's: the mirror is *promoted*. **Decide between the two first.** Once the mirrors are emptied the second way is gone, and every record that a restored registry takes is one more that a promotion would lose.
+
+**1. Stop the registry**, as in [A lost receipt key](#a-lost-receipt-key), step 1. Do not touch the mirrors: do not restart, empty or upgrade any. They refuse reads soon, and some may halt. That does nothing to what is in their databases.
+
+**2. See how far each database reaches.** For the backup, restore it into a new database, so that nothing overwrites the damaged one. Then run `registry status` in [a pod for one command](#a-pod-for-one-command) with that `DATABASE_URL`. For each mirror that you run, ask in its own pod:
+
+```
+kubectl -n NAMESPACE exec deploy/MIRROR -- directory registry status
 ```
 
-That protects a sunset: nobody can use a restore to get around it.
+The line that counts is this one. Here the backup ends at 3 and the mirror at 6:
 
-**1. Freeze again** if the registry was frozen, since the backup may not have the freeze.
+```text
+log ends at              seq 3
+```
 
-**2. Look** at what is missing. The lines that matter:
+```text
+log ends at     seq 6
+```
+
+**3. Decide.** Take the mirror whose log ends at the highest seq, if that is higher than the backup's and all of this is true:
+
+- You run the mirror yourself, and nobody has stolen the receipt key. Otherwise it may hold records that the registry never stored.
+- Its `/health` shows no `halted`, or one with a reason that comes from the registry's own loss: `the upstream has another record at seq N`, or `the upstream's head seq ... has been below`. With any other reason it met a record that breaks the rules: leave it alone, and find out why. That it says `"stale": true` does not matter. Every mirror does when the registry is gone.
+- `registry status` on the mirror's database **with the registry's settings** fits. Run it in a pod for one command, with the mirror's `DATABASE_URL` and everything else as the registry has it:
+
+```text
+log ends at              seq 6
+pqSunset                 2029-06-30T00:00:00Z
+freeze                   none
+entries                  2 stored, the same as in the list
+this process signs with  a997-d0cc-503f-45ef-feb4, which entry 1 authorized
+this process             takes writes
+```
+
+`entry N is listed and not stored` is all right as well: the mirror did not get the last entry, and step 7 stores it. `do not fit this process's settings`, or `the database holds entry N, and the list ends at M`, is not.
+
+If no mirror passes, take the backup. That is also the case when the mirrors have no database (`ALLOW_MEMORY_STORE`).
+
+If the restored registry has taken writes already, its database has records that no mirror's has, and the other way round. You can keep only one of the two. Compare how many each has after the seq where the backup ended.
+
+**4. Set it up.** Put the `DATABASE_URL` of the database that you chose into the registry's secret.
+
+- *A backup:* nothing else changes.
+- *A mirror's:* first stop that mirror for good, because a database has one owner. The registry keeps its own list, pins and receipt key, and has no `UPSTREAM_URL`. The mirror needs a new, empty database before you start it again.
+
+Nothing may ever write to the old database again. Two registries that write make two histories.
+
+**5. Set the freeze right.** A mirror's database has no freeze, and a backup has the one of its day. If the registry was frozen, [freeze](#freeze-stop-classical-signatures-now) the new database now, before the registry runs. If the backup brought back a freeze that was lifted since, lift it again in step 11.
+
+**6. Look at what is missing**, with `registry status` in a pod for one command:
 
 ```sh
 did-directory registry status
@@ -600,16 +901,24 @@ entries                  1 stored; entry 2 is listed and not stored: run registr
 this process signs with  1734-05d5-d5d2-3476-3e1e, which is not in force
 ```
 
-**3. Run the Job**, by syncing, or `registry apply` in a pod with the registry's settings. If only sunset entries are missing, or no key was retired in them, that is all.
+If entries are missing, the registry takes no writes until they are stored again:
 
-**4. If it names another receipt key**, the backup is from before a rotation. The entry that authorized the new key needs a receipt by the old one:
+```text
+{"error":"the registry's entries are not all in place"}
+```
+
+That protects a sunset: nobody can use a restore to get around it.
+
+**7. Sync**, by hand, with the old number of replicas. The Job runs first and stores what is missing, and then the pods start. If only sunset entries are missing, or none, that is all: go on with step 11. If the Job fails, no pod starts, and its last lines tell you which of the next steps you need.
+
+**8. If it names another receipt key**, the backup is from before a rotation. The entry that authorized the new key needs a receipt by the old one:
 
 ```text
 registry apply: entry 2 (receiptKey) was not stored: the receipt key is not in force at the next seq: entry 2 at seq 3
 This process signs with the receipt key 1734-05d5-d5d2-3476-3e1e. The receipt of entry 2 must be by 1526-2c4e-97d2-9695-1ed0: run registry apply with that key.
 ```
 
-Run `registry apply` once with the old `RECEIPT_KEY_KMS_CIPHERTEXT`, which you kept for this. It stores the entry and stops at the next one that needs the new key:
+Run `["registry", "apply"]` in a pod for one command, with the old value of `RECEIPT_KEY_KMS_CIPHERTEXT`, which you kept for this. It stores the entry and stops at the next one that needs the new key:
 
 ```text
 entry 2 (receiptKey) stored at seq 4, createdAt 2026-12-24T22:36:39.302642Z
@@ -618,11 +927,15 @@ It was signed for a log that had reached seq 5, and this one ends at seq 4. If t
 lost records, run registry apply --after-restore. If it was not, the lastSeq is wrong: sign the entry again.
 ```
 
-**5. If it names `--after-restore`**, the entry retires a key at a seq that the shorter log has not reached. Run it with the current receipt key. It shows how far it would move the numbering, and asks:
+Then sync again, with the current key. If the old key is gone, see [below](#if-the-old-receipt-key-is-gone).
+
+**9. If it names `--after-restore`**, the entry retires a key at a seq that the shorter log has not reached. Run it with the current receipt key:
 
 ```sh
 did-directory registry apply --after-restore
 ```
+
+It shows how far it would move the numbering, and asks, so it needs a terminal. No pod of the registry runs now, so do it in a pod for one command, with `args: ["registry", "apply", "--after-restore"]`: read the question with `kubectl logs`, and answer it with `kubectl attach -it`. Where a pod does run, `kubectl exec -it` works too. Without `-it` there is no terminal, and the command refuses:
 
 ```text
 entry 3 (receiptKey) was signed for a log that had reached seq 5, and this one ends at seq 4.
@@ -633,28 +946,59 @@ entry 3 (receiptKey) stored at seq 6, createdAt 2026-12-24T22:36:39.378926Z
 entry 4 (pqSunset) stored at seq 7, createdAt 2026-12-24T22:36:39.381745Z
 ```
 
-The jump should be about as many records as the backup lost. If it is far more, answer `no` and look for a mistyped `lastSeq`. In a Job, where nobody can answer, first run it without `--yes` and read what it prints, then run it with `--yes`. Take both flags out again afterwards.
+The jump should be about as many records as the backup lost. If it is far more, answer `no` and look for a mistyped `lastSeq`. If you cannot get a terminal, run it once as it is, read the numbers, and run it again with `--yes`. When it is through, sync again.
 
-**6. If an entry is refused because the sunset that it clears or postpones has passed**, nothing can change that. Take that entry out of the list, sign the ones after it again, and announce that the earlier sunset holds.
+**10. If an entry is refused because the sunset that it clears or postpones has passed**, nothing can change that. Take that entry out of the list, sign the ones after it again, sync, and announce that the earlier sunset holds.
 
-**7. Check** that `registry status` says `the same as in the list` and `takes writes`, and that `pqSunset` on `/health` is the time that was announced.
+**11. Check** that `registry status` says `the same as in the list` and `takes writes`, that `pqSunset` on `/health` is the time that was announced, and that `classicalFrozen` is what it should be. Turn auto-sync on again.
 
-**8. Reset the mirrors that were ahead.** A mirror that holds records from after the backup refuses reads (its `/health` says `"stale": true`), and halts after a few seconds. Empty its database and restart it. The same goes for one that stays stale with `the upstream shows no record at seq N, the last one of this mirror's store` in its log: the numbering jumped over its last record. That one does not halt by itself.
+**12. Now the mirrors.** Restart each one that halted. One that holds nothing but what the registry has goes on by itself. That is every other mirror after a promotion of the one that was furthest. One that holds a record that the registry does not have does not go on: it stays `"stale": true` with `the upstream's head seq N is below the store's M` or `the upstream shows no record at seq N` in its log, or halts again with `the upstream has another record at seq N`. Before you empty it, ask it which DIDs lost something. Here the backup ended at seq 3:
 
-**9. The lost records are gone.** Owners have to submit again what they changed after the backup. A mirror that was ahead still has those records. If it held everything, promoting it loses less than a restore does.
+```sh
+psql "$DATABASE_URL" -Atc 'SELECT DISTINCT did FROM operations WHERE seq > 3'
+```
 
-**If the old receipt key is gone**, step 4 cannot be done. Sign a `receiptRecovery` ([a lost receipt key](#a-lost-receipt-key)) in the place of the first entry that needs it: cut the list off before that entry, sign the recovery with a new key, and sign the entries after it that you still want again. Keys that those entries added need no second entry if the recovery's key replaces them. Mirrors that hold the old entries have to be reset.
+Then [empty its database](#emptying-a-database) and start it again.
 
-### Promoting a mirror
+**13. The lost records are gone.** The owners of those DIDs have to submit again what they changed.
 
-A mirror's database holds the whole log, entries and receipts included, so it can become the registry's:
+### If the old receipt key is gone
 
-1. Check on `/health` of the mirror that it is not stale, not paused and not halted, and that its `seq` is the registry's last known one.
-2. Stop the old registry for good. Two registries that write make two histories.
-3. Deploy the registry with the mirror's `DATABASE_URL`, its own list, pins and receipt key, and without `UPSTREAM_URL`. The Job prints `The database holds every entry of the list (N): nothing to apply`.
-4. Set the freeze again if there was one, and check `/health` as after a restore.
+Then step 8 above cannot be done, and the first entry that needs that key can never be stored again. A `receiptRecovery` takes its place, and every entry after it has to be signed again. The registry's pods are stopped already. In this example, entry 2 authorized the receipt key that is in force now:
 
-### After the clock was wrong
+**1. Cut the list off** before that entry, and keep the old one:
+
+```sh
+cp entries.json entries.old.json
+jq '[.[] | select(.entry.n < 2)]' entries.old.json > entries.json
+```
+
+**2. Sign the recovery**, as in [A lost receipt key](#a-lost-receipt-key), steps 2 to 4, with a new receipt key. `--head-seq` is the end of the restored log. Add it to the list.
+
+**3. Sign the sunset again**, if there was one, with the same time, even if it has passed by now. If the first line gives `null` there was none:
+
+```sh
+SUNSET=$(jq -r '[.[].entry | select(.kind == "pqSunset")][-1].value' entries.old.json)
+did-directory registry sign --entries entries.json --kind pqSunset --value "$SUNSET" --kms-key "$ROOT1" > signed.json
+```
+
+Add it to the list. **Do not leave this out.** It is the one case in which a restore could remove a sunset, and nothing would tell you: the registry waits only for the entries of its list, and you have just taken this one out.
+
+**4. Sign what else the old list had after the cut**, one entry after the other, and add each to the list: changes of the root keys and checkpoint keys, if they still apply. Receipt keys that the old entries added need none, because the key of the recovery replaces them. If a pin is closed (`toN`) at one of the entries that you sign again, that entry has a new hash, and the pin needs it.
+
+**5. Deploy all of them at once**, with the new `RECEIPT_KEY_KMS_CIPHERTEXT`. So the registry takes no write before the sunset is back. Check that `registry status` shows the `pqSunset` that was announced, and go on with step 11 above. Every mirror that holds the old entries has to be emptied.
+
+### Promoting a mirror on purpose
+
+When the registry still works, for example to move it to another database server, nothing has to be lost.
+
+**1. Stop the writes first.** Refuse `POST` to the registry at the ingress, and stop the services that write to it from inside the cluster. Leave the registry running, so that the mirror can copy the last records. Wait until `mirror.seq` on `/health` of the mirror is the `seq` on `/health` of the registry, and stays so.
+
+**2. Stop the registry** as in [A lost receipt key](#a-lost-receipt-key), step 1, and only now compare: `registry status` on both databases must show the same `log ends at`. If the mirror's is lower, a write came through. Start the registry again, and go back to step 1.
+
+**3.** Go on with step 4 of [When the database is lost](#when-the-database-is-lost), and take `POST` again at the end.
+
+## After the clock was wrong
 
 The registry compares the database's clock with that of the pod. If they differ by more than a second it refuses writes with a 503 and `the database clock and this process's differ`, and stores nothing. Fix the clock, and it goes on.
 
@@ -663,20 +1007,30 @@ If **both** clocks were ahead, records with a future time got into the log. The 
 - Transfers and moves are refused with a 400 that says that `effectiveAt` is wrong. Nothing is wrong with the operation: it was signed at the real time, and the log is more than five minutes ahead of it. Wait, or tell the owner to try again later.
 - Mirrors pause at the first record that is more than five minutes ahead of their own clock, and refuse reads. They go on by themselves when that time comes.
 
-If the log runs ahead by hours, you can restore the database to the moment **before the first bad record**. Mirrors that paused have not taken that record, so they need no reset.
+If the log runs ahead by hours, you can restore the database to the moment **before the first bad record** ([When the database is lost](#when-the-database-is-lost), steps 1 and 4 to 13; promoting a mirror gains nothing here). Mirrors that paused have not taken that record, so they need not be emptied.
 
 ## Resetting a network
 
 A network has to be reset when its log is from before this format, and it can be reset when its history does not matter. `const1` is reset once, together with the upgrade. A reset makes every DID of the network invalid. Users create new ones.
 
-1. Make **new root keys and a new receipt key**. Never use the old ones: the entries of the old log would be valid in the new one.
-2. In one coordinated deployment:
-   - Empty the database of the registry, of every mirror, the org host's repositories, and the test data in dq that belongs to DIDs.
-   - Set `REGISTRY_NETWORK` and the new pins on the registry and on every mirror.
-   - Upgrade the directory, the mirrors, the org host, dauth and din together. Older versions of them cannot read the new log.
-3. Go on with [First start](#first-start), from entry 1.
+**1. Prepare the keys, the pins and entry 1**, while the old network still runs: [First start](#first-start), steps 1 to 5, in an empty folder. Make **new root keys and a new receipt key**, never the old ones: the entries of the old log would be valid in the new one. The result is `roots.json`, an `entries.json` with entry 1 alone, and the wrapped receipt key. A registry does not start without that list, so it has to be there before step 5.
 
-If you forget one: a mirror or registry whose database still has the old log does not start, and says `the stored registry entries do not fit this process's settings`, or, with a database of the old format, that it `holds records of the format before receipts`.
+**2. Prepare one deployment**, and do not sync it yet:
+
+- `REGISTRY_NETWORK` and the new pins, on the registry and on every mirror.
+- The new `RECEIPT_KEY_KMS_CIPHERTEXT`.
+- `registryEntries` **replaced** by the new list. This is the only time that entries leave the list. If the old ones stay, the Job refuses them all.
+- The new versions of the directory, the mirrors, the org host, dauth and din, together. Older versions of them cannot read the new log.
+
+**3. Stop everything**: the registry, **every mirror**, the org host, dauth and din. Turn off auto-sync, scale to 0, and wait until all pods are gone. What still runs undoes the next step: a mirror copies the old log back into its database within seconds, and a registry of the old version that takes one more write leaves a record that keeps the new version from starting. Tell everybody else who runs a mirror of this network to stop it, too.
+
+**4. Empty** the databases of the registry and of every mirror ([Emptying a database](#emptying-a-database), step 3), the org host's repositories, and the test data in dq that belongs to DIDs.
+
+**5. Deploy all of it at once.** The Job stores entry 1, and the pods start.
+
+**6. Check** `/health` of the registry: `entryN` is 1, and `network` is right. On every mirror, `mirror.seq` is the registry's `seq` and there is no `halted`. Then create a DID, and read it on a mirror. Turn auto-sync on again.
+
+If you forget one: a mirror or registry whose database still has the old log does not start, and says `the stored registry entries do not fit this process's settings`, or, with a database of the old format, that it `holds records of the format before receipts`. A mirror that nobody stopped halts with `the upstream's head seq ... has been below` or `the upstream has another record at seq N`. In each case do steps 3 to 5 for that one.
 
 **Order of later upgrades.** Once a network has started, changes that add something to the format are deployed to the mirrors first, then to the registry, then to clients. An old mirror that meets a field that it does not know halts. That is on purpose.
 
@@ -692,7 +1046,7 @@ If you forget one: a mirror or registry whose database still has the old log doe
 
 - **Keep `MIRROR_POLL_INTERVAL` under a third of `MIRROR_MAX_LAG`.** A poll that brings nothing for a third of the lag is dropped and tried again. With a longer interval, one lost connection is enough to make the mirror refuse reads for a moment.
 - **Point a mirror at one upstream**, or at replicas that share one database. If it is a load balancer in front of mirrors that each have their own database, one of them is often a poll behind the other. Each time the mirror lands there it refuses reads until the upstream has caught up, and it halts if that lasts for `MIRROR_MAX_LAG`.
-- **In a chain of mirrors**, the upstream one must not have a longer `MIRROR_MAX_LAG` than the ones that follow it. A DID that was made a moment ago can be a 503 at the end of the chain for one poll.
+- **In a chain of mirrors, the `MIRROR_MAX_LAG` of the upstream one must be no longer than that of the ones that follow it.** A mirror that has lost its own upstream goes on answering for its `MIRROR_MAX_LAG`, and one that follows it cannot tell. A DID that was made a moment ago can be a 503 at the end of the chain for one poll.
 - **Set `TRUSTED_PROXIES`** to the addresses of the ingress. Limits count by client. Without it everybody behind the ingress is one client.
 
 A mirror checks a DID that it does not hold yet by asking the registry for its whole log and replaying it. That costs work, so it is limited: a client may have 2 such checks running, and start 10 a second. More than that is a 429. This has a few effects that look like faults:
@@ -708,12 +1062,12 @@ Look at `/health`. It answers 200 as long as the process works, and says in its 
 
 | `/health` or the log | What it means | What to do |
 |---|---|---|
-| `"stale": true`, and the log says `Mirror sync failed` | It cannot reach the upstream, or the upstream shows less than before. | Check the upstream and the network. If the registry was restored, see [After a restore](#after-a-restore), step 8. It goes on by itself. |
+| `"stale": true`, and the log says `Mirror sync failed` | It cannot reach the upstream, or the upstream shows less than before. | Check the upstream and the network. It goes on by itself, unless the registry was restored: then see [When the database is lost](#when-the-database-is-lost), **before you empty anything**. |
 | `"pausedSince"` | The next record is more than five minutes ahead of this machine's clock. | Check this machine's clock, then the registry's ([After the clock was wrong](#after-the-clock-was-wrong)). It goes on by itself. |
 | `"halted"`, reason `no root in force at entry N` | The mirror's pins are out of date. | Get the current pins from DIMO, over a channel that you trust. Set them and restart. |
-| `"halted"`, reason `the rootKey it retires is not in force` | A pin's `toN` is one entry too early. | Correct the pin ([A stolen root key](#a-stolen-root-key)) and restart. |
-| `"halted"`, reason `the upstream has another record at seq N` or `the upstream's head seq ... has been below` | The registry's log was restored or reset after the mirror copied it. | Ask DIMO whether that is so. If it is, empty the mirror's database and restart. |
-| `"halted"`, any other reason | The upstream sent a record that the rules do not allow. | Do not reset it yet. Tell DIMO: it may be an attack, and the mirror's database and log are evidence. |
+| `"halted"`, reason `the rootKey it retires is not in force` | A pin's `toN` is one entry too early. | Correct the pin ([A stolen root key](#a-stolen-root-key), step 2) and restart. |
+| `"halted"`, reason `the upstream has another record at seq N` or `the upstream's head seq ... has been below` | The registry's log was restored or reset after the mirror copied it. | At DIMO, first see [When the database is lost](#when-the-database-is-lost): this mirror may have what the registry lost. Everybody else: ask DIMO whether it was so. If it was, [empty the mirror's database](#emptying-a-database). |
+| `"halted"`, any other reason | The upstream sent a record that the rules do not allow. | Tell DIMO: it may be an attack, and the mirror's log and database are evidence. Save the log first, since a restart ends it. Then [empty the database](#emptying-a-database), with the copy that step 2 there makes. If the mirror halts again at the same record, that record is in the upstream itself. |
 
 A halted mirror does not start again by itself, and a restart does not help as long as the cause is there.
 
@@ -724,7 +1078,7 @@ A halted mirror does not start again by itself, and a restart does not help as l
 | Reason | What it means | What to do |
 |---|---|---|
 | `the registry's entries are not all in place` | The database lacks an entry of the list, or has not reached a pin's `toN`, or the list is empty. The log says which. | Run the Job. If that does not help, compare `registry status` with the pins. |
-| `the receipt key is not in force at the next seq` | The pod has a receipt key that was not authorized yet, or was retired. | [Rotating the receipt key](#rotating-the-receipt-key): a step was skipped, or done too early. |
+| `the receipt key is not in force at the next seq` | The pod has a receipt key that was not authorized yet, or was retired. | If somebody is rotating the key: a step was skipped, or done too early ([Rotating the receipt key](#rotating-the-receipt-key)). **If nobody is**, look at the entries in `registry status`. If there is one that none of you made: [A stolen root key that was used](#a-stolen-root-key-that-was-used). |
 | `the registry takes no classical signature while it is frozen` | Somebody froze the registry. The pod is ready, and post-quantum writes go on. | `registry status` shows when and why. |
 | `the database clock and this process's differ` | One of the two clocks is wrong. | [After the clock was wrong](#after-the-clock-was-wrong). |
 | The pod does not start: `the stored registry entries do not fit this process's settings` | The pins or the network are wrong, or the database is. | Compare them with the last deployment. |
