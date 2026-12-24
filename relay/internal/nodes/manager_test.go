@@ -49,6 +49,7 @@ const (
 // fakeNode is a whole node on one TLS server: service directory, dauth, CAE and
 // din, reached by their real names through client.
 type fakeNode struct {
+	wires  sync.Map // *wire, the connections to it
 	host   string
 	srv    *httptest.Server
 	id     atomic.Pointer[pki]
@@ -155,8 +156,10 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 	n.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { n.hits.Add(1); mux.ServeHTTP(w, r) }))
 	n.srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		id := n.id.Load()
-		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{id.ca.Raw}, PrivateKey: id.key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: id.pool}, nil
+		return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{id.ca.Raw}, PrivateKey: id.key}}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: id.pool,
+			NextProtos: []string{"h2", "http/1.1"}}, nil
 	}}
+	n.srv.EnableHTTP2 = true // as din
 	n.srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, 0)
 	n.srv.StartTLS()
 	t.Cleanup(n.srv.Close)
@@ -171,9 +174,45 @@ func (n *fakeNode) client(timeout time.Duration) *http.Client {
 	tr := c.Transport.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{RootCAs: n.id.Load().pool}
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, network, n.srv.Listener.Addr().String())
+		c, err := new(net.Dialer).DialContext(ctx, network, n.srv.Listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		wire := &wire{Conn: c, closed: make(chan struct{})}
+		n.wires.Store(wire, true)
+		return wire, nil
 	}
 	return c
+}
+
+// wire is a connection that can die as one does when the machine behind it goes:
+// what is sent is accepted, and nothing comes back.
+type wire struct {
+	net.Conn
+	dead   atomic.Bool
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (w *wire) Read(b []byte) (int, error) {
+	n, err := w.Conn.Read(b)
+	if w.dead.Load() {
+		<-w.closed
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (w *wire) Write(b []byte) (int, error) {
+	if w.dead.Load() {
+		return len(b), nil
+	}
+	return w.Conn.Write(b)
+}
+
+func (w *wire) Close() error {
+	w.once.Do(func() { close(w.closed) })
+	return w.Conn.Close()
 }
 
 type routes struct {
@@ -216,7 +255,7 @@ type rig struct {
 	nodes  map[string]*fakeNode
 	tick   func() // one pass of Run's two loops
 
-	recheck, suspect time.Duration
+	recheck, suspect, ping time.Duration
 }
 
 func newRig(t *testing.T, nodes ...*fakeNode) *rig {
@@ -259,6 +298,9 @@ func newRig(t *testing.T, nodes ...*fakeNode) *rig {
 		Conn: func(i Info) *Conn {
 			c := NewConn(i.Hostname, relaycert.Identity{DID: relayDID, Key: key}, quiet())
 			c.HTTP, c.Backoff, c.Recheck, c.Suspect = r.nodes[i.Hostname].client, fast, r.recheck, r.suspect
+			if r.ping > 0 {
+				c.Ping = r.ping
+			}
 			return c
 		},
 		Metrics: &metrics.Collector{}, Log: quiet(), Restart: fast,
@@ -424,6 +466,23 @@ func TestManager_NoRouteJustNow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	assert.ErrorIs(t, r.work(ctx, info, r.Conn(info)), errNoRoute)
+}
+
+// The machine behind the relay's connection to a node goes away without a word. The
+// next events go over a new one, and not over that until the system gives it up.
+func TestManager_DeadConnection(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	r := newRig(t, a)
+	r.recheck, r.ping = time.Hour, 200*time.Millisecond
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	delivers(t, a, 1)
+	r.commits(t, "a", 1)
+	a.wires.Range(func(w, _ any) bool { w.(*wire).dead.Store(true); return true })
+	r.produce(t)
+	delivers(t, a, 2)
 }
 
 // One node that hangs on every connection must not hold up another, the

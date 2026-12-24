@@ -33,6 +33,9 @@ type Conn struct {
 	// Suspect is the least time between two reads of the directory that follow
 	// from din being out of reach, as when its root certificate changed.
 	Suspect time.Duration
+	// Ping is after how long without a word din is asked whether it is there, and
+	// how long it may take to say so.
+	Ping time.Duration
 
 	mu    sync.Mutex
 	din   *deliver.Din
@@ -44,7 +47,7 @@ var errConnecting = errors.New("connecting to the node")
 
 // NewConn is a Conn with production's guards and timings.
 func NewConn(host string, id relaycert.Identity, log *slog.Logger) *Conn {
-	return &Conn{Host: host, Identity: id, HTTP: publicdial.Client, Log: log, Recheck: time.Hour, Suspect: time.Minute, Backoff: deliver.Backoff}
+	return &Conn{Host: host, Identity: id, HTTP: publicdial.Client, Log: log, Recheck: time.Hour, Suspect: time.Minute, Ping: 15 * time.Second, Backoff: deliver.Backoff}
 }
 
 // Din is the node now, or a *deliver.Unavailable saying why not yet.
@@ -107,6 +110,9 @@ func (c *Conn) connected(ctx context.Context) bool {
 	tr := hc.Transport.(*http.Transport)
 	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: n.DinRoots, GetClientCertificate: r.GetClientCertificate}
 	tr.MaxConnsPerHost = 4
+	// All posts share one HTTP/2 connection. Without a ping they would all go into one
+	// whose other end is gone, until the system gives it up after 15 minutes or more.
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: c.Ping, PingTimeout: c.Ping}
 	defer tr.CloseIdleConnections()
 	unreachable := make(chan struct{}, 1)
 	c.set(&deliver.Din{URL: n.Din + "/", Client: hc, Unreachable: func() {
