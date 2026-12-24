@@ -476,6 +476,21 @@ func (s *PostgresStore) Head(ctx context.Context, org string) (Head, error) {
 	return s.head(ctx, s.pool, org)
 }
 
+// exists is ErrNotFound for an org that isn't here. A request asks once about each, as
+// an org that is here stays.
+func (s *PostgresStore) exists(ctx context.Context, org string) error {
+	return onceThere(ctx, org, func() error {
+		var exists bool
+		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orgs WHERE did = $1)`, org).Scan(&exists); err != nil {
+			return fmt.Errorf("query org: %w", err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -789,7 +804,7 @@ func (s *PostgresStore) Current(ctx context.Context, org, collection, rkey strin
 }
 
 func (s *PostgresStore) List(ctx context.Context, org, collection, afterRKey string, limit int) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
@@ -864,7 +879,7 @@ func (s *PostgresStore) memberValues(ctx context.Context, field string, at time.
 }
 
 func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Time) (int, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return 0, err
 	}
 	vehicles, err := s.memberValues(ctx, "vehicle", at, `r.org = $1 AND r.record_json->>'tag' = $2`, org, tag)
@@ -927,7 +942,7 @@ func (s *PostgresStore) strings(ctx context.Context, query string, args ...any) 
 }
 
 func (s *PostgresStore) DelegationsOver(ctx context.Context, org, target string) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.queryStored(ctx, live, `r.org = $1 AND r.collection = 'network.dimo.delegation'
@@ -935,7 +950,7 @@ func (s *PostgresStore) DelegationsOver(ctx context.Context, org, target string)
 }
 
 func (s *PostgresStore) VehicleTags(ctx context.Context, org, vehicle string) ([]string, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'tag' `+currentOf(`r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
@@ -943,7 +958,7 @@ func (s *PostgresStore) VehicleTags(ctx context.Context, org, vehicle string) ([
 }
 
 func (s *PostgresStore) TagVehicles(ctx context.Context, org, tag string) ([]string, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'vehicle' `+currentOf(`r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
@@ -956,7 +971,7 @@ func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, org, uri strin
 }
 
 func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time, after int64) ([]Stored, bool, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, false, err
 	}
 	// In order before the heads are looked up, as a page may end long before the last.
@@ -1009,7 +1024,7 @@ func (s *PostgresStore) GetPending(ctx context.Context, org, id string) (*Pendin
 }
 
 func (s *PostgresStore) ListPending(ctx context.Context, org string, after PendingPlace) (out []Pending, more bool, err error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, false, err
 	}
 	out, page := []Pending{}, newPage(ctx)
@@ -1079,7 +1094,7 @@ func (s *PostgresStore) GetParty(ctx context.Context, did string) (*Party, error
 }
 
 func (s *PostgresStore) Commits(ctx context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
@@ -1096,7 +1111,7 @@ func (s *PostgresStore) Commits(ctx context.Context, org string, afterSeq int64,
 }
 
 func (s *PostgresStore) KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.queryCommits(ctx, func(n int) error { return spend(ctx, n) }, `org = $1 AND collection = $2 AND rkey = $3 ORDER BY seq ASC`, org, collection, rkey)

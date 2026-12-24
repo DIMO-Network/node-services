@@ -101,10 +101,18 @@ type controlWitness struct {
 	states map[string]*control.State
 	asked  []string
 	cut    error
+	// openings are those that were read. Every root asks for the same ones, and a commit
+	// that was there stays.
+	openings map[openingKey]*control.Opening
+}
+
+type openingKey struct {
+	vehicle, controller string
+	era                 uint64
 }
 
 func (r *Resolver) witness() *controlWitness {
-	return &controlWitness{Resolver: r, states: map[string]*control.State{}}
+	return &controlWitness{Resolver: r, states: map[string]*control.State{}, openings: map[openingKey]*control.Opening{}}
 }
 
 func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
@@ -116,6 +124,20 @@ func (w *controlWitness) ControlState(ctx context.Context, vehicle string) (*con
 		w.states[vehicle] = st
 	}
 	return st, err
+}
+
+// Opening is the Resolver's, read once.
+func (w *controlWitness) Opening(ctx context.Context, vehicle string, era uint64, controller string) (*control.Opening, error) {
+	key := openingKey{vehicle, controller, era}
+	o, ok := w.openings[key]
+	if ok {
+		return o, nil
+	}
+	o, err := w.Resolver.Opening(ctx, vehicle, era, controller)
+	if err == nil {
+		w.openings[key] = o
+	}
+	return o, err
 }
 
 // Exclusives is the Resolver's, under the pinned state.

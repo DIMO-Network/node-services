@@ -19,12 +19,17 @@ import (
 // readCounter counts what a question makes the host read.
 type readCounter struct {
 	store.Store
-	histories, bytes, searches int
+	histories, bytes, searches, records int
 }
 
 func (r *readCounter) Roles(ctx context.Context, org, member string) ([]store.Stored, error) {
 	out, err := r.Store.Roles(ctx, org, member)
 	return r.count(out, err)
+}
+
+func (r *readCounter) Current(ctx context.Context, org, collection, rkey string) (*store.Stored, error) {
+	r.records++
+	return r.Store.Current(ctx, org, collection, rkey)
 }
 
 func (r *readCounter) GrantsUnder(ctx context.Context, q store.GrantQuery) ([]store.Stored, error) {
@@ -494,9 +499,9 @@ func TestAuthorize_GoingOnHasAnEnd(t *testing.T) {
 			f.s.repo.Store, f.s.resolver.Store = counted, counted
 			reads := func(who, want string, abilities ...string) int {
 				t.Helper()
-				counted.histories, counted.searches = 0, 0
+				counted.histories, counted.searches, counted.records = 0, 0, 0
 				require.Equal(t, want, f.says(AuthorizeRequest{AnyGrant: true, Caller: who, Abilities: abilities}))
-				return counted.histories + counted.searches
+				return counted.histories + counted.searches + counted.records
 			}
 			first, none := reads("one", "yes", read), reads("none", CodeNotCovered, read, location)
 			assert.Less(t, first, none/5)

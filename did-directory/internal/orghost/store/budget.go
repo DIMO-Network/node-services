@@ -31,6 +31,7 @@ type Budget struct {
 	held, large, pages int
 	caller             string
 	pace               *Pace
+	orgs               map[string]bool // that are here (onceThere)
 }
 
 // Memory is how much requests may hold together of what they read, in bytes. What a
@@ -181,6 +182,21 @@ func Aside(ctx context.Context) (aside context.Context, done func()) {
 	}
 	a := &Budget{Bytes: b.Bytes, Histories: b.Histories, Memory: b.Memory, caller: b.caller, pace: b.pace}
 	return WithBudget(ctx, a), func() { _ = a.Close() }
+}
+
+// onceThere is look, but for an org that the request of ctx found already.
+func onceThere(ctx context.Context, org string, look func() error) error {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	if b == nil || !b.orgs[org] {
+		if err := look(); err != nil || b == nil {
+			return err
+		}
+		if b.orgs == nil {
+			b.orgs = map[string]bool{}
+		}
+		b.orgs[org] = true
+	}
+	return nil
 }
 
 // Answered leaves the request what its answer takes, until Close.

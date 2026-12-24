@@ -151,3 +151,83 @@ func TestAuthorize_TimeIsOver(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrTooMany)
 	assert.ErrorIs(t, err, ErrResolve)
 }
+
+// However many grants start from it, a controller's opening is read once.
+func TestAuthorize_OpeningsAreReadOnce(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "owner")
+			abilities := []string{"telemetry:read", "events:read", "location:approximate", "location:precise"}
+			for i := range abilities {
+				f.grant("owner", "app", fmt.Sprint("app", i), delegation.Record{Abilities: abilities[:i+1]})
+				f.grant("owner", "app", fmt.Sprint("zapp", i), delegation.Record{Abilities: abilities[:len(abilities)-i]})
+			}
+			counted := &haltedStore{Store: st}
+			f.s.repo.Store, f.s.resolver.Store = counted, counted
+			reads := func(abilities ...string) int64 {
+				counted.openings.Store(0)
+				require.Equal(t, "yes", f.says(AuthorizeRequest{AnyGrant: true, Caller: "app", Abilities: abilities}))
+				return counted.openings.Load()
+			}
+			one := reads(abilities[0])
+			assert.Positive(t, one)
+			assert.Equal(t, one, reads(abilities...), "after grants that give less")
+		})
+	}
+}
+
+// What large but ordinary fleets ask is far below what makes a question a costly one:
+// staff with ten roles, chains of three orgs in which members wrote the grants, bookings
+// to come that hold the vehicle, and the app of somebody who sold it.
+func TestAuthorize_OrdinaryQuestions(t *testing.T) {
+	pg := stores(t)["postgres"]
+	if pg == nil {
+		t.Skip("no " + store.TestDatabaseURLEnv)
+	}
+	const read, unlock = "telemetry:read", "command:unlock"
+	both := []string{read, unlock}
+	f := newFlood(t, pg, "first", "second", "owner")
+	f.s.resolver.most = 0
+	fleet := delegation.Covers{Tag: f.tagged("owner", "fleet", "m")}
+	roles := func(org, who string, n int) {
+		for i := range n {
+			covers := delegation.Covers{Tag: f.tagged(org, fmt.Sprint(who, i), fmt.Sprint(who, i))}
+			if i == n-1 {
+				covers = delegation.Covers{Inherit: true}
+			}
+			role := roleRecord(f.prefix+org, f.prefix+who, covers, read, unlock, "delegation:create", "delegation:manage")
+			f.put(org, delegation.CollectionRole, fmt.Sprint(who, i), policy(t, &role))
+		}
+	}
+	for _, org := range []string{"owner", "platform", "agency"} {
+		roles(org, "author", 3)
+		roles(org, org+"-staff", 10)
+	}
+	roles("first", "first-staff", 10)
+	f.grant("first", "old-app", "old", delegation.Record{Abilities: []string{read}})
+	f.by = f.prefix + "author"
+	f.grant("owner", "app", "app", delegation.Record{Abilities: both, Covers: fleet})
+	platform := f.grant("owner", "platform", "platform", delegation.Record{Abilities: both, Covers: fleet, Redelegate: passesOn(3, true)})
+	agency := f.grant("platform", "agency", "agency", delegation.Record{Abilities: both, Basis: []string{platform}, Covers: delegation.Covers{Inherit: true}, Redelegate: passesOn(2, true)})
+	for i := range 6 {
+		f.grant("agency", fmt.Sprint("renter", i), fmt.Sprint("booking", i), delegation.Record{
+			Abilities: both, Basis: []string{agency}, Exclusive: []string{unlock}, NarrowToCustody: true, Validity: delegation.Window{From: tp(day(9 + i))},
+		})
+	}
+	f.by = ""
+	most := 0
+	for _, who := range []string{"owner", "owner-staff", "app", "platform", "platform-staff", "agency", "agency-staff", "renter0", "renter5", "old-app", "first-staff", "nobody"} {
+		for _, abilities := range [][]string{{read}, both, append(both, "location:precise")} {
+			budget, pace := requestBudget, store.Pace{Statements: ordinaryStatements, Bytes: ordinaryBytes, Turn: func() error { return nil }}
+			ctx := store.WithBudget(t.Context(), &budget)
+			store.SetPace(ctx, &pace)
+			_, _, err := f.s.answer(ctx, AuthorizeRequest{AnyGrant: true, Caller: f.prefix + who, Vehicle: f.car, Abilities: abilities}, f.at)
+			statements, bytes := pace.Made()
+			t.Logf("%s, %d abilities: %d statements, %d KiB, %v", who, len(abilities), statements, bytes>>10, err)
+			assert.Less(t, statements, ordinaryStatements/2, who)
+			assert.Less(t, bytes, ordinaryBytes/2, who)
+			most = max(most, statements)
+		}
+	}
+	assert.Greater(t, most, 30)
+}

@@ -80,3 +80,28 @@ func TestPace(t *testing.T) {
 	cancel()
 	assert.ErrorIs(t, spend(ended, 1), context.Canceled)
 }
+
+// Whether an org is here is asked once for a request, and again when it wasn't.
+func TestExists_OncePerRequest(t *testing.T) {
+	s, ok := stores(t)["postgres"].(*PostgresStore)
+	if !ok {
+		t.Skip("no " + TestDatabaseURLEnv)
+	}
+	b := &Budget{Bytes: 1 << 20, Histories: 100}
+	ctx := WithBudget(t.Context(), b)
+	p := &Pace{Statements: 1000, Bytes: 1 << 20}
+	SetPace(ctx, p)
+	made := func(org string, want error) int {
+		before, _ := p.Made()
+		_, err := s.KeyCommits(ctx, org, "c", "k")
+		assert.ErrorIs(t, err, want)
+		after, _ := p.Made()
+		return after - before
+	}
+	org := newOrg(t, s)
+	assert.Equal(t, 2, made(org, nil))
+	assert.Equal(t, 1, made(org, nil))
+	assert.Equal(t, 1, made(org+"-later", ErrNotFound))
+	require.NoError(t, s.CreateOrg(t.Context(), Org{DID: org + "-later", KeyEnc: []byte("sealed")}))
+	assert.Equal(t, 2, made(org+"-later", nil))
+}

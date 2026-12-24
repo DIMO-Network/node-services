@@ -162,7 +162,7 @@ func (s *PostgresStore) AssignedBy(ctx context.Context, assignee, vehicle, org s
 }
 
 func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle string) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.withHistory(ctx, "memberships", live, `r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
@@ -170,7 +170,7 @@ func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle strin
 }
 
 func (s *PostgresStore) Roles(ctx context.Context, org, member string) ([]Stored, error) {
-	if _, err := s.head(ctx, s.pool, org); err != nil {
+	if err := s.exists(ctx, org); err != nil {
 		return nil, err
 	}
 	return s.withHistory(ctx, "roles", ``, `r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
