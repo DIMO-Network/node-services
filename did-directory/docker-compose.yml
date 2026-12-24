@@ -15,21 +15,53 @@ services:
       timeout: 5s
       retries: 5
 
-  directory:
-    build:
+  # The local registry's keys and the first entry of its log. The first run makes
+  # them, and later ones leave them as they are. A volume that holds a part of them
+  # stops the start: `docker compose down -v` clears it, database included.
+  #
+  # A named volume starts as a copy of the image's folder that it is mounted on, owner
+  # included. /home/nonroot is the one that the image's user owns, so that user can
+  # write here without a shell or a root step.
+  registry-init:
+    build: &did-directory
       context: ..
       target: did-directory
-    environment:
+    command: ["registry", "init", "--if-missing", "--network", "local", "--dir", "/home/nonroot/registry"]
+    volumes:
+      - registry:/home/nonroot
+
+  # Stores the entries that the database does not hold yet, as the Job of a deployment
+  # does before its pods start.
+  registry-apply:
+    build: *did-directory
+    environment: &registry
       DATABASE_URL: "postgres://dimo:dimo@postgres:5432/dimo_did?sslmode=disable"
-      PORT: "8080"
       REGISTRY_NETWORK: "local"
-    ports:
-      - "8080:8080"
+      REGISTRY_ROOT_KEYS_FILE: /home/nonroot/registry/roots.json
+      REGISTRY_ENTRIES_FILE: /home/nonroot/registry/entries.json
+      RECEIPT_KEY_SEED_FILE: /home/nonroot/registry/receipt.seed
+    command: ["registry", "apply"]
+    volumes:
+      - registry:/home/nonroot:ro
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["-settings", "/dev/null"]
+      registry-init:
+        condition: service_completed_successfully
 
+  directory:
+    build: *did-directory
+    environment:
+      <<: *registry
+      PORT: "8080"
+    volumes:
+      - registry:/home/nonroot:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      registry-apply:
+        condition: service_completed_successfully
+    command: ["-settings", "/dev/null"]
 
   org-host:
     build:
@@ -55,3 +87,6 @@ services:
       directory:
         condition: service_started
     command: ["-settings", "/dev/null"]
+
+volumes:
+  registry:
