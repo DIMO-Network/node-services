@@ -504,6 +504,9 @@ func (s *Server) register(c *fiber.Ctx) error {
 			"code":  "temporarily_unavailable",
 		})
 	}
+	if store.IsBusy(err) {
+		return s.fail(c, err)
+	}
 	if err != nil {
 		s.log.Error().Err(err).Str("org", org).Msg("register org")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
@@ -784,8 +787,12 @@ const (
 // codeTooMuch is for what takes more records to judge than are read for one request.
 const codeTooMuch = "too_much"
 
-// busy answers a request that needs memory which others have just now.
-func (s *Server) busy(c *fiber.Ctx) error {
+// busy answers a request that needs memory which others have just now, or had to wait
+// too long for the database.
+func (s *Server) busy(c *fiber.Ctx, err error) error {
+	if !errors.Is(err, store.ErrBusy) {
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("the database took too long")
+	}
 	c.Set(fiber.HeaderRetryAfter, "1")
 	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "busy, retry later", "code": "busy"})
 }
@@ -793,8 +800,8 @@ func (s *Server) busy(c *fiber.Ctx) error {
 // fail maps a repository or registry error to a response.
 func (s *Server) fail(c *fiber.Ctx, err error) error {
 	switch {
-	case errors.Is(err, store.ErrBusy):
-		return s.busy(c)
+	case store.IsBusy(err):
+		return s.busy(c, err)
 	case errors.Is(err, store.ErrTooMany):
 		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("request needs more than it may read")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "this takes more records than are read for one request", "code": codeTooMuch})

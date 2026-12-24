@@ -613,8 +613,8 @@ func (s *Server) refuse(c *fiber.Ctx, log zerolog.Logger, uri string, err error)
 			log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path())).Str("code", "not_found").Msg("evaluation refused")
 		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error(), "code": "not_found"})
-	case errors.Is(err, store.ErrBusy):
-		return s.busy(c)
+	case store.IsBusy(err):
+		return s.busy(c, err)
 	case errors.Is(err, ErrResolve):
 		log.Error().Str("error", logErr(err)).Str("uri", logName(uri)).Msg("evaluation: resolver failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

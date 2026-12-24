@@ -25,9 +25,36 @@ type PostgresStore struct {
 	filled chan struct{}
 }
 
+// statementTimeout is how long a statement for a request may take, unless the
+// connection string sets a statement_timeout. The database goes on with one whose
+// caller has left, and there are few connections, so a slow one is in everybody's way.
+// dauth waits ten seconds for an answer: this is less, so that it gets one. What
+// isn't for a request has all the time it takes (untimed).
+const statementTimeout = "8s"
+
+// queryCanceled is the code of a statement that took longer.
+const queryCanceled = "57014"
+
+// IsBusy is whether err is for want of room or time that there may be in a moment:
+// ErrBusy, or a statement that took too long. It is no answer to what was asked.
+func IsBusy(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.Is(err, ErrBusy) || errors.As(err, &pgErr) && pgErr.Code == queryCanceled
+}
+
 // NewPostgresStore connects to connStr and ensures the schema exists.
 func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (*PostgresStore, error) {
-	pool, err := pgxpool.New(ctx, connStr)
+	cfg, err := pgxpool.ParseConfig(connStr)
+	if err != nil {
+		return nil, fmt.Errorf("pgxpool config: %w", err)
+	}
+	if _, set := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !set {
+		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, `SET statement_timeout = '`+statementTimeout+`'`)
+			return err
+		}
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool new: %w", err)
 	}
@@ -159,21 +186,26 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	// Not IF NOT EXISTS: that takes the strongest lock also when there is nothing
 	// to do, and every start would hold up whoever reads or writes.
 	var opens bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('commits') AND attname = 'opens' AND NOT attisdropped)`).Scan(&opens); err != nil {
-		return fmt.Errorf("query columns: %w", err)
+	hashed := map[string]bool{}
+	if err := s.untimed(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('commits') AND attname = 'opens' AND NOT attisdropped)`).Scan(&opens); err != nil {
+			return fmt.Errorf("query columns: %w", err)
+		}
+		rows, err := tx.Query(ctx, `SELECT indexname, indexdef LIKE '%md5(%' FROM pg_indexes WHERE schemaname = current_schema()`)
+		if err != nil {
+			return fmt.Errorf("query indexes: %w", err)
+		}
+		var name string
+		var md5 bool
+		if _, err := pgx.ForEachRow(rows, []any{&name, &md5}, func() error { hashed[name] = md5; return nil }); err != nil {
+			return fmt.Errorf("scan indexes: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if !opens {
 		steps = append(steps, `ALTER TABLE commits ADD COLUMN IF NOT EXISTS opens TEXT`)
-	}
-	rows, err := s.pool.Query(ctx, `SELECT indexname, indexdef LIKE '%md5(%' FROM pg_indexes WHERE schemaname = current_schema()`)
-	if err != nil {
-		return fmt.Errorf("query indexes: %w", err)
-	}
-	hashed := map[string]bool{}
-	var name string
-	var md5 bool
-	if _, err := pgx.ForEachRow(rows, []any{&name, &md5}, func() error { hashed[name] = md5; return nil }); err != nil {
-		return fmt.Errorf("scan indexes: %w", err)
 	}
 	for _, ix := range indexes {
 		h, ok := hashed[ix.name]
@@ -192,10 +224,20 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	return nil
 }
 
+// untimed runs fn in a transaction whose statements may take as long as they take.
+func (s *PostgresStore) untimed(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
 // step is one transaction of a start. Each takes its locks, does what is quick,
 // and lets go: with two in one, a start and a writer could wait for each other.
 func (s *PostgresStore) step(ctx context.Context, sql string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.untimed(ctx, func(tx pgx.Tx) error {
 		// Two instances starting at once would race to create the same tables,
 		// which Postgres reports as a duplicate type rather than tolerating.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('org_host_schema'))`); err != nil {
@@ -342,12 +384,16 @@ func (s *PostgresStore) RecordProof(ctx context.Context, p Proof, now time.Time,
 	return nil
 }
 
-func (s *PostgresStore) DeleteExpiredProofs(ctx context.Context, now time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM dpop_proofs WHERE expires_at <= $1`, now)
+func (s *PostgresStore) DeleteExpiredProofs(ctx context.Context, now time.Time) (deleted int64, err error) {
+	err = s.untimed(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM dpop_proofs WHERE expires_at <= $1`, now)
+		deleted = tag.RowsAffected()
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("delete expired dpop proofs: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }
 
 func (s *PostgresStore) HasLocalOrgs(ctx context.Context) (bool, error) {
@@ -568,7 +614,7 @@ const fillBatch = 500
 func (s *PostgresStore) fillOpenings(ctx context.Context) (done int, err error) {
 	for {
 		var list []opening
-		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		err := s.untimed(ctx, func(tx pgx.Tx) error {
 			rows, err := tx.Query(ctx, `SELECT org, seq, `+openingSQL+` FROM commits WHERE `+unopened+` LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`, fillBatch)
 			if err != nil {
 				return fmt.Errorf("query openings: %w", err)
@@ -1151,21 +1197,20 @@ func (s *PostgresStore) DeleteIssuer(ctx context.Context, nodeID string) (*Issue
 }
 
 func (s *PostgresStore) ListIssuers(ctx context.Context) ([]IssuerRegistration, error) {
-	// In byte order, as the memory store sorts, whatever the database's collation.
-	rows, err := s.pool.Query(ctx, `SELECT `+issuerColumns+` FROM issuer_registrations ORDER BY node_id COLLATE "C"`)
+	out := []IssuerRegistration{}
+	err := s.untimed(ctx, func(tx pgx.Tx) error {
+		// In byte order, as the memory store sorts, whatever the database's collation.
+		rows, err := tx.Query(ctx, `SELECT `+issuerColumns+` FROM issuer_registrations ORDER BY node_id COLLATE "C"`)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.AppendRows(out, rows, func(row pgx.CollectableRow) (IssuerRegistration, error) { return scanIssuer(row) })
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query issuers: %w", err)
 	}
-	defer rows.Close()
-	out := []IssuerRegistration{}
-	for rows.Next() {
-		r, err := scanIssuer(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan issuer: %w", err)
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // Busy reports whether the pool is saturated and still working: every

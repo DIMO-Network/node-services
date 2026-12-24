@@ -340,7 +340,7 @@ func TestStore_UncastableMembershipTimes(t *testing.T) {
 // on. These lookups run for every /authorize about the vehicle, so none may read
 // what they wrote, and the grant and the hold that are real must still be found.
 func TestPostgresStore_StrangersRecords(t *testing.T) {
-	dbURL, _ := schemaOfItsOwn(t)
+	dbURL, admin := schemaOfItsOwn(t)
 	s, err := NewPostgresStore(t.Context(), dbURL, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
@@ -369,7 +369,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 	fill := func(n int, foreign, car string) {
 		t.Helper()
 		if foreign == "" {
-			_, err := s.pool.Exec(t.Context(), `INSERT INTO orgs (did, signing_key_ref, created_at) SELECT 'did:dimo:ordinary-' || i, 'x', now() FROM generate_series(1, $1::int) i`, n)
+			_, err := admin.Exec(t.Context(), `INSERT INTO orgs (did, signing_key_ref, created_at) SELECT 'did:dimo:ordinary-' || i, 'x', now() FROM generate_series(1, $1::int) i`, n)
 			require.NoError(t, err)
 		}
 		exclusive := `'dimo:exclusive', json_build_array('x'), 'dimo:redelegate', json_build_object('mode', 'attenuated', 'exclusive', true))`
@@ -391,7 +391,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 			if foreign == "" {
 				r.by = ""
 			}
-			_, err := s.pool.Exec(t.Context(), `
+			_, err := admin.Exec(t.Context(), `
 				INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig, opens)
 				SELECT o, $4::int + i, 'c' || ($4::int + i), '', 'r' || i, 'create', $5::text,
 					CASE WHEN $5::text LIKE '%vehicleControl' THEN v ELSE $4::int || '-' || i END,
@@ -400,12 +400,12 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 					FROM generate_series(1, $6::int) i) x`, r.by, car, member, (i+1)*1_000_000, r.coll, n)
 			require.NoError(t, err)
 		}
-		_, err := s.pool.Exec(t.Context(), `INSERT INTO heads (org, collection, rkey, record_seq) SELECT org, collection, rkey, max(seq) FROM commits GROUP BY 1, 2, 3 ON CONFLICT DO NOTHING`)
+		_, err := admin.Exec(t.Context(), `INSERT INTO heads (org, collection, rkey, record_seq) SELECT org, collection, rkey, max(seq) FROM commits GROUP BY 1, 2, 3 ON CONFLICT DO NOTHING`)
 		require.NoError(t, err)
 	}
 	// The database's statistics are from before they came, and later from after.
 	fill(2_000, "", "")
-	_, err = s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
+	_, err = admin.Exec(t.Context(), `ANALYZE commits, heads`)
 	require.NoError(t, err)
 	const strangers = 50_000
 	fill(strangers, foreign, car)
@@ -420,7 +420,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 	}
 	for _, analyzed := range []bool{false, true} {
 		if analyzed {
-			_, err := s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
+			_, err := admin.Exec(t.Context(), `ANALYZE commits, heads`)
 			require.NoError(t, err)
 		}
 		// After five times Postgres may plan without the values, so those before and
@@ -447,7 +447,7 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 		var reads []time.Duration
 		for range 5 {
 			start, n := time.Now(), 0
-			require.NoError(t, s.pool.QueryRow(t.Context(), `SELECT count(record_json->>'assignee') FROM commits WHERE org = $1 AND collection = 'network.dimo.delegation'`, foreign).Scan(&n))
+			require.NoError(t, admin.QueryRow(t.Context(), `SELECT count(record_json->>'assignee') FROM commits WHERE org = $1 AND collection = 'network.dimo.delegation'`, foreign).Scan(&n))
 			require.GreaterOrEqual(t, n, strangers)
 			reads = append(reads, time.Since(start))
 		}
