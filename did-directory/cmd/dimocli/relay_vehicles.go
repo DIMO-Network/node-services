@@ -463,8 +463,15 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		}
 	}
 	since, err := f.controls(ctx, car)
+	if errors.Is(err, errNotOurs) {
+		// A lost opening looks the same as a DID that went with a sale, so whether
+		// the vehicle starts again under a new one is for the person to say.
+		err = fmt.Errorf("%w. If its DID was sold with the vehicle, run disconnect for it, whatever that answers, take %s out of %s, and connect again: the vehicle gets a new DID", err, token, vehicleBookPath(f.Controller))
+	}
 	return car, since, err
 }
+
+var errNotOurs = errors.New("doesn't control it now")
 
 // deleted says whether car's DID is deactivated, which is for good.
 func (f *fleet) deleted(ctx context.Context, car string) (bool, error) {
@@ -506,7 +513,7 @@ func (f *fleet) controls(ctx context.Context, car string) (*time.Time, error) {
 		return nil, fmt.Errorf("its control opening: %w", err)
 	}
 	if !opens(opening) {
-		return nil, fmt.Errorf("%s doesn't control it now, or the opening of its present era isn't in %s", f.Controller, keystoreDir())
+		return nil, fmt.Errorf("%s %w, or the opening of its present era isn't in %s", f.Controller, errNotOurs, keystoreDir())
 	}
 	if err := f.write(ctx, delegation.CollectionVehicleControl, car, opening); err != nil {
 		return nil, fmt.Errorf("write its control record: %w", err)

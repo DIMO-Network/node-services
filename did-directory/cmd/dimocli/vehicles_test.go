@@ -297,6 +297,31 @@ func TestNewEra(t *testing.T) {
 	assert.Empty(t, w.took())
 }
 
+// A vehicle whose DID was sold with it, and that was bought back without: connect
+// can't tell that from a lost opening, so it says what to do.
+func TestConnect_DIDWasSold(t *testing.T) {
+	w := newRelayWorld(t)
+	require.NoError(t, w.connect("1"))
+	car := w.f.book["1"].DID
+	w.sell(car, false)
+	require.NoError(t, os.Remove(openingFilePath(car)))
+	assert.Error(t, w.connect("1"))
+	assert.Contains(t, w.out.String(), "If its DID was sold with the vehicle, run disconnect for it, whatever that answers, take 1 out of "+vehicleBookPath(w.f.Controller)+", and connect again: the vehicle gets a new DID")
+	assert.Equal(t, car, w.f.book["1"].DID)
+
+	w.out.Reset()
+	assert.Error(t, w.f.shareAll(t.Context(), w.car(), []string{car}, []string{"telemetry:read"}, yes))
+	assert.Contains(t, w.out.String(), "doesn't control it now")
+	assert.NotContains(t, w.out.String(), "sold with", "it helps with connect only")
+
+	_ = w.f.disconnectAll(t.Context(), []string{"1"})
+	delete(w.f.book, "1")
+	require.NoError(t, w.f.book.save(w.f.Controller))
+	w.out.Reset()
+	require.NoError(t, w.connect("1"), w.out.String())
+	assert.NotEqual(t, car, w.f.book["1"].DID)
+}
+
 // A record that dimocli can't read is no grant to go by: grant replaces its own, and
 // revoke says that there is one it leaves.
 func TestGrantAndRevoke_UnreadableRecords(t *testing.T) {
