@@ -36,11 +36,19 @@ func TestMaterializerMetricsLazyRegistration(t *testing.T) {
 		families, err = prometheus.DefaultGatherer.Gather()
 		require.NoError(t, err)
 		var found bool
+		poison := map[string]float64{}
 		for _, f := range families {
-			if f.GetName() == "dq_materializer_cursor_snapshot_id" {
+			switch f.GetName() {
+			case "dq_materializer_cursor_snapshot_id":
 				found = true
+			case "dq_materializer_blob_poison_total":
+				for _, m := range f.GetMetric() {
+					poison[m.GetLabel()[0].GetValue()] = m.GetCounter().GetValue()
+				}
 			}
 		}
+		assert.Equal(t, map[string]float64{poisonOversize: 0, poisonDecrypt: 0, poisonSealedNoKey: 0}, poison,
+			"each reason at 0 from the start, or an alert misses the first blob")
 		require.True(t, found, "constructing a materializer must register dq_materializer_*")
 		return
 	}

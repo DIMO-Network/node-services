@@ -241,6 +241,13 @@ var (
 	})
 )
 
+// Reasons of blobPoisonTotal.
+const (
+	poisonOversize    = "oversize"
+	poisonDecrypt     = "decrypt"
+	poisonSealedNoKey = "sealed_no_key"
+)
+
 // registerMetricsOnce guards registerMetrics: New and NewDuckLakeMaterializer
 // both call it, and tests construct many runners per process.
 var registerMetricsOnce sync.Once
@@ -248,9 +255,14 @@ var registerMetricsOnce sync.Once
 // registerMetrics exports the dq_materializer_* set with the default registry.
 // Called from the materializer constructors (New, NewDuckLakeMaterializer) so
 // only processes that actually run a materializer expose the series — see the
-// package var block for why query-fleet pods must not (H2).
+// package var block for why query-fleet pods must not (H2). Every poison reason
+// is initialised to 0: increase() doesn't see a series that begins at 1, and one
+// skipped blob is lost data already.
 func registerMetrics() {
 	registerMetricsOnce.Do(func() {
+		for _, reason := range []string{poisonOversize, poisonDecrypt, poisonSealedNoKey} {
+			blobPoisonTotal.WithLabelValues(reason)
+		}
 		prometheus.MustRegister(
 			lagSeconds, commitLagSeconds, eventAgeSeconds, batchesTotal, rowsTotal, errorsTotal,
 			pruneErrorsTotal, passErrorsTotal, rollupRefreshSeconds,

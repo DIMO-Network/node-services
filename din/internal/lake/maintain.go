@@ -718,6 +718,7 @@ func (m *Maintainer) reportConsumerHealth(ctx context.Context) {
 		return
 	}
 	for _, c := range stale {
+		consumerDropped.WithLabelValues(c.Name) // at 0 before anything is lost: increase() doesn't see a series that begins higher
 		lost, err := m.lake.UnconsumedExpiringCount(ctx, c.SnapshotID, cutoff)
 		if err != nil {
 			m.log.Warn().Err(err).Str("consumer", c.Name).Msg("checking dropped-consumer backlog failed")

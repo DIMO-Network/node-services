@@ -1881,15 +1881,15 @@ func (m *DuckLakeMaterializer) resolveBlobs(ctx context.Context, events []cloude
 				m.log.Error().Err(err).Str("id", events[idx].ID).Str("blob", blobKeys[idx]).
 					Msg("raw_events blob payload permanently missing; skipping row")
 			case eventrepo.IsObjectTooLarge(err):
-				blobPoisonTotal.WithLabelValues("oversize").Inc()
+				blobPoisonTotal.WithLabelValues(poisonOversize).Inc()
 				m.log.Error().Err(err).Str("id", events[idx].ID).Str("blob", blobKeys[idx]).
 					Msg("raw_events blob payload exceeds max object size; skipping poison row")
 			case errors.Is(err, errSealedNoKey):
-				blobPoisonTotal.WithLabelValues("sealed_no_key").Inc()
+				blobPoisonTotal.WithLabelValues(poisonSealedNoKey).Inc()
 				m.log.Error().Err(err).Str("id", events[idx].ID).Str("blob", blobKeys[idx]).
 					Msg("raw_events blob payload is sealed but BLOB_ENCRYPTION_KEY is not configured; skipping poison row (set BLOB_ENCRYPTION_KEY)")
 			case blobcrypt.IsDecryptError(err):
-				blobPoisonTotal.WithLabelValues("decrypt").Inc()
+				blobPoisonTotal.WithLabelValues(poisonDecrypt).Inc()
 				m.log.Error().Err(err).Str("id", events[idx].ID).Str("blob", blobKeys[idx]).
 					Msg("raw_events blob payload failed to decrypt (wrong BLOB_ENCRYPTION_KEY or corruption); skipping poison row")
 			default:
