@@ -52,6 +52,18 @@ func (l Line) Seq() int64 {
 	}
 }
 
+// CreatedAt is the record's time, as the line has it.
+func (l Line) CreatedAt() string {
+	switch {
+	case l.Op != nil:
+		return l.Op.CreatedAt
+	case l.Entry != nil:
+		return l.Entry.CreatedAt
+	default:
+		return ""
+	}
+}
+
 // MarshalJSON writes the record that is set, as itself.
 func (l Line) MarshalJSON() ([]byte, error) {
 	switch {
