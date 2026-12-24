@@ -1,6 +1,7 @@
 package links
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
@@ -61,12 +62,12 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping is whether the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, created_at, last_sent_at`
+const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, created_at, last_sent_at, seen_owner`
 
 func scan(row pgx.CollectableRow) (Link, error) {
 	var l Link
 	var tok int64
-	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.CreatedAt, &l.LastSentAt)
+	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.CreatedAt, &l.LastSentAt, &l.SeenOwner)
 	l.TokenID = uint64(tok)
 	return l, err
 }
@@ -88,7 +89,7 @@ func (s *Store) Checked(ctx context.Context) ([]Link, error) {
 }
 
 // Returning is Checked and the vehicles that were stopped because their owner
-// changed, which come back when it is the same again (OwnerBack).
+// changed, which may come back when it is the same again (OwnersBack).
 func (s *Store) Returning(ctx context.Context) ([]Link, error) {
 	return s.list(ctx, `WHERE state = 'linked' OR (state = 'stopped' AND reason = $1) ORDER BY owner_checked, token_id`, OwnerChanged)
 }
@@ -165,27 +166,56 @@ func (s *Store) Delete(ctx context.Context, token uint64, controller, owner stri
 }
 
 // StopOwner stops l unless its owner is not the one that was checked any more.
-func (s *Store) StopOwner(ctx context.Context, l Link) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'stopped', reason = $3, updated_at = now() WHERE token_id = $1 AND owner_address = $2 AND state = 'linked'`,
-		int64(l.TokenID), l.Owner, OwnerChanged)
+// newest is the newest vehicle that identity-api knows.
+func (s *Store) StopOwner(ctx context.Context, l Link, newest uint64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'stopped', reason = $3, sold_at = now(), sold_newest = $4, back_since = NULL, updated_at = now()
+		WHERE token_id = $1 AND owner_address = $2 AND state = 'linked'`, int64(l.TokenID), l.Owner, OwnerChanged, int64(newest))
 	return err
 }
 
-// OwnerBack undoes StopOwner, from now on: what was recorded meanwhile may be
-// somebody else's.
-func (s *Store) OwnerBack(ctx context.Context, l Link) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'linked', reason = '', linked_at = now(), updated_at = now()
-		WHERE token_id = $1 AND owner_address = $2 AND state = 'stopped' AND reason = $3`, int64(l.TokenID), l.Owner, OwnerChanged)
-	return err
-}
+// When StopOwner is undone.
+const (
+	// UndoFor is how old a stop may be. After that the driver connects again.
+	UndoFor = 72 * time.Hour
+	// UndoAfter is how long the same owner has to be named in every check.
+	UndoAfter = time.Hour
+)
 
-// OwnersSeen records that the owners of tokens were read just now.
-func (s *Store) OwnersSeen(ctx context.Context, tokens []uint64) error {
+// OwnersBack undoes StopOwner for those of tokens, which are the stopped vehicles
+// that identity-api names the old owner of, for which that has lasted, from now on:
+// what was recorded meanwhile may be somebody else's. Every other stopped one
+// begins anew. A check that says nothing about any calls it without tokens.
+//
+// identity-api may be behind, and name the owner from before a sale. It is, for
+// sure, when it knows no vehicle as new as at the time of the stop.
+func (s *Store) OwnersBack(ctx context.Context, tokens []uint64, newest uint64) error {
 	ids := make([]int64, len(tokens))
 	for i, t := range tokens {
 		ids[i] = int64(t)
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE links SET owner_checked = now() WHERE token_id = ANY($1)`, ids)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE links SET back_since = CASE WHEN token_id = ANY($2) AND sold_at > now() - $3::interval AND sold_newest <= $4
+				THEN COALESCE(back_since, now()) END
+			WHERE state = 'stopped' AND reason = $1`, OwnerChanged, ids, UndoFor, int64(newest)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE links SET state = 'linked', reason = '', linked_at = now(), back_since = NULL, updated_at = now()
+			WHERE state = 'stopped' AND reason = $1 AND back_since <= now() - $2::interval`, OwnerChanged, UndoAfter)
+		return err
+	})
+}
+
+// NoOwner is a Link's SeenOwner for a vehicle that identity-api doesn't know.
+const NoOwner = "none"
+
+// OwnersSeen records whom identity-api named just now, by token, "" for nobody.
+func (s *Store) OwnersSeen(ctx context.Context, owners map[uint64]string) error {
+	var ids []int64
+	var names []string
+	for t, owner := range owners {
+		ids, names = append(ids, int64(t)), append(names, cmp.Or(owner, NoOwner))
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE links SET owner_checked = now(), seen_owner = o.name FROM unnest($1::bigint[], $2::text[]) AS o (token, name) WHERE token_id = o.token`, ids, names)
 	return err
 }
 

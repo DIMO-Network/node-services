@@ -50,7 +50,16 @@ If no owner pass, or no address check, has completed for 60 minutes, or a pod co
 
 **While identity-api is behind it may name a former owner.** `PUT` asks it about up to 99 connected vehicles as well, and answers 503 when it doesn't know most of them. That sees the first part of reading the chain again. What it doesn't see: a relay with fewer than 10 vehicles, and the later part, when every vehicle is known but some with a former owner. Then somebody who sold a car can connect it with a DID of their own, until identity-api has caught up and the next check of the owners is done.
 
-**A vehicle that was stopped because its owner changed goes on by itself** when the same owner has it again, and with it what is recorded from then on. So a wrong answer of identity-api costs a car's data while it lasts, and nobody has to connect again. When all vehicles of one wallet move to one other, only those are stopped. When over half of all vehicles really go to different new owners at once, the check fails, and all sending stops after an hour, until enough of them are connected again or disconnected.
+**A vehicle that was stopped because its owner changed can go on by itself**, since identity-api may have been wrong. All of this has to hold:
+
+- the stop is less than 72 hours old;
+- for an hour, every check named the owner from before the stop;
+- each of those checks was complete, and found no other vehicle's owner changed, among at least 10 that are sending;
+- identity-api knows a vehicle as new as the newest at the time of the stop.
+
+What was recorded while it was stopped is not sent. In every other case the driver connects again. What remains: identity-api is behind, doesn't move on for an hour, and is there between the minting of the newest vehicle and the sale of one that was right to be stopped. Then the node of who sold it gets the buyer's data, until the next check after identity-api has caught up.
+
+When all vehicles of one wallet move to one other, only those are stopped. When over half of all vehicles really go to different new owners at once, the check fails, and all sending stops after an hour, until enough of them are connected again or disconnected.
 
 ## What happens to an event
 

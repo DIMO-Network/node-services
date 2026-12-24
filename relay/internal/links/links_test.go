@@ -131,7 +131,7 @@ func TestStore_Connect(t *testing.T) {
 	l.Owner = wallet(2)
 	sold := connect(t, s, l)
 	assert.True(t, sold.Since().After(moved.Since()))
-	require.NoError(t, s.StopOwner(t.Context(), sold))
+	require.NoError(t, s.StopOwner(t.Context(), sold, 1))
 	back := connect(t, s, l)
 	assert.True(t, back.Since().After(sold.Since()), "a link that was stopped")
 	assert.Equal(t, Linked, back.State)
@@ -155,7 +155,7 @@ func TestStore_ConnectConflicts(t *testing.T) {
 
 	// A stopped row doesn't keep it either.
 	l, _ := get(t, s, 2)
-	require.NoError(t, s.StopOwner(t.Context(), l))
+	require.NoError(t, s.StopOwner(t.Context(), l, 1))
 	third := same
 	third.TokenID = 3
 	connect(t, s, third)
@@ -264,7 +264,7 @@ func TestStore_Purge(t *testing.T) {
 	connect(t, s, link(1, "a"))
 	connect(t, s, link(2, "a"))
 	l, _ := get(t, s, 1)
-	require.NoError(t, s.StopOwner(t.Context(), l))
+	require.NoError(t, s.StopOwner(t.Context(), l, 1))
 	require.NoError(t, s.Purge(t.Context(), time.Hour))
 	_, ok := get(t, s, 1)
 	assert.True(t, ok)
