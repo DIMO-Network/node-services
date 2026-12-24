@@ -187,7 +187,8 @@ client: `SIGNIN_RATE_LIMIT_PER_SECOND` requests a second (default 5), with a
 burst of twice that (10 by default), so a sign-in, which takes one of each,
 costs two. A client is an IPv4 address, or an IPv6 /64 (one subscriber is
 usually given a whole /64). `0` turns the limit off. The discovery and JWKS
-routes are not limited, and neither is `/exchange`.
+routes are not limited. `/exchange` has a limit of its own, for each caller
+([below](#exchange-rate-limit)).
 
 For integrators: either endpoint may answer
 
@@ -335,7 +336,17 @@ the host's own code (403: `not_covered`, `exclusive_hold` with `suspended`,
 directory does not answer for the app's DID: a timeout, 408, 429, any other
 4xx or a 5xx, or when the DPoP proof could not be checked). An app DID the
 directory does not hold or will not serve (404, 400, 410, 422) is
-`invalid_client`.
+`invalid_client`. When the org host is busy or limits dauth, it is
+`server_error` (503) with the host's `Retry-After`.
+
+#### Exchange rate limit
+
+A caller, the DID of the identity token, has
+`EXCHANGE_RATE_LIMIT_PER_SECOND` exchanges a second (default 10) with bursts
+of `EXCHANGE_RATE_LIMIT_BURST` (default 50), per pod. Past that it gets
+`rate_limited` (429) with `Retry-After`: wait that long and retry. An app that
+exchanges for each vehicle of a fleet meets it after the first 50, so keep a
+token until it expires and spread the exchanges.
 
 ### Validation surface
 
@@ -423,6 +434,7 @@ host accepts one, since the older codec refuses the constraints.
 | `EXCHANGE_ISSUER` | with `ORG_HOST_URL` | | `iss` of access tokens |
 | `EXCHANGE_AUDIENCE` | | `dq` | Default `aud` of access tokens |
 | `EXCHANGE_CORS_ORIGINS` | | | Browser origins allowed to call `POST /exchange` (comma-separated, the same rules as `SIGNIN_CORS_ORIGINS`), for the login exchanging its own session for a car's document tokens; empty sends no CORS headers and keeps `/exchange` server-to-server only |
+| `EXCHANGE_RATE_LIMIT_PER_SECOND`, `EXCHANGE_RATE_LIMIT_BURST` | | `10`, `50` | Limit on `POST /exchange` for each caller (the DID of the identity token), per pod; `0` a second turns it off |
 | `EXCHANGE_SIGNING_KEY_1…N` | with `ORG_HOST_URL` | | PEM RSA keys, first active |
 | `ORG_HOST_URL` | | | Org host that answers `/authorize`. Unset disables `/exchange` (see below) |
 | `ORG_HOST_TIMEOUT` | | `10s` | Per-call timeout |
