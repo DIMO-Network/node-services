@@ -285,7 +285,7 @@ func (u *upstream) get(ctx context.Context, path string) ([]byte, error) {
 		// So that a mirror in between asks its own upstream too.
 		req.Header.Set(fiber.HeaderCacheControl, "no-cache")
 	}
-	resp, err := u.opts.Client.Do(req)
+	resp, err := u.client.Load().Do(req)
 	var named *url.Error
 	if errors.As(err, &named) {
 		err = named.Err // without the URL: it can name a car's controller

@@ -75,7 +75,13 @@ const (
 	// line wraps it in its receipt and a few short fields. The 4x is generous
 	// margin.
 	maxLineBytes = 4*did.MaxOperationBytes + 16<<10
-	maxBackoff   = 10 * time.Second
+	// pollTimeout is how long a poll may take in all. One that brings nothing is
+	// dropped much earlier (Mirror.quiet).
+	pollTimeout = 10 * time.Second
+	// maxBackoff is the longest wait after a poll that failed, or the poll
+	// interval if that is longer. While the upstream is away the mirror refuses
+	// reads, so it must notice soon that it is back.
+	maxBackoff = 2 * time.Second
 	// pauseAlert is how long a pause lasts before it is logged as an error.
 	pauseAlert = 15 * time.Minute
 )
@@ -97,8 +103,8 @@ type Options struct {
 	RootPins []did.RootPin
 	// MaxOps is MAX_OPERATIONS_PER_DID. Set it to the central registry's.
 	MaxOps int
-	// Client fetches from the upstream. Defaults to a 10 s timeout client
-	// that does not follow redirects.
+	// Client fetches from the upstream. Defaults to one that does not follow
+	// redirects.
 	Client *http.Client
 	// Now is the clock. Defaults to time.Now.
 	Now func() time.Time
@@ -153,6 +159,9 @@ type Mirror struct {
 	replay *replay.Applier
 	log    zerolog.Logger
 
+	client    atomic.Pointer[http.Client]
+	newClient func() *http.Client // nil if Options.Client is set
+
 	lookups singleflight.Group // by what is looked up
 	replays chan struct{}      // has an item for each that is under way
 
@@ -178,14 +187,6 @@ type confirmation struct {
 
 // New creates a mirror of opts.Upstream into st. Call Init before serving.
 func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
-	if opts.Client == nil {
-		opts.Client = &http.Client{
-			Timeout: 10 * time.Second,
-			// The upstream answers itself. Following a redirect would send a
-			// request to wherever its answer names.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
@@ -195,13 +196,32 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 	if opts.MaxOps <= 0 {
 		opts.MaxOps = config.DefaultMaxOperationsPerDID
 	}
-	return &Mirror{
+	m := &Mirror{
 		opts:    opts,
 		st:      st,
 		replay:  replay.New(st, opts.Network, opts.MaxOps, opts.Now),
 		log:     log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
 		replays: make(chan struct{}, maxReplays),
 		noted:   errBehind,
+	}
+	if m.client.Store(opts.Client); opts.Client == nil {
+		m.newClient = newClient
+		m.client.Store(newClient())
+	}
+	return m
+}
+
+// newClient returns a client with connections of its own.
+func newClient() *http.Client {
+	transport := http.DefaultTransport
+	if t, ok := transport.(*http.Transport); ok {
+		transport = t.Clone()
+	}
+	return &http.Client{
+		Transport: transport,
+		// The upstream answers itself. Following a redirect would send a
+		// request to wherever its answer names.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
@@ -255,7 +275,7 @@ func (m *Mirror) Run(ctx context.Context) {
 			}
 			m.logRetry(err, backoff)
 			wait = backoff
-			backoff = min(backoff*2, maxBackoff)
+			backoff = min(backoff*2, max(maxBackoff, m.opts.PollInterval))
 		case caughtUp:
 			backoff = m.opts.PollInterval
 			wait = m.opts.PollInterval
@@ -304,12 +324,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		return false, err
 	}
 
-	u := fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, after, m.opts.PageSize)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return false, err
-	}
-	resp, err := m.opts.Client.Do(req)
+	resp, err := m.poll(ctx, fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, after, m.opts.PageSize))
 	if err != nil {
 		return false, fmt.Errorf("fetch export: %w", err)
 	}
@@ -398,6 +413,78 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	m.shown = applied
 	m.confirmed.Store(&confirmation{at: sent, registry: registry})
 	return true, nil
+}
+
+// quiet is how long the mirror waits for a byte of a poll's answer. A connection
+// can die without a word, and a mirror that waited for the end of pollTimeout would
+// be stale by then. This leaves time for another poll before it is.
+func (m *Mirror) quiet() time.Duration { return m.opts.MaxLag / 3 }
+
+// poll is a GET of url whose answer must keep coming.
+func (m *Mirror) poll(ctx context.Context, url string) (*http.Response, error) {
+	ctx, stop := context.WithTimeout(ctx, pollTimeout)
+	ctx, cancel := context.WithCancelCause(ctx)
+	p := &pollBody{quiet: m.quiet(), ctx: ctx, stop: func() { cancel(nil); stop() }}
+	p.timer = time.AfterFunc(p.quiet, func() {
+		m.reconnect()
+		cancel(fmt.Errorf("nothing came for %s", p.quiet))
+	})
+	defer p.timer.Stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		p.stop()
+		return nil, err
+	}
+	resp, err := m.client.Load().Do(req)
+	if err != nil {
+		defer p.stop()
+		return nil, p.cause(err)
+	}
+	p.body, resp.Body = resp.Body, p
+	return resp, nil
+}
+
+// reconnect leaves every connection to the upstream behind. If one of them is dead
+// the others may be too, and HTTP/2 would send the next request over the same one.
+func (m *Mirror) reconnect() {
+	old := m.client.Load()
+	if m.newClient != nil {
+		m.client.Store(m.newClient())
+	}
+	old.CloseIdleConnections()
+}
+
+// pollBody is the body of a poll's answer. The time in which nobody reads it does
+// not count as quiet: records take a while to check and store.
+type pollBody struct {
+	body  io.ReadCloser
+	quiet time.Duration
+	timer *time.Timer // ends the poll
+	ctx   context.Context
+	stop  func()
+}
+
+func (p *pollBody) Read(b []byte) (int, error) {
+	p.timer.Reset(p.quiet)
+	defer p.timer.Stop()
+	n, err := p.body.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = p.cause(err)
+	}
+	return n, err
+}
+
+func (p *pollBody) Close() error {
+	defer p.stop()
+	return p.body.Close()
+}
+
+// cause returns why the poll was ended, and err if it was not.
+func (p *pollBody) cause(err error) error {
+	if cause := context.Cause(p.ctx); cause != nil {
+		return cause
+	}
+	return err
 }
 
 // wholeLines splits text into lines, and fails on text after the last line break.
