@@ -698,17 +698,20 @@ const decodedSortSpec = `(subject, "timestamp")`
 // PartitionGrain is the time grain the decoded base tables are partitioned by,
 // under subject_bucket: LAKE_DECODED_PARTITION_GRAIN (node-services #15).
 //
-// Day (the default) keeps the fleet-wide time-window work cheap: the insert
-// anti-join's [tsMin, tsMax] probe (antiJoinInsert) and the daily rollup fold
-// each open only the day partitions they span. Month cuts the file count about
-// 30x, which a small node feels on every read: fewer files mean a smaller
-// catalog, and a subject's all-time read opens one file per month instead of
-// one per day (#15: 6,660 -> 222 files, and best or tied on every read
-// measured). The cost is on those time-window paths: once din's merge compacts
-// a (bucket, month) into one subject-sorted file, a one-day probe or fold reads
-// the bucket's month to date, because row groups sorted by subject don't prune
-// on time. So month suits a small node and day a large one, and the choice is
-// per node.
+// Month is what a node should have. Every read makes the catalog's Postgres go
+// through the statistics of all files of the table, and with 256 buckets a day
+// that is 90,000 files after a year: a second of its CPU for each read, 30 times
+// less with month. 24 reads of a car's year at once took 9 s in the median by day
+// and 0.3 s by month, on a database with 2 cores. An erasure rewrites one file per
+// month instead of one per day.
+//
+// What month costs: files sorted by subject don't prune on time, so the daily fold
+// reads the month to date (285 MB instead of 15 for 1,000 cars, twice the time), and
+// din's merge writes the month to date anew once a day. It needs a din that merges a
+// finished day only once (din's mergePasses): one that merges everything in every
+// cycle writes the whole month every 15 minutes.
+//
+// Day is the default here because a catalog is laid out anew only on purpose.
 type PartitionGrain string
 
 const (
