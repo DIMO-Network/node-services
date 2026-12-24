@@ -105,7 +105,7 @@ func (s *RegistryState) VerifyOperationReceipt(l *OpLine) (keyN int64, err error
 //
 // The key must be in force on both sides of the entry. So the key an entry
 // retires cannot vouch for its own retirement, and the key one adds cannot
-// vouch for itself, but for the two cases of selfReceipted.
+// vouch for itself, but for the two cases of SelfReceipted.
 func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64, err error) {
 	at, err := ParseCreatedAt(l.CreatedAt)
 	if err != nil {
@@ -124,7 +124,7 @@ func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64,
 	if err := checkReceiptForm(l.Receipt); err != nil {
 		return 0, err
 	}
-	if l.selfReceipted() {
+	if l.Entry.SelfReceipted() {
 		added := after.keys[len(after.keys)-1]
 		if added.pub.VerifyDomain(didkey.DomainReceipt, msg, l.Receipt) != nil {
 			return 0, fmt.Errorf("%w: the key that entry %d authorizes did not sign it", ErrReceipt, l.Entry.N)
@@ -137,11 +137,11 @@ func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64,
 	return after.verifyReceipt(l.Seq, msg, l.Receipt)
 }
 
-// selfReceipted reports whether l's receipt is by the key that l authorizes, and
+// SelfReceipted reports whether e's receipt is by the key that e authorizes, and
 // by no other: on entry 1, as no key comes before it, and on a recovery, which
 // is for a log whose receipt keys can no longer sign (KindReceiptRecovery).
-func (l *EntryLine) selfReceipted() bool {
-	return l.Entry.N == 1 || l.Entry.Kind == KindReceiptRecovery
+func (e *RegistryEntry) SelfReceipted() bool {
+	return e.N == 1 || e.Kind == KindReceiptRecovery
 }
 
 // checkReceiptForm refuses a receipt that is not in the one encoding a

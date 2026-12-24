@@ -404,9 +404,9 @@ type Held struct {
 // The error is ErrSunsetChange for loosening a sunset that has passed,
 // ErrCreatedAtOrder for a time not after the last entry's, and
 // ErrRegistryEntry for anything else. The registry runs it before it writes an
-// entry and every reader when it replays one, so the two agree. A caller still
-// checks e's place among the records that are no entries, and its receipt
-// (VerifyEntryReceipt).
+// entry and every reader when it replays one, so the two agree. Two checks are
+// left to a caller: that at is after the createdAt of the record before, when
+// that one is no entry, and the receipt (VerifyEntryReceipt).
 //
 // at must be whole microseconds, as a line carries it. Another time is the
 // caller's mistake, an error with no sentinel: the entry would be judged at a

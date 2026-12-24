@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/strictjson"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
@@ -67,6 +68,25 @@ const (
 	SignerPQ        SignerClass = "p" // a post-quantum rotation key
 	SignerReveal    SignerClass = "r" // a post-quantum key a commitment opened to
 )
+
+// CheckAlg checks that a signer of class c can have made a signature of alg: a
+// classical one for a classical key, a post-quantum one for the other two. The
+// class travels to the store apart from the operation, and a wrong one would
+// let a classical signature in after the sunset or past a freeze. An error is
+// the mistake of whoever set the class, and no verdict on an operation.
+func (c SignerClass) CheckAlg(alg string) error {
+	ok := false
+	switch c {
+	case SignerClassical:
+		ok = isClassicalAlg(alg)
+	case SignerPQ, SignerReveal:
+		ok = alg == didkey.AlgMLDSA65 || alg == didkey.AlgMLDSA87
+	}
+	if !ok {
+		return fmt.Errorf("the signer class %q does not go with the alg %s", string(c), strictjson.Quote(alg))
+	}
+	return nil
+}
 
 // HeadReader reads the latest operation of a DID and its CID. ok is false for a
 // DID it does not hold, and err is for a read that failed.
@@ -211,15 +231,13 @@ func isClassicalAlg(alg string) bool {
 // signs.
 //
 // An operation that carries a reveal is held to the reveal's rule whatever
-// signer says. A class that is none of the three is the caller's mistake: an
-// error, and no verdict on op.
+// signer says. A class that is none of the three, or that op's alg rules out, is
+// the caller's mistake: an error, and no verdict on op (SignerClass.CheckAlg).
 //
 // It reads only its arguments, so a verifier can repeat it from the log alone.
 func CheckPQ(op *Operation, signer SignerClass, at time.Time, sunset *time.Time) error {
-	switch signer {
-	case SignerClassical, SignerPQ, SignerReveal:
-	default:
-		return fmt.Errorf("unknown signer class %q", signer)
+	if err := signer.CheckAlg(op.Alg); err != nil {
+		return err
 	}
 	if sunset == nil || at.Before(*sunset) {
 		if signer == SignerReveal || op.PQReveal != nil || op.ControlReveal != nil {

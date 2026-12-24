@@ -91,6 +91,7 @@ func TestCheckPQ(t *testing.T) {
 		return &o
 	}
 
+	algOf := map[SignerClass]string{SignerClassical: didkey.AlgES256, SignerPQ: didkey.AlgMLDSA65, SignerReveal: didkey.AlgMLDSA87}
 	sunset := time.Date(2029, 7, 1, 0, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		signer            SignerClass
@@ -132,6 +133,7 @@ func TestCheckPQ(t *testing.T) {
 	} {
 		name := string(c.signer) + " " + c.kind + " " + c.state
 		o := op(c.kind, c.state)
+		o.Alg = algOf[c.signer]
 		assert.Equal(t, c.preSunset, CheckPQ(o, c.signer, sunset, nil), "%s, no sunset", name)
 		assert.Equal(t, c.preSunset, CheckPQ(o, c.signer, sunset.Add(-time.Microsecond), &sunset), "%s, S - 1 µs", name)
 		assert.Equal(t, c.onward, CheckPQ(o, c.signer, sunset, &sunset), "%s, S", name)
@@ -152,6 +154,7 @@ func TestCheckPQ(t *testing.T) {
 			for signer, onward := range map[SignerClass]error{
 				SignerClassical: ErrClassicalAfterSunset, SignerPQ: nil, SignerReveal: nil,
 			} {
+				o.Alg = algOf[signer]
 				msg := name + " as " + string(signer) + " on " + kind
 				assert.Equal(t, ErrRevealBeforeSunset, CheckPQ(o, signer, sunset, nil), "%s, no sunset", msg)
 				assert.Equal(t, ErrRevealBeforeSunset, CheckPQ(o, signer, sunset.Add(-time.Microsecond), &sunset), "%s, S - 1 µs", msg)
@@ -162,11 +165,37 @@ func TestCheckPQ(t *testing.T) {
 
 	// A class that is none of the three is the caller's mistake, at any time:
 	// even on an operation that every real class may sign.
-	for _, signer := range []SignerClass{"", "x", "C"} {
-		for _, o := range []*Operation{op("update", "L"), op("genesis", "K"), op("tombstone", "T")} {
-			assert.ErrorContains(t, CheckPQ(o, signer, sunset, nil), "signer class", "%q, no sunset", signer)
-			assert.ErrorContains(t, CheckPQ(o, signer, sunset.Add(-time.Microsecond), &sunset), "signer class", "%q, S - 1 µs", signer)
-			assert.ErrorContains(t, CheckPQ(o, signer, sunset, &sunset), "signer class", "%q, S", signer)
+	noVerdict := func(o *Operation, signer SignerClass) {
+		t.Helper()
+		assert.ErrorContains(t, CheckPQ(o, signer, sunset, nil), "signer class", "%q %q, no sunset", signer, o.Alg)
+		assert.ErrorContains(t, CheckPQ(o, signer, sunset.Add(-time.Microsecond), &sunset), "signer class", "%q %q, S - 1 µs", signer, o.Alg)
+		assert.ErrorContains(t, CheckPQ(o, signer, sunset, &sunset), "signer class", "%q %q, S", signer, o.Alg)
+	}
+	for _, o := range []*Operation{op("update", "L"), op("genesis", "K"), op("tombstone", "T")} {
+		for _, signer := range []SignerClass{"", "x", "C"} {
+			o.Alg = didkey.AlgMLDSA65
+			noVerdict(o, signer)
+		}
+		// So is one that cannot have made a signature of the operation's alg:
+		// a class that says "p" for a classical signature would let it in after
+		// the sunset, and past a freeze.
+		for signer, algs := range map[SignerClass][]string{
+			SignerClassical: {didkey.AlgMLDSA65, didkey.AlgMLDSA87, "", "ML-DSA-44"},
+			SignerPQ:        {didkey.AlgES256, didkey.AlgES256K, "", "ML-DSA-44"},
+			SignerReveal:    {didkey.AlgES256, didkey.AlgES256K, "", "ML-DSA-44"},
+		} {
+			for _, o.Alg = range algs {
+				noVerdict(o, signer)
+			}
+		}
+	}
+	for signer, algs := range map[SignerClass][]string{
+		SignerClassical: {didkey.AlgES256, didkey.AlgES256K}, SignerPQ: {didkey.AlgMLDSA65, didkey.AlgMLDSA87},
+	} {
+		for _, alg := range algs {
+			o := op("genesis", "K")
+			o.Alg = alg
+			assert.NoError(t, CheckPQ(o, signer, sunset, &sunset), "%q %q", signer, alg)
 		}
 	}
 }
@@ -200,7 +229,9 @@ func TestCheckAtTime(t *testing.T) {
 	// The sunset is judged at the same time, and first.
 	late := dated(OpTypeTransfer, -time.Hour)
 	assert.ErrorIs(t, CheckAtTime(late, SignerClassical, true, at, &at), ErrClassicalAfterSunset)
-	assert.ErrorIs(t, CheckAtTime(late, SignerReveal, true, at, nil), ErrRevealBeforeSunset)
+	revealed := *late
+	revealed.Alg = didkey.AlgMLDSA65
+	assert.ErrorIs(t, CheckAtTime(&revealed, SignerReveal, true, at, nil), ErrRevealBeforeSunset)
 	assert.ErrorIs(t, CheckAtTime(dated(OpTypeTombstone, 0), SignerClassical, false, at, &at), ErrClassicalAfterSunset)
 }
 
