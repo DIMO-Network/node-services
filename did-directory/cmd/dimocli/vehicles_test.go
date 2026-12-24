@@ -73,8 +73,9 @@ func TestDelete(t *testing.T) {
 	asked := ""
 	out, err := w.delete(control.DeleteModeHard, func(q string) bool { asked = q; return false }, gone)
 	assert.ErrorContains(t, err, "nothing was changed")
-	assert.Equal(t, "Erase everything of 1 vehicle?", asked)
-	for _, said := range []string{"can't be undone", "within seconds", "within 15 minutes", "within about 3 days", "within 11 days", "keeps its own history"} {
+	assert.Equal(t, "Erase what the nodes have of 1 vehicle?", asked)
+	for _, said := range []string{"can't be undone", "within seconds", "within 15 minutes", "within about 3 days", "within 11 days", "keeps its own history",
+		"What DIMO itself has of these vehicles, in the DIMO app and its APIs, isn't touched by this."} {
 		assert.Contains(t, out, said)
 	}
 	assert.NotContains(t, out, "sale")
@@ -83,6 +84,8 @@ func TestDelete(t *testing.T) {
 	out, err = w.delete(control.DeleteModeHard, yes, gone)
 	require.NoError(t, err)
 	assert.Contains(t, out, gone+" deleted, and its data is being erased")
+	assert.NotContains(t, out, "Deleted already")
+	assert.NotContains(t, out, "Can't be deleted")
 	st := w.stateOf(gone)
 	assert.True(t, st.HardDeleted, "what a node goes by")
 	assert.Nil(t, st.HardDeletedFrom, "all of it")
@@ -91,6 +94,7 @@ func TestDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Delete, with the history kept, 1 vehicle?", asked)
 	assert.Contains(t, out, "nothing is erased")
+	assert.Contains(t, out, "What DIMO itself has of these vehicles, in the DIMO app and its APIs, isn't touched by this.")
 	assert.NotContains(t, out, "15 minutes")
 	assert.True(t, w.stateOf(kept).Deactivated)
 	assert.False(t, w.stateOf(kept).HardDeleted)
@@ -98,6 +102,8 @@ func TestDelete(t *testing.T) {
 	// Again, with one more: what is done is done, and what can't be isn't said to be.
 	out, err = w.delete(control.DeleteModeHard, yes, gone, kept, other)
 	assert.ErrorContains(t, err, "1 of 3 vehicles failed")
+	assert.Contains(t, out, "Deleted already: 1 vehicle.\n")
+	assert.Contains(t, out, "Can't be deleted now: 1 vehicle. You see below why.\n")
 	assert.Contains(t, out, gone+" deleted already")
 	assert.Contains(t, out, kept+" FAILED: it was deleted with its history kept")
 	assert.Contains(t, out, other+" deleted, and")

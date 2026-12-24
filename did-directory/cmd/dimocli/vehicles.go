@@ -224,11 +224,17 @@ func planDeletion(ctx context.Context, c *client.Client, car, mode string) (*del
 // deleteAll deletes cars for good, after confirm.
 func deleteAll(ctx context.Context, c *client.Client, cars []string, mode string, confirm func(question string) bool, out io.Writer) error {
 	plans, problems := map[string]*deletion{}, map[string]error{}
-	earlier, protected := 0, 0
+	earlier, protected, done := 0, 0, 0
+	if len(cars) > 1 {
+		fmt.Fprintf(out, "Looking up %s...\n", vehicles(len(cars)))
+	}
 	for _, car := range cars {
 		p, err := planDeletion(ctx, c, car, mode)
 		if err != nil {
 			problems[car] = err
+			if errors.Is(err, errDeleted) {
+				done++
+			}
 			continue
 		}
 		plans[car] = p
@@ -243,7 +249,7 @@ func deleteAll(ctx context.Context, c *client.Client, cars []string, mode string
 		fmt.Fprintf(out, "This deletes %s from DIMO's directory for good. It can't be undone, and the DIDs can't be used again. All access ends: nobody may send data for them any more.\n", vehicles(len(plans)))
 		if mode == control.DeleteModeHard {
 			fmt.Fprint(out, `
--erase: all of the data goes. A node that keeps some of it finds out from the directory by itself, and
+-erase: all of the data at their nodes goes. A node that keeps some of it finds out from the directory by itself, and
   within seconds           answers no question about these vehicles, yours included
   within 15 minutes        removes their rows, their files and what waits to be stored
   within about 3 days      removes the older data files that held them
@@ -261,11 +267,17 @@ A node that can't reach the directory does this once it can again. What an app h
 -keep-history: nothing is erased. Their nodes keep the data, and whoever these vehicles were shared with can go on reading what is from before now, as far as their permission reaches. This can't be changed to -erase later.
 `)
 		}
-		fmt.Fprint(out, "The directory is public and keeps its own history: that these DIDs existed, and which node they used.\n\n")
-		if len(problems) > 0 {
-			fmt.Fprintf(out, "%s of the %d can't be deleted now; you see below why.\n", vehicles(len(problems)), len(cars))
+		fmt.Fprint(out, `What DIMO itself has of these vehicles, in the DIMO app and its APIs, isn't touched by this.
+The directory is public and keeps its own history: that these DIDs existed, and which node they used.
+
+`)
+		if done > 0 {
+			fmt.Fprintf(out, "Deleted already: %s.\n", vehicles(done))
 		}
-		what := "Erase everything of"
+		if n := len(problems) - done; n > 0 {
+			fmt.Fprintf(out, "Can't be deleted now: %s. You see below why.\n", vehicles(n))
+		}
+		what := "Erase what the nodes have of"
 		if mode == control.DeleteModeSoft {
 			what = "Delete, with the history kept,"
 		}
