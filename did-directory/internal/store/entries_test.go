@@ -466,6 +466,7 @@ func TestStoredEntryThatDoesNotFitIsNoVerdict(t *testing.T) {
 			for _, verdict := range []error{did.ErrRegistryEntry, did.ErrSunsetChange, did.ErrCreatedAtOrder, did.ErrReceipt} {
 				assert.NotErrorIs(t, err, verdict, name)
 			}
+			assert.ErrorIs(t, err, store.ErrEntriesUnfit, name)
 			assert.ErrorContains(t, err, "stored registry entry 2", name)
 			assert.ErrorContains(t, err, "root keys", name)
 		}

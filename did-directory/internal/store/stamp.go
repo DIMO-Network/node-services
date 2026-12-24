@@ -265,8 +265,9 @@ func next(ctx context.Context, r records, state *did.RegistryState, e *did.Signe
 //
 // An entry that fails now passed then, for a process with other root keys or
 // another network, or somebody wrote to the database. Either way it is no verdict
-// on the record that a caller is about to store, so the error has the reason's
-// text but not its sentinel: a mirror stops for good at a record that has one.
+// on the record that a caller is about to store, so the error is ErrEntriesUnfit
+// and has the reason's text but not its sentinel: a mirror stops for good at a
+// record that has one.
 func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*folded, error) {
 	state, err := did.NewRegistryState(o.Network, o.RootPins)
 	if err != nil {
@@ -279,8 +280,8 @@ func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*
 			return nil, err
 		}
 		if state, err = state.Next(&e.Entry, e.Seq, e.CreatedAt, held); err != nil {
-			return nil, fmt.Errorf("stored registry entry %d, at seq %d, does not fit this process's root keys and network (%v): "+
-				"either those are wrong or the store is", e.Entry.Entry.N, e.Seq, err)
+			return nil, fmt.Errorf("%w: stored registry entry %d, at seq %d (%v): either the root keys or the network are wrong here, or the store is",
+				ErrEntriesUnfit, e.Entry.Entry.N, e.Seq, err)
 		}
 	}
 	return &folded{receipt: lastReceipt(entries), state: state, gate: o.checkGate(state)}, nil

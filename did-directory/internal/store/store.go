@@ -44,6 +44,11 @@ var (
 	// ErrEntryMoved is returned by Replicate when the store's last registry
 	// entry is not the one the caller checked the record against.
 	ErrEntryMoved = errors.New("another registry entry was stored since the record was checked")
+	// ErrEntriesUnfit is what every method that needs the registry's state
+	// returns when an entry the store holds breaks a rule under this process's
+	// root keys and network. Either those are wrong or the store is. It says
+	// nothing about a record that the caller brings.
+	ErrEntriesUnfit = errors.New("the stored registry entries do not fit this process's settings")
 )
 
 // Refused means that an operation, valid when its caller checked it, breaks a

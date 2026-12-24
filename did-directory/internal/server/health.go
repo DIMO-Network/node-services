@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"sync/atomic"
+	"errors"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
@@ -10,6 +10,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -24,6 +25,12 @@ const (
 	sunsetUnknown = "unknown"
 )
 
+// Why /health answers 503, next to the reasons of handlers.CannotWrite.
+var (
+	errStoreUnavailable = errors.New("store unavailable")
+	errNotRead          = errors.New("the registry's entries have not been read yet")
+)
+
 // health answers GET /health: whether the process should be sent requests and,
 // on a registry, what is in force. It reads only the end of the log and takes no
 // lock, since kubelet, dauth and mirrors ask all the time, and a writer that is
@@ -33,31 +40,56 @@ type health struct {
 	network string
 	mirror  *mirror.Mirror // nil on a registry
 	log     zerolog.Logger
-	// busyTimeout is the constant, but in this package's tests.
-	busyTimeout time.Duration
-	// failing is the reason in the last answer, "" if that was 200. Only a
-	// change is logged.
-	failing atomic.Value
+
+	// probes lets requests that overlap share one probe. So only one runs at a
+	// time, and the fields below are its own.
+	probes singleflight.Group
+	// gate is what the last read said against writing in this process, nil if it
+	// said nothing. A probe that reads nothing goes by it. That the store did not
+	// answer is no part of it.
+	gate error
+	// logged is what the log last said of this process: the reason it is out of
+	// service, sunsetUnknown, or "" if neither.
+	logged string
 }
 
 func newHealth(st store.Store, network string, m *mirror.Mirror, log zerolog.Logger) *health {
-	h := &health{st: st, network: network, mirror: m, log: log, busyTimeout: busyTimeout}
-	h.failing.Store("")
-	return h
+	return &health{st: st, network: network, mirror: m, log: log, gate: errNotRead}
 }
 
+// report is an answer to a probe. Several requests may send it, so nobody
+// changes it.
+type report struct {
+	status int
+	body   fiber.Map
+}
+
+// handle answers with the report of the probe under way, or of a new one. No
+// report is kept: a request that comes after a probe ended reads again. The probe
+// has a time limit of its own and nothing of the request that began it, whose
+// caller may hang up while others wait.
+//
+// On a registry, pqSunset is a time, null for none, or "unknown". A report
+// without entryN or classicalFrozen means that they are not known either, and
+// not that there is no entry or no freeze.
 func (h *health) handle(c *fiber.Ctx) error {
+	v, _, _ := h.probes.Do("", func() (any, error) { return h.probe(), nil })
+	r := v.(*report)
+	return c.Status(r.status).JSON(r.body)
+}
+
+func (h *health) probe() *report {
 	// A saturated pool proves the database is reachable; pinging would
 	// queue behind the load and fail readiness for the wrong reason.
 	busy, timeout := false, probeTimeout
 	if b, ok := h.st.(interface{ Busy() bool }); ok && b.Busy() {
-		busy, timeout = true, h.busyTimeout
+		busy, timeout = true, busyTimeout
 	}
-	ctx, cancel := context.WithTimeout(c.UserContext(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if !busy {
 		if err := h.st.Ping(ctx); err != nil {
-			return h.unavailable(c, "store unavailable", err)
+			return h.unavailable(errStoreUnavailable, err)
 		}
 	}
 
@@ -67,22 +99,27 @@ func (h *health) handle(c *fiber.Ctx) error {
 	if h.mirror != nil {
 		out["mode"] = "mirror"
 		out["mirror"] = h.mirror.Status()
-	} else if err := h.addInForce(ctx, out); err != nil {
-		failing := "store unavailable"
-		if reason := handlers.CannotWrite(err); reason != nil {
-			failing = reason.Error()
-		} else if busy && ctx.Err() != nil {
-			// It got no connection in time, so it learned nothing: the last
-			// answer stands.
-			failing = h.failing.Load().(string)
+		h.available("", nil)
+	} else {
+		err := h.addInForce(ctx, out)
+		against := againstWriting(err)
+		switch {
+		case err == nil:
+			h.gate = nil
+			h.available("", nil)
+		case against != nil:
+			h.gate = against
+			return h.unavailable(against, err)
+		case !busy || ctx.Err() == nil:
+			return h.unavailable(errStoreUnavailable, err)
+		case h.gate != nil:
+			return h.unavailable(h.gate, err)
+		default:
+			// It got no connection in time. That is load, and no reason to be
+			// out of service.
+			out["pqSunset"] = sunsetUnknown
+			h.available(sunsetUnknown, err)
 		}
-		if failing != "" {
-			return h.unavailable(c, failing, err)
-		}
-		out["pqSunset"] = sunsetUnknown
-	}
-	if h.failing.Swap("") != "" {
-		h.log.Info().Bool("poolBusy", busy).Msg("health check: ready")
 	}
 	// The head seq is informational: a writer compares it with the seq
 	// its submit returned. A saturated pool skips it, as it skips Ping.
@@ -91,13 +128,22 @@ func (h *health) handle(c *fiber.Ctx) error {
 			out["seq"] = seq
 		}
 	}
-	return c.JSON(out)
+	return &report{fiber.StatusOK, out}
+}
+
+// againstWriting returns the reason in err for which this process should not be
+// sent writes until somebody puts it right, nil if err is something else.
+func againstWriting(err error) error {
+	if errors.Is(err, store.ErrEntriesUnfit) {
+		return store.ErrEntriesUnfit
+	}
+	return handlers.CannotWrite(err)
 }
 
 // addInForce adds what is in force on a registry to out: the sunset (null for
 // none), the number of the last entry, and whether classical signatures are
 // frozen. It fails, and adds nothing, when this process may not write
-// (handlers.CannotWrite) or when one of these cannot be read.
+// (againstWriting) or when one of these cannot be read.
 func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	if err := h.st.WriteReady(ctx); err != nil {
 		return err
@@ -116,9 +162,30 @@ func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	return nil
 }
 
-func (h *health) unavailable(c *fiber.Ctx, reason string, err error) error {
-	if h.failing.Swap(reason) != reason {
-		h.log.Warn().Err(err).Str("reason", reason).Msg("health check: not ready")
+// unavailable is a 503 that gives reason. err, which it came from, is for the log.
+func (h *health) unavailable(reason, err error) *report {
+	if h.changed(reason.Error()) {
+		h.log.Warn().Err(err).Str("reason", reason.Error()).Msg("health check: not ready")
 	}
-	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": reason})
+	return &report{fiber.StatusServiceUnavailable, fiber.Map{"error": reason.Error()}}
+}
+
+// available logs that the process is in service again, or, with sunsetUnknown,
+// that it is and cannot say what is in force, because of err.
+func (h *health) available(state string, err error) {
+	switch {
+	case !h.changed(state):
+	case state == sunsetUnknown:
+		h.log.Warn().Err(err).Msg("health check: ready, but the pool is saturated and the sunset is not known")
+	default:
+		h.log.Info().Msg("health check: ready")
+	}
+}
+
+// changed reports whether the log does not say state yet. Probes come all the
+// time, so each state is logged once.
+func (h *health) changed(state string) bool {
+	was := h.logged
+	h.logged = state
+	return was != state
 }

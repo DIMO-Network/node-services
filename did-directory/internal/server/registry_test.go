@@ -3,13 +3,18 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
@@ -466,70 +471,267 @@ func TestHealthWaitsForNoWriter(t *testing.T) {
 	assert.Equal(t, "false", got["classicalFrozen"])
 }
 
-// queuedStore is a store whose pool is saturated. While it waits, no query gets
-// a connection before its caller gives up.
-type queuedStore struct {
+// pooledStore is a registry's store on a connection pool. The test says how the
+// pool is doing before each probe.
+type pooledStore struct {
 	store.Store
-	waits *bool
+	saturated bool
+	pings     bool // Ping gets a connection, even if nothing else does
+	// free ends the wait for a connection. nil is no wait.
+	free  chan struct{}
+	reads atomic.Int64 // calls of WriteReady, the first read of a probe
 }
 
-func (s queuedStore) Busy() bool                 { return true }
-func (s queuedStore) Ping(context.Context) error { panic("a busy store is not pinged") }
+func (s *pooledStore) hasRoom()   { s.saturated, s.free = false, nil }
+func (s *pooledStore) getsATurn() { s.saturated, s.free = true, nil }
+func (s *pooledStore) noTurn()    { s.saturated, s.free = true, make(chan struct{}) }
 
-func (s queuedStore) queue(ctx context.Context) error {
-	if !*s.waits {
-		return nil
+// stuck is a pool that is as full, but in which no connection has moved since
+// the probe before. That is no proof that the database answers (Busy).
+func (s *pooledStore) stuck() { s.saturated, s.free = false, make(chan struct{}) }
+
+func (s *pooledStore) wait(ctx context.Context) error {
+	if s.free != nil {
+		select {
+		case <-s.free:
+		case <-ctx.Done():
+		}
 	}
-	<-ctx.Done()
 	return ctx.Err()
 }
 
-func (s queuedStore) WriteReady(ctx context.Context) error {
-	if err := s.queue(ctx); err != nil {
+func (s *pooledStore) Busy() bool { return s.saturated }
+
+func (s *pooledStore) Ping(ctx context.Context) error {
+	if s.pings {
+		return nil
+	}
+	return s.wait(ctx)
+}
+
+func (s *pooledStore) WriteReady(ctx context.Context) error {
+	s.reads.Add(1)
+	if err := s.wait(ctx); err != nil {
 		return err
 	}
 	return s.Store.WriteReady(ctx)
 }
 
-// Load alone takes no registry out of service. A probe that gets no connection
-// in time says that it does not know the sunset, never that there is none, and
-// it does not put a registry back whose gate was closed.
+// prober probes a registry's /health without a connection, so that it can run in
+// a synctest bubble: time passes there only while every probe waits.
+type prober struct {
+	t      *testing.T
+	st     *pooledStore
+	h      *health
+	app    *fiber.App
+	logged bytes.Buffer
+}
+
+func newProber(t *testing.T, st store.Store) *prober {
+	p := &prober{t: t, st: &pooledStore{Store: st}, app: fiber.New(fiber.Config{DisableStartupMessage: true})}
+	p.h = newHealth(p.st, did.NetworkProd, nil, zerolog.New(&p.logged))
+	return p
+}
+
+// request is what app.AcquireCtx makes of a request that nobody sent.
+func request[T any](acquire func(*T) *fiber.Ctx) *fiber.Ctx { return acquire(new(T)) }
+
+// probe is a request whose caller hangs up when ctx ends.
+func (p *prober) probe(ctx context.Context) (int, map[string]string) {
+	c := request(p.app.AcquireCtx)
+	defer p.app.ReleaseCtx(c)
+	c.SetUserContext(ctx)
+	assert.NoError(p.t, p.h.handle(c))
+	var fields map[string]json.RawMessage
+	assert.NoError(p.t, json.Unmarshal(c.Response().Body(), &fields))
+	out := map[string]string{}
+	for k, v := range fields {
+		out[k] = string(v)
+	}
+	return c.Response().StatusCode(), out
+}
+
+func (p *prober) refuses(reason string) {
+	p.t.Helper()
+	status, got := p.probe(context.Background())
+	assert.Equal(p.t, http.StatusServiceUnavailable, status)
+	assert.Equal(p.t, map[string]string{"error": `"` + reason + `"`}, got)
+}
+
+// reports checks a 200 of a saturated registry, which leaves the seq out.
+func (p *prober) reports(sunset, entryN, frozen string) {
+	p.t.Helper()
+	status, got := p.probe(context.Background())
+	assert.Equal(p.t, http.StatusOK, status)
+	assert.Equal(p.t, map[string]string{"status": `"ok"`, "network": `"prod"`,
+		"pqSunset": sunset, "entryN": entryN, "classicalFrozen": frozen}, got)
+}
+
+func (p *prober) reportsUnknown() {
+	p.t.Helper()
+	status, got := p.probe(context.Background())
+	assert.Equal(p.t, http.StatusOK, status)
+	assert.Equal(p.t, map[string]string{"status": `"ok"`, "network": `"prod"`, "pqSunset": `"unknown"`}, got)
+}
+
+// The reasons to be out of service that /health has of its own.
+const (
+	notRead     = "the registry's entries have not been read yet"
+	unfit       = "the stored registry entries do not fit this process's settings"
+	unavailable = "store unavailable"
+)
+
+// A probe that gets no connection in time knows what the last read said of the
+// write gate, and no more. A gate that was closed, or that nobody read yet, keeps
+// the registry out of service, and load alone does not: the probe then says that
+// it does not know the sunset, never that there is none.
 func TestHealthOfABusyRegistry(t *testing.T) {
-	fx := storetest.New(t)
-	st := fx.Memory(t)
-	second := fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil)
-	applyEntry(t, st, second)
+	synctest.Test(t, func(t *testing.T) {
+		fx := storetest.New(t)
+		st := fx.Memory(t)
+		second := fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil)
+		opts := fx.Options()
+		opts.Required = []did.SignedEntry{fx.First, second}
+		p := newProber(t, fx.Reopen(t, st, opts))
 
-	assert.Less(t, busyTimeout, time.Second, "kubelet waits a second")
-	waits := false
-	probe := func(st store.Store) *flow {
-		h := newHealth(queuedStore{st, &waits}, did.NetworkProd, nil, zerolog.Nop())
-		h.busyTimeout = 20 * time.Millisecond
-		app := fiber.New(fiber.Config{DisableStartupMessage: true})
-		app.Get("/health", h.handle)
-		return &flow{t: t, app: app}
+		p.st.noTurn()
+		start := time.Now()
+		p.refuses(notRead)
+		assert.Less(t, time.Since(start), time.Second, "kubelet waits a second")
+		p.refuses(notRead)
+
+		p.st.getsATurn()
+		p.refuses(store.ErrWriteGate.Error())
+		applyEntry(t, st, second)
+		p.st.noTurn()
+		p.refuses(store.ErrWriteGate.Error())
+		p.refuses(store.ErrWriteGate.Error())
+
+		p.st.getsATurn()
+		p.reports(`"`+sunset2029+`"`, "2", "false")
+		p.st.noTurn()
+		p.reportsUnknown()
+		p.reportsUnknown()
+	})
+}
+
+// A probe that found no database says nothing about the gate. The next one, which
+// finds the pool saturated and working, must not repeat its answer: a registry
+// under load would stay out of service until the load ends.
+func TestHealthForgetsAnOutage(t *testing.T) {
+	for name, pings := range map[string]bool{"at the ping": false, "at the reads after it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newProber(t, storetest.Memory(t))
+				p.st.pings = pings
+				p.st.stuck()
+				p.refuses(unavailable)
+				p.st.noTurn()
+				p.refuses(notRead)
+
+				p.st.getsATurn()
+				p.reports("null", "1", "false")
+				p.st.stuck()
+				p.refuses(unavailable)
+				p.st.noTurn()
+				p.reportsUnknown()
+			})
+		})
 	}
+}
 
-	f := probe(st)
-	status, got := f.health()
-	assert.Equal(t, http.StatusOK, status)
-	assert.Equal(t, `"`+sunset2029+`"`, got["pqSunset"], "it got its turn")
+// Every change of the answer is in the log, once.
+func TestHealthLogsEachChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newProber(t, storetest.Memory(t))
+		for _, step := range []struct {
+			pool func()
+			want string
+		}{
+			{p.st.hasRoom, ""},
+			{p.st.noTurn, "sunset is not known"},
+			{p.st.getsATurn, "health check: ready"},
+			{p.st.noTurn, "sunset is not known"},
+			{p.st.stuck, unavailable},
+			{p.st.noTurn, "sunset is not known"},
+			{p.st.hasRoom, "health check: ready"},
+		} {
+			step.pool()
+			p.logged.Reset()
+			for range 3 {
+				p.probe(context.Background())
+			}
+			if step.want == "" {
+				assert.Empty(t, p.logged.String())
+				continue
+			}
+			assert.Equal(t, 1, strings.Count(p.logged.String(), "\n"), p.logged.String())
+			assert.Contains(t, p.logged.String(), step.want)
+		}
+	})
+}
 
-	waits = true
-	start := time.Now()
-	status, got = f.health()
-	assert.Less(t, time.Since(start), probeTimeout)
-	assert.Equal(t, http.StatusOK, status)
-	assert.Equal(t, map[string]string{"status": `"ok"`, "network": `"prod"`, "pqSunset": `"unknown"`}, got)
+// Anyone may probe, as often as they like. Probes that overlap wait for one
+// connection between them, and get its answer even if the caller that came first
+// is gone. The next probe reads again.
+func TestOverlappingProbesShareOneRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := storetest.Memory(t)
+		p := newProber(t, st)
+		p.st.noTurn()
+		first, hangUp := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		for i := range 5 {
+			ctx := context.Background()
+			if i == 0 {
+				ctx = first
+			}
+			wg.Go(func() {
+				status, got := p.probe(ctx)
+				assert.Equal(t, http.StatusOK, status, got)
+				assert.Equal(t, "false", got["classicalFrozen"], got)
+			})
+			synctest.Wait()
+		}
+		assert.Equal(t, int64(1), p.st.reads.Load())
+		hangUp()
+		synctest.Wait()
+		close(p.st.free)
+		wg.Wait()
+		assert.Equal(t, int64(1), p.st.reads.Load())
 
-	opts := fx.Options()
-	opts.Required = nil
-	f = probe(fx.Reopen(t, st, opts))
-	for _, waits = range []bool{false, true, false} {
-		status, got = f.health()
-		assert.Equal(t, http.StatusServiceUnavailable, status)
-		assert.Equal(t, map[string]string{"error": `"` + store.ErrWriteGate.Error() + `"`}, got)
-	}
+		require.NoError(t, st.SetFreeze(context.Background(), &store.Freeze{At: time.Now()}))
+		p.st.getsATurn()
+		p.reports("null", "1", "true")
+		assert.Equal(t, int64(2), p.st.reads.Load())
+	})
+}
+
+// A process whose root keys are out of date cannot read the registry's entries.
+// The database is fine, so the answer does not blame it. What does not fit is in
+// the log.
+func TestHealthNamesEntriesThatDoNotFit(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+		require.NoError(t, err)
+		root, err := didkey.NewMLDSASigner(key)
+		require.NoError(t, err)
+		opts := fx.Options()
+		opts.RootPins = append(slices.Clone(fx.Pins), did.RootPin{Key: root.DIDKey(), FromN: 2})
+		current := fx.Reopen(t, st, opts)
+
+		p := newProber(t, st)
+		p.st.getsATurn()
+		p.reports("null", "1", "false")
+		applyEntry(t, current, fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil, root))
+		p.refuses(unfit)
+		assert.Contains(t, p.logged.String(), "stored registry entry 2")
+		assert.Contains(t, p.logged.String(), "root keys")
+
+		// It is a verdict on this process, so a probe without a turn repeats it.
+		p.st.noTurn()
+		p.refuses(unfit)
+	})
 }
 
 // failingStore cannot read what it says about the registry's state.
