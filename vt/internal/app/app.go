@@ -306,8 +306,9 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	if err != nil {
 		return nil, fmt.Errorf("failed to create webhook controller: %w", err)
 	}
-	webhookController.WithAudit(audit)
-	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit)
+	limits := webhook.Limits{Webhooks: settings.MaxWebhooksPerOwner, Subscriptions: settings.MaxSubscriptionsPerOwner, ConditionBytes: settings.MaxConditionBytes}
+	webhookController.WithAudit(audit).WithLimits(limits)
+	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit).WithLimits(limits)
 
 	registerHealth(app, logger, func(ctx context.Context) map[string]string {
 		return healthProblems(ctx, repo, natsClient)

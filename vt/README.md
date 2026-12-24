@@ -128,6 +128,10 @@ To register a webhook, make a POST request to `/v1/webhooks` with the following 
 - `displayName`: User-friendly name for the webhook (must be unique per developer) if not provided, it will be set the to the Id of the webhook.
 - `status`: Initial webhook state ("enabled" or "disabled", defaults to enabled)
 
+#### Limits
+
+One owner may have 1,000 webhooks on a node (`MAX_WEBHOOKS_PER_OWNER`), and 100,000 vehicles subscribed to them, all together (`MAX_SUBSCRIPTIONS_PER_OWNER`). A condition may have 2,048 bytes (`MAX_CONDITION_BYTES`), as may `targetURL` and `description`, and `displayName` and `metricName` 256. A request over a limit is refused with `400`, and what is there already stays. Of a list of vehicles, those that still fit are subscribed, and the answer names the others.
+
 ### CEL Conditions
 
 CEL (Common Expression Language) conditions determine when webhooks fire. The API validates conditions during webhook creation and provides different variables based on the service type.

@@ -1702,6 +1702,30 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 	})
 }
 
+func TestCountsByOwner(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	ctx := context.Background()
+	hook := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled) // somebody else's
+	counts := func() [2]int {
+		t.Helper()
+		hooks, err := repo.CountTriggersByOwner(ctx, hook.OwnerDid)
+		require.NoError(t, err)
+		vehicles, err := repo.CountVehicleSubscriptionsByOwner(ctx, hook.OwnerDid)
+		require.NoError(t, err)
+		return [2]int{hooks, vehicles}
+	}
+	for _, car := range []string{"did:dimo:count-a", "did:dimo:count-b"} {
+		_, err := repo.CreateVehicleSubscription(ctx, car, hook.ID)
+		require.NoError(t, err)
+	}
+	require.Equal(t, [2]int{1, 2}, counts())
+	require.NoError(t, repo.DeleteTrigger(ctx, hook.ID, hook.OwnerDid))
+	require.Equal(t, [2]int{0, 0}, counts())
+}
+
 func TestRepository_InternalFailCondition(t *testing.T) {
 	t.Parallel()
 	tc := tests.SetupTestContainer(t)

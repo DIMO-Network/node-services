@@ -67,6 +67,15 @@ type Settings struct {
 	APIRateLimitRPS   float64 `env:"API_RATE_LIMIT_RPS" envDefault:"10"`
 	APIRateLimitBurst int     `env:"API_RATE_LIMIT_BURST" envDefault:"30"`
 
+	// MaxWebhooksPerOwner, MaxSubscriptionsPerOwner and MaxConditionBytes bound
+	// what one DID may have: how many webhooks, how many vehicles subscribed to
+	// them, all together, and how long a condition may be. All webhooks are in the
+	// memory of each replica, a condition with about 35 times its length, and
+	// are read again at every change. 0 is no limit. What is there already stays.
+	MaxWebhooksPerOwner      int `env:"MAX_WEBHOOKS_PER_OWNER" envDefault:"1000"`
+	MaxSubscriptionsPerOwner int `env:"MAX_SUBSCRIPTIONS_PER_OWNER" envDefault:"100000"`
+	MaxConditionBytes        int `env:"MAX_CONDITION_BYTES" envDefault:"2048"`
+
 	// SigningSecretKeyHex is a 64-char hex (32-byte) key used to AES-256-GCM
 	// encrypt per-trigger HMAC signing secrets at rest in Postgres. Empty
 	// disables encryption (legacy plaintext storage). Rows written before

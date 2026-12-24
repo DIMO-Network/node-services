@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"time"
@@ -36,6 +37,7 @@ type VehicleSubscriptionController struct {
 	cache  WebhookCache
 	repo   Repository
 	audit  ConfigAudit
+	limits Limits
 }
 
 // NewVehicleSubscriptionController creates a new VehicleSubscriptionController.
@@ -55,6 +57,28 @@ func (v *VehicleSubscriptionController) WithAudit(a ConfigAudit) *VehicleSubscri
 	}
 	v.audit = a
 	return v
+}
+
+// WithLimits sets what one owner may have.
+func (v *VehicleSubscriptionController) WithLimits(l Limits) *VehicleSubscriptionController {
+	v.limits = l
+	return v
+}
+
+// roomFor is how many more vehicles owner may subscribe: an error when there is
+// none, and math.MaxInt without a limit.
+func (v *VehicleSubscriptionController) roomFor(ctx context.Context, owner string) (int, error) {
+	if v.limits.Subscriptions <= 0 {
+		return math.MaxInt, nil
+	}
+	n, err := v.repo.CountVehicleSubscriptionsByOwner(ctx, owner)
+	if err != nil {
+		return 0, err
+	}
+	if n >= v.limits.Subscriptions {
+		return 0, overLimit("Your webhooks have %d vehicles subscribed, all together, and may have %d here.", n, v.limits.Subscriptions)
+	}
+	return v.limits.Subscriptions - n, nil
 }
 
 // publishSubscriptionAudit emits a subscription change event. Best-effort.
@@ -111,6 +135,9 @@ func (v *VehicleSubscriptionController) AssignVehicleToWebhook(c *fiber.Ctx) err
 		return err
 	}
 
+	if _, err := v.roomFor(c.Context(), owner); err != nil {
+		return err
+	}
 	_, err = v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
 	if err != nil {
 		return fmt.Errorf("failed to assign vehicle: %w", err)
@@ -381,6 +408,10 @@ func (v *VehicleSubscriptionController) ListVehiclesForWebhook(c *fiber.Ctx) err
 }
 
 func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fiber.Ctx, webhookID string, owner string, assetDIDs []string, permissions []string) error {
+	room, err := v.roomFor(c.Context(), owner)
+	if err != nil {
+		return err
+	}
 	for _, assetDid := range assetDIDs {
 		if !did.Valid(assetDid) {
 			return richerrors.Error{
@@ -398,8 +429,14 @@ func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fi
 	var failedSubscriptions []FailedSubscription
 
 	for _, assetDid := range assetDIDs {
+		if room == 0 {
+			failedSubscriptions = append(failedSubscriptions, FailedSubscription{AssetDid: assetDid, Message: "over the limit of vehicles subscribed to your webhooks"})
+			continue
+		}
 		_, err := v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
-		if err != nil {
+		if err == nil {
+			room--
+		} else {
 			errMsg := "failed to subscribe asset"
 			if richErr, ok := richerrors.AsRichError(err); ok {
 				errMsg = richErr.ExternalMsg

@@ -157,6 +157,22 @@ func (r *Repository) GetTriggersByOwner(ctx context.Context, owner string) ([]*m
 	return triggers, nil
 }
 
+// CountTriggersByOwner is how many webhooks owner has.
+func (r *Repository) CountTriggersByOwner(ctx context.Context, owner string) (int, error) {
+	n, err := models.Triggers(
+		models.TriggerWhere.OwnerDid.EQ(owner),
+		models.TriggerWhere.Status.NEQ(StatusDeleted),
+	).Count(ctx, r.db)
+	if err != nil {
+		return 0, richerrors.Error{
+			ExternalMsg: "Error getting triggers",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
+		}
+	}
+	return int(n), nil
+}
+
 // GetTriggerByIDAndOwner retrieves a specific trigger by ID and developer license.
 func (r *Repository) GetTriggerByIDAndOwner(ctx context.Context, triggerID string, owner string) (*models.Trigger, error) {
 	tx, err := r.db.BeginTx(ctx, nil)

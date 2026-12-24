@@ -126,6 +126,28 @@ func (r *Repository) GetVehicleSubscriptionsByVehicleAndOwner(ctx context.Contex
 	return subscriptions, nil
 }
 
+// CountVehicleSubscriptionsByOwner is how many vehicles owner's webhooks have, each
+// webhook's counted.
+func (r *Repository) CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error) {
+	n, err := models.VehicleSubscriptions(
+		qm.InnerJoin(fmt.Sprintf("%s.%s on %s = %s",
+			migrations.SchemaName,
+			models.TableNames.Triggers,
+			models.TriggerTableColumns.ID,
+			models.VehicleSubscriptionTableColumns.TriggerID,
+		)),
+		qm.Where(fmt.Sprintf("%s = ?", models.TriggerTableColumns.OwnerDid), owner),
+	).Count(ctx, r.db)
+	if err != nil {
+		return 0, richerrors.Error{
+			ExternalMsg: "Failed to get vehicle subscriptions",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
+		}
+	}
+	return int(n), nil
+}
+
 // DeleteVehicleSubscription deletes a specific vehicle subscription.
 func (r *Repository) DeleteVehicleSubscription(ctx context.Context, triggerID string, assetDid string) (int64, error) {
 	if triggerID == "" {

@@ -43,6 +43,36 @@ func (m *MockRepository) EXPECT() *MockRepositoryMockRecorder {
 	return m.recorder
 }
 
+// CountTriggersByOwner mocks base method.
+func (m *MockRepository) CountTriggersByOwner(ctx context.Context, owner string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountTriggersByOwner", ctx, owner)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountTriggersByOwner indicates an expected call of CountTriggersByOwner.
+func (mr *MockRepositoryMockRecorder) CountTriggersByOwner(ctx, owner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountTriggersByOwner", reflect.TypeOf((*MockRepository)(nil).CountTriggersByOwner), ctx, owner)
+}
+
+// CountVehicleSubscriptionsByOwner mocks base method.
+func (m *MockRepository) CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountVehicleSubscriptionsByOwner", ctx, owner)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountVehicleSubscriptionsByOwner indicates an expected call of CountVehicleSubscriptionsByOwner.
+func (mr *MockRepositoryMockRecorder) CountVehicleSubscriptionsByOwner(ctx, owner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountVehicleSubscriptionsByOwner", reflect.TypeOf((*MockRepository)(nil).CountVehicleSubscriptionsByOwner), ctx, owner)
+}
+
 // CreateTrigger mocks base method.
 func (m *MockRepository) CreateTrigger(ctx context.Context, req triggersrepo.CreateTriggerRequest) (*models.Trigger, error) {
 	m.ctrl.T.Helper()

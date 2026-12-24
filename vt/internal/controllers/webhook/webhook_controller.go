@@ -18,6 +18,7 @@ import (
 
 type Repository interface {
 	CreateTrigger(ctx context.Context, req triggersrepo.CreateTriggerRequest) (*models.Trigger, error)
+	CountTriggersByOwner(ctx context.Context, owner string) (int, error)
 	GetTriggersByOwner(ctx context.Context, owner string) ([]*models.Trigger, error)
 	GetTriggerByIDAndOwner(ctx context.Context, triggerID string, owner string) (*models.Trigger, error)
 	UpdateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger)) error
@@ -25,6 +26,7 @@ type Repository interface {
 	RotateSigningSecret(ctx context.Context, triggerID string, owner string) (string, error)
 
 	// subscriptions
+	CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error)
 	CreateVehicleSubscription(ctx context.Context, assetDID string, triggerID string) (*models.VehicleSubscription, error)
 	GetVehicleSubscriptionsByTriggerID(ctx context.Context, triggerID string) ([]*models.VehicleSubscription, error)
 	GetVehicleSubscriptionsByVehicleAndOwner(ctx context.Context, assetDID string, owner string) ([]*models.VehicleSubscription, error)
@@ -51,6 +53,7 @@ type WebhookController struct {
 	maxCooldownPeriod int
 	urlPolicy         *safetransport.Policy
 	verifyClient      *http.Client
+	limits            Limits
 }
 
 // NewWebhookController creates a new WebhookController. maxCooldownPeriod
@@ -92,6 +95,12 @@ func (w *WebhookController) WithAudit(a ConfigAudit) *WebhookController {
 	return w
 }
 
+// WithLimits sets what one owner may have.
+func (w *WebhookController) WithLimits(l Limits) *WebhookController {
+	w.limits = l
+	return w
+}
+
 // publishAudit emits a config-change event for the audit trail. Failures are
 // logged via the audit publisher's own logging; the controller continues.
 func (w *WebhookController) publishAudit(ctx context.Context, op configaudit.Op, webhookID, owner string, snapshot map[string]any) {
@@ -128,6 +137,9 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 		}
 	}
 
+	if err := w.limits.validateSizes(payload.Condition, payload.TargetURL, payload.MetricName, payload.DisplayName, payload.Description); err != nil {
+		return err
+	}
 	if err := w.validateTargetURL(c.Context(), payload.TargetURL); err != nil {
 		return err
 	}
@@ -154,6 +166,16 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 	owner, err := getOwner(c)
 	if err != nil {
 		return err
+	}
+
+	if w.limits.Webhooks > 0 {
+		n, err := w.repo.CountTriggersByOwner(c.Context(), owner)
+		if err != nil {
+			return err
+		}
+		if n >= w.limits.Webhooks {
+			return overLimit("You have %d webhooks, and may have %d here. Delete some that you no longer need.", n, w.limits.Webhooks)
+		}
 	}
 
 	req := triggersrepo.CreateTriggerRequest{
@@ -278,6 +300,10 @@ func (w *WebhookController) UpdateWebhook(c *fiber.Ctx) error {
 			Err:         err,
 			Code:        fiber.StatusBadRequest,
 		}
+	}
+
+	if err := w.limits.validateSizes(deref(payload.Condition), deref(payload.TargetURL), "", deref(payload.DisplayName), deref(payload.Description)); err != nil {
+		return err
 	}
 
 	targetURLChanged := payload.TargetURL != nil && *payload.TargetURL != event.TargetURI

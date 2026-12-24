@@ -1,0 +1,52 @@
+package webhook
+
+import (
+	"fmt"
+
+	"github.com/DIMO-Network/server-garage/pkg/richerrors"
+	"github.com/gofiber/fiber/v2"
+)
+
+// Limits are what one owner may have. Zero is no limit.
+type Limits struct {
+	Webhooks int
+	// Subscriptions counts the vehicles of all of the owner's webhooks together.
+	Subscriptions  int
+	ConditionBytes int
+}
+
+// Texts of a webhook that are kept in memory or sent with each call.
+const (
+	maxURLBytes         = 2048
+	maxNameBytes        = 256
+	maxDescriptionBytes = 2048
+)
+
+func (l Limits) validateSizes(condition, targetURL, metricName, displayName, description string) error {
+	for _, f := range []struct {
+		name, value string
+		max         int
+	}{
+		{"condition", condition, l.ConditionBytes},
+		{"targetURL", targetURL, maxURLBytes},
+		{"metricName", metricName, maxNameBytes},
+		{"displayName", displayName, maxNameBytes},
+		{"description", description, maxDescriptionBytes},
+	} {
+		if f.max > 0 && len(f.value) > f.max {
+			return overLimit("%s has %d bytes, and may have %d", f.name, len(f.value), f.max)
+		}
+	}
+	return nil
+}
+
+func overLimit(format string, args ...any) error {
+	return richerrors.Error{ExternalMsg: fmt.Sprintf(format, args...), Code: fiber.StatusBadRequest}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
