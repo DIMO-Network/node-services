@@ -381,8 +381,10 @@ func TestDimocli(t *testing.T) {
 	assert.Contains(t, c.run("relay", "status"), hostname)
 	r.dimocliShares(t, c, car[1])
 
+	r.dimocliAfterRevokeSince(t, c, car[1], append(connect, "-yes"))
+
 	// Deleted: the node erases what it has by itself, and the vehicle can start again.
-	require.Equal(t, []float64{1}, r.speeds(car[1]))
+	require.Equal(t, []float64{1, 3}, r.speeds(car[1]))
 	out, err = c.try("delete", "-vehicles", car[1], "-yes")
 	require.Error(t, err)
 	assert.Contains(t, out, "-keep-history")
@@ -420,6 +422,44 @@ func (r *rig) dimocliShares(t *testing.T, c *cli, car string) {
 	out, err := c.try("grant", "-vehicles", car, "-to", "did:dimo:"+strings.Repeat("a", 24), "-abilities", "telemetry:read", "-yes")
 	require.Error(t, err)
 	assert.Contains(t, out, "is not in the directory")
+}
+
+// dimocliAfterRevokeSince takes back what was granted since an hour ago, as when a key
+// was stolen, and then connects and shares car again. connect is the command for that.
+func (r *rig) dimocliAfterRevokeSince(t *testing.T, c *cli, car string, connect []string) {
+	t.Helper()
+	app := r.identity(t)
+	lists := must(filepath.Glob(filepath.Join(c.home, ".dimo", "keys", "*.vehicles.json")))
+	require.Len(t, lists, 1)
+	share := []string{"grant", "-vehicles", lists[0], "-to", app.DID, "-abilities", "telemetry:read", "-yes"}
+	uri := regexp.MustCompile(`at://(did:dimo:[a-z2-7]{24})/network\.dimo\.delegation/(\S+-` + strings.TrimPrefix(car, "did:dimo:") + `)`)
+	m := uri.FindStringSubmatch(c.run(share...)) // the list also has the vehicle that isn't connected
+	require.NotNil(t, m)
+	proof := func() int {
+		status, _, _ := r.send(t, app, http.DefaultClient, r.dauth, "read", http.MethodGet, r.orgHost, "/orgs/"+m[1]+"/delegations/"+m[2]+"/proof?vehicle="+car, nil)
+		return status
+	}
+	require.Equal(t, http.StatusOK, proof())
+	time.Sleep(time.Second) // what is revoked ends at a whole second, and the grant is to be in it
+	c.run("revoke-since", "--did", car, "--since", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
+	// The org host reads the directory again within half a minute.
+	require.Eventually(t, func() bool { return proof() != http.StatusOK }, 45*time.Second, time.Second)
+	again := func(args []string) {
+		out := ""
+		require.Eventually(t, func() bool {
+			var err error
+			out, err = c.try(args...)
+			return err == nil
+		}, 45*time.Second, time.Second, "%s", &out)
+	}
+	again(share)
+	require.Equal(t, http.StatusOK, proof())
+	assert.Contains(t, c.run(share...), "granted already")
+	again(connect)
+	require.Eventually(t, func() bool { return strings.Contains(c.run("relay", "status"), "sending") }, 30*time.Second, 200*time.Millisecond)
+	time.Sleep(time.Second)
+	produce(t, r.kafka, 3)
+	r.arrives(car, 1, 3)
 }
 
 // The real org host and dauth, and somebody who may not do this.
