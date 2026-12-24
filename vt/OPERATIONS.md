@@ -155,6 +155,17 @@ read the database or a backup of it can sign calls as vt.
 4. If the cause is mended, `triggers-dlq replay --all`. If it looks like our
    parsing, log into a pod and inspect the body.
 
+### vt was killed
+
+`OOMKilled`, a machine that is gone, or a stop that took longer than the pod's grace
+period: the calls that waited in memory are lost, at most `vt_dispatcher_queue_depth`
+of the pod before it, and those under way. Their messages were acked, so neither
+JetStream nor the dead-letter stream has them, and no counter shows it. The readings are
+in the node's query service: tell the owners whose endpoints are slow from when to when,
+as theirs were the ones that waited. A normal stop loses nothing if the grace period is
+long enough for the queue: with 32 workers and an endpoint that takes a second, 4,096
+calls need over two minutes.
+
 ### An owner's queue is full
 
 `vt_dispatcher_queue_full_total` rises. An owner (DID) alone can have

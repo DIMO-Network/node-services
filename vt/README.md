@@ -319,6 +319,8 @@ After those 30 seconds vt sends one call, once. Your other calls to that URL wai
 
 **A call that failed is not sent again later.** The next reading that meets the condition makes a new one.
 
+**A call can also be lost without a failure.** Calls that wait for your endpoint are in vt's memory. When vt is updated or stopped it sends them first, for as long as it is given (two minutes on a node that nodectl deployed). When it crashes, or its machine does, those that waited or were under way are gone, and nothing says so. The faster your endpoint answers, the fewer they are. And a car's event with more than about 1 MB of data calls no webhook at all. The node's query service has all of these readings: an app that may not miss any asks there too, for the time since it last did.
+
 **An endpoint should answer fast, and do its work afterwards.** An owner whose webhooks are the only ones with calls can have 32 under way and 4,096 more waiting, in each vt replica (`NATS_DISPATCHER_WORKERS`, `NATS_DISPATCHER_QUEUE_SIZE`). Owners who have many at the same moment share the places, about 2,340 waiting for each of two and 530 for each of ten, so a slow endpoint holds up the webhooks of its own owner and nobody else's. An endpoint that answers in 100 ms takes about 320 calls a second from a replica: when very many readings come at once, as after an outage, a good endpoint can be too slow as well. For a reading over that, vt makes no call at first. What happens then is decided for the message that the reading came in, which may have readings of several signals:
 
 - If it called another owner's webhook too, the call is dropped, and `vt_dispatcher_over_share_dropped_total` counts it: delivered again, the message could call the others twice.
@@ -335,7 +337,7 @@ PUT /v1/webhooks/{webhookId}
 {"status": "enabled"}
 ```
 
-What the vehicles sent while it was off is not delivered afterwards: read it from the node's query service. **vt tells nobody that a webhook is off.** `GET /v1/webhooks` shows the `status` and `failureCount` of each of yours, so an app that depends on its webhooks asks for them regularly. A `PUT` without `status` changes what it names, but leaves a webhook that is off as it is.
+What the vehicles sent while it was off is not delivered afterwards: read it from the node's query service. **vt tells nobody that a webhook is off.** `GET /v1/webhooks` shows the `status` and `failureCount` of each of yours, so an app that depends on its webhooks asks for them regularly. A `PUT` without `status` changes what it names, but leaves a webhook that is off as it is. Calls that began before a `PUT` no longer count when they fail.
 
 ### Checking the Signature
 

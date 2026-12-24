@@ -13,10 +13,10 @@ bridges into NATS) or `NATS_MODE=exclusive` (NATS only, no Kafka).
 ## ⚠️ Webhook receivers MUST dedup on the CloudEvent `id`
 
 This is the single most important thing to know if you build something that
-*receives* DIMO webhooks. The pipeline guarantees **at-least-once**
-delivery: the same logical fire can be delivered to your endpoint more than
-once due to JetStream redelivery, replica races during cluster events, or
-in-dispatcher retries on transient network failures.
+*receives* DIMO webhooks. **The same logical fire can be delivered to your
+endpoint more than once**, due to JetStream redelivery, replica races during
+cluster events, or in-dispatcher retries on transient network failures. It can
+also be delivered not at all: see "Delivery semantics".
 
 The CloudEvent `id`, at the top of the body, is **deterministic**: a hash of
 the webhook's ID, the inbound signal/event's CloudEvent ID and the reading's
@@ -130,9 +130,15 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
 
 ## Delivery semantics
 
-- **At-least-once.** The service uses durable pull consumers with explicit
-  ack. A handler failure naks the message; JetStream redelivers per the
-  backoff ladder up to `NATS_MAX_DELIVER` (default 5).
+- **At least once from the stream to the queue, not to the endpoint.** The
+  service uses durable pull consumers with explicit ack. A handler failure naks
+  the message; JetStream redelivers per the backoff ladder up to
+  `NATS_MAX_DELIVER` (default 5). The message is acked once its calls are in the
+  dispatcher's queue, which is in memory. A shutdown sends what is there first;
+  a crash loses it. A call that fails at the endpoint isn't made again either
+  (README, "When Deliveries Fail").
+- **Several messages can have one CloudEvent ID**: a producer splits the
+  readings of one signal that are more than a message holds (NATS takes 1 MiB).
 - **After max deliveries**, the message is republished to
   `dimo.dlq.<original-subject>` with headers `X-Original-Subject`,
   `X-Failure-Reason`, `X-Delivered-Count`, then terminated so it stops
@@ -159,7 +165,7 @@ Standard DIMO CloudEvent, JSON-encoded, exactly as on the Kafka topics today.
   during the last delivery, the message comes back up to 10 more times, only to
   be dead-lettered. The consumer's own `MaxDeliver` is therefore
   `NATS_MAX_DELIVER` + 10.
-- **Duplicates are possible** (at-least-once + redelivery). Webhook evaluation
+- **Duplicates are possible** (redelivery, and another replica). Webhook evaluation
   is idempotent w.r.t. cooldown: the `trigger_state` KV records the last fire
   per (trigger, vehicle), so a redelivered message inside the cooldown window
   does not re-fire.
