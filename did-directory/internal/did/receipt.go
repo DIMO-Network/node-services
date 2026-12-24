@@ -3,6 +3,7 @@ package did
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func OperationReceiptMessage(seq int64, did, cid, sig, createdAt string, sunset 
 	}
 	rawSig, err := b64url.Decode(sig)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the operation's sig: %v", ErrReceipt, err)
+		return nil, fmt.Errorf("%w: the operation's sig: %w", ErrReceipt, err)
 	}
 	if _, err := ParseCreatedAt(createdAt); err != nil {
 		return nil, err
@@ -76,7 +77,8 @@ func EntryReceiptMessage(l *EntryLine) ([]byte, error) {
 // l, and returns the number of the entry that authorized the key that signed it.
 // l's pqSunset must be the one in force. It is ErrReceiptRevoked when the key
 // was retired before l.Seq, ErrCreatedAtFormat when that is what is wrong with
-// l, and ErrReceipt otherwise.
+// l, and ErrReceipt otherwise. A receipt or a sig that is a second spelling is
+// ErrNonCanonical as well as ErrReceipt.
 //
 // The receipt vouches for the CID and the signature the line names. That the
 // CID is the operation's, and that the rules allow it, is for the caller to
@@ -90,6 +92,9 @@ func (s *RegistryState) VerifyOperationReceipt(l *OpLine) (keyN int64, err error
 	if err != nil {
 		return 0, err
 	}
+	if err := checkReceiptForm(l.Receipt); err != nil {
+		return 0, err
+	}
 	return s.verifyReceipt(l.Seq, msg, l.Receipt)
 }
 
@@ -100,30 +105,58 @@ func (s *RegistryState) VerifyOperationReceipt(l *OpLine) (keyN int64, err error
 //
 // The key must be in force on both sides of the entry. So the key an entry
 // retires cannot vouch for its own retirement, and the key one adds cannot
-// vouch for itself. Entry 1 is the exception, as no key comes before it: its
-// receipt is by the key it authorizes.
+// vouch for itself, but for the two cases of selfReceipted.
 func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64, err error) {
 	at, err := ParseCreatedAt(l.CreatedAt)
 	if err != nil {
 		return 0, err
 	}
-	if l.Entry.Prev != before.Hash() || l.Entry.Hash() != after.Hash() || l.Seq != after.lastSeq() || !at.Equal(after.at) {
+	// The signatures too: their number decides whose receipt is right, and Next
+	// has checked those that after holds, not those that l claims.
+	if l.Entry.Prev != before.Hash() || l.Entry.Hash() != after.Hash() || l.Seq != after.lastSeq() || !at.Equal(after.at) ||
+		!slices.Equal(l.Sigs, after.applied[after.N()-1].sigs) {
 		return 0, errors.New("not the states around this entry's line")
 	}
 	msg, err := EntryReceiptMessage(l)
 	if err != nil {
 		return 0, err
 	}
-	if before.N() == 0 {
-		if err := after.keys[0].pub.VerifyDomain(didkey.DomainReceipt, msg, l.Receipt); err != nil {
-			return 0, fmt.Errorf("%w: entry 1's is by the key it authorizes: %v", ErrReceipt, err)
+	if err := checkReceiptForm(l.Receipt); err != nil {
+		return 0, err
+	}
+	if l.selfReceipted() {
+		added := after.keys[len(after.keys)-1]
+		if added.pub.VerifyDomain(didkey.DomainReceipt, msg, l.Receipt) != nil {
+			return 0, fmt.Errorf("%w: the key that entry %d authorizes did not sign it", ErrReceipt, l.Entry.N)
 		}
-		return 1, nil
+		return added.n, nil
 	}
 	// A key that after has as valid at this very seq was authorized at a lower
 	// one and is not retired, or it would have a lastSeq below this seq. So it
 	// was in force before the entry too.
 	return after.verifyReceipt(l.Seq, msg, l.Receipt)
+}
+
+// selfReceipted reports whether l's receipt is by the key that l authorizes, and
+// by no other. l must be a line that RegistryState.Next accepted.
+//
+// Entry 1 is one case, as no key comes before it. The other is a recovery: a
+// receipt key that two roots authorize. Without it, a log whose receipt keys
+// are all lost, or were replaced by a thief with one root, could never take
+// another entry. Two roots together could replace every pin as well, so this
+// gives nobody anything new. Next allows two signatures under a receiptKey
+// entry only when it authorizes.
+func (l *EntryLine) selfReceipted() bool {
+	return l.Entry.N == 1 || l.Entry.Kind == KindReceiptKey && len(l.Sigs) == 2
+}
+
+// checkReceiptForm refuses a receipt that is not in the one encoding a
+// signature has. A missing one passes, and then no key verifies it.
+func checkReceiptForm(receipt string) error {
+	if _, err := b64url.Decode(receipt); err != nil {
+		return fmt.Errorf("%w: its encoding: %w", ErrReceipt, err)
+	}
+	return nil
 }
 
 // verifyReceipt checks receipt over msg, for the record at seq, against the

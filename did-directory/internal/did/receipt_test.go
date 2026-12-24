@@ -47,10 +47,11 @@ type step struct {
 	line          *EntryLine
 }
 
-// step writes e with the receipt as the log's next record.
-func (l *registryLog) step(e RegistryEntry, highestSigned int64, key didkey.Signer) step {
+// step writes e with the receipt as the log's next record. Without roots, those
+// sign that the kind needs.
+func (l *registryLog) step(e RegistryEntry, highestSigned int64, key didkey.Signer, roots ...didkey.Signer) step {
 	l.t.Helper()
-	s := l.signed(e)
+	s := l.signed(e, roots...)
 	after, err := l.state.Next(s, l.seq, l.at, highestSigned)
 	require.NoError(l.t, err)
 	line := &EntryLine{Seq: l.seq, Entry: s.Entry, Sigs: s.Sigs, CreatedAt: FormatCreatedAt(l.at)}
@@ -333,24 +334,122 @@ func TestOperationReceiptNeedsTheSunsetInForce(t *testing.T) {
 func TestEntryOneSelfReceipt(t *testing.T) {
 	l := emptyLog(t)
 	e := l.add(KindReceiptKey, l.k1)
-	n, err := l.step(e, 0, l.k1).verify()
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), n)
-	for name, key := range map[string]didkey.Signer{"a stranger": receiptSigner(t, 99), "the root": l.r1} {
-		n, err := l.step(e, 0, key).verify()
+	for name, roots := range map[string][]didkey.Signer{"one signature": {l.r1}, "two signatures": {l.r1, l.r2}} {
+		n, err := l.step(e, 0, l.k1, roots...).verify()
+		require.NoError(t, err, name)
+		assert.Equal(t, int64(1), n, name)
+		for _, key := range []didkey.Signer{receiptSigner(t, 99), l.r1} {
+			n, err := l.step(e, 0, key, roots...).verify()
+			assert.ErrorIs(t, err, ErrReceipt, name)
+			assert.Zero(t, n)
+		}
+		s := l.step(e, 0, l.k1, roots...)
+		s.line.Receipt = ""
+		_, err = s.verify()
 		assert.ErrorIs(t, err, ErrReceipt, name)
-		assert.Zero(t, n)
 	}
-	s := l.step(e, 0, l.k1)
-	s.line.Receipt = ""
-	_, err = s.verify()
-	assert.ErrorIs(t, err, ErrReceipt)
+}
 
-	// Entry 1 is the only one: the second receipt key cannot vouch for itself.
-	l.apply(e, 0)
-	k2 := receiptSigner(t, 12)
-	_, err = l.step(l.add(KindReceiptKey, k2), 0, k2).verify()
+// A receipt key that both roots authorize vouches for its own entry, and only
+// it does. Otherwise a log whose receipt key is lost could take no entry again.
+func TestRecoveryEntryIsReceiptedByItsOwnKey(t *testing.T) {
+	l := startedLog(t)
+	k2, k3 := receiptSigner(t, 12), receiptSigner(t, 13)
+	add := l.add(KindReceiptKey, k2)
+	for _, roots := range [][]didkey.Signer{{l.r1, l.r2}, {l.r2, l.r1}} {
+		n, err := l.step(add, 0, k2, roots...).verify()
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), n)
+		for name, key := range map[string]didkey.Signer{"the key in force": l.k1, "a stranger": k3, "a root": l.r1} {
+			n, err := l.step(add, 0, key, roots...).verify()
+			assert.ErrorIs(t, err, ErrReceipt, name)
+			assert.Zero(t, n, name)
+		}
+	}
+	// With one signature it is an ordinary entry, whichever root made it.
+	for _, root := range []didkey.Signer{l.r1, l.r2} {
+		_, err := l.step(add, 0, k2, root).verify()
+		assert.ErrorIs(t, err, ErrReceipt)
+		n, err := l.step(add, 0, l.k1, root).verify()
+		assert.NoError(t, err)
+		assert.Equal(t, int64(1), n)
+	}
+
+	// A retired key is another key too, and two signatures on a root's entry
+	// recover nothing.
+	l.apply(add, 0)
+	l.apply(l.retire(KindReceiptKey, l.k1, 5), 5)
+	_, err := l.step(l.add(KindReceiptKey, k3), 0, l.k1, l.r1, l.r2).verify()
 	assert.ErrorIs(t, err, ErrReceipt)
+	r3 := rootSigner(t, 3)
+	_, err = l.step(l.add(KindRootKey, r3), 0, r3).verify()
+	assert.ErrorIs(t, err, ErrReceipt)
+	n, err := l.step(l.add(KindRootKey, r3), 0, k2).verify()
+	assert.NoError(t, err)
+	assert.Equal(t, int64(2), n)
+}
+
+// The two ways to lose every receipt key, from the honest log to one that works
+// again, replayed from its text by a reader that starts with nothing.
+func TestLogRecoversFromLosingItsReceiptKeys(t *testing.T) {
+	k2, thief := receiptSigner(t, 12), receiptSigner(t, 66)
+	for name, c := range map[string]struct {
+		// before are entries after the first, up to the loss. They return the
+		// key that signs their receipt.
+		before  []func(*registryLog) (RegistryEntry, didkey.Signer)
+		retired func(*registryLog) didkey.Signer // what the recovery then retires
+		n       int64                            // the recovery entry's number
+	}{
+		"the key is lost": {nil, func(l *registryLog) didkey.Signer { return l.k1 }, 2},
+		"a stolen root replaced it": {[]func(*registryLog) (RegistryEntry, didkey.Signer){
+			func(l *registryLog) (RegistryEntry, didkey.Signer) { return l.add(KindReceiptKey, thief), l.k1 },
+			func(l *registryLog) (RegistryEntry, didkey.Signer) { return l.retire(KindReceiptKey, l.k1, 11), thief },
+		}, func(*registryLog) didkey.Signer { return thief }, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := emptyLog(t)
+			var text []byte
+			write := func(e RegistryEntry, highestSigned int64, key didkey.Signer, roots ...didkey.Signer) {
+				s := l.step(e, highestSigned, key, roots...)
+				_, err := s.verify()
+				require.NoError(t, err, "entry %d", e.N)
+				raw, err := json.Marshal(s.line)
+				require.NoError(t, err)
+				text = append(append(text, ','), raw...)
+				l.state, l.seq, l.at = s.after, l.seq+10, l.at.Add(time.Hour)
+			}
+			write(l.add(KindReceiptKey, l.k1), 0, l.k1)
+			for _, build := range c.before {
+				e, key := build(l)
+				write(e, 0, key)
+			}
+			lost := c.retired(l)
+			highest := l.seq - 5 // it signed operations after the last entry
+			require.Equal(t, c.n, l.state.N()+1)
+			write(l.add(KindReceiptKey, k2), 0, k2, l.r1, l.r2)
+			write(l.retire(KindReceiptKey, lost, highest), highest, k2)
+			write(l.sunset("2030-01-01T00:00:00Z"), 0, k2)
+
+			lines, err := DecodeEntryLines(append(append([]byte("["), text[1:]...), ']'))
+			require.NoError(t, err)
+			state := emptyLog(t).state
+			for i := range lines {
+				at, err := ParseCreatedAt(lines[i].CreatedAt)
+				require.NoError(t, err)
+				next, err := state.Next(&SignedEntry{Entry: lines[i].Entry, Sigs: lines[i].Sigs}, lines[i].Seq, at, 0)
+				require.NoError(t, err)
+				_, err = VerifyEntryReceipt(state, next, &lines[i])
+				require.NoError(t, err)
+				state = next
+			}
+			sunset := state.SunsetValue()
+			n, err := state.VerifyOperationReceipt(opLine(t, 100, sunset, k2))
+			assert.NoError(t, err)
+			assert.Equal(t, c.n, n)
+			_, err = state.VerifyOperationReceipt(opLine(t, 100, sunset, lost))
+			assert.ErrorIs(t, err, ErrReceiptRevoked)
+		})
+	}
 }
 
 // An entry's receipt is by a key in force before and after it. That stops a
@@ -392,9 +491,9 @@ func TestEntryReceiptBindsItsLine(t *testing.T) {
 	require.NoError(t, err)
 
 	// The same entry with another valid signature by a root in force.
-	other := *good.line
-	other.Sigs = l.signed(good.line.Entry, l.r2).Sigs
-	_, err = VerifyEntryReceipt(good.before, good.after, &other)
+	other := l.step(good.line.Entry, 0, l.k1, l.r2)
+	other.line.Receipt = good.line.Receipt
+	_, err = other.verify()
 	assert.ErrorIs(t, err, ErrReceipt)
 
 	bad := *good.line
@@ -418,20 +517,80 @@ func TestEntryReceiptNeedsTheStatesAroundIt(t *testing.T) {
 		line.Receipt = entryReceipt(t, &line, l.k1)
 		return &line
 	}
+	// Next saw one signature, and the line claims two. Were the line believed,
+	// the key could vouch for itself with one root's consent.
+	k2 := receiptSigner(t, 12)
+	one := l.step(l.add(KindReceiptKey, k2), 0, k2)
+	claimsTwo := *one.line
+	claimsTwo.Sigs = append(claimsTwo.Sigs[:1:1], RootSig{Root: l.r2.DIDKey(), Sig: "AAEC"})
+	claimsTwo.Receipt = entryReceipt(t, &claimsTwo, k2)
 	for name, c := range map[string]step{
-		"swapped":                 {s.after, s.before, s.line},
-		"the same state twice":    {s.after, s.after, s.line},
-		"before is too early":     {first, s.after, s.line},
-		"before is another log's": {otherLog.state, s.after, s.line},
-		"after another entry":     {s.before, elsewhere.after, s.line},
-		"the line of another":     {s.before, s.after, elsewhere.line},
-		"judged at another seq":   {s.before, s.after, receipted(func(l *EntryLine) { l.Seq++ })},
-		"judged at another time":  {s.before, s.after, receipted(func(e *EntryLine) { e.CreatedAt = FormatCreatedAt(l.at.Add(time.Microsecond)) })},
+		"swapped":                                 {s.after, s.before, s.line},
+		"the same state twice":                    {s.after, s.after, s.line},
+		"before is too early":                     {first, s.after, s.line},
+		"before is another log's":                 {otherLog.state, s.after, s.line},
+		"after another entry":                     {s.before, elsewhere.after, s.line},
+		"the line of another":                     {s.before, s.after, elsewhere.line},
+		"signatures not checked":                  {one.before, one.after, &claimsTwo},
+		"another entry under the same signatures": {s.before, s.after, receipted(func(l *EntryLine) { l.Entry.Value = elsewhere.line.Entry.Value })},
+		"judged at another seq":                   {s.before, s.after, receipted(func(l *EntryLine) { l.Seq++ })},
+		"judged at another time":                  {s.before, s.after, receipted(func(e *EntryLine) { e.CreatedAt = FormatCreatedAt(l.at.Add(time.Microsecond)) })},
 	} {
 		n, err := c.verify()
 		assert.ErrorContains(t, err, "not the states around", name)
 		assert.NotErrorIs(t, err, ErrReceipt, name)
 		assert.Zero(t, n, name)
+	}
+}
+
+// A signature that is a second spelling says so, besides what it is a signature
+// of: spec 3.2 has one sentinel for that wherever it stands.
+func TestSecondSpellingOfASignatureIsErrNonCanonical(t *testing.T) {
+	l := startedLog(t)
+	k2 := receiptSigner(t, 12)
+	first := emptyLog(t)
+	for _, tail := range []string{"\n", "="} {
+		op := opLine(t, 5, nil, l.k1)
+		op.Operation.Sig += tail
+		_, err := l.state.VerifyOperationReceipt(op)
+		assert.ErrorIs(t, err, ErrReceipt)
+		assert.ErrorIs(t, err, ErrNonCanonical, "the operation's sig")
+
+		op = opLine(t, 5, nil, l.k1)
+		op.Receipt += tail
+		for name, state := range map[string]*RegistryState{"its key is valid": l.state, "there is no key to try": first.state} {
+			_, err = state.VerifyOperationReceipt(op)
+			assert.ErrorIs(t, err, ErrReceipt, name)
+			assert.ErrorIs(t, err, ErrNonCanonical, name)
+		}
+
+		for name, s := range map[string]step{
+			"entry 1":        first.step(first.add(KindReceiptKey, l.k1), 0, l.k1),
+			"a recovery":     l.step(l.add(KindReceiptKey, k2), 0, k2, l.r1, l.r2),
+			"any other line": l.step(l.sunset("2030-01-01T00:00:00Z"), 0, l.k1),
+		} {
+			s.line.Receipt += tail
+			_, err := s.verify()
+			assert.ErrorIs(t, err, ErrReceipt, name)
+			assert.ErrorIs(t, err, ErrNonCanonical, name)
+		}
+
+		for i := range 2 {
+			s := l.signed(l.add(KindRootKey, rootSigner(t, 3)))
+			s.Sigs[i].Sig += tail
+			_, err = l.state.Next(s, l.seq, l.at, 0)
+			assert.ErrorIs(t, err, ErrRegistryEntry, "root signature %d", i)
+			assert.ErrorIs(t, err, ErrNonCanonical, "root signature %d", i)
+		}
+	}
+
+	// One that is missing or wrong is not a second spelling.
+	for name, receipt := range map[string]string{"missing": "", "another line's": opLine(t, 5, nil, l.k1).Receipt} {
+		op := opLine(t, 5, nil, l.k1)
+		op.Receipt = receipt
+		_, err := l.state.VerifyOperationReceipt(op)
+		assert.ErrorIs(t, err, ErrReceipt, name)
+		assert.NotErrorIs(t, err, ErrNonCanonical, name)
 	}
 }
 

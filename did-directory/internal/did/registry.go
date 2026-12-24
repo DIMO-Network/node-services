@@ -70,23 +70,30 @@ func hash64(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(h[:])
 }
 
+// isHash64 reports whether s is a string hash64 could return.
+func isHash64(s string) bool {
+	raw, err := b64url.Decode(s)
+	return err == nil && len(raw) == sha256.Size
+}
+
 // RootSig is a root's signature over an entry.
 type RootSig struct {
 	Root string `json:"root"` // the root's did:key
 	Sig  string `json:"sig"`
 }
 
-// SignedEntry is an entry with its signatures: two by different roots for a
-// rootKey entry, one for any other.
+// SignedEntry is an entry with its signatures, by different roots: two for a
+// rootKey entry, one or two when a receipt key is authorized, one for any other.
 type SignedEntry struct {
 	Entry RegistryEntry `json:"entry"`
 	Sigs  []RootSig     `json:"sigs"`
 }
 
-// SignEntry signs e with each of roots, in that order. It refuses an entry that
-// no log could hold whatever came before it, and a signer that is no ML-DSA-87
-// key. It does not count the signatures: the holder of the second root signs a
-// rootKey entry apart from the first. RegistryState.Next checks the rest.
+// SignEntry signs e with each of roots, in that order. It refuses an entry with
+// a malformed field, which no log could hold whatever came before it, because
+// bringing the roots together again is expensive. It refuses a signer that is no
+// ML-DSA-87 key. It does not count the signatures: the holder of the second root
+// signs a rootKey entry apart from the first. RegistryState.Next checks the rest.
 func SignEntry(ctx context.Context, e RegistryEntry, roots ...didkey.Signer) (*SignedEntry, error) {
 	if _, _, err := e.read(); err != nil {
 		return nil, err
@@ -219,7 +226,7 @@ func checkPins(pins []RootPin) ([]pinnedRoot, error) {
 			if p.ToN < p.FromN {
 				return nil, fmt.Errorf("root key [%d]: toN is %d, before fromN %d", i, p.ToN, p.FromN)
 			}
-			if raw, err := b64url.Decode(p.HashAtToN); err != nil || len(raw) != sha256.Size {
+			if !isHash64(p.HashAtToN) {
 				return nil, fmt.Errorf("root key [%d]: toN needs hashAtToN, the hash of that entry", i)
 			}
 			if h, ok := hashes[p.ToN]; ok && h != p.HashAtToN {
@@ -244,10 +251,23 @@ func decodeKey(key string, algs ...string) (*didkey.PublicKey, error) {
 	return pub, nil
 }
 
-// read checks what an entry says on its own: its kind, and that it has the
-// fields of that kind in their one form and no other. It returns the value and
-// the key they stand for.
+// read checks what an entry says on its own: the form of its number, network
+// and prev, its kind, and that it has the fields of that kind in their one form
+// and no other. It returns the value and the key they stand for.
 func (e *RegistryEntry) read() (*time.Time, *didkey.PublicKey, error) {
+	if e.N < 1 {
+		return nil, nil, fmt.Errorf("%w: its number is %d, the first is 1", ErrRegistryEntry, e.N)
+	}
+	if err := ValidateNetwork(e.Network); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrRegistryEntry, err)
+	}
+	if (e.N == 1) != (e.Prev == "") || e.N > 1 && !isHash64(e.Prev) {
+		return nil, nil, fmt.Errorf("%w: entry %d has the prev %s: it is the hash of the entry before, empty on the first",
+			ErrRegistryEntry, e.N, strictjson.Quote(e.Prev))
+	}
+	if e.LastSeq != nil && *e.LastSeq < 0 {
+		return nil, nil, fmt.Errorf("%w: its lastSeq is %d", ErrRegistryEntry, *e.LastSeq)
+	}
 	var algs []string
 	switch e.Kind {
 	case KindSunset:
@@ -305,9 +325,9 @@ type RegistryState struct {
 
 // appliedEntry is what the state keeps of an entry.
 type appliedEntry struct {
-	hash  string
-	seq   int64
-	roots []string // did:keys of the roots that signed it
+	hash string
+	seq  int64
+	sigs []RootSig // as Next checked them
 }
 
 // namedKey is a key that an entry authorized, or a pinned root that one
@@ -349,7 +369,14 @@ func NewRegistryState(network string, pins []RootPin) (*RegistryState, error) {
 // entry and every reader when it replays one, so the two agree. A caller still
 // checks e's place among the records that are no entries, and its receipt
 // (VerifyEntryReceipt).
+//
+// at must be whole microseconds, as a line carries it. Another time is the
+// caller's mistake, an error with no sentinel: the entry would be judged at a
+// time that no reader can judge it at.
 func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, highestSigned int64) (*RegistryState, error) {
+	if t, err := ParseCreatedAt(FormatCreatedAt(at)); err != nil || !t.Equal(at) {
+		return nil, fmt.Errorf("no createdAt says %s: cut it to microseconds", at.UTC().Format(time.RFC3339Nano))
+	}
 	entry := &e.Entry
 	if err := s.checkPlace(entry, seq, at); err != nil {
 		return nil, err
@@ -361,11 +388,7 @@ func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, highestSig
 
 	next := *s
 	next.at = at
-	last := appliedEntry{hash: entry.Hash(), seq: seq}
-	for _, sig := range e.Sigs {
-		last.roots = append(last.roots, sig.Root)
-	}
-	next.applied = append(slices.Clip(s.applied), last)
+	next.applied = append(slices.Clip(s.applied), appliedEntry{hash: entry.Hash(), seq: seq, sigs: slices.Clone(e.Sigs)})
 	next.keys = slices.Clone(s.keys)
 	switch {
 	case entry.Kind == KindSunset:
@@ -433,16 +456,12 @@ func (s *RegistryState) changeSunset(value *string, t *time.Time, at time.Time) 
 }
 
 // authorize puts a key in force for the records after seq. A key has one
-// purpose and one period, so one an entry has named does not come back. Nor
-// does a pinned root become a key that is held in the registry's process. It
-// may be authorized as a root: a mirror whose pins are newer than the log's
-// beginning meets the entry that added one of them.
+// purpose and one period, so one an entry has named does not come back. That
+// the key is a pinned root is no reason to refuse it: pins are each reader's
+// own, and two readers of one log must not disagree about it.
 func (s *RegistryState) authorize(e *RegistryEntry, pub *didkey.PublicKey, seq int64) error {
 	if slices.ContainsFunc(s.keys, func(k namedKey) bool { return k.key == *e.Key }) {
 		return fmt.Errorf("%w: an earlier entry named that key", ErrRegistryEntry)
-	}
-	if e.Kind != KindRootKey && slices.ContainsFunc(s.pins, func(p pinnedRoot) bool { return p.Key == *e.Key }) {
-		return fmt.Errorf("%w: a root key signs entries and nothing else", ErrRegistryEntry)
 	}
 	s.keys = append(s.keys, namedKey{kind: e.Kind, key: *e.Key, pub: pub, n: e.N, seq: seq})
 	return nil
@@ -481,16 +500,20 @@ func (s *RegistryState) retire(before *RegistryState, e *RegistryEntry, pub *did
 
 // checkSignatures checks e's signatures by the roots in force in s, the state
 // before e. One stolen root must not be able to change the set of roots, so
-// that takes two.
+// that takes two. A receipt key may be authorized by one root or by two, and
+// with two the entry is a recovery (selfReceipted). Any other entry takes one.
 func (s *RegistryState) checkSignatures(e *SignedEntry) error {
-	want := 1
-	if e.Entry.Kind == KindRootKey {
-		want = 2
+	least, most := 1, 1
+	switch {
+	case e.Entry.Kind == KindRootKey:
+		least, most = 2, 2
+	case e.Entry.Kind == KindReceiptKey && e.Entry.LastSeq == nil:
+		most = 2
 	}
-	if len(e.Sigs) != want {
-		return fmt.Errorf("%w: %d root signatures, %s takes %d", ErrRegistryEntry, len(e.Sigs), e.Entry.Kind, want)
+	if n := len(e.Sigs); n < least || n > most {
+		return fmt.Errorf("%w: %d root signatures, this %s entry takes %d to %d", ErrRegistryEntry, n, e.Entry.Kind, least, most)
 	}
-	if want == 2 && e.Sigs[0].Root == e.Sigs[1].Root {
+	if len(e.Sigs) == 2 && e.Sigs[0].Root == e.Sigs[1].Root {
 		return fmt.Errorf("%w: one root signed it twice", ErrRegistryEntry)
 	}
 	msg := e.Entry.signingBytes()
@@ -501,7 +524,7 @@ func (s *RegistryState) checkSignatures(e *SignedEntry) error {
 				ErrRegistryEntry, i, strictjson.Quote(sig.Root), e.Entry.N)
 		}
 		if err := pub.VerifyDomain(didkey.DomainRegistry, msg, sig.Sig); err != nil {
-			return fmt.Errorf("%w: root signature [%d]: %v", ErrRegistryEntry, i, err)
+			return fmt.Errorf("%w: root signature [%d]: %w", ErrRegistryEntry, i, err)
 		}
 	}
 	return nil
@@ -557,7 +580,7 @@ func (s *RegistryState) rootsInForce(n int64) int {
 // lastSignedBy is the seq of the last entry that root signed, 0 if none.
 func (s *RegistryState) lastSignedBy(root string) int64 {
 	for _, a := range slices.Backward(s.applied) {
-		if slices.Contains(a.roots, root) {
+		if slices.ContainsFunc(a.sigs, func(sig RootSig) bool { return sig.Root == root }) {
 			return a.seq
 		}
 	}
@@ -614,8 +637,9 @@ func (s *RegistryState) SunsetValue() *string {
 }
 
 // ReceiptKeyN returns the number of the entry that authorized didKey as a
-// receipt key, if the key is valid for a record at seq. No key is valid for the
-// first entry, whose receipt is by the key it authorizes.
+// receipt key, if the key is valid for a record at seq. A key is not valid at
+// the seq of the entry that authorizes it, not even when that entry's receipt is
+// the key's own (VerifyEntryReceipt).
 func (s *RegistryState) ReceiptKeyN(didKey string, seq int64) (int64, bool) {
 	for i := range s.keys {
 		if k := &s.keys[i]; k.kind == KindReceiptKey && k.key == didKey && k.validAt(seq) {

@@ -315,11 +315,15 @@ func TestRootChangeNeedsTwoRoots(t *testing.T) {
 
 func TestOrdinaryEntryTakesOneSignature(t *testing.T) {
 	l := startedLog(t)
+	c1 := receiptSigner(t, 13)
+	l.apply(l.add(KindReceiptKey, receiptSigner(t, 12)), 0)
+	l.apply(l.add(KindCheckpointKey, c1), 0)
 	for name, e := range map[string]RegistryEntry{
 		"pqSunset":                 l.sunset("2030-01-01T00:00:00Z"),
-		"receiptKey":               l.add(KindReceiptKey, receiptSigner(t, 12)),
-		"checkpointKey":            l.add(KindCheckpointKey, receiptSigner(t, 12)),
-		"checkpointKey, ML-DSA-87": l.add(KindCheckpointKey, rootSigner(t, 12)),
+		"checkpointKey":            l.add(KindCheckpointKey, receiptSigner(t, 14)),
+		"checkpointKey, ML-DSA-87": l.add(KindCheckpointKey, rootSigner(t, 14)),
+		"a checkpointKey retire":   l.retire(KindCheckpointKey, c1, 5),
+		"a receiptKey retire":      l.retire(KindReceiptKey, l.k1, 5),
 	} {
 		for _, root := range []didkey.Signer{l.r1, l.r2} {
 			_, err := l.try(e, 0, root)
@@ -329,6 +333,45 @@ func TestOrdinaryEntryTakesOneSignature(t *testing.T) {
 		assert.ErrorIs(t, err, ErrRegistryEntry, "%s, two signatures", name)
 		_, err = l.state.Next(&SignedEntry{Entry: e, Sigs: []RootSig{}}, l.seq, l.at, 0)
 		assert.ErrorIs(t, err, ErrRegistryEntry, "%s, no signature", name)
+	}
+}
+
+// Two signatures make it a recovery entry, which VerifyEntryReceipt treats
+// differently, so the second one is checked like the first.
+func TestReceiptKeyAuthorizeTakesOneOrTwoRoots(t *testing.T) {
+	l := startedLog(t)
+	r3, stranger := rootSigner(t, 3), rootSigner(t, 99)
+	l.apply(l.add(KindRootKey, r3), 0)
+	l.apply(l.retire(KindRootKey, l.r1, 11), 0)
+	e := l.add(KindReceiptKey, receiptSigner(t, 12))
+	for name, c := range map[string]struct {
+		roots []didkey.Signer
+		ok    bool
+	}{
+		"one root":                {[]didkey.Signer{l.r2}, true},
+		"two roots":               {[]didkey.Signer{l.r2, r3}, true},
+		"in the other order":      {[]didkey.Signer{r3, l.r2}, true},
+		"one root twice":          {[]didkey.Signer{l.r2, l.r2}, false},
+		"a root and a stranger":   {[]didkey.Signer{l.r2, stranger}, false},
+		"a stranger and a root":   {[]didkey.Signer{stranger, l.r2}, false},
+		"a root and a retired":    {[]didkey.Signer{l.r2, l.r1}, false},
+		"a root and the new key":  {[]didkey.Signer{l.r2, receiptSigner(t, 12)}, false},
+		"three, one of them good": {[]didkey.Signer{l.r2, r3, stranger}, false},
+	} {
+		_, err := l.try(e, 0, c.roots...)
+		if c.ok {
+			assert.NoError(t, err, name)
+		} else {
+			assert.ErrorIs(t, err, ErrRegistryEntry, name)
+		}
+	}
+	_, err := l.state.Next(&SignedEntry{Entry: e}, l.seq, l.at, 0)
+	assert.ErrorIs(t, err, ErrRegistryEntry, "no signature")
+	for i := range 2 {
+		s := l.signed(e, l.r2, r3)
+		s.Sigs[i].Sig = l.signed(l.sunset("2030-01-01T00:00:00Z"), l.r2, r3).Sigs[i].Sig
+		_, err := l.state.Next(s, l.seq, l.at, 0)
+		assert.ErrorIs(t, err, ErrRegistryEntry, "signature %d is over another entry", i)
 	}
 }
 
@@ -586,6 +629,27 @@ func TestEntriesMoveForward(t *testing.T) {
 	assert.ErrorIs(t, err, ErrRegistryEntry, "a record's seq starts at 1")
 }
 
+// The line and its receipt carry whole microseconds. An entry judged at any
+// other time would be written as a line that no reader takes.
+func TestNextRefusesATimeNoLineCarries(t *testing.T) {
+	l := startedLog(t)
+	e := l.signed(l.sunset("2030-01-01T00:00:00Z"))
+	for name, at := range map[string]time.Time{
+		"one nanosecond over":   l.at.Add(time.Nanosecond),
+		"one short of the next": l.at.Add(999 * time.Nanosecond),
+		"a year of five digits": time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+	} {
+		next, err := l.state.Next(e, l.seq, at, 0)
+		require.Error(t, err, name)
+		assert.Nil(t, next, name)
+		for _, verdict := range []error{ErrRegistryEntry, ErrSunsetChange, ErrCreatedAtOrder, ErrCreatedAtFormat} {
+			assert.NotErrorIs(t, err, verdict, "%s: the caller's mistake says nothing about the entry", name)
+		}
+	}
+	_, err := l.state.Next(e, l.seq, l.at.Add(time.Microsecond).In(time.FixedZone("", 3600)), 0)
+	assert.NoError(t, err)
+}
+
 func TestKeyNamedTwice(t *testing.T) {
 	l := startedLog(t)
 	k2, c1, r3 := receiptSigner(t, 12), receiptSigner(t, 13), rootSigner(t, 3)
@@ -618,16 +682,38 @@ func (l *registryLog) rootsFor(e RegistryEntry, second didkey.Signer) []didkey.S
 	return []didkey.Signer{l.r2}
 }
 
-// A root signs entries and nothing else.
-func TestPinnedRootBecomesNoOtherKey(t *testing.T) {
-	l := startedLog(t)
-	for _, kind := range []string{KindReceiptKey, KindCheckpointKey} {
-		_, err := l.try(l.add(kind, l.r1), 0)
-		assert.ErrorIs(t, err, ErrRegistryEntry, kind)
+// Pins are each reader's own. Two readers whose pins differ only by a root that
+// the log uses for something else, or adds itself, come to the same state.
+func TestPinsDoNotChangeWhatAKeyMayBe(t *testing.T) {
+	few := startedLog(t)
+	r3, r4, r5 := rootSigner(t, 3), rootSigner(t, 4), rootSigner(t, 5)
+	pin := func(s didkey.Signer) RootPin { return RootPin{Key: s.DIDKey(), FromN: 1} }
+	more := startedLog(t, pin(few.r1), pin(few.r2), pin(r3), pin(r4), pin(r5))
+	for _, build := range []func(*registryLog) RegistryEntry{
+		func(l *registryLog) RegistryEntry { return l.add(KindReceiptKey, r3) },
+		func(l *registryLog) RegistryEntry { return l.add(KindCheckpointKey, r4) },
+		func(l *registryLog) RegistryEntry { return l.add(KindRootKey, r5) },
+		func(l *registryLog) RegistryEntry { return l.retire(KindReceiptKey, l.k1, 5) },
+		func(l *registryLog) RegistryEntry { return l.retire(KindCheckpointKey, r4, 5) },
+	} {
+		few.apply(build(few), 0)
+		more.apply(build(more), 0)
+		assert.Equal(t, few.state.Hash(), more.state.Hash())
 	}
-	// A mirror with newer pins meets the entry that added one of them.
-	_, err := l.try(l.add(KindRootKey, l.r1), 0)
-	assert.NoError(t, err)
+	for _, l := range []*registryLog{few, more} {
+		n, ok := l.state.ReceiptKeyN(r3.DIDKey(), 100)
+		assert.True(t, ok)
+		assert.Equal(t, int64(2), n)
+		_, ok = l.state.ReceiptKeyN(l.k1.DIDKey(), 100)
+		assert.False(t, ok)
+		n, err := l.state.VerifyOperationReceipt(opLine(t, 100, nil, r3))
+		assert.NoError(t, err)
+		assert.Equal(t, int64(2), n)
+		for name, key := range map[string]didkey.Signer{"named before": r3, "retired before": r4} {
+			_, err := l.try(l.add(KindRootKey, key), 0)
+			assert.ErrorIs(t, err, ErrRegistryEntry, name)
+		}
+	}
 }
 
 func TestFieldsPerKind(t *testing.T) {
@@ -757,6 +843,35 @@ func TestSignEntry(t *testing.T) {
 	require.NoError(t, err)
 	_, err = l.state.Next(both, l.seq, l.at, 0)
 	assert.NoError(t, err)
+
+	// What no log could hold is not signed: bringing the roots together again
+	// is expensive.
+	for name, edit := range map[string]func(*RegistryEntry){
+		"n 0":                   func(e *RegistryEntry) { e.N = 0 },
+		"a negative n":          func(e *RegistryEntry) { e.N = -1 },
+		"no network":            func(e *RegistryEntry) { e.Network = "" },
+		"a malformed network":   func(e *RegistryEntry) { e.Network = "Prod" },
+		"a negative lastSeq":    func(e *RegistryEntry) { e.LastSeq = ptr(int64(-1)) },
+		"no prev":               func(e *RegistryEntry) { e.Prev = "" },
+		"a prev that is short":  func(e *RegistryEntry) { e.Prev = "AAEC" },
+		"a prev on the first":   func(e *RegistryEntry) { e.N = 1 },
+		"a prev not in base64":  func(e *RegistryEntry) { e.Prev = strings.Repeat("!", 43) },
+		"a prev with bits over": func(e *RegistryEntry) { e.Prev = strings.Repeat("A", 42) + "B" },
+	} {
+		bad := e
+		edit(&bad)
+		signed, err := SignEntry(ctx, bad, l.r1)
+		assert.ErrorIs(t, err, ErrRegistryEntry, name)
+		assert.Nil(t, signed, name)
+	}
+	for name, good := range map[string]RegistryEntry{
+		"the first entry":              *l.entryOne(),
+		"lastSeq 0":                    l.retire(KindReceiptKey, l.k1, 0),
+		"a receipt key, by both roots": l.add(KindReceiptKey, receiptSigner(t, 12)),
+	} {
+		_, err := SignEntry(ctx, good, l.r1, l.r2)
+		assert.NoError(t, err, name)
+	}
 
 	_, err = SignEntry(ctx, e)
 	assert.Error(t, err, "nobody signs")
