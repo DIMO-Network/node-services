@@ -59,7 +59,7 @@ func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event
 	// No sibling reads what a trigger sent, so whether an event is kept is
 	// each webhook's own question (evalAndFire).
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
-		m.triggerEvaluator.EvaluateEventTrigger, m.createEventPayload, false, scope)
+		m.triggerEvaluator.EvaluateEventTrigger, m.createEventPayload, nil, scope)
 }
 
 func (m *MetricListener) createEventPayload(trigger *models.Trigger, eventEval *triggerevaluator.EventEvaluationData) (*cloudevent.CloudEvent[webhook.WebhookPayload], error) {

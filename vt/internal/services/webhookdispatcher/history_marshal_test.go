@@ -64,7 +64,7 @@ func TestDispatcher_HistorySkippedWhenUnreferenced(t *testing.T) {
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	require.Equal(t, []string{"", "vss.speed"}, state.metrics,
+	require.Equal(t, []string{"", triggerstate.SignalMetric(job.Trigger.OwnerDid, "vss.speed")}, state.metrics,
 		"unreferenced metric must skip the history Put (empty metricName); referenced must write it")
 }
 

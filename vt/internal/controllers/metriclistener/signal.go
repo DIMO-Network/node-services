@@ -72,7 +72,7 @@ func (m *MetricListener) processSingleSignal(ctx context.Context, sig vss.Signal
 		VehicleDID: vehicleDID,
 		Def:        signalDef,
 		RawData:    rawPayload,
-		// One loader per inbound message: transition triggers in this fanout
+		// One loader per inbound message: an owner's transition triggers in this fanout
 		// share a single signal_history KV read instead of one per webhook
 		// (scale review #5). Strictly per-message — a fresh loader here is
 		// what keeps the memo from ever going stale across messages.
@@ -80,7 +80,7 @@ func (m *MetricListener) processSingleSignal(ctx context.Context, sig vss.Signal
 	}
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
 		m.triggerEvaluator.EvaluateSignalTrigger, m.createSignalPayload,
-		anyReferencesPrevious(webhooks), scope)
+		ownersWithPrevious(webhooks), scope)
 }
 
 func (m *MetricListener) createSignalPayload(trigger *models.Trigger, sigEval *triggerevaluator.SignalEvaluationData) (*cloudevent.CloudEvent[webhook.WebhookPayload], error) {

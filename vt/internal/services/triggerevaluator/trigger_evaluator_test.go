@@ -68,7 +68,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// previousValue source - any trigger fired previously with value 59
 		prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: 59}})
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -146,7 +146,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// so 60 > 0 matches) precedes the permission check and the cooldown
 		// read that ultimately fails.
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{}, false, nil)
 		mockTokenClient.EXPECT().
 			Check(ctx, trigger.OwnerDid, signalData.VehicleDID, signalData.Def.Permissions, gomock.Any()).
@@ -181,7 +181,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// prev-signal read happens.
 		prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: 60}})
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -211,7 +211,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 			LastFire(ctx, trigger.ID, signalData.VehicleDID).
 			Return(triggerstate.Record{}, false, nil)
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{}, false, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -286,10 +286,10 @@ func TestTransitionConditions(t *testing.T) {
 			// conditions, so it always happens first.
 			if c.previous != nil {
 				prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: *c.previous}})
-				mockState.EXPECT().LastMetric(ctx, vehicleDID, "vss.isIgnitionOn").
+				mockState.EXPECT().LastMetric(ctx, vehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, "vss.isIgnitionOn")).
 					Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 			} else {
-				mockState.EXPECT().LastMetric(ctx, vehicleDID, "vss.isIgnitionOn").
+				mockState.EXPECT().LastMetric(ctx, vehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, "vss.isIgnitionOn")).
 					Return(triggerstate.MetricRecord{}, false, nil)
 			}
 			// Permission and cooldown reads are only reached once the CEL

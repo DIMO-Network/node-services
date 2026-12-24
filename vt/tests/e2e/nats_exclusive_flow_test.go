@@ -191,13 +191,14 @@ func TestNATSExclusiveFlow(t *testing.T) {
 		return !rec.LastFiredAt.IsZero() && rec.TriggerID == webhookID && rec.AssetDID == assetDid && !strings.Contains(string(entry.Value()), "lastSnapshot")
 	}, 5*time.Second, 100*time.Millisecond, "trigger state KV missing fire record")
 
-	// Verify signal_history KV captured the per-metric snapshot.
+	// Verify signal_history KV captured the owner's per-metric snapshot.
+	kept := triggerstate.SignalMetric(devAddress, "vss.speed")
 	require.Eventually(t, func() bool {
 		kv, err := js.KeyValue(t.Context(), settingsCopy.NATS.SignalHistoryBucket)
 		if err != nil {
 			return false
 		}
-		entry, err := kv.Get(t.Context(), triggerstate.MetricKey(assetDid, "vss.speed"))
+		entry, err := kv.Get(t.Context(), triggerstate.MetricKey(assetDid, kept))
 		if err != nil {
 			return false
 		}
@@ -205,7 +206,7 @@ func TestNATSExclusiveFlow(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &rec); err != nil {
 			return false
 		}
-		return rec.MetricName == "vss.speed" && len(rec.LastSnapshot) > 0
+		return rec.MetricName == kept && len(rec.LastSnapshot) > 0
 	}, 5*time.Second, 100*time.Millisecond, "signal_history KV missing metric record")
 
 	// The grant is revoked. Once the cached answer has expired, readings make no

@@ -98,7 +98,7 @@ func NewMetricsListener(wc WebhookCache,
 // then we Enqueue. ErrQueueFull bubbles back to the JetStream handler which
 // nak's it with the long backpressure delay. historyReferenced flags whether
 // the signal_history baseline write has any reader on this metric (see
-// anyReferencesPrevious).
+// ownersWithPrevious).
 func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *models.Trigger, metricData []byte, payload *cloudevent.CloudEvent[webhook.WebhookPayload], historyReferenced bool, stillAllowed func(context.Context) (bool, error)) error {
 	if !m.ShouldAttemptWebhook(trigger) {
 		return nil

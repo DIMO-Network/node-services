@@ -100,7 +100,7 @@ type Job struct {
 	Snapshot   json.RawMessage
 	MetricName string
 	VehicleDID string
-	// HistoryReferenced is true when ANY webhook subscribed to this
+	// HistoryReferenced is true when ANY of the owner's webhooks subscribed to this
 	// (vehicle, metric) has a transition condition (references previous*) -
 	// for an event, when this one has: each compares with its own last event -
 	// i.e. the signal_history baseline this fire would write has at least
@@ -609,12 +609,12 @@ func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	}
 	if d.state != nil {
 		// The signal_history baseline is only worth its R=3 KV Put when some
-		// subscriber on the metric actually reads previous values; an empty
+		// webhook of the owner on the metric actually reads previous values; an empty
 		// metricName is RecordFire's documented "skip the history write"
 		// contract (scale review #17a). The trigger_state (cooldown) write
 		// always happens, and holds nothing of the reading: it outlives
 		// everything else that vt keeps of a vehicle.
-		metric := j.Trigger.MetricName
+		metric := triggerstate.SignalMetric(j.Trigger.OwnerDid, j.Trigger.MetricName)
 		if j.Trigger.Service == triggersrepo.ServiceEvent {
 			metric = triggerstate.EventMetric(j.Trigger.ID)
 		}

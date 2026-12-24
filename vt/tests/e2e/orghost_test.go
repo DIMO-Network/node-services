@@ -26,11 +26,12 @@ type mockOrgHost struct {
 
 	mu      sync.Mutex
 	allowed map[string]bool
+	windows map[string]delegation.Set // by caller, instead of all times
 }
 
 // setupOrgHost starts a host that takes /authorize from issuer alone.
 func setupOrgHost(_ *testing.T, dauth *mockDauth, issuer string) *mockOrgHost {
-	m := &mockOrgHost{dauth: dauth, issuer: issuer, verifier: dpop.NewVerifier(), allowed: map[string]bool{}}
+	m := &mockOrgHost{dauth: dauth, issuer: issuer, verifier: dpop.NewVerifier(), allowed: map[string]bool{}, windows: map[string]delegation.Set{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /authorize", m.authorize)
 	m.server = httptest.NewServer(mux)
@@ -47,6 +48,13 @@ func (m *mockOrgHost) SetAccess(caller string, allowed bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.allowed[caller] = allowed
+}
+
+// SetWindow narrows what caller may read to data from these times.
+func (m *mockOrgHost) SetWindow(caller string, times delegation.Set) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.windows[caller] = times
 }
 
 func (m *mockOrgHost) authorize(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +96,7 @@ func (m *mockOrgHost) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Lock()
 	allowed := m.allowed[req.Caller]
+	times, narrowed := m.windows[req.Caller]
 	m.mu.Unlock()
 	if !allowed {
 		refuse(w, http.StatusForbidden, "no grant covers the vehicle", "not_covered")
@@ -96,6 +105,9 @@ func (m *mockOrgHost) authorize(w http.ResponseWriter, r *http.Request) {
 	cov := delegation.Coverage{Vehicle: req.Vehicle, Historical: map[string]delegation.Set{}, Chain: []string{}}
 	for _, ability := range req.Abilities {
 		cov.Historical[ability] = delegation.All()
+		if narrowed {
+			cov.Historical[ability] = times
+		}
 	}
 	_ = json.NewEncoder(w).Encode(cov)
 }

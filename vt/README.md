@@ -218,7 +218,7 @@ geoDistance(lat1, lon1, lat2, lon2);
 "geoDistance(value.latitude, value.longitude, 51.5074, -0.1278) >= 50.0 && geoDistance(value.latitude, value.longitude, 51.5074, -0.1278) <= 100.0";
 ```
 
-The previous value is the one of the last webhook sent for that signal and vehicle, whoever's it was. It is forgotten after 7 days, and a condition then sees zero or empty values, as before the first one.
+The previous value is the one of the last webhook sent to you (the DID that owns the webhook) for that signal and vehicle, by any of your webhooks. What other owners' webhooks send doesn't change it. After a grant that ended and came again it is still what you were sent before. It is forgotten after 7 days, and a condition then sees zero or empty values, as before the first one.
 
 #### Event Conditions (events)
 

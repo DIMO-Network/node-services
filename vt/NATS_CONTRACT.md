@@ -71,7 +71,7 @@ promises its owner a time has to keep each of these below it:
 | `DIMO_SIGNALS`, `DIMO_EVENTS` | every reading and event | `NATS_SIGNALS_MAX_AGE`, `NATS_EVENTS_MAX_AGE`: 24 h |
 | `DIMO_TRIGGER_DLQ` | readings and events that couldn't be handled | `NATS_DLQ_MAX_AGE`: 7 days |
 | `DIMO_TRIGGER_AUDIT` | each webhook as it was sent, with its value | `NATS_AUDIT_MAX_AGE`: 90 days; 7 on a DIMO node |
-| KV `signal_history` | the last value sent for a signal, and the last event of an event webhook whose condition compares with it | `NATS_SIGNAL_HISTORY_TTL`: 7 days |
+| KV `signal_history` | the last value sent to an owner for a signal, and the last event of an event webhook whose condition compares with it | `NATS_SIGNAL_HISTORY_TTL`: 7 days |
 | KV `trigger_state` | when a webhook last fired for the vehicle, and nothing it sent | `NATS_TRIGGER_STATE_TTL`: 63 days, at least twice the longest cooldown |
 | `DIMO_CONFIG_AUDIT`, the table `vehicle_subscriptions` | which webhook watched the vehicle | `NATS_CONFIG_AUDIT_MAX_AGE`: 90 days; the table until it is unsubscribed |
 

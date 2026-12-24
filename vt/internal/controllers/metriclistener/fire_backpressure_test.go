@@ -54,7 +54,7 @@ func TestFanoutAndFire_PropagatesBackpressure(t *testing.T) {
 	m := &MetricListener{dispatcher: &fakeDispatcher{err: webhookdispatcher.ErrQueueFull}, maxFailureCount: 100}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
 		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{},
-		fireResult(nil), okBuild, false, nil)
+		fireResult(nil), okBuild, nil, nil)
 	require.Error(t, err, "a full dispatch queue must NOT be swallowed (that would ACK + silently drop the fire)")
 	assert.True(t, errors.Is(err, vtnats.ErrBackpressure), "must wrap ErrBackpressure so the consumer NAKs + redelivers")
 }
@@ -68,7 +68,7 @@ func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 		return nil, errors.New("bad CEL condition")
 	}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, failEval, okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, failEval, okBuild, nil, nil)
 	assert.NoError(t, err, "a per-webhook eval failure must be swallowed, not NAK the whole message")
 }
 
@@ -84,6 +84,6 @@ func TestFanoutAndFire_PropagatesOrgHostOutage(t *testing.T) {
 		}
 	}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, limited, okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, limited, okBuild, nil, nil)
 	assert.ErrorIs(t, err, vtnats.ErrUpstream)
 }

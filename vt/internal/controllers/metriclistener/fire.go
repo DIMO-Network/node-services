@@ -48,11 +48,11 @@ type triggerEvalFn[E any] func(ctx context.Context, trigger *models.Trigger, pro
 // errgroup (see below). The only non-nil return is a collected backpressure
 // error, surfaced after every webhook got its attempt.
 //
-// historyReferenced says whether the signal_history baseline this fanout's
-// fires would write has ANY reader (scale review #17a) - the caller computes
-// it because the semantics are per-path: the signal path checks every
-// subscriber on the metric (anyReferencesPrevious); the event path passes
-// false, as an event trigger compares only with what it sent itself, and
+// historyReferenced has the owners for which the signal_history baseline this
+// fanout's fires would write has ANY reader (scale review #17a) - the caller
+// computes it because the semantics are per-path: the signal path checks every
+// subscriber on the metric (ownersWithPrevious); the event path passes
+// nil, as an event trigger compares only with what it sent itself, and
 // evalAndFire asks each webhook that.
 func fanoutAndFire[E any](
 	ctx context.Context,
@@ -63,7 +63,7 @@ func fanoutAndFire[E any](
 	eval *E,
 	evaluate triggerEvalFn[E],
 	build payloadBuilder[E],
-	historyReferenced bool,
+	historyReferenced map[string]bool,
 	scope *messageScope,
 ) error {
 	if len(webhooks) == 0 {
@@ -104,7 +104,7 @@ func fanoutAndFire[E any](
 			continue
 		}
 		group.Go(func() error {
-			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced)
+			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced[wh.Trigger.OwnerDid])
 			if errors.Is(err, webhookdispatcher.ErrQueueFull) && !oneOwner(webhooks) {
 				// Its owner's receiver doesn't keep up. Delivering the message again
 				// could send the other owners theirs twice, so this call is dropped.
@@ -208,22 +208,23 @@ func (c *enqueueMarks) flushInto(d *enqueueDedup) {
 	}
 }
 
-// anyReferencesPrevious reports whether ANY webhook in the fanout compiled a
+// ownersWithPrevious returns the owners that have a webhook in the fanout with a
 // transition condition (reads a previous* variable). Metric-scoped by
 // construction: every webhook in a dispatch bucket shares the (vehicle,
-// metric), so this is exactly "does the signal_history baseline for this
-// metric have a reader." Threaded into each Job so the dispatcher skips the
+// metric), so this is exactly "whose signal_history baseline for this
+// metric has a reader." Threaded into each Job so the dispatcher skips the
 // R=3 signal_history KV Put when nothing would ever read it (scale review
-// #17a). Computed across ALL webhooks, not per trigger: a non-transition
-// trigger's fire still establishes the baseline a transition sibling
-// compares against.
-func anyReferencesPrevious(webhooks []*webhookcache.Webhook) bool {
+// #17a). Computed across ALL of an owner's webhooks, not per trigger: a
+// non-transition trigger's fire still establishes the baseline a transition
+// sibling compares against.
+func ownersWithPrevious(webhooks []*webhookcache.Webhook) map[string]bool {
+	owners := map[string]bool{}
 	for _, wh := range webhooks {
 		if wh.ReferencesPrevious {
-			return true
+			owners[wh.Trigger.OwnerDid] = true
 		}
 	}
-	return false
+	return owners
 }
 
 func evalAndFire[E any](

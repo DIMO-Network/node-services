@@ -8,9 +8,12 @@
 //     63d) and at least twice the longest cooldown, so nothing of the
 //     vehicle's data belongs here: signal_history holds that.
 //
-//   - signal_history (per vehicle + metric): payload snapshot from the most
-//     recent fire of ANY trigger on this metric for this vehicle. Drives the
-//     "previous value across triggers" CEL input on the signal path. The event
+//   - signal_history (per vehicle + owner + metric): payload snapshot from the
+//     most recent fire of any of the owner's triggers on this metric for this
+//     vehicle, under SignalMetric(owner, metric). Drives the "previous value
+//     across triggers" CEL input on the signal path. Another owner's is not used:
+//     a condition would tell its owner about data that was never the owner's to
+//     have. The event
 //     path compares with the last event of the same trigger, kept here under
 //     EventMetric(triggerID) in place of a metric. TTL
 //     NATS_SIGNAL_HISTORY_TTL, default 7d: the longest a vehicle's data stays.
@@ -24,6 +27,8 @@ package triggerstate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,6 +93,15 @@ func TriggerKey(triggerID string, vehicleDID string) string {
 // MetricKey builds the signal_history bucket key for (vehicleDID, metricName).
 func MetricKey(vehicleDID string, metricName string) string {
 	return sanitize(vehicleDID) + "." + sanitize(metricName)
+}
+
+// SignalMetric stands in for the metric in signal_history where the last reading
+// is kept that owner's webhooks sent: "owner.<hash of the owner>.<metric>". It is
+// a hash because sanitize makes different DIDs the same. A key without the prefix
+// is from a version that kept one reading for all owners, and is never read.
+func SignalMetric(owner, metric string) string {
+	sum := sha256.Sum256([]byte(owner))
+	return "owner." + hex.EncodeToString(sum[:16]) + "." + metric
 }
 
 // EventMetric stands in for the metric in signal_history where an event
