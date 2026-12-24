@@ -25,7 +25,7 @@ type jwkSet struct {
 
 // JWKS returns the JSON Web Key Set (RFC 7517) containing the public half of
 // every loaded key, suitable for serving at the jwks_uri. Standard validators
-// (e.g. MicahParks/keyfunc, used by din) consume this directly.
+// (internal/jwks here) consume this directly.
 func (k *KeySet) JWKS() ([]byte, error) {
 	set := jwkSet{Keys: make([]jwk, 0, len(k.all))}
 	for _, sk := range k.all {

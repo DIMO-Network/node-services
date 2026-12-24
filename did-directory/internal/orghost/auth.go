@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -22,6 +21,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	"github.com/DIMO-Network/node-services/internal/publicdial"
 	"github.com/rs/zerolog"
 )
@@ -97,7 +97,7 @@ const tokenLeeway = time.Minute
 // token's iss picks the key set, and a registered issuer's token is good only
 // for the DIDs its registration names.
 type JWKSAuthenticator struct {
-	*jwksCache // the static issuer's keys
+	*jwks.Set // the static issuer's keys
 
 	issuer   string
 	audience string
@@ -124,7 +124,7 @@ type JWKSAuthenticator struct {
 // fetched for.
 type remoteCache struct {
 	reg store.IssuerRegistration
-	*jwksCache
+	*jwks.Set
 }
 
 // isFor reports whether the key set belongs to reg. UpdatedAt is when a
@@ -133,31 +133,6 @@ type remoteCache struct {
 // registered again as it is stays the same.
 func (rc *remoteCache) isFor(reg store.IssuerRegistration) bool {
 	return rc.reg.NodeID == reg.NodeID && rc.reg.JWKSURL == reg.JWKSURL && rc.reg.UpdatedAt.Equal(reg.UpdatedAt)
-}
-
-// jwksCache is one issuer's key set: fetched again when it is due, by one
-// request at a time.
-type jwksCache struct {
-	// fetch is how the set is fetched; nil means it never changes.
-	fetch func(ctx context.Context) ([]byte, error)
-	// parse reads a fetched set; nil means parseJWKS.
-	parse func(data []byte) (map[string]*rsa.PublicKey, error)
-	// failed, when set, is told of each fetch that gave no set.
-	failed func(error)
-	// now is the clock the refresh schedule runs on; nil means time.Now.
-	now func() time.Time
-
-	mu   sync.Mutex
-	keys map[string]*rsa.PublicKey
-	// attemptedAt is when the key set was last fetched or tried: a failed
-	// fetch counts, so a dauth outage costs one fetch per interval, not one per
-	// request.
-	attemptedAt time.Time
-	// refreshing is closed when the fetch in flight ends; nil when none is.
-	// refreshingAll says it was started because the whole set was due, so even
-	// requests whose kid is known wait for it.
-	refreshing    chan struct{}
-	refreshingAll bool
 }
 
 // The key set is fetched again every jwksTTL whatever the requests name, so a
@@ -179,13 +154,16 @@ func NewJWKSAuthenticator(jwksJSON []byte, issuer, audience string) (*JWKSAuthen
 	if issuer == "" || audience == "" {
 		return nil, errors.New("an identity token issuer and audience are both required")
 	}
-	keys, err := parseJWKS(jwksJSON)
+	keys, err := jwks.Parse(jwksJSON)
 	if err != nil {
 		return nil, err
 	}
 	return &JWKSAuthenticator{
-		jwksCache: &jwksCache{keys: keys, attemptedAt: time.Now()},
-		issuer:    issuer, audience: normalHostURL(audience),
+		Set: &jwks.Set{
+			Keys: keys, AttemptedAt: time.Now(),
+			TTL: jwksTTL, Interval: jwksRefreshInterval, Timeout: jwksFetchTimeout,
+		},
+		issuer: issuer, audience: normalHostURL(audience),
 		// A Verifier built this way holds no replay cache: replay is what
 		// remembers proofs, per process here and across replicas once the host
 		// gives it the database (UseProofStore).
@@ -231,7 +209,7 @@ func (a *JWKSAuthenticator) UseRegistry(r *IssuerRegistry) {
 // five minutes so removed keys drop, and on a key id it does not hold at most
 // once a minute. Every fetch gives up after five seconds.
 func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience string) (*JWKSAuthenticator, error) {
-	fetch := jwksFetch(&http.Client{Timeout: jwksFetchTimeout}, url, maxJWKSBytes)
+	fetch := jwks.Fetch(&http.Client{Timeout: jwksFetchTimeout}, url, maxJWKSBytes)
 	body, err := fetch(ctx)
 	if err != nil {
 		return nil, err
@@ -240,32 +218,8 @@ func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience stri
 	if err != nil {
 		return nil, err
 	}
-	a.fetch = fetch
+	a.Fetch = fetch
 	return a, nil
-}
-
-// jwksFetch returns a fetch of url through client, of at most maxBytes.
-func jwksFetch(client *http.Client, url string, maxBytes int64) func(ctx context.Context) ([]byte, error) {
-	return func(ctx context.Context) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			// Not resp.Status, whose text is the server's to choose.
-			return nil, fmt.Errorf("fetch JWKS: %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-		if err == nil && int64(len(body)) > maxBytes {
-			return nil, fmt.Errorf("fetch JWKS: more than %d bytes", maxBytes)
-		}
-		return body, err
-	}
 }
 
 // remoteJWKSFetch is the fetch for a registered issuer's key set.
@@ -274,7 +228,7 @@ func remoteJWKSFetch(jwksURL string) func(ctx context.Context) ([]byte, error) {
 }
 
 func fetchRemoteJWKS(client *http.Client, jwksURL string) func(ctx context.Context) ([]byte, error) {
-	return jwksFetch(client, jwksURL, maxRemoteJWKSBytes)
+	return jwks.Fetch(client, jwksURL, maxRemoteJWKSBytes)
 }
 
 // remoteJWKSClient is the HTTP client for registered issuers' key sets. A
@@ -299,28 +253,6 @@ func remoteJWKSClient(control func(network, address string, c syscall.RawConn) e
 	}
 }
 
-// jwk is an RSA signing key as a JWKS gives it.
-type jwk struct {
-	Kty string `json:"kty"`
-	Kid string `json:"kid"`
-	Use string `json:"use"`
-	N   string `json:"n"`
-	E   string `json:"e"`
-}
-
-// decodeJWKS returns the RSA signing keys a JWKS lists, unchecked.
-func decodeJWKS(data []byte) ([]jwk, error) {
-	var set struct {
-		Keys []jwk `json:"keys"`
-	}
-	if err := json.Unmarshal(data, &set); err != nil {
-		return nil, fmt.Errorf("parse JWKS: %w", err)
-	}
-	return slices.DeleteFunc(set.Keys, func(k jwk) bool {
-		return k.Kty != "RSA" || (k.Use != "" && k.Use != "sig")
-	}), nil
-}
-
 // Limits on a registered issuer's key set. A customer writes it, and every
 // token from that customer is verified against it: a huge modulus or exponent
 // would make each check as expensive as they like. dauth signs with 2048-bit
@@ -343,7 +275,7 @@ const (
 const maxJWKSBytes = 1 << 20
 
 // remoteKey reads k within the limits.
-func remoteKey(k jwk) (*rsa.PublicKey, error) {
+func remoteKey(k jwks.Key) (*rsa.PublicKey, error) {
 	nb, err := base64.RawURLEncoding.DecodeString(k.N)
 	if err != nil {
 		return nil, fmt.Errorf("n: %w", err)
@@ -368,7 +300,7 @@ func remoteKey(k jwk) (*rsa.PublicKey, error) {
 // log line however many there are, and a set is parsed only when it is
 // fetched, at most once a minute, so the issuer cannot flood the log.
 func parseRemoteJWKS(data []byte, issuer string, log zerolog.Logger) (map[string]*rsa.PublicKey, error) {
-	set, err := decodeJWKS(data)
+	set, err := jwks.Decode(data)
 	if err != nil {
 		return nil, err
 	}
@@ -402,104 +334,6 @@ func parseRemoteJWKS(data []byte, issuer string, log zerolog.Logger) (map[string
 	return keys, nil
 }
 
-func parseJWKS(data []byte) (map[string]*rsa.PublicKey, error) {
-	set, err := decodeJWKS(data)
-	if err != nil {
-		return nil, err
-	}
-	keys := map[string]*rsa.PublicKey{}
-	for _, k := range set {
-		n, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			return nil, fmt.Errorf("JWKS key %q: n: %w", k.Kid, err)
-		}
-		e, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			return nil, fmt.Errorf("JWKS key %q: e: %w", k.Kid, err)
-		}
-		eInt := new(big.Int).SetBytes(e)
-		if !eInt.IsInt64() || eInt.Int64() < 3 {
-			return nil, fmt.Errorf("JWKS key %q: bad exponent", k.Kid)
-		}
-		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(eInt.Int64())}
-	}
-	if len(keys) == 0 {
-		return nil, errors.New("JWKS holds no RSA signing keys")
-	}
-	return keys, nil
-}
-
-func (c *jwksCache) clock() time.Time {
-	if c.now != nil {
-		return c.now()
-	}
-	return time.Now()
-}
-
-// key returns the key kid names. When the set is due for a fetch, the request
-// that notices starts one, single-flight, and the request waits for it if its
-// kid is unknown or the whole set was due; a request whose kid is known waits
-// for no fetch an unknown kid started. A failed fetch keeps the keys there
-// were.
-func (c *jwksCache) key(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
-	c.mu.Lock()
-	k, ok := c.keys[kid]
-	if c.fetch == nil {
-		c.mu.Unlock()
-		return k, ok
-	}
-	if c.refreshing == nil {
-		now := c.clock()
-		since := now.Sub(c.attemptedAt)
-		all := since >= jwksTTL
-		if all || (!ok && since >= jwksRefreshInterval) {
-			c.refreshing, c.refreshingAll, c.attemptedAt = make(chan struct{}), all, now
-			go c.refresh(c.refreshing)
-		}
-	}
-	wait := c.refreshing
-	if wait == nil || (ok && !c.refreshingAll) {
-		c.mu.Unlock()
-		return k, ok
-	}
-	c.mu.Unlock()
-	select {
-	case <-wait:
-	case <-ctx.Done():
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	k, ok = c.keys[kid]
-	return k, ok
-}
-
-// refresh fetches the key set under its own deadline, detached from the
-// request that started it, and replaces the keys only on success.
-func (c *jwksCache) refresh(done chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), jwksFetchTimeout)
-	defer cancel()
-	body, err := c.fetch(ctx)
-	var keys map[string]*rsa.PublicKey
-	if err == nil {
-		parse := c.parse
-		if parse == nil {
-			parse = parseJWKS
-		}
-		keys, err = parse(body)
-	}
-	c.mu.Lock()
-	if err == nil {
-		c.keys = keys
-	}
-	c.refreshing, c.refreshingAll = nil, false
-	c.mu.Unlock()
-	if err != nil && c.failed != nil {
-		c.failed(err)
-	}
-	close(done)
-}
-
 // dropRemoved forgets the key sets of issuers that are no longer registered as
 // they were: a node retired because its key leaked must not be trusted under
 // that key again when it is rebuilt at the same address.
@@ -516,24 +350,25 @@ func (a *JWKSAuthenticator) dropRemoved() {
 // remoteFor returns the key set of a registered issuer: an empty one the first
 // time, or after its registration was written again, so the first request waits
 // for a fetch.
-func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwksCache {
+func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwks.Set {
 	a.remoteMu.Lock()
 	defer a.remoteMu.Unlock()
 	if rc, ok := a.remote[reg.DauthIssuer]; ok && rc.isFor(reg) {
-		return rc.jwksCache
+		return rc.Set
 	}
 	issuer, log := reg.DauthIssuer, a.registry.log
-	rc := &remoteCache{reg: reg, jwksCache: &jwksCache{
-		fetch: a.newRemoteFetch(reg.JWKSURL), now: a.clock,
-		parse: func(data []byte) (map[string]*rsa.PublicKey, error) { return parseRemoteJWKS(data, issuer, log) },
+	rc := &remoteCache{reg: reg, Set: &jwks.Set{
+		TTL: jwksTTL, Interval: jwksRefreshInterval, Timeout: jwksFetchTimeout,
+		Fetch: a.newRemoteFetch(reg.JWKSURL), Now: a.Now,
+		Parse: func(data []byte) (map[string]*rsa.PublicKey, error) { return parseRemoteJWKS(data, issuer, log) },
 		// At most once a minute, as fetches are. Nothing else says why a node's
 		// tokens are refused: to the node it is an unknown signing key.
-		failed: func(err error) {
+		Failed: func(err error) {
 			log.Warn().Str("error", logErr(err)).Str("dauth_issuer", logName(issuer)).Msg("could not fetch a registered issuer's JWKS")
 		},
 	}}
 	a.remote[reg.DauthIssuer] = rc
-	return rc.jwksCache
+	return rc.Set
 }
 
 // Authenticate implements Authenticator.
@@ -571,7 +406,7 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	if err := json.Unmarshal(claimsJSON, &unverified); err != nil {
 		return Identity{}, fmt.Errorf("%w: malformed claims", ErrUnauthenticated)
 	}
-	keys, reg := a.jwksCache, (*store.IssuerRegistration)(nil)
+	keys, reg := a.Set, (*store.IssuerRegistration)(nil)
 	if unverified.Iss != a.issuer {
 		r, ok := a.registry.Lookup(unverified.Iss)
 		if !ok {
@@ -579,7 +414,7 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 		}
 		keys, reg = a.remoteFor(r), &r
 	}
-	pub, ok := keys.key(ctx, header.Kid)
+	pub, ok := keys.Key(ctx, header.Kid)
 	if !ok {
 		return Identity{}, fmt.Errorf("%w: unknown signing key", ErrUnauthenticated)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,7 +145,7 @@ func TestMultiIssuer_FailedFetchLinesAreBounded(t *testing.T) {
 			f.reg.log = zerolog.New(&buf)
 			allow := func(string, string, syscall.RawConn) error { return nil }
 			f.auth.newRemoteFetch = func(string) func(context.Context) ([]byte, error) {
-				return jwksFetch(remoteJWKSClient(allow), srv.URL, maxRemoteJWKSBytes)
+				return jwks.Fetch(remoteJWKSClient(allow), srv.URL, maxRemoteJWKSBytes)
 			}
 			for range 10 {
 				_, err := f.nodeToken(t, din1DID)

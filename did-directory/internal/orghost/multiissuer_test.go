@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	"github.com/DIMO-Network/node-services/internal/publicdial"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -89,8 +90,8 @@ func newRegFixture(t *testing.T) *regFixture {
 	f.reg, f.st, f.clock = flakyRegistry(t)
 	auth, err := NewJWKSAuthenticator(f.static.jwks(), "https://auth.test", hostAudience)
 	require.NoError(t, err)
-	auth.now, auth.attemptedAt = f.clock.now, f.clock.now()
-	auth.fetch = func(context.Context) ([]byte, error) {
+	auth.Now, auth.AttemptedAt = f.clock.now, f.clock.now()
+	auth.Fetch = func(context.Context) ([]byte, error) {
 		f.staticFetches.Add(1)
 		return f.static.jwks(), nil
 	}
@@ -369,7 +370,7 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		mux.HandleFunc("/elsewhere", func(http.ResponseWriter, *http.Request) { hits.Add(1) })
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
-		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/keys", 1<<20)(t.Context())
+		_, err := jwks.Fetch(remoteJWKSClient(allow), srv.URL+"/keys", 1<<20)(t.Context())
 		assert.EqualError(t, err, "fetch JWKS: 302 Found", "and the error does not repeat the Location")
 		assert.Zero(t, hits.Load())
 	})
@@ -380,7 +381,7 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 				_, _ = w.Write([]byte("{}"))
 			}))
 			defer srv.Close()
-			_, err := jwksFetch(remoteJWKSClient(allow), srv.URL, 1<<20)(t.Context())
+			_, err := jwks.Fetch(remoteJWKSClient(allow), srv.URL, 1<<20)(t.Context())
 			assert.Equal(t, ok, err == nil, "%d bytes: %v", size, err)
 		}
 	})
@@ -397,12 +398,12 @@ func TestRemoteJWKS_RefusesPrivateAndRedirects(t *testing.T) {
 		mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 2<<20)) })
 		srv := httptest.NewServer(mux)
 		defer srv.Close()
-		_, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/missing", 1<<20)(t.Context())
+		_, err := jwks.Fetch(remoteJWKSClient(allow), srv.URL+"/missing", 1<<20)(t.Context())
 		assert.ErrorContains(t, err, "404")
-		body, err := jwksFetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20)(t.Context())
+		body, err := jwks.Fetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20)(t.Context())
 		require.NoError(t, err)
 		assert.Len(t, body, 2<<20)
-		_, err = jwksFetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20-1)(t.Context())
+		_, err = jwks.Fetch(remoteJWKSClient(allow), srv.URL+"/big", 2<<20-1)(t.Context())
 		assert.ErrorContains(t, err, "more than", "refused, not cut short")
 	})
 }
