@@ -53,8 +53,8 @@ If no owner pass, or no address check, has completed for 60 minutes, or a pod co
 **A vehicle that was stopped because its owner changed can go on by itself**, since identity-api may have been wrong. All of this has to hold:
 
 - the stop is less than 72 hours old;
-- for an hour, every check named the owner from before the stop;
-- each of those checks was complete, and found no other vehicle's owner changed, among at least 10 that are sending;
+- for an hour, every check named the owner from before the stop, with no more than 20 minutes between two of them;
+- each of those checks was complete, and found no other vehicle's owner changed, among at least 10 that are sending. After one that failed or was cut short the hour begins anew;
 - identity-api knows a vehicle as new as the newest at the time of the stop.
 
 What was recorded while it was stopped is not sent. In every other case the driver connects again. What remains: identity-api is behind, doesn't move on for an hour, and is there between the minting of the newest vehicle and the sale of one that was right to be stopped. Then the node of who sold it gets the buyer's data, until the next check after identity-api has caught up.

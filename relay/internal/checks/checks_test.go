@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,10 @@ func TestOwners(t *testing.T) {
 	}
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func newStore(t *testing.T) *links.Store { t.Helper(); s, _ := newStoreAndClock(t); return s }
 
 // newStoreAndClock is a store, and what has it be later for its stopped vehicles.
@@ -74,7 +79,7 @@ func newStoreAndClock(t *testing.T) (*links.Store, func(time.Duration)) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close(context.Background()) })
 	return s, func(d time.Duration) {
-		_, err := c.Exec(t.Context(), `UPDATE links SET sold_at = sold_at - $1::interval, back_since = back_since - $1::interval`, d)
+		_, err := c.Exec(t.Context(), `UPDATE links SET sold_at = sold_at - $1::interval, back_since = back_since - $1::interval, back_last = back_last - $1::interval`, d)
 		require.NoError(t, err)
 	}
 }
@@ -357,11 +362,14 @@ func TestOwnerPass_IdentityReadsAgain(t *testing.T) {
 				if r.IntN(4) == 0 {
 					sell()
 				}
+				if r.IntN(10) == 0 {
+					later(2 * time.Hour) // the relay was down
+				}
 				pass()
 				check()
 			}
 			linked := 0
-			for range 8 {
+			for range 9 {
 				pass()
 				check()
 			}
@@ -389,34 +397,61 @@ func TestOwnerPass_IdentityReadsAgain(t *testing.T) {
 	assert.Positive(t, undone)
 }
 
-// When a stop is undone, and when not.
+// When a stop is undone, and when not: in the middle of an hour of checks that all
+// name the old owner again, something else happens.
 func TestOwnerPass_ComesBack(t *testing.T) {
 	type rig struct {
 		w     *worldtest.World
+		i     *Identity
 		s     *links.Store
 		later func(time.Duration)
-		pass  func()
+		pass  func() // the next one, ten minutes after the last
 	}
 	const car, cars = 1, 1 + enoughToCompare
 	for name, c := range map[string]struct {
 		meanwhile func(r rig)
 		back      bool
 	}{
-		"for an hour the same":          {func(rig) {}, true},
-		"not for an hour yet":           {func(r rig) { r.later(-10 * time.Minute) }, false},
-		"another owner in between":      {func(r rig) { r.w.SetOwner(car, wallet(3)); r.pass(); r.w.SetOwner(car, wallet(1)) }, false},
-		"another car changed meanwhile": {func(r rig) { r.w.SetOwner(2, wallet(3)); r.pass(); r.w.SetOwner(2, wallet(2)) }, false},
-		"a pass failed":                 {func(r rig) { r.w.Down("identity", true); r.pass(); r.w.Down("identity", false) }, false},
+		"nothing":           {func(rig) {}, true},
+		"a check came late": {func(r rig) { r.later(5 * time.Minute) }, true},
+		"once the buyer":    {func(r rig) { r.w.SetOwner(car, wallet(50)); r.pass(); r.w.SetOwner(car, wallet(1)) }, false},
+		"once nobody":       {func(r rig) { r.w.SetOwner(car, ""); r.pass(); r.w.SetOwner(car, wallet(1)) }, false},
+		"another car changed": {func(r rig) {
+			r.w.SetOwner(2, wallet(3))
+			r.pass()
+			r.w.SetOwner(2, wallet(2))
+			connect(t, r.s, 2, wallet(2))
+		}, false},
+		"a check failed":            {func(r rig) { r.w.Down("identity", true); r.pass(); r.w.Down("identity", false) }, false},
+		"no check for two hours":    {func(r rig) { r.later(2 * time.Hour) }, false},
+		"no check for half an hour": {func(r rig) { r.later(30 * time.Minute) }, false},
+		"a check was cut short": {func(r rig) {
+			ctx, cancel := context.WithCancel(t.Context())
+			cut := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+				cancel()
+				return nil, req.Context().Err()
+			})}
+			require.ErrorIs(t, OwnerPass(ctx, r.s, &Identity{URL: r.i.URL, HTTP: cut}), context.Canceled)
+		}, false},
 		"most others are not as they were": {func(r rig) {
 			for n := uint64(2); n <= cars; n++ {
 				r.w.SetOwner(n, wallet(60+int(n)))
 			}
-			r.pass()
-			r.pass()
-			r.later(2 * time.Hour)
+			for range 9 {
+				r.pass()
+			}
 		}, false},
 		"what is newest isn't known": {func(r rig) { r.w.Down("newest", true) }, false},
-		"after three days":           {func(r rig) { r.later(72 * time.Hour) }, false},
+		"three days": {func(r rig) {
+			r.w.Down("newest", true) // so it isn't back before
+			for range 72 * 6 {
+				r.pass()
+			}
+			r.w.Down("newest", false)
+			for range 7 {
+				r.pass()
+			}
+		}, false},
 		"it knows no vehicle as new": {func(r rig) { r.w.SetOwner(900, "") }, false},
 		"too few others": {func(r rig) {
 			_, err := r.s.Delete(t.Context(), 2, did("fleet"), "")
@@ -436,24 +471,28 @@ func TestOwnerPass_ComesBack(t *testing.T) {
 			link := func() links.Link {
 				all, err := s.All(t.Context())
 				require.NoError(t, err)
-				return all[0]
+				return all[slices.IndexFunc(all, func(l links.Link) bool { return l.TokenID == car })]
 			}
 			before := link()
 			w.SetOwner(car, wallet(50))
 			require.NoError(t, OwnerPass(t.Context(), s, i))
 			require.Equal(t, links.Stopped, link().State)
 			w.SetOwner(car, wallet(1))
-			r := rig{w, s, later, func() { _ = OwnerPass(t.Context(), s, i) }}
-			r.pass()
-			require.Equal(t, links.Stopped, link().State, "never at once")
-			r.pass() // it named another at the one before
-			later(30 * time.Minute)
+			r := rig{w, i, s, later, func() { later(10 * time.Minute); _ = OwnerPass(t.Context(), s, i) }}
+			// The first says that it changed again, and the next is where the hour begins.
+			for range 1 + 4 {
+				r.pass()
+				require.Equal(t, links.Stopped, link().State)
+			}
 			c.meanwhile(r)
-			later(35 * time.Minute)
+			for range 2 {
+				r.pass()
+				assert.Equal(t, links.Stopped, link().State, "not before the hour is over")
+			}
 			between := time.Now()
 			r.pass()
 			got := link()
-			assert.Equal(t, c.back, got.State == links.Linked, "%s %s", got.State, got.Reason)
+			require.Equal(t, c.back, got.State == links.Linked, "%s %s", got.State, got.Reason)
 			if c.back {
 				assert.True(t, got.Since().After(before.Since()))
 				assert.WithinRange(t, got.Since(), between.Add(-time.Second), time.Now().Add(time.Second), "nothing of the time between is sent")
@@ -486,9 +525,9 @@ func TestOwnerPass_NotBackByHalfAnAnswer(t *testing.T) {
 	require.NoError(t, OwnerPass(t.Context(), s, i))
 	w.SetOwner(1, wallet(1))
 	half = true
-	for range 3 {
+	for range 9 {
 		require.Error(t, OwnerPass(t.Context(), s, i))
-		later(2 * time.Hour)
+		later(10 * time.Minute)
 	}
 	assert.Equal(t, "stopped owner-changed", states(t, s)[1])
 }

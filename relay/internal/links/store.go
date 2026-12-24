@@ -89,7 +89,7 @@ func (s *Store) Checked(ctx context.Context) ([]Link, error) {
 }
 
 // Returning is Checked and the vehicles that were stopped because their owner
-// changed, which may come back when it is the same again (OwnersBack).
+// changed, which may come back when it is the same again (OwnersEnd).
 func (s *Store) Returning(ctx context.Context) ([]Link, error) {
 	return s.list(ctx, `WHERE state = 'linked' OR (state = 'stopped' AND reason = $1) ORDER BY owner_checked, token_id`, OwnerChanged)
 }
@@ -168,7 +168,7 @@ func (s *Store) Delete(ctx context.Context, token uint64, controller, owner stri
 // StopOwner stops l unless its owner is not the one that was checked any more.
 // newest is the newest vehicle that identity-api knows.
 func (s *Store) StopOwner(ctx context.Context, l Link, newest uint64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'stopped', reason = $3, sold_at = now(), sold_newest = $4, back_since = NULL, updated_at = now()
+	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'stopped', reason = $3, sold_at = now(), sold_newest = $4, back_since = NULL, back_open = false, updated_at = now()
 		WHERE token_id = $1 AND owner_address = $2 AND state = 'linked'`, int64(l.TokenID), l.Owner, OwnerChanged, int64(newest))
 	return err
 }
@@ -179,24 +179,57 @@ const (
 	UndoFor = 72 * time.Hour
 	// UndoAfter is how long the same owner has to be named in every check.
 	UndoAfter = time.Hour
+	// UndoGap is how far apart two checks may be: twice the time from one to the next.
+	UndoGap = 20 * time.Minute
 )
 
-// OwnersBack undoes StopOwner for those of tokens, which are the stopped vehicles
-// that identity-api names the old owner of, for which that has lasted, from now on:
-// what was recorded meanwhile may be somebody else's. Every other stopped one
-// begins anew. A check that says nothing about any calls it without tokens.
-//
-// identity-api may be behind, and name the owner from before a sale. It is, for
-// sure, when it knows no vehicle as new as at the time of the stop.
-func (s *Store) OwnersBack(ctx context.Context, tokens []uint64, newest uint64) error {
+// OwnersSeen records that tokens' owners were checked just now, so that a check that
+// was cut short goes on with the others.
+func (s *Store) OwnersSeen(ctx context.Context, tokens []uint64) error {
 	ids := make([]int64, len(tokens))
 	for i, t := range tokens {
 		ids[i] = int64(t)
 	}
+	_, err := s.pool.Exec(ctx, `UPDATE links SET owner_checked = now() WHERE token_id = ANY($1)`, ids)
+	return err
+}
+
+// OwnersBegin begins a check of the owners, which OwnersEnd ends. After one that
+// never ended nobody knows what it would have found, so no vehicle is on its way
+// back any more.
+func (s *Store) OwnersBegin(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `UPDATE links SET back_since = CASE WHEN NOT back_open THEN back_since END, back_open = true
+		WHERE state = 'stopped' AND reason = $1`, OwnerChanged)
+	return err
+}
+
+// OwnersEnd records whom identity-api named in this check, by token, "" for nobody.
+//
+// And it undoes StopOwner for those of back, which are the stopped vehicles that
+// identity-api names the old owner of, for which every check has said so for
+// UndoAfter, with no more than UndoGap between two. They go on from now: what was
+// recorded meanwhile may be somebody else's. Every other stopped one begins anew. A
+// check that is no proof calls it without back.
+//
+// identity-api may be behind, and name the owner from before a sale. It is, for
+// sure, when it knows no vehicle as new as at the time of the stop.
+func (s *Store) OwnersEnd(ctx context.Context, seen map[uint64]string, back []uint64, newest uint64) error {
+	var ids, backs []int64
+	var names []string
+	for t, owner := range seen {
+		ids, names = append(ids, int64(t)), append(names, cmp.Or(owner, NoOwner))
+	}
+	for _, t := range back {
+		backs = append(backs, int64(t))
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE links SET back_since = CASE WHEN token_id = ANY($2) AND sold_at > now() - $3::interval AND sold_newest <= $4
-				THEN COALESCE(back_since, now()) END
-			WHERE state = 'stopped' AND reason = $1`, OwnerChanged, ids, UndoFor, int64(newest)); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE links SET seen_owner = o.name FROM unnest($1::bigint[], $2::text[]) AS o (token, name) WHERE token_id = o.token`, ids, names); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE links SET back_open = false, back_last = now(),
+				back_since = CASE WHEN token_id = ANY($2) AND sold_at > now() - $3::interval AND sold_newest <= $4
+					THEN CASE WHEN back_last > now() - $5::interval THEN COALESCE(back_since, now()) ELSE now() END END
+			WHERE state = 'stopped' AND reason = $1`, OwnerChanged, backs, UndoFor, int64(newest), UndoGap); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE links SET state = 'linked', reason = '', linked_at = now(), back_since = NULL, updated_at = now()
@@ -207,17 +240,6 @@ func (s *Store) OwnersBack(ctx context.Context, tokens []uint64, newest uint64) 
 
 // NoOwner is a Link's SeenOwner for a vehicle that identity-api doesn't know.
 const NoOwner = "none"
-
-// OwnersSeen records whom identity-api named just now, by token, "" for nobody.
-func (s *Store) OwnersSeen(ctx context.Context, owners map[uint64]string) error {
-	var ids []int64
-	var names []string
-	for t, owner := range owners {
-		ids, names = append(ids, int64(t)), append(names, cmp.Or(owner, NoOwner))
-	}
-	_, err := s.pool.Exec(ctx, `UPDATE links SET owner_checked = now(), seen_owner = o.name FROM unnest($1::bigint[], $2::text[]) AS o (token, name) WHERE token_id = o.token`, ids, names)
-	return err
-}
 
 // SetAddress writes what l's document publishes, unless the address was
 // written since l was read.

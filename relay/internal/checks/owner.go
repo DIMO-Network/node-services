@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
@@ -216,12 +217,16 @@ const enoughToCompare = 10
 // While it is behind it may also name the seller of a car that was sold long ago.
 // So a stop is undone only when it is recent, and every pass for an hour named the
 // same owner, and found nothing else changed among enough others: not a stopped
-// one either, since the check before (OwnersBack).
+// one either, since the check before (OwnersEnd).
 func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
+	if err := s.OwnersBegin(ctx); err != nil {
+		return err
+	}
 	all, err := s.Returning(ctx)
 	if err != nil {
 		return err
 	}
+	seen := make(map[uint64]string, len(all))
 	newest, err := i.newest(ctx)
 	if err != nil {
 		newest = math.MaxInt64 // not known, so no stop of now is undone
@@ -266,14 +271,15 @@ func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 				moves[[2]string{l.Owner, now}] = true
 			}
 		}
-		if err := s.OwnersSeen(ctx, owners); err != nil {
+		maps.Copy(seen, owners)
+		if err := s.OwnersSeen(ctx, tokens); err != nil {
 			return err
 		}
 	}
 	if !known || failed != nil || moving || len(changed) > 0 || asked < enoughToCompare {
 		back = nil
 	}
-	if err := s.OwnersBack(ctx, back, newest); err != nil {
+	if err := s.OwnersEnd(ctx, seen, back, newest); err != nil {
 		return err
 	}
 	if doubtful(len(changed), asked) && (missing > 0 || len(moves) > 1) {
