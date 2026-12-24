@@ -100,3 +100,46 @@ func TestAuthorize_FormerControllersCostNothingNow(t *testing.T) {
 		})
 	}
 }
+
+// The next renter hears that somebody else has the car, and waits. When the host can't
+// read that just now they hear that there is no answer, and never that they have no grant.
+func TestAuthorize_TheReasonOrNoAnswer(t *testing.T) {
+	const read, unlock = "telemetry:read", "command:unlock"
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "owner")
+			f.s.resolver.most = 0
+			booking := delegation.Record{Abilities: []string{read, unlock}, NarrowToCustody: true, Exclusive: []string{unlock}}
+			uri := f.grant("owner", "next", "next", booking)
+			booking.Validity.From = tp(day(3))
+			f.grant("owner", "renter", "now", booking)
+			for _, req := range []AuthorizeRequest{{AnyGrant: true}, {URI: uri}} {
+				req.Caller, req.Vehicle, req.Abilities = f.prefix+"next", f.car, []string{read}
+				got := map[string]int{}
+				for n := range 60 {
+					for _, memory := range []bool{true, false} {
+						budget, pace := requestBudget, store.Pace{Statements: 1 << 30, Bytes: 1 << 30}
+						if memory {
+							budget.Memory = &store.Memory{All: int64(n) * 500, Large: 1 << 30, Each: 1 << 30}
+						} else {
+							pace.Statements = n
+							pace.Turn = func() error { return resolveErr(store.ErrBusy) }
+						}
+						ctx := store.WithBudget(t.Context(), &budget)
+						store.SetPace(ctx, &pace)
+						_, _, err := f.s.answer(ctx, req, f.at)
+						require.Error(t, err)
+						if store.IsBusy(err) {
+							got["busy"]++
+						} else {
+							got[codeOf(err)]++
+						}
+					}
+				}
+				assert.Len(t, got, 2, got)
+				assert.Positive(t, got["busy"])
+				assert.Positive(t, got[CodeExclusiveHold])
+			}
+		})
+	}
+}

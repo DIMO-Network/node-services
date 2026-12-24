@@ -43,8 +43,9 @@ func TestAuthorize_HistoryWaitsForNoHold(t *testing.T) {
 }
 
 // A booking gives no history before the pick-up. While somebody else has the vehicle,
-// that is said to be the reason: whoever asks may wait for it to end. When the holds
-// can't be read the refusal is the one without a reason, and no error.
+// that is said to be the reason: whoever asks may wait for it to end. When there are
+// too many holds to read, the refusal is the one without a reason. When they can't be read
+// just now there is no answer, as whoever hears a refusal doesn't ask again.
 func TestAuthorize_HistoryRefusedWhileSomebodyElseDrives(t *testing.T) {
 	const next = "did:dimo:next"
 	r := newResolver()
@@ -73,7 +74,10 @@ func TestAuthorize_HistoryRefusedWhileSomebodyElseDrives(t *testing.T) {
 	assert.Equal(t, []string{"command:unlock"}, hold.Suspended)
 	assert.NoError(t, ask(e, driving, renter, "telemetry:read"))
 	assert.Equal(t, ErrNotCovered, ask(e, waiting, next, "location:precise"), "the booking never had that")
-	assert.Equal(t, ErrNotCovered, ask(&Evaluator{Resolver: noHolds{r}}, waiting, next, "telemetry:read"))
+	tooMuch := func(err error) bool { return errors.Is(err, errHolds) }
+	assert.Equal(t, ErrNotCovered, ask(&Evaluator{Resolver: noHolds{r}, TooMuch: tooMuch}, waiting, next, "telemetry:read"))
+	assert.ErrorIs(t, ask(&Evaluator{Resolver: noHolds{r}}, waiting, next, "telemetry:read"), errHolds)
+	assert.ErrorIs(t, ask(&Evaluator{Resolver: noHolds{r}, TooMuch: func(error) bool { return false }}, waiting, next, "telemetry:read"), errHolds)
 	assert.ErrorIs(t, ask(&Evaluator{Resolver: noHolds{r}}, waiting, next, "command:unlock"), errHolds)
 
 	// What is read for the reason alone is read with the context that is for it.

@@ -278,8 +278,12 @@ type Evaluator struct {
 	// Policy holds the thresholds and rules in force; zero means DefaultPolicy.
 	Policy Policy
 	// ForReason, if set, makes the context for what is read only to say why the answer
-	// is no. When that can't be read the answer is still no.
+	// is no.
 	ForReason func(context.Context) context.Context
+	// TooMuch, if set, is whether err is that there is more to read than a question may.
+	// The answer is no without the reason then. After any other error there is no answer,
+	// as the reason may be read when it is asked again.
+	TooMuch func(err error) bool
 }
 
 func (e *Evaluator) policy() Policy { return e.Policy.orDefault() }
@@ -348,7 +352,11 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 			if e.ForReason != nil {
 				ctx = e.ForReason(ctx)
 			}
-			if err := e.applyExclusives(ctx, s, vehicle, at, cov); err == nil && len(cov.Live) == 0 {
+			err := e.applyExclusives(ctx, s, vehicle, at, cov)
+			if err != nil && (e.TooMuch == nil || !e.TooMuch(err)) {
+				return nil, err
+			}
+			if err == nil && len(cov.Live) == 0 {
 				return nil, &ExclusiveHoldError{Suspended: cov.Suspended}
 			}
 		}

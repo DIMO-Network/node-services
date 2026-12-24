@@ -359,7 +359,11 @@ func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time)
 	// Why there is no history is worth as many reads as the answer, once.
 	aside, done := store.Aside(ctx)
 	defer done()
-	ev := &delegation.Evaluator{Resolver: witness, ForReason: func(context.Context) context.Context { return aside }}
+	ev := &delegation.Evaluator{
+		Resolver:  witness,
+		ForReason: func(context.Context) context.Context { return aside },
+		TooMuch:   func(err error) bool { return errors.Is(err, store.ErrTooMany) },
+	}
 	switch {
 	case req.AnyGrant:
 		cov, err = s.authorizeAny(ctx, ev, req, at)
