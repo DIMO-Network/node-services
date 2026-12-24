@@ -1,0 +1,214 @@
+package pqcommit
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/multiformats/go-multibase"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+)
+
+// seq returns n bytes counting up from start.
+func seq(start byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = start + byte(i)
+	}
+	return out
+}
+
+func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+
+func mldsaDIDKey(t *testing.T, params mldsa.Parameters, seed []byte) string {
+	t.Helper()
+	sk, err := mldsa.NewPrivateKey(params, seed)
+	require.NoError(t, err)
+	k, err := didkey.FromMLDSA(sk.PublicKey())
+	require.NoError(t, err)
+	return k.DIDKey()
+}
+
+const goldenCommit = "zQmXc3UgZybssckS5n2o5Q4ryuxPvB54EuQMdinoZL74BaK"
+
+func TestCommitGolden(t *testing.T) {
+	got, err := Commit(mldsaDIDKey(t, mldsa.MLDSA65(), seq(0x00, 32)), b64(seq(0x20, 32)))
+	require.NoError(t, err)
+	assert.Equal(t, goldenCommit, got)
+	assert.Len(t, got, Len)
+}
+
+func TestCommitMLDSA87(t *testing.T) {
+	got, err := Commit(mldsaDIDKey(t, mldsa.MLDSA87(), seq(0x00, 32)), b64(seq(0x20, 32)))
+	require.NoError(t, err)
+	assert.NoError(t, Validate([]string{got}))
+}
+
+func TestCommitRefusesClassicalKey(t *testing.T) {
+	p, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p256, err := didkey.Encode(&p.PublicKey)
+	require.NoError(t, err)
+	k, err := secp256k1.GeneratePrivateKey()
+	require.NoError(t, err)
+
+	for _, didKey := range []string{p256, didkey.FromSecp256k1(k.PubKey()).DIDKey(), "did:key:z", ""} {
+		got, err := Commit(didKey, b64(seq(0x20, 32)))
+		assert.Error(t, err, didKey)
+		assert.Empty(t, got, didKey)
+		assert.False(t, Opens([]string{goldenCommit}, didKey, b64(seq(0x20, 32))))
+		_, _, ok := FindSalt(seq(0, 32), didKey, []string{goldenCommit})
+		assert.False(t, ok)
+	}
+}
+
+func TestCommitRefusesBadSalt(t *testing.T) {
+	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seq(0x00, 32))
+	canonical := b64(seq(0x20, 32))
+	for name, salt := range map[string]string{
+		"empty":         "",
+		"31 bytes":      b64(seq(0x20, 31)),
+		"33 bytes":      b64(seq(0x20, 33)),
+		"padded":        canonical + "=",
+		"line break":    canonical[:4] + "\n" + canonical[4:],
+		"trailing bits": canonical[:len(canonical)-1] + "9",
+	} {
+		got, err := Commit(didKey, salt)
+		assert.Error(t, err, name)
+		assert.Empty(t, got, name)
+		if salt != "" {
+			assert.NotContains(t, err.Error(), salt, "%s: a salt is private", name)
+		}
+		assert.False(t, Opens([]string{goldenCommit}, didKey, salt), name)
+	}
+}
+
+// encode is a commitment's spelling of a multihash, well formed or not.
+func encode(t *testing.T, base multibase.Encoding, multihash []byte) string {
+	t.Helper()
+	s, err := multibase.Encode(base, multihash)
+	require.NoError(t, err)
+	return s
+}
+
+func TestValidate(t *testing.T) {
+	digest := func(s string) []byte {
+		d := sha256.Sum256([]byte(s))
+		return append([]byte{0x12, 0x20}, d[:]...)
+	}
+	three := []string{
+		encode(t, multibase.Base58BTC, digest("a")),
+		encode(t, multibase.Base58BTC, digest("b")),
+		encode(t, multibase.Base58BTC, digest("c")),
+	}
+	slices.Sort(three)
+	fourth := encode(t, multibase.Base58BTC, digest("d"))
+	four := append(slices.Clone(three), fourth)
+	slices.Sort(four)
+	one := three[0]
+
+	for name, ok := range map[string][]string{
+		"nil": nil, "empty": {}, "one": {one}, "two": three[:2], "three": three, "golden": {goldenCommit},
+	} {
+		assert.NoError(t, Validate(ok), name)
+	}
+
+	sum := sha512.Sum512([]byte("a"))
+	sha512Code := encode(t, multibase.Base58BTC, append([]byte{0x13, 0x20}, sum[:32]...))
+	longLength := encode(t, multibase.Base58BTC, append([]byte{0x12, 0x21}, sum[:32]...))
+	require.Len(t, sha512Code, Len)
+	require.Len(t, longLength, Len)
+
+	for name, bad := range map[string][]string{
+		"four":             four,
+		"unsorted":         {three[1], three[0]},
+		"duplicate":        {one, one},
+		"46 characters":    {one[:46]},
+		"48 characters":    {one + "1"},
+		"multihash 0x13":   {sha512Code},
+		"digest length 33": {longLength},
+		"prefix u":         {"u" + one[1:]},
+		// The same multihash in base64url, which is also 47 characters.
+		"base64url": {encode(t, multibase.Base64url, digest("a"))},
+		// The same bytes in another alphabet, and a leading "1", which adds a
+		// zero byte in front.
+		"base58flickr":           {encode(t, multibase.Base58Flickr, digest("a"))},
+		"leading 1":              {"z1" + one[1:46]},
+		"not base58":             {one[:46] + "0"},
+		"bad entry after a good": {one, "z"},
+	} {
+		assert.ErrorIs(t, Validate(bad), ErrBadPQCommit, name)
+	}
+	// A long entry is refused on its length, before the quadratic base58 decode.
+	assert.ErrorContains(t, Validate([]string{"z" + strings.Repeat("2", 1000)}), "1001 characters")
+}
+
+func TestOpens(t *testing.T) {
+	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seq(0x00, 32))
+	salt := b64(seq(0x20, 32))
+	other := "zQm" + goldenCommit[3:46] + "1"
+
+	assert.True(t, Opens([]string{goldenCommit}, didKey, salt))
+	assert.True(t, Opens([]string{other, goldenCommit}, didKey, salt))
+	assert.True(t, Opens([]string{goldenCommit, other}, didKey, salt))
+	assert.False(t, Opens([]string{other}, didKey, salt))
+	assert.False(t, Opens(nil, didKey, salt))
+	assert.False(t, Opens([]string{goldenCommit}, didKey, b64(seq(0x21, 32))))
+	assert.False(t, Opens([]string{goldenCommit}, mldsaDIDKey(t, mldsa.MLDSA65(), seq(0x01, 32)), salt))
+}
+
+func TestNewSalt(t *testing.T) {
+	a, err := NewSalt()
+	require.NoError(t, err)
+	b, err := NewSalt()
+	require.NoError(t, err)
+	assert.NotEqual(t, a, b)
+	raw, err := base64.RawURLEncoding.DecodeString(a)
+	require.NoError(t, err)
+	assert.Len(t, raw, SaltLen)
+}
+
+func TestDeriveSaltGolden(t *testing.T) {
+	assert.Equal(t, "BcSlc3WHo3rdyiGlB_5cLrFCChp6D23tGZrdoPtzGW0", DeriveSalt(seq(0, 32), 0))
+	assert.Equal(t, "ptEPTWagFL_kFvAUwXy4d9qpytiQVIHSbfLBNC6b5RE", DeriveSalt(seq(0, 32), 1))
+}
+
+func TestFindSalt(t *testing.T) {
+	seed := seq(0, 32)
+	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seed)
+	commit := func(i uint32) []string {
+		c, err := Commit(didKey, DeriveSalt(seed, i))
+		require.NoError(t, err)
+		return []string{goldenCommit, c}
+	}
+
+	for _, want := range []uint32{3, 65535} {
+		i, salt, ok := FindSalt(seed, didKey, commit(want))
+		require.True(t, ok, want)
+		assert.Equal(t, want, i)
+		assert.Equal(t, DeriveSalt(seed, want), salt)
+	}
+
+	// Past the last index scanned.
+	_, _, ok := FindSalt(seed, didKey, commit(65536))
+	assert.False(t, ok)
+
+	// A stranger's commitment, made with another seed.
+	stranger, err := Commit(didKey, DeriveSalt(seq(1, 32), 0))
+	require.NoError(t, err)
+	i, salt, ok := FindSalt(seed, didKey, []string{stranger})
+	assert.False(t, ok)
+	assert.Zero(t, i)
+	assert.Empty(t, salt)
+}
