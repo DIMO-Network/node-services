@@ -70,8 +70,8 @@ func TestBlobStore_UsesThePodsRole(t *testing.T) {
 
 // A role that is only half configured stops dq at its start.
 func TestBlobStore_ReportsBrokenCredentials(t *testing.T) {
+	s3test.NoKeys(t)
 	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/token")
-	t.Setenv("AWS_ROLE_ARN", "")
 	_, err := blobStoreFromSettings(&config.Settings{BlobBucket: "blobs", S3AWSRegion: s3test.Region})
 	require.ErrorContains(t, err, "blob store: loading AWS config: role ARN is not set")
 }

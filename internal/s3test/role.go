@@ -62,10 +62,9 @@ func StartRole(t *testing.T, endpoint string, lifetime time.Duration) *Role {
 // PodIdentity is the environment of a pod that asks an agent on its node for the
 // role's credentials (EKS Pod Identity).
 func (r *Role) PodIdentity() map[string]string {
-	return map[string]string{
-		"AWS_CONTAINER_CREDENTIALS_FULL_URI": r.creds.URL + "/credentials",
-		"AWS_EC2_METADATA_DISABLED":          "true",
-	}
+	env := noKeys()
+	env["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = r.creds.URL + "/credentials"
+	return env
 }
 
 // TokenFile is the environment of a pod that trades the token in a file for the
@@ -75,12 +74,11 @@ func (r *Role) TokenFile(t *testing.T) map[string]string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(file, []byte("a token"), 0o600))
-	return map[string]string{
-		"AWS_WEB_IDENTITY_TOKEN_FILE": file,
-		"AWS_ROLE_ARN":                "arn:aws:iam::000000000000:role/test",
-		"AWS_ENDPOINT_URL_STS":        r.creds.URL,
-		"AWS_EC2_METADATA_DISABLED":   "true",
-	}
+	env := noKeys()
+	env["AWS_WEB_IDENTITY_TOKEN_FILE"] = file
+	env["AWS_ROLE_ARN"] = "arn:aws:iam::000000000000:role/test"
+	env["AWS_ENDPOINT_URL_STS"] = r.creds.URL
+	return env
 }
 
 // Issued counts the credentials handed out, Refused the requests with ones that

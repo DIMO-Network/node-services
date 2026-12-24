@@ -24,6 +24,26 @@ const (
 	Region = "us-east-1"
 )
 
+// noKeys is an environment in which AWS's clients find no credentials.
+func noKeys() map[string]string {
+	env := map[string]string{"AWS_SHARED_CREDENTIALS_FILE": os.DevNull, "AWS_CONFIG_FILE": os.DevNull, "AWS_EC2_METADATA_DISABLED": "true"}
+	for _, k := range []string{"AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ROLE_ARN",
+		"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS"} {
+		env[k] = ""
+	}
+	return env
+}
+
+// NoKeys cuts the test off from the AWS keys and settings of whoever runs it, their
+// files and their environment, so that it can't sign anything with them. Start does
+// it. A test without a server that lets an AWS client look for credentials needs it.
+func NoKeys(t *testing.T) {
+	t.Helper()
+	for k, v := range noKeys() {
+		t.Setenv(k, v)
+	}
+}
+
 // Start runs an S3 server until the test ends, makes bucket on it and returns its
 // http:// endpoint. Without a server to start the test is skipped, or fails in CI;
 // with -short it is skipped.
@@ -32,6 +52,7 @@ func Start(t *testing.T, bucket string) string {
 	if testing.Short() {
 		t.Skip("starts an S3 server")
 	}
+	NoKeys(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := ln.Addr().String()
