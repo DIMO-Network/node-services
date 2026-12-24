@@ -95,14 +95,20 @@ spec:
             summary: 'No complete check of the vehicles'' {{ "{{" }} $labels.check {{ "}}" }} for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. After an hour the relay stops sending.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
         # identity-api answers from what it has read of the chain. Its consumer can stand still while every answer comes, and every check of the
-        # owners with it, so only its place in Kafka tells. The metric is Strimzi's, of the Kafka in the same namespace.
+        # owners with it, so only its place in Kafka tells. It counts the events that were there 30 minutes ago (the group's place then, and its lag)
+        # and are not read yet: a small lag that comes and goes is none. The metrics are Strimzi's, of the Kafka in the same namespace.
         - alert: NodeRelayOwnersBehind
-          expr: max by (namespace) (kafka_consumergroup_lag{namespace="{{ $ns }}",consumergroup="identity-api"}) > 0
-          for: 30m
+          expr: |
+            max by (namespace) (
+              max by (namespace, topic, partition) (kafka_consumergroup_current_offset{namespace="{{ $ns }}",consumergroup="identity-api"} offset 30m
+                + kafka_consumergroup_lag{namespace="{{ $ns }}",consumergroup="identity-api"} offset 30m)
+              - max by (namespace, topic, partition) (kafka_consumergroup_current_offset{namespace="{{ $ns }}",consumergroup="identity-api"})
+            ) > 0
+          for: 5m
           labels:
             severity: critical
           annotations:
-            summary: 'identity-api has been behind the chain for 30 minutes ({{ "{{" }} $value {{ "}}" }} events). Data of a vehicle that is sold goes on to the node of who sold it.'
+            summary: 'identity-api is over 30 minutes behind the chain ({{ "{{" }} $value {{ "}}" }} events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
         # A node that is down holds the only delivery there is, and Kafka is not asked meanwhile: then the oldest unsent event is as old.
         - alert: NodeRelayNoKafka

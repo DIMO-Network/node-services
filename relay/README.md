@@ -48,7 +48,7 @@ One pod at a time, holding a lock in Postgres, does these for all:
 
 If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours. A pod that starts sends nothing until it has seen both checks less than 15 minutes old, so after a time without the relay they come before the first event.
 
-**The 10 minutes hold while identity-api keeps up with the chain.** It answers from what it has read, so when that stands still every check completes, and a vehicle that is sold goes on sending to the node of who sold it. `NodeRelayOwnersBehind` fires after 30 minutes of that; then the relay is to be stopped until identity-api has caught up.
+**The 10 minutes hold while identity-api keeps up with the chain.** It answers from what it has read, so when that stands still every check completes, and a vehicle that is sold goes on sending to the node of who sold it. `NodeRelayOwnersBehind` fires when its consumer has left events unread for over 30 minutes; then the relay is to be stopped until identity-api has caught up.
 
 **While identity-api is behind it may name a former owner.** `PUT` asks it about up to 99 connected vehicles as well, and answers 503 when it doesn't know most of them. That sees the first part of reading the chain again. What it doesn't see: a relay with fewer than 10 vehicles, and the later part, when every vehicle is known but some with a former owner. Then somebody who sold a car can connect it with a DID of their own, until identity-api has caught up and the next check of the owners is done.
 

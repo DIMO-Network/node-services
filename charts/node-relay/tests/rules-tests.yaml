@@ -277,25 +277,64 @@ tests:
             exp_annotations:
               summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 55 MiB: raise the limit in the chart."
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
-  # identity-api's consumer: once caught up for a moment, then it stands still. Others' lag, and dev's, says nothing.
+  # identity-api's consumer keeps up, though every scrape sees some events under way. Others' lag, and dev's, says nothing.
   - interval: 1m
     input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+3x200'
       - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
-        values: '3x19 0 1x60'
+        values: '4x200'
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="rewards-api",topic="topic.contract.event",partition="0"}'
+        values: '5x200'
       - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="rewards-api",topic="topic.contract.event",partition="0"}'
-        values: '900x100'
+        values: '900x200'
+      - series: 'kafka_consumergroup_current_offset{namespace="dev",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '5x200'
       - series: 'kafka_consumergroup_lag{namespace="dev",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
-        values: '900x100'
+        values: '900x200'
     alert_rule_test:
-      - eval_time: 45m
+      - eval_time: 40m
         alertname: NodeRelayOwnersBehind
-      - eval_time: 55m
+      - eval_time: 3h
+        alertname: NodeRelayOwnersBehind
+  # It stands still from minute 60 on, and nothing comes until minute 80.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+3x60 1180x200'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '0x79 0+2x200'
+    alert_rule_test:
+      - eval_time: 79m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 110m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 130m
         alertname: NodeRelayOwnersBehind
         exp_alerts:
           - exp_labels: {severity: critical, namespace: prod}
             exp_annotations:
-              summary: "identity-api has been behind the chain for 30 minutes (1 events). Data of a vehicle that is sold goes on to the node of who sold it."
+              summary: "identity-api is over 30 minutes behind the chain (40 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it."
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+  # It reads, but slower than events come. Then it catches up.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+1x120 1120+100x60'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '0+9x120 1080-100x10 0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 100m
+        alertname: NodeRelayOwnersBehind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "identity-api is over 30 minutes behind the chain (600 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+      - eval_time: 3h
+        alertname: NodeRelayOwnersBehind
   # One pod delivers to nine nodes, the other to eight.
   - interval: 1m
     input_series:
