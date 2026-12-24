@@ -2,6 +2,7 @@ package orghost
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -71,6 +72,57 @@ func TestRevokeAuthoredBy_Pages(t *testing.T) {
 			}
 			assert.Len(t, uris, n+1, "the roles, and the tag that they are over")
 			assert.Greater(t, pages, 1)
+		})
+	}
+}
+
+// A list says for each record whether its reader may see it. That takes reads, and a
+// list on which they are more than one request's goes on all the same: writes that
+// wait, for who may approve them, and records over cars that left the tag that the
+// reader's role is over.
+func TestLists_JudgeEachRecord(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			usual := requestBudget
+			defer func() { requestBudget = usual }()
+			h := newHost(t, st)
+			org := newOrgDID()
+			h.fleet(org)
+			h.clock = day(9)
+			tag, boss, reader, clerk := "at://"+org+"/"+delegation.CollectionTag+"/fleet", org+"-boss", org+"-reader", org+"-clerk"
+			h.versions(org, delegation.CollectionTag, "fleet", 1, []byte(`{"name":"fleet"}`))
+			for range 4 {
+				h.grantRole(org, roleRecord(org, boss, delegation.Covers{Inherit: true}, "delegation:create", "telemetry:read"))
+			}
+			h.grantRole(org, roleRecord(org, reader, delegation.Covers{Tag: tag}, delegation.AbilityOrgRead, "delegation:create"))
+			const n = 30
+			f := &flood{t: t, s: &Server{repo: h.repo}, by: clerk}
+			for i := range n {
+				car := fmt.Sprintf("did:dimo:c%03d", i)
+				m := delegation.MembershipRecord{Tag: tag, Vehicle: car, JoinedAt: day(1)}
+				if i < n-1 {
+					m.LeftAt = tp(day(2))
+				}
+				data, err := json.Marshal(m)
+				require.NoError(t, err)
+				h.versions(org, delegation.CollectionTagMembership, fmt.Sprintf("m%03d", i), 1, data)
+				rec := delegation.Record{Abilities: []string{"telemetry:read"}, Covers: delegation.Covers{Vehicle: car}}
+				uri := f.grant(org, renter, fmt.Sprintf("a%03d", i), rec)
+				rec.Type, rec.From, rec.To, rec.CreatedAt, rec.Redelegate = delegation.TypeDelegation, org, renter, day(1), noRedelegation
+				require.NoError(t, st.AddPending(t.Context(), store.Pending{ID: fmt.Sprintf("p%03d", i), Org: org, Collection: delegation.CollectionDelegation,
+					RKey: "k", Record: policy(t, &rec), CommittedBy: clerk, CreatedAt: day(2), Reasons: []string{uri}}))
+			}
+			requestBudget.Histories, requestBudget.Bytes = n/2, 60<<10
+
+			status, body := h.do(http.MethodGet, "/orgs/"+org+"/pending", boss, nil)
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Len(t, body["pending"], n)
+			status, body = h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionDelegation, reader, nil)
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Len(t, body["records"], 1, "the last car's")
+			status, body = h.do(http.MethodPost, "/orgs/"+org+"/revoke-authored-by", reader, map[string]any{"member": clerk, "since": "2020-01-01T00:00:00Z"})
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Len(t, body["records"], 1)
 		})
 	}
 }

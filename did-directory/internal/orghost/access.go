@@ -531,6 +531,7 @@ func (r *reader) requireAdmin() error {
 
 // canRead reports whether the caller may read one record of the repository.
 func (r *reader) canRead(ctx context.Context, uri, collection string, record json.RawMessage, committedBy string) (bool, error) {
+	defer store.Unkept(ctx)()
 	if r.all {
 		return true, nil
 	}

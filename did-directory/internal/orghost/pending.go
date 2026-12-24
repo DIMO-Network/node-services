@@ -80,6 +80,7 @@ func pendingAfter(c *fiber.Ctx) (store.PendingPlace, error) {
 // tag:write over a membership's tag. The author-and-recipient exclusions are
 // left to the approval itself.
 func (s *Server) couldApprove(ctx context.Context, org, member string, p *store.Pending) (bool, error) {
+	defer store.Unkept(ctx)()
 	var scope delegation.Covers
 	var need string
 	switch p.Collection {
