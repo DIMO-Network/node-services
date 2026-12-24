@@ -17,17 +17,27 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
-// The kinds of registry entry. An entry of the last three authorizes its key
-// for the records after it, or retires it when the entry has a lastSeq.
+// The kinds of registry entry. One that names a receipt, checkpoint or root key
+// authorizes it for the records after the entry, or retires it when the entry
+// has a lastSeq.
 const (
 	KindSunset        = "pqSunset"      // sets or clears the sunset
 	KindReceiptKey    = "receiptKey"    // a key that signs receipts
 	KindCheckpointKey = "checkpointKey" // a key that signs checkpoints
 	KindRootKey       = "rootKey"       // a root, which signs registry entries
+
+	// KindReceiptRecovery replaces every receipt key by a new one, for a log
+	// whose receipt keys are lost or were replaced by a thief with one root. No
+	// key in force can sign the receipt of such an entry, so the new key does.
+	// Two roots sign it, and its body holds the time they signed it and the end
+	// of the log they signed it for: the new key alone must not be able to
+	// move it. It is a kind of its own, so that no signature given for a
+	// routine entry can be turned into one for this.
+	KindReceiptRecovery = "receiptRecovery"
 )
 
-// sunsetLayout is the form of a sunset, in an entry and in a receipt.
-const sunsetLayout = "2006-01-02T15:04:05Z"
+// valueLayout is the form of an entry's value, and of a sunset in a receipt.
+const valueLayout = "2006-01-02T15:04:05Z"
 
 // RegistryEntry is a record of the registry's log that belongs to no DID. It
 // changes what the records after it are held to: the sunset, or a key the
@@ -36,13 +46,17 @@ const sunsetLayout = "2006-01-02T15:04:05Z"
 // The order of the fields is part of the format. All seven are always written,
 // null where one does not apply.
 type RegistryEntry struct {
-	N       int64   `json:"n"`       // 1 for the first entry, then one more each time
-	Network string  `json:"network"` // the registry's network, prod included
-	Prev    string  `json:"prev"`    // Hash of the entry before, "" on the first
-	Kind    string  `json:"kind"`    // one of the Kind constants
-	Value   *string `json:"value"`   // pqSunset: the sunset, null to clear it
-	Key     *string `json:"key"`     // the other kinds: a did:key
-	// LastSeq retires Key. It stays valid for the records up to this seq.
+	N       int64  `json:"n"`       // 1 for the first entry, then one more each time
+	Network string `json:"network"` // the registry's network, prod included
+	Prev    string `json:"prev"`    // Hash of the entry before, "" on the first
+	Kind    string `json:"kind"`    // one of the Kind constants
+	// Value is the sunset of a pqSunset entry, null to clear it, and the time a
+	// receiptRecovery was signed. The other kinds have none.
+	Value *string `json:"value"`
+	Key   *string `json:"key"` // every kind but pqSunset: a did:key
+	// LastSeq retires Key, which stays valid for the records up to this seq. In
+	// a receiptRecovery it is the last seq of the log, and retires the receipt
+	// keys before Key.
 	LastSeq *int64 `json:"lastSeq"`
 }
 
@@ -82,8 +96,8 @@ type RootSig struct {
 	Sig  string `json:"sig"`
 }
 
-// SignedEntry is an entry with its signatures, by different roots: two for a
-// rootKey entry, one or two when a receipt key is authorized, one for any other.
+// SignedEntry is an entry with its signatures: two by different roots for a
+// rootKey or receiptRecovery entry, one for any other.
 type SignedEntry struct {
 	Entry RegistryEntry `json:"entry"`
 	Sigs  []RootSig     `json:"sigs"`
@@ -92,8 +106,9 @@ type SignedEntry struct {
 // SignEntry signs e with each of roots, in that order. It refuses an entry with
 // a malformed field, which no log could hold whatever came before it, because
 // bringing the roots together again is expensive. It refuses a signer that is no
-// ML-DSA-87 key. It does not count the signatures: the holder of the second root
-// signs a rootKey entry apart from the first. RegistryState.Next checks the rest.
+// ML-DSA-87 key. It does not count the signatures: where an entry takes two, the
+// holder of the second root signs it apart from the first. RegistryState.Next
+// checks the rest.
 func SignEntry(ctx context.Context, e RegistryEntry, roots ...didkey.Signer) (*SignedEntry, error) {
 	if _, _, err := e.read(); err != nil {
 		return nil, err
@@ -277,34 +292,47 @@ func (e *RegistryEntry) read() (*time.Time, *didkey.PublicKey, error) {
 		if e.Value == nil {
 			return nil, nil, nil
 		}
-		t, err := parseSunset(*e.Value)
+		t, err := parseValue(*e.Value)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %v", ErrRegistryEntry, err)
 		}
 		return &t, nil, nil
-	case KindReceiptKey, KindCheckpointKey:
+	case KindReceiptKey, KindCheckpointKey, KindReceiptRecovery:
 		algs = []string{didkey.AlgMLDSA65, didkey.AlgMLDSA87}
 	case KindRootKey:
 		algs = []string{didkey.AlgMLDSA87}
 	default:
 		return nil, nil, fmt.Errorf("%w: unknown kind %s", ErrRegistryEntry, strictjson.Quote(e.Kind))
 	}
-	if e.Key == nil || e.Value != nil {
+	var signedAt *time.Time
+	if e.Kind == KindReceiptRecovery {
+		if e.Value == nil || e.Key == nil || e.LastSeq == nil {
+			return nil, nil, fmt.Errorf("%w: %s takes a value, a key and a lastSeq", ErrRegistryEntry, e.Kind)
+		}
+		if e.N == 1 {
+			return nil, nil, fmt.Errorf("%w: entry 1 authorizes the first receipt key, and there is none to recover from", ErrRegistryEntry)
+		}
+		t, err := parseValue(*e.Value)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrRegistryEntry, err)
+		}
+		signedAt = &t
+	} else if e.Key == nil || e.Value != nil {
 		return nil, nil, fmt.Errorf("%w: %s takes a key and no value", ErrRegistryEntry, e.Kind)
 	}
 	pub, err := decodeKey(*e.Key, algs...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %v", ErrRegistryEntry, e.Kind, err)
 	}
-	return nil, pub, nil
+	return signedAt, pub, nil
 }
 
-// parseSunset reads a sunset in its one form. time.Parse alone takes others, a
-// fraction of a second among them.
-func parseSunset(s string) (time.Time, error) {
-	t, err := time.Parse(sunsetLayout, s)
-	if err != nil || t.Format(sunsetLayout) != s {
-		return time.Time{}, fmt.Errorf("the sunset %s is not of the form YYYY-MM-DDTHH:MM:SSZ", strictjson.Quote(s))
+// parseValue reads an entry's value, a time in its one form. time.Parse alone
+// takes others, a fraction of a second among them.
+func parseValue(s string) (time.Time, error) {
+	t, err := time.Parse(valueLayout, s)
+	if err != nil || t.Format(valueLayout) != s {
+		return time.Time{}, fmt.Errorf("the time %s is not of the form YYYY-MM-DDTHH:MM:SSZ", strictjson.Quote(s))
 	}
 	return t, nil
 }
@@ -357,11 +385,21 @@ func NewRegistryState(network string, pins []RootPin) (*RegistryState, error) {
 	return &RegistryState{network: network, pins: roots}, nil
 }
 
-// Next checks e as the record at seq, stamped at, that follows the entries of
-// s, and returns the state after it. s stays as it is.
-//
-// highestSigned is the highest seq the store holds that e.Key signed, 0 if none.
-// It matters only when e retires a receipt key.
+// Held is what Next has to know about the records before an entry, those that
+// are no entries included.
+type Held struct {
+	// Head is the highest seq the store holds, 0 when it is empty. A caller that
+	// does not have the other records, such as one that replays a single DID's
+	// log, gives the seq of the last record it has. It then cannot notice that
+	// records came between a receiptRecovery and the end it was signed for.
+	Head int64
+	// SignedByKey is the highest seq whose receipt the entry's key signed, 0 if
+	// none. It matters only when the entry retires a receipt key.
+	SignedByKey int64
+}
+
+// Next checks e as the record at seq, stamped at, that follows the entries of s
+// and the records of held, and returns the state after it. s stays as it is.
 //
 // The error is ErrSunsetChange for loosening a sunset that has passed,
 // ErrCreatedAtOrder for a time not after the last entry's, and
@@ -373,15 +411,16 @@ func NewRegistryState(network string, pins []RootPin) (*RegistryState, error) {
 // at must be whole microseconds, as a line carries it. Another time is the
 // caller's mistake, an error with no sentinel: the entry would be judged at a
 // time that no reader can judge it at.
-func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, highestSigned int64) (*RegistryState, error) {
+func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, held Held) (*RegistryState, error) {
 	if t, err := ParseCreatedAt(FormatCreatedAt(at)); err != nil || !t.Equal(at) {
 		return nil, fmt.Errorf("no createdAt says %s: cut it to microseconds", at.UTC().Format(time.RFC3339Nano))
 	}
 	entry := &e.Entry
-	if err := s.checkPlace(entry, seq, at); err != nil {
+	held.Head = max(held.Head, s.lastSeq())
+	if err := s.checkPlace(entry, seq, at, held.Head); err != nil {
 		return nil, err
 	}
-	sunset, pub, err := entry.read()
+	value, pub, err := entry.read()
 	if err != nil {
 		return nil, err
 	}
@@ -392,17 +431,19 @@ func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, highestSig
 	next.keys = slices.Clone(s.keys)
 	switch {
 	case entry.Kind == KindSunset:
-		err = next.changeSunset(entry.Value, sunset, at)
+		err = next.changeSunset(entry.Value, value, at)
+	case entry.Kind == KindReceiptRecovery:
+		err = next.recoverReceipts(entry, pub, *value, seq, at, held.Head)
 	case entry.LastSeq == nil:
-		err = next.authorize(entry, pub, seq)
+		err = next.authorize(entry, entry.Kind, pub, seq)
 	default:
-		err = next.retire(s, entry, pub, seq, highestSigned)
+		err = next.retire(s, entry, pub, seq, held.SignedByKey)
 	}
 	if err != nil {
 		return nil, err
 	}
-	// This also makes the first entry a receipt key's: without one, no record
-	// after it could have a receipt.
+	// As a recovery is never the first entry, this also makes that one authorize
+	// a receipt key: without one, no record after it could have a receipt.
 	if !next.anyInForce(KindReceiptKey) {
 		return nil, fmt.Errorf("%w: it leaves no receipt key in force", ErrRegistryEntry)
 	}
@@ -421,7 +462,7 @@ func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, highestSig
 // checkPlace checks that e follows the last entry. Its n and prev bind it to
 // one history, so an entry cannot be repeated, left out, reordered or put after
 // a forged one. Were at to go back, a sunset that has passed could be loosened.
-func (s *RegistryState) checkPlace(e *RegistryEntry, seq int64, at time.Time) error {
+func (s *RegistryState) checkPlace(e *RegistryEntry, seq int64, at time.Time, head int64) error {
 	switch {
 	case e.Network != s.network:
 		return fmt.Errorf("%w: it is for the network %s, this one is %q", ErrRegistryEntry, strictjson.Quote(e.Network), s.network)
@@ -429,8 +470,8 @@ func (s *RegistryState) checkPlace(e *RegistryEntry, seq int64, at time.Time) er
 		return fmt.Errorf("%w: it is number %d, the next one is %d", ErrRegistryEntry, e.N, s.N()+1)
 	case e.Prev != s.Hash():
 		return fmt.Errorf("%w: its prev is %s, entry %d hashes to %q", ErrRegistryEntry, strictjson.Quote(e.Prev), s.N(), s.Hash())
-	case seq <= s.lastSeq():
-		return fmt.Errorf("%w: its seq is %d, after an entry at %d", ErrRegistryEntry, seq, s.lastSeq())
+	case seq <= head:
+		return fmt.Errorf("%w: its seq is %d, after a record at %d", ErrRegistryEntry, seq, head)
 	case !at.After(s.at):
 		return fmt.Errorf("%w: entry %d", ErrCreatedAtOrder, e.N)
 	}
@@ -455,16 +496,42 @@ func (s *RegistryState) changeSunset(value *string, t *time.Time, at time.Time) 
 	return nil
 }
 
-// authorize puts a key in force for the records after seq. A key has one
-// purpose and one period, so one an entry has named does not come back. That
-// the key is a pinned root is no reason to refuse it: pins are each reader's
-// own, and two readers of one log must not disagree about it.
-func (s *RegistryState) authorize(e *RegistryEntry, pub *didkey.PublicKey, seq int64) error {
+// authorize puts e's key in force as kind for the records after seq. A key has
+// one purpose and one period, so one an entry has named does not come back.
+// That the key is a pinned root is no reason to refuse it: pins are each
+// reader's own, and two readers of one log must not disagree about it.
+func (s *RegistryState) authorize(e *RegistryEntry, kind string, pub *didkey.PublicKey, seq int64) error {
 	if slices.ContainsFunc(s.keys, func(k namedKey) bool { return k.key == *e.Key }) {
 		return fmt.Errorf("%w: an earlier entry named that key", ErrRegistryEntry)
 	}
-	s.keys = append(s.keys, namedKey{kind: e.Kind, key: *e.Key, pub: pub, n: e.N, seq: seq})
+	s.keys = append(s.keys, namedKey{kind: kind, key: *e.Key, pub: pub, n: e.N, seq: seq})
 	return nil
+}
+
+// recoverReceipts retires every receipt key in force at e's lastSeq and puts e's
+// key in their place, as a receipt key like any other. head is the highest seq
+// the store holds and signedAt e's value.
+//
+// The entry's receipt is by the very key it adds, so nothing but the body the
+// roots signed says where it belongs. It must come after all of the log they
+// signed it for, with no record in between, and not before the time they signed
+// it. Otherwise a thief of the key could move it to before a sunset, and vouch
+// for records there.
+func (s *RegistryState) recoverReceipts(e *RegistryEntry, pub *didkey.PublicKey, signedAt time.Time, seq int64, at time.Time, head int64) error {
+	last := *e.LastSeq
+	if last < head || last >= seq {
+		return fmt.Errorf("%w: it was signed for a log that ends at %d, this one ends at %d and its own seq is %d",
+			ErrRegistryEntry, last, head, seq)
+	}
+	if at.Before(signedAt) {
+		return fmt.Errorf("%w: its createdAt is before %s, when it was signed", ErrRegistryEntry, *e.Value)
+	}
+	for i := range s.keys {
+		if k := &s.keys[i]; k.kind == KindReceiptKey && k.lastSeq == nil {
+			k.lastSeq = &last
+		}
+	}
+	return s.authorize(e, KindReceiptKey, pub, seq)
 }
 
 // retire ends a key that is in force in before, the state e follows. lastSeq
@@ -499,21 +566,18 @@ func (s *RegistryState) retire(before *RegistryState, e *RegistryEntry, pub *did
 }
 
 // checkSignatures checks e's signatures by the roots in force in s, the state
-// before e. One stolen root must not be able to change the set of roots, so
-// that takes two. A receipt key may be authorized by one root or by two, and
-// with two the entry is a recovery (selfReceipted). Any other entry takes one.
+// before e. One stolen root must not be able to change the set of roots, nor to
+// replace the receipt keys by an entry that needs none of them, so those take
+// two.
 func (s *RegistryState) checkSignatures(e *SignedEntry) error {
-	least, most := 1, 1
-	switch {
-	case e.Entry.Kind == KindRootKey:
-		least, most = 2, 2
-	case e.Entry.Kind == KindReceiptKey && e.Entry.LastSeq == nil:
-		most = 2
+	want := 1
+	if e.Entry.Kind == KindRootKey || e.Entry.Kind == KindReceiptRecovery {
+		want = 2
 	}
-	if n := len(e.Sigs); n < least || n > most {
-		return fmt.Errorf("%w: %d root signatures, this %s entry takes %d to %d", ErrRegistryEntry, n, e.Entry.Kind, least, most)
+	if len(e.Sigs) != want {
+		return fmt.Errorf("%w: %d root signatures, %s takes %d", ErrRegistryEntry, len(e.Sigs), e.Entry.Kind, want)
 	}
-	if len(e.Sigs) == 2 && e.Sigs[0].Root == e.Sigs[1].Root {
+	if want == 2 && e.Sigs[0].Root == e.Sigs[1].Root {
 		return fmt.Errorf("%w: one root signed it twice", ErrRegistryEntry)
 	}
 	msg := e.Entry.signingBytes()

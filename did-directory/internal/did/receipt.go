@@ -51,7 +51,7 @@ func OperationReceiptMessage(seq int64, did, cid, sig, createdAt string, sunset 
 	}
 	pqSunset := "none"
 	if sunset != nil {
-		if _, err := parseSunset(*sunset); err != nil {
+		if _, err := parseValue(*sunset); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrReceipt, err)
 		}
 		pqSunset = *sunset
@@ -111,8 +111,8 @@ func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64,
 	if err != nil {
 		return 0, err
 	}
-	// The signatures too: their number decides whose receipt is right, and Next
-	// has checked those that after holds, not those that l claims.
+	// The signatures too: Next has checked those that after holds, not those that
+	// l claims.
 	if l.Entry.Prev != before.Hash() || l.Entry.Hash() != after.Hash() || l.Seq != after.lastSeq() || !at.Equal(after.at) ||
 		!slices.Equal(l.Sigs, after.applied[after.N()-1].sigs) {
 		return 0, errors.New("not the states around this entry's line")
@@ -138,16 +138,10 @@ func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64,
 }
 
 // selfReceipted reports whether l's receipt is by the key that l authorizes, and
-// by no other. l must be a line that RegistryState.Next accepted.
-//
-// Entry 1 is one case, as no key comes before it. The other is a recovery: a
-// receipt key that two roots authorize. Without it, a log whose receipt keys
-// are all lost, or were replaced by a thief with one root, could never take
-// another entry. Two roots together could replace every pin as well, so this
-// gives nobody anything new. Next allows two signatures under a receiptKey
-// entry only when it authorizes.
+// by no other: on entry 1, as no key comes before it, and on a recovery, which
+// is for a log whose receipt keys can no longer sign (KindReceiptRecovery).
 func (l *EntryLine) selfReceipted() bool {
-	return l.Entry.N == 1 || l.Entry.Kind == KindReceiptKey && len(l.Sigs) == 2
+	return l.Entry.N == 1 || l.Entry.Kind == KindReceiptRecovery
 }
 
 // checkReceiptForm refuses a receipt that is not in the one encoding a
