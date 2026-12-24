@@ -806,3 +806,41 @@ func TestList_BeforeTheFirstNodeList(t *testing.T) {
 	r.Handler().ServeHTTP(rec, r.request(r.me, http.MethodGet, "/v1/vehicles", ""))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body)
 }
+
+// aList is a node list that an earlier pod kept.
+type aList string
+
+func (l aList) KeepNodes(context.Context, []byte, time.Duration) error { return nil }
+func (l aList) KeptNodes(context.Context) ([]byte, time.Duration, error) {
+	return []byte(l), time.Hour, nil
+}
+
+// A pod that goes by the kept list sends by it, and has no connect codes. So it
+// answers that it can't tell now, and not that a node or a link is no longer valid;
+// nothing is connected and no node looks gone. Disconnecting needs no node.
+func TestWithoutNodeControl(t *testing.T) {
+	r := newRig(t)
+	status, got := r.put(r.me, "7", good)
+	require.Equal(t, 200, status, got)
+	was := r.connected()
+
+	r.Nodes = &nodes.List{URL: "http://127.0.0.1:1", HTTP: http.DefaultClient, Now: time.Now, Kept: aList(`[{"id":"acme","hostname":"nodes.acme.com"},{"id":"b","hostname":"b.example"}]`)}
+	require.Error(t, r.Nodes.Refresh(t.Context()))
+	require.True(t, r.Nodes.Loaded())
+	r.h = r.Handler()
+	for name, req := range map[string]*http.Request{
+		"list":    r.request(r.me, http.MethodGet, "/v1/vehicles", ""),
+		"connect": r.request(r.me, http.MethodPut, "/v1/vehicles/7", good),
+		"move":    r.request(r.me, http.MethodPut, "/v1/vehicles/7", body("b", "code-b", did("car"))),
+		"no code": r.request(r.me, http.MethodPut, "/v1/vehicles/7", body("b", "", did("car"))),
+		"node":    r.request(r.me, http.MethodGet, "/v1/nodes/acme", ""),
+	} {
+		req.Header.Set(CodeHeader, "code-a")
+		status, got := r.do(req)
+		assert.Equal(t, 503, status, "%s: %v", name, got)
+		assert.Equal(t, "unavailable", got["error"], name)
+	}
+	assert.Equal(t, was, r.connected())
+	status, got = r.do(r.request(r.me, http.MethodDelete, "/v1/vehicles/7", ""))
+	assert.Equal(t, 204, status, got)
+}
