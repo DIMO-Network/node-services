@@ -448,6 +448,7 @@ func TestManager_NewRoot(t *testing.T) {
 			r.settles(t, "a")
 			r.produce(t)
 			delivers(t, a, 1)
+			r.commits(t, "a", 1)
 			c.root(a)
 			a.srv.CloseClientConnections()
 			r.produce(t)
