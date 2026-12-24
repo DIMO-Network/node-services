@@ -133,7 +133,7 @@ func New(settings config.Settings) (*App, error) {
 	es := graph.NewExecutableSchema(cfg)
 	gqlSrv := newServer(es)
 
-	jwtMiddleware, err := auth.NewJWTMiddleware(settings.TokenExchangeIssuer, settings.TokenExchangeJWTKeySetURL, settings.Audience())
+	jwtMiddleware, err := auth.NewJWTMiddleware(settings.TokenExchangeIssuer, settings.TokenExchangeJWTKeySetURL, settings.Audience(), &logger)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't create JWT middleware: %w", err)
 	}

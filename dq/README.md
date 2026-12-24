@@ -4,7 +4,7 @@ This is the result of a merger of two services: [Telemetry](https://github.com/D
 
 ## Authentication
 
-This service accepts the access tokens dauth's `/exchange` mints (design spec §11.1): short-lived RS256 tokens, verified against `TOKEN_EXCHANGE_JWK_KEY_SET_URL` with issuer `TOKEN_EXCHANGE_ISSUER_URL` and audience `TOKEN_AUDIENCE` (default `dq`). Beyond the standard claims a token carries
+This service accepts the access tokens dauth's `/exchange` mints (design spec §11.1): short-lived RS256 tokens, verified against `TOKEN_EXCHANGE_JWK_KEY_SET_URL` with issuer `TOKEN_EXCHANGE_ISSUER_URL` and audience `TOKEN_AUDIENCE` (default `dq`). dq reads the keys again every five minutes and when a token names a new one. While dauth is away it keeps those it has, so tokens stay good until they expire. Beyond the standard claims a token carries
 
 ```json
 {

@@ -2,59 +2,90 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/graph"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	jwtmiddleware "github.com/auth0/go-jwt-middleware/v2"
-	"github.com/auth0/go-jwt-middleware/v2/jwks"
 	"github.com/auth0/go-jwt-middleware/v2/validator"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 )
 
-// newValidator builds the dauth access token validator (RS256, the configured
-// audience, *DQClaim custom claims) shared by the HTTP middleware and the gRPC
-// fetch interceptor so both enforce identical token semantics.
-func newValidator(issuer, jwksURI, audience string) (*validator.Validator, error) {
-	issuerURL, err := url.Parse(issuer)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse issuer URL: %w", err)
+// keysTTL is how long a key that dauth has removed is still taken, or until dauth
+// answers. That answer itself may be cached for as long.
+const keysTTL = 5 * time.Minute
+
+// tokenValidator checks dauth's access tokens for the HTTP middleware and the gRPC fetch
+// interceptor, so both enforce identical token semantics. The key set outlives dauth's
+// answers: while dauth is away, tokens it signed are good until they expire.
+type tokenValidator struct {
+	*validator.Validator
+	keys *jwks.Set
+}
+
+// keyID is the context key of the ID of the key a token names, which the validator
+// doesn't give its key function.
+type keyID struct{}
+
+// newValidator checks RS256, the issuer, the audience, the times and the *DQClaim custom
+// claims.
+func newValidator(issuer, jwksURI, audience string, log *zerolog.Logger) (*tokenValidator, error) {
+	if jwksURI == "" {
+		return nil, errors.New("the URL of the token issuer's key set is required")
 	}
 	if audience == "" {
 		return nil, errors.New("token audience is required")
 	}
-	opts := []any{}
-	if jwksURI != "" {
-		keysURI, err := url.Parse(jwksURI)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse jwksURI: %w", err)
-		}
-		opts = append(opts, jwks.WithCustomJWKSURI(keysURI))
-	}
-	provider := jwks.NewCachingProvider(issuerURL, 1*time.Minute, opts...)
-	newCustomClaims := func() validator.CustomClaims {
-		return &DQClaim{}
-	}
-	return validator.New(
-		provider.KeyFunc,
+	t := &tokenValidator{keys: jwks.Remote(jwksURI, func(err error) {
+		log.Warn().Err(err).Str("url", jwksURI).Msg("fetching dauth's token keys failed")
+	})}
+	t.keys.TTL = keysTTL
+	var err error
+	t.Validator, err = validator.New(
+		func(ctx context.Context) (any, error) {
+			kid, _ := ctx.Value(keyID{}).(string)
+			if k, ok := t.keys.Key(ctx, kid); ok {
+				return k, nil
+			}
+			return nil, errors.New("unknown signing key")
+		},
 		validator.RS256,
-		issuerURL.String(),
+		issuer,
 		[]string{audience},
-		validator.WithCustomClaims(newCustomClaims),
+		validator.WithCustomClaims(func() validator.CustomClaims { return &DQClaim{} }),
 	)
+	return t, err
+}
+
+// ValidateToken returns the *validator.ValidatedClaims of a good token.
+func (t *tokenValidator) ValidateToken(ctx context.Context, raw string) (any, error) {
+	head, _, _ := strings.Cut(raw, ".")
+	b, err := base64.RawURLEncoding.DecodeString(head)
+	if err != nil {
+		return nil, fmt.Errorf("token header: %w", err)
+	}
+	var h struct {
+		KID string `json:"kid"`
+	}
+	if err := json.Unmarshal(b, &h); err != nil {
+		return nil, fmt.Errorf("token header: %w", err)
+	}
+	return t.Validator.ValidateToken(context.WithValue(ctx, keyID{}, h.KID), raw)
 }
 
 // NewJWTMiddleware creates JWT middleware with the given dauth issuer, JWKS
 // URI and audience. The token may be presented under the DPoP scheme (RFC
 // 9449) or as a Bearer; the DPoP middleware then binds it either way.
-func NewJWTMiddleware(issuer, jwksURI, audience string) (*jwtmiddleware.JWTMiddleware, error) {
-	jwtValidator, err := newValidator(issuer, jwksURI, audience)
+func NewJWTMiddleware(issuer, jwksURI, audience string, log *zerolog.Logger) (*jwtmiddleware.JWTMiddleware, error) {
+	jwtValidator, err := newValidator(issuer, jwksURI, audience, log)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create validator: %w", err)
 	}
