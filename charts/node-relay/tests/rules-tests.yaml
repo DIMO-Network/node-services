@@ -277,3 +277,67 @@ tests:
             exp_annotations:
               summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 55 MiB: raise the limit in the chart."
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
+  # identity-api's consumer: once caught up for a moment, then it stands still. Others' lag, and dev's, says nothing.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '3x19 0 1x60'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="rewards-api",topic="topic.contract.event",partition="0"}'
+        values: '900x100'
+      - series: 'kafka_consumergroup_lag{namespace="dev",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '900x100'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 55m
+        alertname: NodeRelayOwnersBehind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "identity-api has been behind the chain for 30 minutes (1 events). Data of a vehicle that is sold goes on to the node of who sold it."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+  # One pod delivers to nine nodes, the other to eight.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n1",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n2",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n3",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n4",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n5",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n6",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n7",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n8",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n9",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n1",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n2",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n3",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n4",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n5",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n6",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n7",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n8",pod="b"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayTooManyNodes
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, pod: a}
+            exp_annotations:
+              summary: "Pod a delivers to 9 nodes, and its memory is for 8. After an outage it may not start again: raise the limit in the chart."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory

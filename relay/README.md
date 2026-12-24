@@ -46,13 +46,15 @@ One pod at a time, holding a lock in Postgres, does these for all:
 | The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned. When it knows nothing of over half of them, or names another owner (10 or more together), it is behind, as while it reads the chain again: none is stopped, and the check counts as failed |
 | node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted. Not when the list is empty, or has an entry for it that makes no sense |
 
-If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
+If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours. A pod that starts sends nothing until it has seen both checks less than 15 minutes old, so after a time without the relay they come before the first event.
+
+**The 10 minutes hold while identity-api keeps up with the chain.** It answers from what it has read, so when that stands still every check completes, and a vehicle that is sold goes on sending to the node of who sold it. `NodeRelayOwnersBehind` fires after 30 minutes of that; then the relay is to be stopped until identity-api has caught up.
 
 **While identity-api is behind it may name a former owner.** `PUT` asks it about up to 99 connected vehicles as well, and answers 503 when it doesn't know most of them. That sees the first part of reading the chain again. What it doesn't see: a relay with fewer than 10 vehicles, and the later part, when every vehicle is known but some with a former owner. Then somebody who sold a car can connect it with a DID of their own, until identity-api has caught up and the next check of the owners is done.
 
 **A stop for a changed owner is final:** the driver connects the car anew. Late in reading the chain again identity-api names former owners of fewer than half of the vehicles, and those are stopped. So before identity-api is rebuilt or put on an older backup, scale the relay to zero, and start it again once identity-api has caught up: within 72 hours nothing is lost.
 
-When all vehicles of one wallet move to one other, only those are stopped. When over half of all vehicles really go to different new owners at once, the check fails, and all sending stops after an hour, until enough of them are connected again or disconnected.
+When all vehicles of one wallet move to one other, and no other changed since the last check, only those are stopped. When over half of all vehicles, and ten or more, really changed hands or were burned in any other way, the check fails, and all sending stops after an hour. It ends when enough of them are connected again or disconnected, or when an operator has compared them with the chain and stopped their connections (runbook, `NodeRelayCheckBlind`).
 
 ## What happens to an event
 
@@ -92,7 +94,7 @@ After a new signing key, set `podAnnotations.node-relay/restore` to the time: th
 
 In prod the topics keep 72 hours (dis, `charts/dis`), in dev 2. A node that is down for longer loses the oldest data.
 
-**The pods' memory limit, 512 MiB, is for 8 connected nodes.** Each takes up to 40 MiB while it is down and 55 while it catches up, and after an outage of the org host or of the relay all of them do that at once. Each pod has a delivery for every node. So before the ninth, raise `resources.limits.memory` by 55 MiB for each more; the chart sets `GOMEMLIMIT` to 90% of it, so a few more make the relay slower and don't end it. `NodeRelayMemory` says when a pod is near its limit.
+**The pods' memory limit, 512 MiB, is for 8 connected nodes.** Each takes up to 40 MiB while it is down and 55 while it catches up, and after an outage of the org host or of the relay all of them do that at once. Each pod has a delivery for every node. So before the ninth, raise `resources.limits.memory` by 55 MiB for each more; the chart sets `GOMEMLIMIT` to 90% of it, so a few more only make the relay slower: up to 12 nodes caught up within 512 MiB in every test, 14 not always. `NodeRelayTooManyNodes` says when a pod has more nodes than its limit is for, and `NodeRelayMemory` when it is near the limit.
 
 ## Tests
 

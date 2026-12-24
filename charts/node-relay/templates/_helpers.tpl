@@ -78,3 +78,11 @@ fresh copy of the secret and can't start with the old key.
 {{- if not (regexMatch "^[0-9]+Mi$" $limit) }}{{ fail "resources.limits.memory has to be in Mi" }}{{ end -}}
 {{- div (mul 9 (trimSuffix "Mi" $limit | int)) 10 }}MiB
 {{- end }}
+
+{{/*
+How many nodes a pod's memory is for: 8 with 512 MiB, and one more for each 55 MiB.
+*/}}
+{{- define "node-relay.nodes" -}}
+{{- $limit := trimSuffix "Mi" .Values.resources.limits.memory | int -}}
+{{- if ge $limit 512 }}{{ add 8 (div (sub $limit 512) 55) }}{{ else }}{{ div (mul 8 $limit) 512 }}{{ end -}}
+{{- end }}

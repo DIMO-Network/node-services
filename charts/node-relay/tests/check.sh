@@ -70,7 +70,7 @@ for env in dev prod; do
   check "$env: the signing key comes from Secrets Manager" test "$(grep -A3 'secretKey: SIGNING_KEY' "$WORK/$env" | grep -cE "key: $env/node-relay|property: did/signing-key")" = 2
   check "$env: every setting is a string" bash -c "! sed -n '/^kind: ConfigMap/,/^---/p' '$WORK/$env' | sed -n '/^data:/,/^---/p' | grep -E '^  [A-Z_]+: [^\"]'"
 done
-check "prod: two replicas" has prod '^  replicas: 2$'
+check "prod: two replicas, or none while it is stopped on purpose" has prod '^  replicas: [02]$'
 check "prod: one always stays" has prod '^  minAvailable: 1$'
 check "prod: Polygon's vehicles" test "$(setting prod CHAIN_ID) $(setting prod VEHICLE_NFT_ADDRESS)" = "137 0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF"
 check "prod has no dev values" hasnt prod 'dev\.dimo\.(zone|org)|kafka-dev-|-dev\.dev\.|identity-api-dev|80002|key: dev/'
@@ -96,9 +96,14 @@ for env in dev prod; do
 done
 cp tests/rules-tests.yaml "$WORK/"
 check "the alerts fire when they should" promtool test rules "$WORK/rules-tests.yaml"
-for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory; do
+for a in Down NodeBehind NearLoss DataLost RefusedByNode RefusedByMost CertificateExpiring CheckBlind VehiclesWaiting NoKafka NoNodeList Memory OwnersBehind TooManyNodes; do
   check "alert NodeRelay$a, once" test "$(grep -c "alert: NodeRelay$a\$" "$WORK/prod")" = 1
 done
+nodes() { # nodes LIMIT COUNT
+  [[ $(render "${prod[@]}" --set "resources.limits.memory=$1" | sed -n 's/^ *expr: count by.*) > //p') == "$2" ]] || { echo "$1 isn't for $2 nodes"; return 1; }
+}
+limits() { nodes 512Mi 8 && nodes 566Mi 8 && nodes 622Mi 10; }
+check "the memory limit says how many nodes are too many" limits
 check "every alert has a runbook" test "$(grep -c 'runbook_url: .*/docs/runbooks/node-relay\.md#' "$WORK/prod")" = "$(grep -c -- '- alert: ' "$WORK/prod")"
 anchors() {
   local a
