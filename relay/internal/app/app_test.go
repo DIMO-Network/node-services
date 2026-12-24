@@ -250,7 +250,8 @@ func (l *lines) String() string {
 func TestLead_TidiesUp(t *testing.T) {
 	const never = time.Hour
 	w := worldtest.New(t)
-	w.SetNodes() // no node at all while a vehicle is connected: looking for gone ones says so
+	w.SetOwner(1, wallet(1)) // or the check of the owners, which runs as well, stops it
+	w.SetNodes()             // no node at all while a vehicle is connected: looking for gone ones says so
 	log := &lines{}
 	var url string
 	a := builtWith(t, w, func(s *Settings) { url = s.DatabaseURL }, func(a *App) {
