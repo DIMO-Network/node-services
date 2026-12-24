@@ -23,7 +23,7 @@ Raw events live in a DuckLake: parquet files under `DUCKLAKE_DATA_PATH`, tracked
 
 The table is partitioned by `(type, year(time), month(time), day(time))` and sorted by `(subject, time)`. The year/month/day triple is required for a date partition — DuckLake's `day(x)` alone extracts day-of-month (1–31), not a date. Bundles smaller than DuckLake's inlining threshold are stored as catalog rows and materialized to parquet by maintenance.
 
-Blobs (>1MB payloads) keep their own bucket: `BLOB_BUCKET` is an S3 bucket name, a `gs://` GCS bucket, or an absolute local path (filesystem writes are crash-safe: temp file + fsync + atomic rename).
+Blobs (payloads over `DOCUMENT_SIZE_THRESHOLD`, or an event too large for a NATS message, which takes 1 MiB with its headers) keep their own bucket: `BLOB_BUCKET` is an S3 bucket name, a `gs://` GCS bucket, or an absolute local path (filesystem writes are crash-safe: temp file + fsync + atomic rename).
 
 #### Credentials: none stored
 
@@ -118,7 +118,7 @@ Every 400 and 403 carries `X-Dimo-Refusal`, saying what was refused, and an answ
 
 An event sent twice in one request is not a refusal: din stores it once and answers 200.
 
-Admission is all or nothing, but what comes after it is not. If a blob upload or a publish fails (503, or 413 for an event over the NATS limit), the other events of the request may have been stored. Such an answer has no list. Send everything again: din drops an id it stored in the last 2 minutes.
+Admission is all or nothing, but what comes after it is not. If a blob upload or a publish fails (503, or 413 for an event over the NATS limit, which only a NATS with a smaller `max_payload` has), the other events of the request may have been stored. Such an answer has no list. Send everything again: din drops an id it stored in the last 2 minutes.
 
 Each request runs under one deadline, 20s from the handler's start on :9443 (25s on :9442): body read, admission (at most 10s of it), blob uploads and the publish-ack wait share it, 5s inside the listener's write timeout so the 503 is always written. A `data` payload over `DOCUMENT_SIZE_THRESHOLD` goes to the blob store (4 uploads at a time per request) under `BLOB_PREFIX<subject>/<yyyy>/<mm>/<dd>/<msgid>-<digest>`, dated by the event's `time` in UTC, where `msgid` is the event's JetStream dedup ID and `digest` the first 16 bytes of SHA-256 of the payload, in hex. A retry of the same event overwrites its own blob instead of leaving an unreferenced one; blobs orphaned before this layout (random UUID names, dated by arrival) are not swept. On SIGTERM din stops accepting and lets in-flight requests finish for up to 30s, the longer listener write timeout.
 
@@ -187,7 +187,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `DUCKLAKE_CATALOG_DSN` | yes | PostgreSQL DSN, or local catalog file path (single-node) |
 | `DUCKLAKE_DATA_PATH` | yes | `s3://bucket/prefix/`, `gs://bucket/prefix/` or absolute local path |
 | `DUCKLAKE_OVERRIDE_DATA_PATH` | no | `true` attaches with DuckLake `OVERRIDE_DATA_PATH` (moving a GCS lake from `s3://` to `gs://`); must match dq |
-| `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for >1MB payloads |
+| `BLOB_BUCKET` | yes | S3 bucket, `gs://` bucket, or path for payloads over about 1 MB |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` / `TLS_CA_CERT_FILE` | yes | mTLS device port :9443; reread on change, see [certificate and client CA reload](#certificate-and-client-ca-reload) |
 | `SOURCES_ORG_HOST_URL` / `SOURCES_DIRECTORY_URL` / `SOURCES_DAUTH_URL` / `SOURCES_DID` / `SOURCES_KEY_FILE` | for ingest | [relay ingest](#ingest-9443-relays-only): the org host asked for `telemetry:write`, did-directory for signing keys, dauth where din signs in, din's DID and its key. Unset `SOURCES_ORG_HOST_URL` = the connection port refuses everything |
 | `SOURCES_RELAY_DIDS` | no | comma-separated relay DIDs, the only ones :9443 takes events from; an entry that is not a DID, or a value naming none, stops startup. Unset = any relay with a certificate from the client CA |
@@ -213,7 +213,7 @@ Scaling out is the same binary with a PostgreSQL `DUCKLAKE_CATALOG_DSN`, an S3 `
 | `LAKE_COMPRESSION` | no | parquet codec: `snappy` (default — fastest write) \| `zstd` (~1.6× smaller, ~30% slower) \| `lz4` \| `uncompressed` |
 | `LAKE_ROW_GROUP_SIZE` | no | rows per parquet row group, default `16384`; bounds what a by-id read fetches (parquet reads whole row groups). `0` keeps DuckDB's 122,880 |
 | `DUCKDB_EXTENSION_DIR` | no | pre-baked DuckDB extensions (set in the container image) |
-| `DECODESTREAM_ENABLED` | no | default true; the bridge that decodes status and event messages onto `DIMO_SIGNALS` / `DIMO_EVENTS` for vt. Status messages decode only for `did:dimo` subjects, the only ones relays write about; `VEHICLE_NFT_ADDRESS` and `DIMO_REGISTRY_CHAIN_ID`, which picked the `did:erc721` subjects it decoded, are no longer read |
+| `DECODESTREAM_ENABLED` | no | default true; the bridge that decodes status and event messages onto `DIMO_SIGNALS` / `DIMO_EVENTS` for vt. More readings of one signal than a message holds go in several. An event with its data in the blob bucket isn't decoded there, so it calls no webhook; dq has it. Status messages decode only for `did:dimo` subjects, the only ones relays write about; `VEHICLE_NFT_ADDRESS` and `DIMO_REGISTRY_CHAIN_ID`, which picked the `did:erc721` subjects it decoded, are no longer read |
 | `DOCUMENTS_TOKEN_ISSUER_URL` / `DOCUMENTS_TOKEN_JWK_KEY_SET_URL` | no | turn on `POST /v2/documents` (below): dauth's `/exchange` issuer (its `EXCHANGE_ISSUER`, e.g. `https://dauth.dimo.zone/exchange`) and JWKS (`<dauth>/exchange/keys`). Set both or neither |
 | `DOCUMENTS_TOKEN_AUDIENCE` | no | the `aud` a documents token must carry, default `din` |
 | `DOCUMENTS_PUBLIC_URL` | no | the origin clients address the attestation listener at (e.g. `https://din-attest.dev.dimo.zone`), for the DPoP proof's `htu` behind a proxy; default: the request's `Host` and `X-Forwarded-Proto` |

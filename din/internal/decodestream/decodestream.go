@@ -55,6 +55,10 @@ const (
 	consumerName = "decodestream"
 
 	pruneSignalName = "___prune"
+
+	// maxDecodedBytes is the most that one decoded message has. NATS takes 1 MiB with
+	// the headers, and vt adds some to a message that it puts in its dead letters.
+	maxDecodedBytes = 1<<20 - 16<<10
 )
 
 var (
@@ -113,7 +117,7 @@ func New(cfg Config, js jetstream.JetStream, log zerolog.Logger) *Bridge {
 // EXPLICITLY. TRAP: a stream config with no Duplicates silently inherits the
 // server default min(2m, MaxAge) — the same 2m today, but any future MaxAge
 // drop below 2m would silently shrink the horizon the bridge's replay collapse
-// (publishJSONAsync's deterministic Nats-Msg-Id) depends on (scale review #16).
+// (publishAsync's deterministic Nats-Msg-Id) depends on (scale review #16).
 // 2m equals the implicit value vehicle-triggers-api's own provisioning resolves
 // to, so pinning it stays byte-compatible (no config flap).
 const decodedDuplicateWindow = 2 * time.Minute
@@ -314,6 +318,11 @@ func (b *Bridge) decodeAndSubmit(ctx context.Context, msg jetstream.Msg) msgOutc
 		return msgOutcome{msg: msg} // ack: redelivery cannot fix an undecodable payload
 	}
 
+	if event.DataIndexKey != "" {
+		b.log.Info().Str("subject", event.Subject).Str("id", event.ID).Msg("event with its data in a blob: no webhook sees it")
+		return msgOutcome{msg: msg}
+	}
+
 	switch event.Type {
 	case cloudevent.TypeStatus:
 		if isVehicleSignalMessage(&event.RawEvent) {
@@ -393,13 +402,10 @@ func (b *Bridge) submitSignals(ctx context.Context, rawEvent *cloudevent.RawEven
 	var futures []jetstream.PubAckFuture
 	var pubErrs error
 	for name, group := range groupSignalsByName(signals) {
-		signalCE := vss.PackSignals(header, group)
-		fut, err := b.publishJSONAsync(signalSubjectPrefix+"."+sanitize(name), signalCE, dedupID(baseKey, name))
-		if err != nil {
-			pubErrs = errors.Join(pubErrs, err)
-			continue
-		}
-		futures = append(futures, fut)
+		futs, err := publishGroup(b, signalSubjectPrefix+"."+sanitize(name), group, baseKey, name,
+			func(part []vss.Signal) any { return vss.PackSignals(header, part) })
+		pubErrs = errors.Join(pubErrs, err)
+		futures = append(futures, futs...)
 	}
 	return futures, pubErrs
 }
@@ -428,28 +434,47 @@ func (b *Bridge) submitEvents(ctx context.Context, rawEvent *cloudevent.RawEvent
 	var futures []jetstream.PubAckFuture
 	var pubErrs error
 	for name, group := range byName {
-		eventCE := vss.PackEvents(header, group)
-		fut, err := b.publishJSONAsync(eventSubjectPrefix+"."+sanitize(name), eventCE, dedupID(baseKey, name))
-		if err != nil {
-			pubErrs = errors.Join(pubErrs, err)
-			continue
-		}
-		futures = append(futures, fut)
+		futs, err := publishGroup(b, eventSubjectPrefix+"."+sanitize(name), group, baseKey, name,
+			func(part []vss.Event) any { return vss.PackEvents(header, part) })
+		pubErrs = errors.Join(pubErrs, err)
+		futures = append(futures, futs...)
 	}
 	return futures, pubErrs
 }
 
-// publishJSONAsync submits one publish without waiting for the ack; a raw
+// publishGroup submits the readings of one name in one message, or in several when
+// they are more than one holds, each half in its own. One reading that no message
+// holds is left out: an error would bring the whole raw event back again and again,
+// and the webhooks of its other readings would be called each time.
+func publishGroup[T any](b *Bridge, subject string, group []T, baseKey, name string, pack func([]T) any) ([]jetstream.PubAckFuture, error) {
+	data, err := json.Marshal(pack(group))
+	if err != nil {
+		return nil, fmt.Errorf("marshaling decoded payload for %s: %w", subject, err)
+	}
+	if len(data) <= maxDecodedBytes {
+		fut, err := b.publishAsync(subject, data, dedupID(baseKey, name))
+		if err != nil {
+			return nil, err
+		}
+		return []jetstream.PubAckFuture{fut}, nil
+	}
+	if len(group) == 1 {
+		b.log.Error().Str("subject", subject).Int("bytes", len(data)).Msg("one reading is too large for a message: no webhook sees it")
+		return nil, nil
+	}
+	half := len(group) / 2
+	first, firstErr := publishGroup(b, subject, group[:half], baseKey, name+"|0", pack)
+	second, secondErr := publishGroup(b, subject, group[half:], baseKey, name+"|1", pack)
+	return append(first, second...), errors.Join(firstErr, secondErr)
+}
+
+// publishAsync submits one publish without waiting for the ack; a raw
 // status event fans out to one publish per signal name, so awaiting each
 // ack serially would make per-name JetStream round-trips the bridge's
 // throughput ceiling. The Nats-Msg-Id header makes redelivery replays
 // (Nak after a partial publish failure) collapse inside the stream's
 // duplicate window instead of double-delivering to vehicle-triggers.
-func (b *Bridge) publishJSONAsync(subject string, payload any, dedup string) (jetstream.PubAckFuture, error) {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("marshaling decoded payload for %s: %w", subject, err)
-	}
+func (b *Bridge) publishAsync(subject string, data []byte, dedup string) (jetstream.PubAckFuture, error) {
 	msg := &nats.Msg{
 		Subject: subject,
 		Data:    data,
