@@ -275,16 +275,13 @@ func newMemories() memories {
 	}
 }
 
-// of is the part for the request.
+// of is the part a request begins with. authenticateIssuer gives a question its own,
+// and a write or revoke-authored-by has another once it is known to revoke.
 func (m *memories) of(c *fiber.Ctx) *store.Memory {
-	switch {
-	case c.Path() == authorizePath:
-		return m.authorize
-	case c.Method() == fiber.MethodDelete:
+	if c.Method() == fiber.MethodDelete {
 		return m.revoke
-	default: // and revoke-authored-by, until it is known to revoke
-		return m.rest
 	}
+	return m.rest
 }
 
 const authorizePath = "/authorize"

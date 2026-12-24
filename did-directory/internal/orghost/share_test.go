@@ -209,6 +209,20 @@ func TestMemory_NodesPart(t *testing.T) {
 	assert.NotEqual(t, http.StatusServiceUnavailable, ask(tokens[1]))
 }
 
+// The route decides which part a question takes, not how its path is written.
+func TestMemory_EveryFormOfAuthorize(t *testing.T) {
+	for _, path := range []string{"/authorize", "/authorize/", "/Authorize"} {
+		m := newMemories()
+		m.authorize = &store.Memory{All: 1, Large: 1}
+		h := newHost(t, store.NewMemoryStore(), func(o *Options) { o.memories = &m })
+		org := newOrgDID()
+		h.stored(org, org+"-m", 3, 1000)
+		ask := AuthorizeRequest{AnyGrant: true, Caller: org + "-m", Vehicle: carOf(org), Abilities: []string{"telemetry:read"}}
+		status, body := h.do(http.MethodPost, path, dauthDID, ask)
+		assert.Equal(t, http.StatusServiceUnavailable, status, "%s: %v", path, body)
+	}
+}
+
 // An issuer of this host's own asks for everybody, so no limit of one caller is its.
 func TestMemory_IssuerAsksForAll(t *testing.T) {
 	m := newMemories()

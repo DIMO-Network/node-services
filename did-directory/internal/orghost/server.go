@@ -301,8 +301,12 @@ var errIssuerScope = errors.New("a registered issuer's token may only call /auth
 func (s *Server) authenticate(c *fiber.Ctx) error { return s.authenticateWith(c, false) }
 
 // authenticateIssuer is authenticate for POST /authorize, the one route a
-// registered issuer's token may reach.
-func (s *Server) authenticateIssuer(c *fiber.Ctx) error { return s.authenticateWith(c, true) }
+// registered issuer's token may reach. What it reads counts to the questions' part
+// of the memory.
+func (s *Server) authenticateIssuer(c *fiber.Ctx) error {
+	store.SetMemory(c.Context(), s.memory.authorize)
+	return s.authenticateWith(c, true)
+}
 
 func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	id, err := s.auth.Authenticate(c.Context(), Credentials{
