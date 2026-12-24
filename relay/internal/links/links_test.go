@@ -243,6 +243,33 @@ func TestStore_ConnectForgetsRefusals(t *testing.T) {
 	assert.Equal(t, Linked, refuse(), "the first refusal of the new connection")
 }
 
+// The node refuses the vehicle for want of a grant, and the worker leaves it out
+// until a newer choice: connecting again is one, for the same node too.
+func TestStore_ConnectAfterARefusalStartsFromNow(t *testing.T) {
+	s := newStore(t)
+	first := connect(t, s, link(1, "a"))
+	require.NoError(t, s.GrantRefused(t.Context(), "a", first.VehicleDID, time.Hour))
+	again := connect(t, s, link(1, "a"))
+	assert.True(t, again.Since().After(first.Since()))
+	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "the refusal is over")
+}
+
+// When a vehicle last sent is about the node it sends to now.
+func TestStore_LastSentIsThisNodes(t *testing.T) {
+	s := newStore(t)
+	l := connect(t, s, link(1, "a"))
+	require.NoError(t, s.Delivered(t.Context(), "a", []string{l.VehicleDID}))
+	assert.NotNil(t, connect(t, s, link(1, "a")).LastSentAt)
+	moved := connect(t, s, link(1, "b"))
+	assert.Nil(t, moved.LastSentAt)
+	assert.Equal(t, l.CreatedAt, moved.CreatedAt)
+
+	require.NoError(t, s.Delivered(t.Context(), "b", []string{l.VehicleDID}))
+	other := link(1, "b")
+	other.VehicleDID = link(2, "b").VehicleDID
+	assert.Nil(t, connect(t, s, other).LastSentAt, "a vehicle that starts again")
+}
+
 func TestStore_Proofs(t *testing.T) {
 	url := pgtest.URL(t)
 	a, b := open(t, url, Limits{1, 1}), open(t, url, Limits{1, 1}) // two pods

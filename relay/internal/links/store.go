@@ -94,8 +94,9 @@ func (s *Store) Of(ctx context.Context, controller, owner string) ([]Link, error
 
 // Connect writes l's choice: its token, DID, node, controller, owner and the
 // address its document publishes now. A row the same person already had for the
-// same node goes on where it is, so calling again loses nothing; any other
-// change starts from now. known is whether the DID had a row with this address
+// same node goes on where it is, so calling again loses nothing, unless the node
+// refuses the vehicle for want of a grant: then this is the choice with a new
+// one, and starts from now like any other change. known is whether the DID had a row with this address
 // already, which the feed then kept.
 func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -128,10 +129,10 @@ func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err 
 			INSERT INTO links AS l (token_id, vehicle_did, node_id, address, controller_did, owner_address, state, owner_checked)
 			VALUES ($1, $2, $3, $4, $5, $6, 'linked', now())
 			ON CONFLICT (token_id) DO UPDATE SET
-				linked_at = CASE WHEN l.state = 'linked' AND l.vehicle_did = EXCLUDED.vehicle_did AND l.node_id = EXCLUDED.node_id
+				linked_at = CASE WHEN l.state = 'linked' AND l.refused_since IS NULL AND l.vehicle_did = EXCLUDED.vehicle_did AND l.node_id = EXCLUDED.node_id
 					AND l.controller_did = EXCLUDED.controller_did AND l.owner_address = EXCLUDED.owner_address THEN l.linked_at ELSE now() END,
 				address_at = CASE WHEN l.address = EXCLUDED.address AND l.vehicle_did = EXCLUDED.vehicle_did THEN l.address_at ELSE now() END,
-				last_sent_at = CASE WHEN l.controller_did = EXCLUDED.controller_did THEN l.last_sent_at END,
+				last_sent_at = CASE WHEN l.controller_did = EXCLUDED.controller_did AND l.node_id = EXCLUDED.node_id AND l.vehicle_did = EXCLUDED.vehicle_did THEN l.last_sent_at END,
 				created_at = CASE WHEN l.controller_did = EXCLUDED.controller_did THEN l.created_at ELSE now() END,
 				vehicle_did = EXCLUDED.vehicle_did, node_id = EXCLUDED.node_id, address = EXCLUDED.address, version = l.version + 1,
 				controller_did = EXCLUDED.controller_did, owner_address = EXCLUDED.owner_address, state = 'linked', reason = '',
