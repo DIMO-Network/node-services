@@ -61,7 +61,7 @@ func Start(t *testing.T, bucket string) string {
 
 	var cmd *exec.Cmd
 	if bin, err := exec.LookPath("versitygw"); err == nil {
-		cmd = exec.Command(bin, "--port", addr, "--region", Region, "--quiet", "posix", t.TempDir())
+		cmd = exec.Command(bin, "--port", addr, "--region", Region, "--quiet", "--keep-alive", "posix", t.TempDir()) // or it closes each connection after one request
 		cmd.Env = append(os.Environ(), "ROOT_ACCESS_KEY="+KeyID, "ROOT_SECRET_KEY="+Secret)
 	} else if bin, err := exec.LookPath("minio"); err == nil {
 		cmd = exec.Command(bin, "server", t.TempDir(), "--address", addr)
