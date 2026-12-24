@@ -126,6 +126,10 @@ func (h *OrgHost) Authorize(ctx context.Context, source, vehicle string, abiliti
 	}
 }
 
+// aboutDin are the codes of a 403 that refuses din's own token, and says nothing
+// about the source.
+var aboutDin = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
+
 // authorize asks once.
 func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abilities []string) (string, error) {
 	token, err := h.Identity(ctx)
@@ -176,11 +180,11 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 		return answer.Chain[0], nil
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return "", &busyError{wait: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
-	case resp.StatusCode == http.StatusForbidden && answer.Code != "":
+	case resp.StatusCode == http.StatusForbidden && answer.Code != "" && !aboutDin[answer.Code]:
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
 	case resp.StatusCode == http.StatusForbidden:
-		// A 403 with no code is the host refusing din itself (not configured
-		// as an issuer): an outage, not the source's fault.
+		// The host refuses din itself, with no code when din is not one of its
+		// issuers: an outage, not the source's fault.
 		return "", fmt.Errorf("%w: %w: %s: %s", ErrUnavailable, ErrNotIssuer, resp.Status, strings.TrimSpace(string(data)))
 	default:
 		return "", fmt.Errorf("%w: org host: %s: %s", ErrUnavailable, resp.Status, strings.TrimSpace(string(data)))

@@ -95,6 +95,10 @@ type OrgHost struct {
 	HTTP *http.Client
 }
 
+// aboutDauth are the codes of a 403 that refuses dauth's own token, and says
+// nothing about the caller.
+var aboutDauth = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
+
 // Authorize implements Authorizer.
 func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverage, error) {
 	token, err := h.Identity(ctx)
@@ -143,7 +147,7 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 			Code      string   `json:"code"`
 			Suspended []string `json:"suspended"`
 		}
-		if err := json.Unmarshal(data, &body); err != nil || body.Code == "" {
+		if err := json.Unmarshal(data, &body); err != nil || body.Code == "" || aboutDauth[body.Code] {
 			return nil, fmt.Errorf("%w: %s: %s", ErrOrgHost, resp.Status, string(data))
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}

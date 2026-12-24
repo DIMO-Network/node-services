@@ -304,10 +304,16 @@ func TestOrgHost(t *testing.T) {
 	assert.Equal(t, "not_covered", refusal.Code)
 
 	// The host refusing din itself is din's problem, not the source's.
-	status, answer = http.StatusForbidden, `{"error":"only a configured issuer may call /authorize"}`
-	_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
-	assert.ErrorIs(t, err, ErrUnavailable)
-	assert.False(t, errors.As(err, &refusal))
+	for _, answer = range []string{
+		`{"error":"only a configured issuer may call /authorize"}`,
+		`{"error":"a registered issuer's token may only call /authorize","code":"issuer_scope"}`,
+		`{"error":"this needs a token with scope read","code":"insufficient_scope"}`,
+	} {
+		_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
+		assert.ErrorIs(t, err, ErrUnavailable, answer)
+		assert.ErrorIs(t, err, ErrNotIssuer, answer)
+		assert.False(t, errors.As(err, &refusal), answer)
+	}
 }
 
 // The org host limits a customer node to a rate of its own, so din waits a 429
