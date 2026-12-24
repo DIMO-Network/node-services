@@ -106,7 +106,14 @@ func TestAuthorize_FormerControllersRoles(t *testing.T) {
 			for i, q := range questions {
 				said, n := ask(q.who, q.ability, q.anyGrant)
 				assert.Equal(t, q.want, said, "%+v", q)
-				assert.LessOrEqual(t, n, before[i], "%+v", q)
+				most := before[i]
+				if q.who == "clerk" {
+					// The seller wrote about them only now, and so is looked at too. That
+					// begins with the caller's own time as controller: one read for each
+					// of the four eras. Then the roles are too many, and none is read.
+					most += 4
+				}
+				assert.LessOrEqual(t, n, most, "%+v", q)
 			}
 			for _, anyGrant := range []bool{true, false} {
 				said, n := ask("nobody", read, anyGrant)

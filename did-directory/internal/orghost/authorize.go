@@ -396,12 +396,18 @@ func (r *refusal) err(vehicle string) error {
 
 // asFormer is asController for former controllers, one by one and each with a share of
 // what may be read, so that one who wrote too many roles to read them all hides
-// nothing of the others'.
+// nothing of the others'. Those who never gave the caller a role have no share: there is
+// nothing of theirs to be read.
 func (s *Server) asFormer(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, former []string, at time.Time, no *refusal) (*delegation.Coverage, error) {
 	return no.part(ctx, func() (*delegation.Coverage, error) {
+		acting, err := s.repo.Store.ActingFor(ctx, req.Caller, former)
+		if err != nil {
+			return nil, resolveErr(err)
+		}
+		former = slices.DeleteFunc(slices.Clone(former), func(org string) bool { return org != req.Caller && !slices.Contains(acting, org) })
 		for i, org := range former {
 			done := store.Share(ctx, len(former)-i)
-			cov, err := no.or(s.asController(ctx, ev, req, []string{org}, at))
+			cov, err := no.or(ev.AuthorizeController(ctx, req.Caller, []string{org}, req.Vehicle, req.Abilities, at))
 			done()
 			if errors.Is(err, store.ErrTooMany) {
 				no.cut, err = true, nil

@@ -213,3 +213,35 @@ func (f *flood) check(cur *store.Stored, who string) error {
 	budget := requestBudget
 	return f.s.checkTombstone(store.WithBudget(f.t.Context(), &budget), f.prefix+"owner", f.prefix+who, cur)
 }
+
+// Whoever has no role from somebody shares nothing with them: a member with almost as
+// many roles as are read is answered as if there were nobody else.
+func TestShare_OnlyWithWhomTheCallerHasARole(t *testing.T) {
+	const read = "telemetry:read"
+	n := requestBudget.Histories - 100
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "second", "third", "owner")
+			f.s.resolver.most = 0
+			uri := f.grant("owner", "partner", "g", delegation.Record{Abilities: []string{read}, RevocableBy: delegation.RevocableByEither})
+			_, collection, key, err := delegation.ParseURI(uri)
+			require.NoError(t, err)
+			cur, err := st.Current(t.Context(), f.prefix+"owner", collection, key)
+			require.NoError(t, err)
+			for org, c := range map[string]struct{ who, ability string }{
+				"owner": {"clerk", delegation.AbilityDelegationCreate}, "partner": {"other-clerk", delegation.AbilityDelegationCreate},
+				"first": {"staff", read}, "second": {"other-staff", read},
+			} {
+				f.roles(org, c.who, n-1, 0)
+				role := roleRecord(f.prefix+org, f.prefix+c.who, delegation.Covers{Inherit: true}, c.ability)
+				f.put(org, delegation.CollectionRole, "the-"+c.who, policy(t, &role))
+			}
+			assert.NoError(t, f.check(cur, "clerk"), "for the grantor")
+			assert.NoError(t, f.check(cur, "other-clerk"), "for the recipient")
+			for _, who := range []string{"staff", "other-staff"} {
+				assert.Equal(t, "yes", f.any(who, read), who)
+				assert.Equal(t, "yes", f.says(AuthorizeRequest{Caller: who, Abilities: []string{read}}), who)
+			}
+		})
+	}
+}
