@@ -185,6 +185,23 @@ func TestMirrorServesOnceItsPinsAreReached(t *testing.T) {
 	assert.Equal(t, http.StatusOK, mi.get("/"+d).status)
 }
 
+// sunset is what client.Sunset makes of the mirror's /health: a time, "none" or
+// "unknown".
+func (mi *mirrored) sunset() string {
+	mi.t.Helper()
+	srv := httptest.NewServer(adaptor.FiberApp(mi.app))
+	defer srv.Close()
+	got, err := client.New(srv.URL).Sunset(context.Background())
+	if errors.Is(err, client.ErrSunsetUnknown) {
+		return "unknown"
+	}
+	require.NoError(mi.t, err)
+	if got == nil {
+		return "none"
+	}
+	return got.Format(time.RFC3339)
+}
+
 // A sunset that dauth is told is null switches classical signatures on. So a
 // mirror says null, or a time, only while it holds everything the upstream holds,
 // and else that it does not know. dimocli and dauth read it with client.Sunset.
@@ -197,20 +214,6 @@ func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
 	log.Entry(fx.Sign(did.KindSunset, ptr(value), nil, nil))
 	person(t, log)
 
-	sunset := func(mi *mirrored) string {
-		t.Helper()
-		srv := httptest.NewServer(adaptor.FiberApp(mi.app))
-		defer srv.Close()
-		got, err := client.New(srv.URL).Sunset(context.Background())
-		if errors.Is(err, client.ErrSunsetUnknown) {
-			return "unknown"
-		}
-		require.NoError(t, err)
-		if got == nil {
-			return "none"
-		}
-		return got.Format(time.RFC3339)
-	}
 	page := func(mi *mirrored) error {
 		_, err := mi.m.SyncPage(context.Background())
 		return err
@@ -218,20 +221,20 @@ func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
 
 	f := newFeed(t, start)
 	mi := newMirror(t, f.srv.URL, nil)
-	assert.Equal(t, "unknown", sunset(mi), "before the first page")
+	assert.Equal(t, "unknown", mi.sunset(), "before the first page")
 	mi.sync()
-	assert.Equal(t, "none", sunset(mi))
+	assert.Equal(t, "none", mi.sunset())
 	mi.clock.add(5*time.Second + time.Millisecond)
-	assert.Equal(t, "unknown", sunset(mi), "stale")
+	assert.Equal(t, "unknown", mi.sunset(), "stale")
 	s := mi.status()
 	assert.True(t, s.Stale)
 	assert.Equal(t, ptr(int64(5001)), s.LagMs)
 	assert.Equal(t, int64(2), s.Seq)
 	f.serve(log.Lines)
 	mi.sync()
-	assert.Equal(t, value, sunset(mi))
+	assert.Equal(t, value, mi.sunset())
 	mi.clock.add(time.Minute)
-	assert.Equal(t, "unknown", sunset(mi), "stale, with a sunset")
+	assert.Equal(t, "unknown", mi.sunset(), "stale, with a sunset")
 
 	// Fresh, but it knows that there is more than it holds.
 	for name, tc := range map[string]struct {
@@ -258,7 +261,7 @@ func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
 			})
 			require.ErrorContains(t, page(mi), tc.want)
 			assert.False(t, mi.m.Stale())
-			assert.Equal(t, "unknown", sunset(mi))
+			assert.Equal(t, "unknown", mi.sunset())
 		})
 	}
 
@@ -273,26 +276,26 @@ func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
 		require.NoError(t, page(mi))
 		assert.Equal(t, int64(3), mi.m.Applied())
 		assert.False(t, mi.m.Stale())
-		assert.Equal(t, "unknown", sunset(mi))
+		assert.Equal(t, "unknown", mi.sunset())
 		f.serve(log.Lines)
 		mi.sync()
-		assert.Equal(t, value, sunset(mi))
+		assert.Equal(t, value, mi.sunset())
 		f.answers(func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(502); return true })
 		require.Error(t, page(mi))
-		assert.Equal(t, value, sunset(mi), "an outage says nothing until the mirror is stale")
+		assert.Equal(t, value, mi.sunset(), "an outage says nothing until the mirror is stale")
 
 		f.answers(nil)
 		f.serve(start)
 		require.ErrorContains(t, page(mi), "was reset")
 		assert.False(t, mi.m.Stale())
-		assert.Equal(t, "unknown", sunset(mi), "halted, at a registry that was reset")
+		assert.Equal(t, "unknown", mi.sunset(), "halted, at a registry that was reset")
 	})
 
 	t.Run("before its pins", func(t *testing.T) {
 		mi := newPinned(t, newFeed(t, log.Lines), pinnedTo(fx.Pins, 3, "x"))
 		mi.sync()
 		assert.False(t, mi.m.Stale())
-		assert.Equal(t, "unknown", sunset(mi))
+		assert.Equal(t, "unknown", mi.sunset())
 	})
 }
 

@@ -451,14 +451,14 @@ func TestStoredEntryThatDoesNotFitIsNoVerdict(t *testing.T) {
 		}))
 		at := storeNow(t, st).Add(time.Second)
 		sunset := value(at.Add(time.Hour))
-		require.NoError(t, newPins.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 2, fx.Sign(did.KindSunset, sunset, nil, nil, newRoot), at)))
+		require.NoError(t, replicateEntry(ctx, newPins, sealedEntry(t, fx.Receipt, 2, fx.Sign(did.KindSunset, sunset, nil, nil, newRoot), at)))
 
 		op := genesis(1)
 		next := fx.Sign(did.KindSunset, nil, nil, nil)
 		_, registry := oldPins.Registry(ctx)
 		for name, err := range map[string]error{
-			"an operation": oldPins.Replicate(ctx, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2),
-			"an entry":     oldPins.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 3, next, at.Add(time.Second))),
+			"an operation": replicate(ctx, oldPins, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2),
+			"an entry":     replicateEntry(ctx, oldPins, sealedEntry(t, fx.Receipt, 3, next, at.Add(time.Second))),
 			"Registry":     registry,
 			"WriteReady":   oldPins.WriteReady(ctx),
 		} {
@@ -470,6 +470,6 @@ func TestStoredEntryThatDoesNotFitIsNoVerdict(t *testing.T) {
 			assert.ErrorContains(t, err, "stored registry entry 2", name)
 			assert.ErrorContains(t, err, "root keys", name)
 		}
-		require.NoError(t, newPins.Replicate(ctx, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2))
+		require.NoError(t, replicate(ctx, newPins, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2))
 	})
 }

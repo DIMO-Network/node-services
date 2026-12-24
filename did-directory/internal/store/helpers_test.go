@@ -69,6 +69,23 @@ func headSeq(t *testing.T, st store.Store) int64 {
 	return seq
 }
 
+// replicate replicates a record that was checked now, at the end of st.
+func replicate(ctx context.Context, st store.Store, line did.OpLine, req store.AppendRequest, entryN int64) error {
+	head, err := st.HeadSeq(ctx)
+	if err != nil {
+		return err
+	}
+	return st.Replicate(ctx, line, req, head, entryN)
+}
+
+func replicateEntry(ctx context.Context, st store.Store, line did.EntryLine) error {
+	head, err := st.HeadSeq(ctx)
+	if err != nil {
+		return err
+	}
+	return st.ReplicateEntry(ctx, line, head)
+}
+
 func wholeLog(t *testing.T, st store.Store) []did.Line {
 	t.Helper()
 	lines, err := st.Export(context.Background(), 0, 1<<20)

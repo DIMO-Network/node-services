@@ -447,7 +447,7 @@ func (s *PostgresStore) reportAhead(m *moment, seq int64, at time.Time) {
 
 // Replicate takes AppendAfter's locks in the same order, so two mirror replicas
 // sharing one database cannot both land a record, whatever each was fed.
-func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error {
+func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req AppendRequest, after, entryN int64) error {
 	req.DID, req.CID, req.Op = line.DID, line.CID, &line.Operation
 	if err := req.check(); err != nil {
 		return err
@@ -469,7 +469,7 @@ func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req Appe
 	if err != nil {
 		return err
 	}
-	rec, keyN, err := m.replicated(&line, &req, entryN, controllerHead)
+	rec, keyN, err := m.replicated(&line, &req, after, entryN, controllerHead)
 	if err != nil {
 		return err
 	}
@@ -482,7 +482,7 @@ func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req Appe
 	return nil
 }
 
-func (s *PostgresStore) ReplicateEntry(ctx context.Context, line did.EntryLine) error {
+func (s *PostgresStore) ReplicateEntry(ctx context.Context, line did.EntryLine, after int64) error {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
@@ -496,7 +496,7 @@ func (s *PostgresStore) ReplicateEntry(ctx context.Context, line did.EntryLine) 
 	if err != nil {
 		return err
 	}
-	rec, keyN, err := m.replicatedEntry(ctx, pgRecords{tx}, &line)
+	rec, keyN, err := m.replicatedEntry(ctx, pgRecords{tx}, &line, after)
 	if err != nil {
 		return err
 	}

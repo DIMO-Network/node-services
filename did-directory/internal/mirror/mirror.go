@@ -10,10 +10,12 @@
 // not have accepted. At the first record that breaks a rule the mirror halts: it
 // applies nothing more, since every later record builds on the one it refused.
 //
-// It serves reads while it is fresh: it has confirmed within MaxLag that it holds
-// everything the upstream holds, and the log has come to the end of every pinned
-// root key's window. Otherwise it refuses every read (503). It never passes on
-// what the upstream says, because nobody would have checked it.
+// It serves reads while it is fresh: it has confirmed within MaxLag that its store
+// holds everything the upstream holds, and the log has come to the end of every
+// pinned root key's window. Otherwise it refuses every read (503). It never passes
+// on what the upstream says, because nobody would have checked it. It is the store
+// that counts, not what the process remembers: one that lost its last commits, by a
+// failover or a restore, is behind, and the mirror goes on from where it ends.
 //
 // A fresh mirror answers from its own store, but for two kinds of read. One is of
 // a DID it does not hold, which may have been made moments ago (read-your-writes).
@@ -124,7 +126,8 @@ type Status struct {
 	Seq         int64 `json:"seq"`
 	UpstreamSeq int64 `json:"upstreamSeq"`
 	// LagMs is how long ago the mirror last confirmed it held everything the
-	// upstream held; nil before the first time.
+	// upstream held; nil before the first time, and once the store has lost
+	// records.
 	LagMs    *int64 `json:"lagMs"`
 	MaxLagMs int64  `json:"maxLagMs"`
 	// Stale is true when that is longer than MaxLag. Reads are refused then.
@@ -155,14 +158,19 @@ type Mirror struct {
 
 	applied     atomic.Int64
 	upstreamSeq atomic.Int64
-	confirmed   atomic.Pointer[confirmation] // nil before the first
+	confirmed   atomic.Pointer[confirmation] // nil if there is none
 	behind      atomic.Bool                  // the last answer had more than the mirror could take
 	pausedSince atomic.Pointer[time.Time]
 	halt        atomic.Pointer[Halt]
-	noted       error // what the log last said of notServing. Run's own.
+
+	// The rest is Run's own.
+	noted error // what the log last said of notServing
+	// shown is up to where the store and the upstream were seen to hold the same.
+	// What another replica stored beyond that came from an upstream of its own.
+	shown int64
 }
 
-// confirmation is a moment at which the mirror held everything the upstream held.
+// confirmation is a moment at which the store held everything the upstream held.
 type confirmation struct {
 	at       time.Time
 	registry *did.RegistryState // what was in force
@@ -203,13 +211,31 @@ func (m *Mirror) Init(ctx context.Context) error {
 	if _, err := did.NewRegistryState(m.opts.Network, m.opts.RootPins); err != nil {
 		return err
 	}
-	seq, err := m.st.HeadSeq(ctx)
+	seq, err := m.resume(ctx)
 	if err != nil {
-		return fmt.Errorf("read the last applied seq: %w", err)
+		return err
 	}
-	m.applied.Store(seq)
+	m.shown = seq
 	m.log.Info().Int64("seq", seq).Msg("Mirror resuming")
 	return nil
+}
+
+// resume sets the cursor to where the store ends, and returns it. Usually it is
+// there. Another replica may have written to the store, and a store that fails over
+// to an asynchronous standby, or is restored, loses its last records. What the
+// mirror confirmed is then no longer true.
+func (m *Mirror) resume(ctx context.Context) (int64, error) {
+	seq, err := m.st.HeadSeq(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the last applied seq: %w", err)
+	}
+	if was := m.applied.Swap(seq); seq < was {
+		m.confirmed.Store(nil)
+		m.log.Error().Int64("seq", seq).Int64("was", was).
+			Msg("The mirror's store has lost records. Reads are refused until they are fetched again")
+		m.shown = min(m.shown, seq)
+	}
+	return seq, nil
 }
 
 // Run syncs until ctx ends or the mirror halts. A halted mirror serves until it is
@@ -262,17 +288,21 @@ func (m *Mirror) logRetry(err error, backoff time.Duration) {
 // where that one left off: the rest of the page is out of date.
 var errResume = errors.New("resume from the store")
 
-// SyncPage pulls one page of the upstream's export after the last applied
-// seq and applies it in order. caughtUp is true when the mirror then holds
+// SyncPage pulls one page of the upstream's export after the last seq of the
+// store and applies it in order. caughtUp is true when the store then holds
 // everything the upstream held when it answered. A *Halt error means that a
 // record failed verification and the mirror has stopped for good. Any other
-// error is worth retrying: did.ErrCreatedAtFuture once the clock has moved on.
+// error is worth retrying after a while: did.ErrCreatedAtFuture once the clock has
+// moved on. Without one the next page can follow at once.
 func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if h := m.halt.Load(); h != nil {
 		return false, h
 	}
 	sent := m.opts.Now()
-	after := m.applied.Load()
+	after, err := m.resume(ctx)
+	if err != nil {
+		return false, err
+	}
 
 	u := fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, after, m.opts.PageSize)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -302,12 +332,16 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 			return false, fmt.Errorf("fetch export: bad %s %q", SeqHeader, v)
 		}
 		m.upstreamSeq.Store(head)
-		if head < after {
-			// The upstream holds less than the mirror applied from it: it was
-			// reset or replaced. Nothing it serves now can chain on what the
-			// mirror holds.
+		if head < m.shown {
+			// The upstream holds less than the store has from it: it was reset
+			// or replaced. Nothing it serves now can chain on what the mirror
+			// holds.
 			return false, m.stop(&exportLine{Seq: head}, fmt.Sprintf(
-				"the upstream's head seq %d is below the %d this mirror applied from it: the upstream was reset or is another registry; reset this mirror's store to follow it", head, after))
+				"the upstream's head seq %d is below the %d this mirror applied from it: the upstream was reset or is another registry; reset this mirror's store to follow it", head, m.shown))
+		}
+		if head < after {
+			// It is behind the upstream of another replica.
+			return false, fmt.Errorf("the upstream's head seq %d is below the store's %d", head, after)
 		}
 	}
 
@@ -334,14 +368,16 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		return false, fmt.Errorf("read export: %w", err)
 	}
 
-	if head >= 0 {
-		caughtUp = m.applied.Load() >= head
-	} else {
-		caughtUp = n == 0
-		m.upstreamSeq.Store(m.applied.Load())
+	applied := m.applied.Load()
+	if head < 0 {
+		m.upstreamSeq.Store(applied)
 	}
 	m.pausedSince.Store(nil)
-	if !caughtUp {
+	switch {
+	case applied < head && n == 0:
+		// To ask again at once would be to ask as fast as it can answer.
+		return false, fmt.Errorf("the upstream holds records up to seq %d and sent nothing after seq %d", head, after)
+	case applied < head, head < 0 && n != 0:
 		return false, nil
 	}
 	// Another replica may have stored an entry that this one, with older root
@@ -350,6 +386,16 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	// Last, so that whatever was read above was there: the store may have lost
+	// records since the page was asked for.
+	end, err := m.resume(ctx)
+	if err != nil {
+		return false, err
+	}
+	if end < applied {
+		return false, fmt.Errorf("the store ends at seq %d, and seq %d was applied", end, applied)
+	}
+	m.shown = applied
 	m.confirmed.Store(&confirmation{at: sent, registry: registry})
 	return true, nil
 }
@@ -396,22 +442,22 @@ func (m *Mirror) apply(ctx context.Context, raw []byte) error {
 		return m.stop(&rec, fmt.Sprintf("the line does not decode: %v", err))
 	}
 
-	err = m.replay.Apply(ctx, line)
+	err = m.replay.Apply(ctx, after, line)
 	var refusal *replay.Refusal
 	switch {
 	case err == nil:
 		m.applied.Store(rec.Seq)
+		m.shown = rec.Seq
 		return nil
 	case errors.As(err, &refusal):
 		return m.stop(&rec, refusal.Err.Error())
 	case errors.Is(err, replay.ErrOvertaken):
-		seq, herr := m.st.HeadSeq(ctx)
+		seq, herr := m.resume(ctx)
 		if herr != nil {
-			return fmt.Errorf("read the last applied seq: %w", herr)
+			return herr
 		}
 		if seq > after {
 			m.log.Debug().Err(err).Int64("seq", seq).Msg("Another replica was first: resuming from the store")
-			m.applied.Store(seq)
 			return errResume
 		}
 	case errors.Is(err, did.ErrCreatedAtFuture):
@@ -440,7 +486,8 @@ func (m *Mirror) Halted() *Halt { return m.halt.Load() }
 func (m *Mirror) Applied() int64 { return m.applied.Load() }
 
 // Lag is how long ago the mirror last confirmed it held everything the
-// upstream held; ok is false before the first time.
+// upstream held; ok is false before the first time, and once the store has lost
+// records.
 func (m *Mirror) Lag() (lag time.Duration, ok bool) {
 	last := m.confirmed.Load()
 	if last == nil {
@@ -459,28 +506,50 @@ func (m *Mirror) Stale() bool {
 // Why a mirror refuses every read.
 var (
 	errBehind = errors.New("this registry mirror is behind the central registry")
+	errEmpty  = errors.New("this registry mirror holds no registry entry yet")
 	errPins   = errors.New("this registry mirror has not come to the entries that its root keys are pinned to")
 )
 
 // notServing returns why the mirror refuses every read now, nil if it does not.
 func (m *Mirror) notServing() error {
-	if m.Stale() {
-		return errBehind
+	_, err := m.serving()
+	return err
+}
+
+// serving returns what is in force in the log that the mirror serves, or why it
+// serves none. Every log begins with an entry. One without has not begun, and says
+// neither that there is no sunset nor that a DID does not exist.
+func (m *Mirror) serving() (*did.RegistryState, error) {
+	last := m.confirmed.Load()
+	switch {
+	case last == nil || m.opts.Now().Sub(last.at) > m.opts.MaxLag:
+		return nil, errBehind
+	case last.registry.N() == 0:
+		return nil, errEmpty
+	case !last.registry.PinsReached():
+		return nil, errPins
 	}
-	if !m.confirmed.Load().registry.PinsReached() {
-		return errPins
+	return last.registry, nil
+}
+
+// Ready returns why the mirror should be sent no reads, nil if it should. A mirror
+// that has halted will refuse them all in a moment.
+func (m *Mirror) Ready() error {
+	if h := m.halt.Load(); h != nil {
+		return h
 	}
-	return nil
+	return m.notServing()
 }
 
 // Sunset returns the sunset in force, as its entry writes it, and nil if there is
 // none. ok is false when the mirror cannot tell, because there may be an entry
 // that it does not hold: while it refuses reads, is catching up or has halted.
 func (m *Mirror) Sunset() (value *string, ok bool) {
-	if m.notServing() != nil || m.behind.Load() || m.halt.Load() != nil {
+	registry, err := m.serving()
+	if err != nil || m.behind.Load() || m.halt.Load() != nil {
 		return nil, false
 	}
-	return m.confirmed.Load().registry.SunsetValue(), true
+	return registry.SunsetValue(), true
 }
 
 func (m *Mirror) noteServing() {

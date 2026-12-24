@@ -27,16 +27,16 @@ func TestReplicateKeepsTheLines(t *testing.T) {
 		other := request("did:dimo:b", "", "b1", classical())
 
 		one, two := sealed(t, fx.Receipt, 4, first, at, nil), sealed(t, fx.Receipt, 8, second, at.Add(time.Second), nil) // seqs may skip
-		require.NoError(t, mirror.Replicate(ctx, one, first, 1))
-		require.NoError(t, mirror.Replicate(ctx, two, second, 1))
+		require.NoError(t, replicate(ctx, mirror, one, first, 1))
+		require.NoError(t, replicate(ctx, mirror, two, second, 1))
 
 		for _, seq := range []int64{8, 6, 0, -1} {
 			// Behind in time as well, as a record that another replica stored is.
 			line := sealed(t, fx.Receipt, seq, other, at, nil)
-			assert.ErrorIs(t, mirror.Replicate(ctx, line, other, 1), store.ErrSeqOrder, "%d", seq)
+			assert.ErrorIs(t, replicate(ctx, mirror, line, other, 1), store.ErrSeqOrder, "%d", seq)
 		}
 		stale := request("did:dimo:a", "a1", "a3", classical())
-		assert.ErrorIs(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 9, stale, at.Add(time.Minute), nil), stale, 1), store.ErrHeadChanged)
+		assert.ErrorIs(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 9, stale, at.Add(time.Minute), nil), stale, 1), store.ErrHeadChanged)
 
 		assert.Equal(t, int64(8), headSeq(t, mirror))
 		lines := wholeLog(t, mirror)
@@ -61,6 +61,28 @@ func TestReplicateKeepsTheLines(t *testing.T) {
 	})
 }
 
+// A record goes in only if the store still ends where it was checked. If the store
+// has more by then another process was first. If it has less it lost records, and
+// the next one stored would hide that for good.
+func TestReplicateGoesOnFromTheRecordBefore(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		mirror := fx.Reopen(t, st, fx.MirrorOptions())
+		at := storeNow(t, st).Add(time.Hour)
+		one, two := request("did:dimo:a", "", "a1", classical()), request("did:dimo:b", "", "b1", classical())
+		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 4, one, at, nil), one, 1, 1))
+
+		op, sunset := sealed(t, fx.Receipt, 9, two, at.Add(time.Second), nil), "2100-01-01T00:00:00Z"
+		entry := sealedEntry(t, fx.Receipt, 9, fx.Sign(did.KindSunset, &sunset, nil, nil), at.Add(time.Second))
+		for _, after := range []int64{0, 1, 5, 8} {
+			assert.ErrorIs(t, mirror.Replicate(ctx, op, two, after, 1), store.ErrSeqOrder, "%d", after)
+			assert.ErrorIs(t, mirror.ReplicateEntry(ctx, entry, after), store.ErrSeqOrder, "%d", after)
+		}
+		assert.Equal(t, int64(4), headSeq(t, mirror))
+		require.NoError(t, mirror.ReplicateEntry(ctx, entry, 4))
+	})
+}
+
 // createdAt goes up from record to record, whichever kind the one before is, and
 // it is compared with the record that the store holds, not with what the caller
 // remembers.
@@ -77,27 +99,27 @@ func TestReplicateCreatedAtOrder(t *testing.T) {
 			t.Helper()
 			for _, early := range []time.Duration{0, time.Microsecond, time.Hour} {
 				line := sealed(t, fx.Receipt, seq, op, last.Add(-early), sunset)
-				assert.ErrorIs(t, mirror.Replicate(ctx, line, op, entryN), did.ErrCreatedAtOrder, "%s before", early)
+				assert.ErrorIs(t, replicate(ctx, mirror, line, op, entryN), did.ErrCreatedAtOrder, "%s before", early)
 			}
 		}
 		b := request("did:dimo:b", "", "b1", classical())
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 2, b, at, nil), b, 1))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 2, b, at, nil), b, 1))
 		notLater(at, 3, 1, nil) // after an operation
 		for _, early := range []time.Duration{0, time.Microsecond} {
-			assert.ErrorIs(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 3, sunset, at.Add(-early))), did.ErrCreatedAtOrder,
+			assert.ErrorIs(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt, 3, sunset, at.Add(-early))), did.ErrCreatedAtOrder,
 				"an entry after an operation")
 		}
 
 		at = at.Add(time.Second)
-		require.NoError(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 3, sunset, at)))
+		require.NoError(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt, 3, sunset, at)))
 		notLater(at, 4, 2, s) // after an entry
 		assert.Equal(t, int64(3), headSeq(t, mirror))
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 4, op, at.Add(time.Microsecond), s), op, 2))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 4, op, at.Add(time.Microsecond), s), op, 2))
 
 		c := request("did:dimo:c", "", "c1", classical())
 		bad := sealed(t, fx.Receipt, 5, c, at.Add(time.Minute), s)
 		bad.CreatedAt = at.Add(time.Minute).Format("2006-01-02T15:04:05.000000000Z")
-		assert.ErrorIs(t, mirror.Replicate(ctx, bad, c, 2), did.ErrCreatedAtFormat)
+		assert.ErrorIs(t, replicate(ctx, mirror, bad, c, 2), did.ErrCreatedAtFormat)
 		fx.Verify(t, wholeLog(t, mirror))
 	})
 }
@@ -111,16 +133,16 @@ func TestReplicateUnderAnotherEntryIsRefused(t *testing.T) {
 		one, two := fx.Reopen(t, st, fx.MirrorOptions()), fx.Reopen(t, st, fx.MirrorOptions())
 		at := storeNow(t, st).Add(time.Hour)
 		sunset := fx.Sign(did.KindSunset, value(at.Add(24*time.Hour)), nil, nil)
-		require.NoError(t, one.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 2, sunset, at)))
+		require.NoError(t, replicateEntry(ctx, one, sealedEntry(t, fx.Receipt, 2, sunset, at)))
 
 		// The other replica was fed a stream without the entry.
 		op := request("did:dimo:a", "", "a1", classical())
 		line := sealed(t, fx.Receipt, 3, op, at.Add(-time.Second), nil)
-		assert.ErrorIs(t, two.Replicate(ctx, line, op, 1), store.ErrEntryMoved)
+		assert.ErrorIs(t, replicate(ctx, two, line, op, 1), store.ErrEntryMoved)
 		line = sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset.Entry.Value)
-		assert.ErrorIs(t, two.Replicate(ctx, line, op, 3), store.ErrEntryMoved)
+		assert.ErrorIs(t, replicate(ctx, two, line, op, 3), store.ErrEntryMoved)
 		assert.Equal(t, int64(2), headSeq(t, two))
-		require.NoError(t, two.Replicate(ctx, line, op, 2))
+		require.NoError(t, replicate(ctx, two, line, op, 2))
 	})
 }
 
@@ -145,13 +167,13 @@ func TestReplicateChecksTheReceipt(t *testing.T) {
 		} {
 			line := good
 			edit(&line)
-			assert.ErrorIs(t, mirror.Replicate(ctx, line, op, 1), did.ErrReceipt, name)
+			assert.ErrorIs(t, replicate(ctx, mirror, line, op, 1), did.ErrReceipt, name)
 		}
 
 		sunset := fx.Sign(did.KindSunset, value(at.Add(24*time.Hour)), nil, nil)
-		assert.ErrorIs(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt2, 2, sunset, at)), did.ErrReceipt)
+		assert.ErrorIs(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt2, 2, sunset, at)), did.ErrReceipt)
 		assert.Equal(t, int64(1), headSeq(t, mirror))
-		require.NoError(t, mirror.Replicate(ctx, good, op, 1))
+		require.NoError(t, replicate(ctx, mirror, good, op, 1))
 	})
 }
 
@@ -167,7 +189,7 @@ func TestReplicateRechecksAtTheLinesTime(t *testing.T) {
 		s := value(sunset)
 		refused := func(req store.AppendRequest, at time.Time, want error) {
 			t.Helper()
-			err := mirror.Replicate(ctx, sealed(t, fx.Receipt, 9, req, at, s), req, 2)
+			err := replicate(ctx, mirror, sealed(t, fx.Receipt, 9, req, at, s), req, 2)
 			var r *store.Refused
 			require.ErrorAs(t, err, &r)
 			if want != nil {
@@ -177,21 +199,21 @@ func TestReplicateRechecksAtTheLinesTime(t *testing.T) {
 
 		transfer := request("did:dimo:car", "", "t", signedBy(didkey.AlgES256, did.Operation{Type: did.OpTypeTransfer, EffectiveAt: value(at)}))
 		refused(transfer, at.Add(did.MaxClockSkew+time.Microsecond), nil)
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 9, transfer, at.Add(did.MaxClockSkew), s), transfer, 2))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 9, transfer, at.Add(did.MaxClockSkew), s), transfer, 2))
 
 		op := request("did:dimo:a", "", "a1", classical())
 		op.DID = "did:dimo:a"
 		line := sealed(t, fx.Receipt, 10, op, sunset, s)
-		assert.ErrorIs(t, mirror.Replicate(ctx, line, op, 2), did.ErrClassicalAfterSunset)
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 10, op, sunset.Add(-time.Microsecond), s), op, 2))
+		assert.ErrorIs(t, replicate(ctx, mirror, line, op, 2), did.ErrClassicalAfterSunset)
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 10, op, sunset.Add(-time.Microsecond), s), op, 2))
 
 		ctrl := request("did:dimo:ctrl", "", "ctrl1", locked(fx))
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 11, ctrl, sunset, s), ctrl, 2))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 11, ctrl, sunset, s), ctrl, 2))
 		take := reveal(fx, "did:dimo:car", "t", "t2", "did:dimo:ctrl", "ctrl0")
 		line = sealed(t, fx.Receipt, 12, take, sunset.Add(time.Second), s)
-		assert.ErrorIs(t, mirror.Replicate(ctx, line, take, 2), did.ErrStaleControllerHead)
+		assert.ErrorIs(t, replicate(ctx, mirror, line, take, 2), did.ErrStaleControllerHead)
 		take = reveal(fx, "did:dimo:car", "t", "t2", "did:dimo:ctrl", "ctrl1")
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 12, take, sunset.Add(time.Second), s), take, 2))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 12, take, sunset.Add(time.Second), s), take, 2))
 		fx.Verify(t, wholeLog(t, mirror))
 	})
 }
@@ -217,21 +239,21 @@ func TestReplicateEntryIsJudged(t *testing.T) {
 		line := sealedEntry(t, fx.Receipt, 2, add, at)
 		forged := line
 		forged.Sigs = []did.RootSig{{Root: add.Sigs[0].Root, Sig: "AAAA"}}
-		assert.ErrorIs(t, mirror.ReplicateEntry(ctx, forged), did.ErrRegistryEntry)
-		require.NoError(t, mirror.ReplicateEntry(ctx, line))
-		assert.ErrorIs(t, mirror.ReplicateEntry(ctx, line), store.ErrSeqOrder)
+		assert.ErrorIs(t, replicateEntry(ctx, mirror, forged), did.ErrRegistryEntry)
+		require.NoError(t, replicateEntry(ctx, mirror, line))
+		assert.ErrorIs(t, replicateEntry(ctx, mirror, line), store.ErrSeqOrder)
 
 		op := request("did:dimo:a", "", "a1", classical())
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 5, op, at.Add(time.Second), nil), op, 2))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 5, op, at.Add(time.Second), nil), op, 2))
 		honest := *fx
 		retire := fx.Sign(did.KindReceiptKey, nil, storetest.Ptr(fx.Receipt.DIDKey()), storetest.Ptr(int64(4)))
-		assert.ErrorIs(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt2, 6, retire, at.Add(time.Minute))), did.ErrRegistryEntry)
+		assert.ErrorIs(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt2, 6, retire, at.Add(time.Minute))), did.ErrRegistryEntry)
 		retire = honest.Sign(did.KindReceiptKey, nil, storetest.Ptr(fx.Receipt.DIDKey()), storetest.Ptr(int64(5)))
-		require.NoError(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt2, 6, retire, at.Add(time.Minute))))
+		require.NoError(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt2, 6, retire, at.Add(time.Minute))))
 
 		next := request("did:dimo:b", "", "b1", classical())
-		assert.ErrorIs(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 7, next, at.Add(time.Hour), nil), next, 3), did.ErrReceiptRevoked)
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt2, 7, next, at.Add(time.Hour), nil), next, 3))
+		assert.ErrorIs(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 7, next, at.Add(time.Hour), nil), next, 3), did.ErrReceiptRevoked)
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt2, 7, next, at.Add(time.Hour), nil), next, 3))
 		fx.Verify(t, wholeLog(t, mirror))
 	})
 }

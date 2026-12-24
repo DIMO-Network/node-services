@@ -211,7 +211,7 @@ func (s *MemoryStore) ApplyEntry(ctx context.Context, e did.SignedEntry, afterRe
 	return &out, nil
 }
 
-func (s *MemoryStore) Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error {
+func (s *MemoryStore) Replicate(ctx context.Context, line did.OpLine, req AppendRequest, after, entryN int64) error {
 	line.DID, line.CID = strings.Clone(line.DID), strings.Clone(line.CID)
 	req.DID, req.CID, req.Op = line.DID, line.CID, &line.Operation
 	if err := req.check(); err != nil {
@@ -226,21 +226,21 @@ func (s *MemoryStore) Replicate(ctx context.Context, line did.OpLine, req Append
 	if err != nil {
 		return err
 	}
-	rec, keyN, err := m.replicated(&line, &req, entryN, s.headCID(req.Controller))
+	rec, keyN, err := m.replicated(&line, &req, after, entryN, s.headCID(req.Controller))
 	if err != nil {
 		return err
 	}
 	return s.addOperation(ctx, rec, keyN)
 }
 
-func (s *MemoryStore) ReplicateEntry(ctx context.Context, line did.EntryLine) error {
+func (s *MemoryStore) ReplicateEntry(ctx context.Context, line did.EntryLine, after int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.moment(ctx)
 	if err != nil {
 		return err
 	}
-	rec, keyN, err := m.replicatedEntry(ctx, s.memoryLog, &line)
+	rec, keyN, err := m.replicatedEntry(ctx, s.memoryLog, &line, after)
 	if err != nil {
 		return err
 	}

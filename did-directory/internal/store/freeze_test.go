@@ -171,8 +171,8 @@ func TestReplicateNeedsNoGate(t *testing.T) {
 		}))
 		require.NoError(t, st.SetFreeze(ctx, &store.Freeze{At: time.Now(), Reason: "set on the mirror by mistake"}))
 		at, op := storeNow(t, st).Add(time.Second), genesis(1)
-		require.NoError(t, mirror.Replicate(ctx, sealed(t, fx.Receipt, 2, op, at, nil), op, 1))
-		require.NoError(t, mirror.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 3, sunset, at.Add(time.Second))))
+		require.NoError(t, replicate(ctx, mirror, sealed(t, fx.Receipt, 2, op, at, nil), op, 1))
+		require.NoError(t, replicateEntry(ctx, mirror, sealedEntry(t, fx.Receipt, 3, sunset, at.Add(time.Second))))
 	})
 }
 

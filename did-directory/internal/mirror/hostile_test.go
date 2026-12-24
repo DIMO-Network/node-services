@@ -610,26 +610,59 @@ func TestTwoReplicasSharingAStore(t *testing.T) {
 		// has it.
 		d := newMirror(t, newFeed(t, []did.Line{{Op: &next}}).srv.URL, open())
 		d.sync()
-		a.sync()
 		assert.Equal(t, int64(5), d.m.Applied())
+
+		// The upstream of a has not come that far. That is no reset, and says
+		// nothing about what the store holds.
+		a.clock.add(4 * time.Second)
+		caughtUp, err := a.m.SyncPage(ctx)
+		require.ErrorContains(t, err, "below the store's 5")
+		assert.False(t, caughtUp)
+		assert.Nil(t, a.m.Halted())
+		a.clock.add(2 * time.Second)
+		assert.True(t, a.m.Stale())
 		fa.serve(append(honest, did.Line{Op: &next}))
 		a.sync()
 		assert.Equal(t, int64(5), a.m.Applied())
 		assert.Nil(t, a.m.Halted())
+
+		// But it did show that much now.
+		fa.serve(honest)
+		_, err = a.m.SyncPage(ctx)
+		require.ErrorContains(t, err, "was reset")
 	})
 }
 
-// racedStore lets the other replica write before a read of this one.
-type racedStore struct {
+// hookedStore lets something happen to the store before a call of this replica.
+type hookedStore struct {
 	store.Store
-	race func()
+	before map[string]func() // by the method's name, called once
 }
 
-func (s *racedStore) GetLatest(ctx context.Context, d string) (*store.OperationRecord, error) {
-	if race := s.race; race != nil {
-		s.race = nil
-		race()
+func (s *hookedStore) hit(method string) {
+	if do := s.before[method]; do != nil {
+		delete(s.before, method)
+		do()
 	}
+}
+
+func (s *hookedStore) HeadSeq(ctx context.Context) (int64, error) {
+	s.hit("HeadSeq")
+	return s.Store.HeadSeq(ctx)
+}
+
+func (s *hookedStore) Registry(ctx context.Context) (*did.RegistryState, error) {
+	s.hit("Registry")
+	return s.Store.Registry(ctx)
+}
+
+func (s *hookedStore) Exists(ctx context.Context, d string) (bool, error) {
+	s.hit("Exists")
+	return s.Store.Exists(ctx, d)
+}
+
+func (s *hookedStore) GetLatest(ctx context.Context, d string) (*store.OperationRecord, error) {
+	s.hit("GetLatest")
 	return s.Store.GetLatest(ctx, d)
 }
 
@@ -641,16 +674,16 @@ func TestLosingAReplicaRaceIsNoHalt(t *testing.T) {
 		h := newHonest(t)
 		f := newFeed(t, h.Lines[:2])
 		winner := newMirror(t, f.srv.URL, open())
-		raced := &racedStore{Store: open()}
+		raced := &hookedStore{Store: open()}
 		loser := newMirror(t, f.srv.URL, raced)
 		loser.sync()
 
 		f.serve(h.Lines)
-		raced.race = winner.sync
+		raced.before = map[string]func(){"GetLatest": winner.sync}
 		caughtUp, err := loser.m.SyncPage(context.Background())
 		require.NoError(t, err)
 		assert.False(t, caughtUp, "the page was out of date")
-		assert.Nil(t, raced.race, "there was a race")
+		assert.Empty(t, raced.before, "there was a race")
 		assert.Nil(t, loser.m.Halted())
 		assert.Equal(t, int64(8), loser.m.Applied())
 		f.serve(h.Lines)

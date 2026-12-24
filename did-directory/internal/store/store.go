@@ -25,9 +25,10 @@ func IsNotFound(err error) bool {
 	return errors.Is(err, errNotFound)
 }
 
-// ErrSeqOrder is returned by Replicate and ReplicateEntry for a record whose
-// seq is not above every seq the store already holds.
-var ErrSeqOrder = errors.New("replicated seq is not above the store's head seq")
+// ErrSeqOrder is returned by Replicate and ReplicateEntry for a record that is
+// not the next one: the store does not end at the record it was checked after, or
+// the record's seq is not above that one's.
+var ErrSeqOrder = errors.New("the replicated record does not follow the store's last one")
 
 // Why a store writes nothing now although the record may be fine. Nothing is
 // stored, and a later try can succeed.
@@ -182,20 +183,23 @@ type Store interface {
 	// Replicate stores a record exactly as the central registry did, at its seq
 	// and createdAt and with its receipt, so that a mirror serves the same
 	// lines. The caller has checked the operation. req is what it found, and of
-	// it only what the line does not say is read. entryN is the last registry
-	// entry the line was checked under.
+	// it only what the line does not say is read. after is the seq of the store's
+	// last record when the line was checked, 0 for none, and entryN the last
+	// registry entry then.
 	//
 	// ErrHeadChanged, ErrSeqOrder and ErrEntryMoved mean that another process
-	// wrote to this store since. Other than that the store repeats AppendAfter's
+	// wrote to this store since, or that the store lost records, as one does that
+	// fails over to an asynchronous standby. A record stored then would hide for
+	// good that they are missing. Other than that the store repeats AppendAfter's
 	// checks at the line's createdAt (a *Refused), and checks the line's place:
 	// its receipt, against the entries the store holds, and that it is later
 	// than the record before (did.ErrCreatedAtOrder). It does not check whether
 	// the createdAt has come yet. Package replay does, and is the only caller.
-	Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error
+	Replicate(ctx context.Context, line did.OpLine, req AppendRequest, after, entryN int64) error
 
 	// ReplicateEntry is Replicate for a registry entry, which the store judges
 	// as ApplyEntry does.
-	ReplicateEntry(ctx context.Context, line did.EntryLine) error
+	ReplicateEntry(ctx context.Context, line did.EntryLine, after int64) error
 
 	// Registry returns what the entries of the store put in force.
 	Registry(ctx context.Context) (*did.RegistryState, error)

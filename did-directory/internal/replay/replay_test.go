@@ -45,10 +45,16 @@ func newReceiver(t *testing.T, fx *storetest.Fixture, wrap func(store.Store) sto
 	return r
 }
 
+// next applies l to the store as it is.
+func (r *receiver) next(l did.Line) error {
+	r.t.Helper()
+	return r.Apply(ctx, r.head(), l)
+}
+
 func (r *receiver) apply(lines ...did.Line) {
 	r.t.Helper()
 	for _, l := range lines {
-		require.NoError(r.t, r.Apply(ctx, l), "seq %d", l.Seq())
+		require.NoError(r.t, r.next(l), "seq %d", l.Seq())
 	}
 }
 
@@ -63,7 +69,7 @@ func (r *receiver) head() int64 {
 func (r *receiver) refuses(l did.Line, want error, msg ...any) {
 	r.t.Helper()
 	before := r.head()
-	err := r.Apply(ctx, l)
+	err := r.next(l)
 	var refusal *replay.Refusal
 	require.ErrorAs(r.t, err, &refusal, msg...)
 	assert.ErrorIs(r.t, err, want, msg...)
@@ -106,7 +112,7 @@ func TestChecksInOrder(t *testing.T) {
 	require.NoError(t, err)
 	r.refuses(at(last), did.ErrCreatedAtOrder)
 	r.refuses(at(last.Add(-time.Hour)), did.ErrCreatedAtOrder)
-	err = r.Apply(ctx, at(r.now.Add(time.Hour)))
+	err = r.next(at(r.now.Add(time.Hour)))
 	assert.ErrorIs(t, err, did.ErrCreatedAtFuture)
 	r.refuses(at(last.Add(time.Minute)), did.ErrReceipt)
 	r.refuses(bad, did.ErrClassicalOnLocked)
@@ -126,7 +132,7 @@ func TestFutureRecordWaits(t *testing.T) {
 		require.NoError(t, err)
 		r.now = at.Add(-5*time.Minute - time.Microsecond)
 		for range 2 {
-			err = r.Apply(ctx, l)
+			err = r.next(l)
 			require.ErrorIs(t, err, did.ErrCreatedAtFuture)
 			var refusal *replay.Refusal
 			assert.NotErrorAs(t, err, &refusal, "a pause is no refusal")
@@ -226,18 +232,18 @@ func (f *faulty) Head(ctx context.Context, d string) (*did.Operation, string, bo
 	return f.Store.Head(ctx, d)
 }
 
-func (f *faulty) Replicate(ctx context.Context, line did.OpLine, req store.AppendRequest, n int64) error {
+func (f *faulty) Replicate(ctx context.Context, line did.OpLine, req store.AppendRequest, after, n int64) error {
 	if err := f.hit("Replicate"); err != nil {
 		return err
 	}
-	return f.Store.Replicate(ctx, line, req, n)
+	return f.Store.Replicate(ctx, line, req, after, n)
 }
 
-func (f *faulty) ReplicateEntry(ctx context.Context, line did.EntryLine) error {
+func (f *faulty) ReplicateEntry(ctx context.Context, line did.EntryLine, after int64) error {
 	if err := f.hit("ReplicateEntry"); err != nil {
 		return err
 	}
-	return f.Store.ReplicateEntry(ctx, line)
+	return f.Store.ReplicateEntry(ctx, line, after)
 }
 
 // faultyReceiver is a receiver whose Applier meets the faults that the test puts
@@ -280,7 +286,7 @@ func TestAFailedReadIsNoVerdict(t *testing.T) {
 		}
 		for _, method := range methods {
 			on[method] = func() error { return down }
-			err := r.Apply(ctx, l)
+			err := r.next(l)
 			assert.ErrorIs(t, err, down, "seq %d, %s", l.Seq(), method)
 			assert.NotErrorIs(t, err, replay.ErrOvertaken)
 			noVerdict(t, err, method)
@@ -315,7 +321,7 @@ func TestARefusalNeedsTheSecondRead(t *testing.T) {
 		on["HeadSeq"] = func() error { return down }
 		return nil
 	}
-	err := r.Apply(ctx, bad)
+	err := r.next(bad)
 	assert.ErrorIs(t, err, down)
 	noVerdict(t, err)
 	r.refuses(bad, did.ErrReceipt)
@@ -335,7 +341,7 @@ func TestUnfitEntriesAreNoVerdict(t *testing.T) {
 	unfit := func() error { return store.ErrEntriesUnfit }
 	on["Registry"], on["ReplicateEntry"] = unfit, unfit
 	for _, l := range []did.Line{log.Lines[1], storetest.Seal(t, fx.Receipt, did.Line{Entry: &entry})} {
-		err := r.Apply(ctx, l)
+		err := r.next(l)
 		assert.ErrorIs(t, err, store.ErrEntriesUnfit)
 		noVerdict(t, err)
 	}
@@ -364,12 +370,12 @@ func TestARaceIsNoVerdict(t *testing.T) {
 		other := replay.New(r.st, did.NetworkProd, 0, func() time.Time { return r.now })
 		write := func(lines []did.Line) {
 			for _, l := range lines {
-				require.NoError(t, other.Apply(ctx, l))
+				require.NoError(t, other.Apply(ctx, l.Seq()-1, l))
 			}
 		}
 		write(log.Lines[:i])
 		on[method] = func() error { write(log.Lines[i:until]); return nil }
-		err := r.Apply(ctx, log.Lines[i])
+		err := r.next(log.Lines[i])
 		require.Empty(t, on, "%s is not called", method)
 		require.ErrorIs(t, err, replay.ErrOvertaken, "%s, up to %d", method, until)
 		noVerdict(t, err)
@@ -395,12 +401,34 @@ func TestARaceIsNoVerdict(t *testing.T) {
 	// record.
 	r, on := faultyReceiver(t, fx)
 	r.apply(log.Lines[:5]...)
-	on["Replicate"] = func() error { return r.st.ReplicateEntry(ctx, *log.Lines[5].Entry) }
+	on["Replicate"] = func() error { return r.st.ReplicateEntry(ctx, *log.Lines[5].Entry, 5) }
 	l := storetest.Seal(t, fx.Receipt, log.Lines[7])
-	err := r.Apply(ctx, l)
+	err := r.next(l)
 	assert.ErrorIs(t, err, replay.ErrOvertaken)
 	noVerdict(t, err)
 	r.apply(l)
+}
+
+// The caller goes on from where it knows the store to end. If the store ends
+// earlier, records are missing, and the next one must not hide that. If it ends
+// later, somebody else wrote to it.
+func TestApplyGoesOnFromTheRecordBefore(t *testing.T) {
+	fx := storetest.New(t)
+	log := fx.Log(t, start)
+	log.RevealedCar()
+	key, dk := optest.NewPQSigner(t)
+	log.Person(key, dk, nil)
+	for i, l := range log.Lines {
+		r := newReceiver(t, fx, nil)
+		r.apply(log.Lines[:i]...)
+		for _, after := range []int64{int64(i) - 1, int64(i) + 1, int64(i) + 5} {
+			err := r.Apply(ctx, after, l)
+			require.ErrorIs(t, err, replay.ErrOvertaken, "seq %d after %d", l.Seq(), after)
+			noVerdict(t, err)
+			assert.Equal(t, int64(i), r.head())
+		}
+		require.NoError(t, r.Apply(ctx, int64(i), l))
+	}
 }
 
 // A receiptRecovery retires every receipt key at its lastSeq. What the old key

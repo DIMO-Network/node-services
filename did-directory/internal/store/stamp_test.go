@@ -86,7 +86,7 @@ func TestClockGuard(t *testing.T) {
 		// ahead.
 		last := storeNow(t, st).Add(time.Hour).Truncate(time.Microsecond)
 		ahead := genesis(2)
-		require.NoError(t, st.Replicate(ctx, sealed(t, fx.Receipt, first.Seq+5, ahead, last, nil), ahead, 1))
+		require.NoError(t, replicate(ctx, st, sealed(t, fx.Receipt, first.Seq+5, ahead, last, nil), ahead, 1))
 		assert.Equal(t, last.Add(time.Microsecond), write(t, st, genesis(3)).CreatedAt)
 		assert.Equal(t, last.Add(2*time.Microsecond), apply(t, st, fx.Sign(did.KindSunset, value(last.Add(time.Hour)), nil, nil)).CreatedAt)
 		fx.Verify(t, wholeLog(t, st))
@@ -280,11 +280,11 @@ func recordWrites(t *testing.T, fx *storetest.Fixture, st store.Store) map[strin
 			return rec != nil, err
 		},
 		"Replicate": func(ctx context.Context, st store.Store) (bool, error) {
-			err := st.Replicate(ctx, line, op, 1)
+			err := replicate(ctx, st, line, op, 1)
 			return err == nil, err
 		},
 		"ReplicateEntry": func(ctx context.Context, st store.Store) (bool, error) {
-			err := st.ReplicateEntry(ctx, entryLine)
+			err := replicateEntry(ctx, st, entryLine)
 			return err == nil, err
 		},
 	}
@@ -399,7 +399,7 @@ func TestRunningAheadIsLogged(t *testing.T) {
 		t.Helper()
 		last := storeNow(t, st).Add(by).Truncate(time.Microsecond)
 		op := genesis(int(seq))
-		require.NoError(t, st.Replicate(ctx, sealed(t, fx.Receipt, seq, op, last, nil), op, 1))
+		require.NoError(t, replicate(ctx, st, sealed(t, fx.Receipt, seq, op, last, nil), op, 1))
 		return last
 	}
 
@@ -577,7 +577,7 @@ func TestWriteSeesWhatItWaitedFor(t *testing.T) {
 		op, other := genesis(1), genesis(2)
 		at := storeNow(t, st).Add(time.Minute)
 		replicating := func(line did.OpLine, req store.AppendRequest) turn {
-			return turn{fx.MirrorOptions(), func(st store.Store) error { return st.Replicate(ctx, line, req, 1) }}
+			return turn{fx.MirrorOptions(), func(st store.Store) error { return replicate(ctx, st, line, req, 1) }}
 		}
 		// Three replicas, the last two fed other streams than the first.
 		errs := inTurn(t, fx, replicating(sealed(t, fx.Receipt, 5, op, at, nil), op),
@@ -585,7 +585,7 @@ func TestWriteSeesWhatItWaitedFor(t *testing.T) {
 			replicating(sealed(t, fx.Receipt, 6, other, at, nil), other))
 		require.NoError(t, errs[0])
 		assert.ErrorIs(t, errs[1], store.ErrSeqOrder)
-		assert.ErrorIs(t, errs[2], did.ErrCreatedAtOrder)
+		assert.ErrorIs(t, errs[2], store.ErrSeqOrder, "its seq is free, but it was checked after the one before")
 	})
 }
 
@@ -595,7 +595,7 @@ func TestSequenceBehindTheLog(t *testing.T) {
 	fx := storetest.New(t)
 	st := fx.Postgres(t)
 	op := genesis(1)
-	require.NoError(t, st.Replicate(context.Background(), sealed(t, fx.Receipt, 40, op, storeNow(t, st), nil), op, 1))
+	require.NoError(t, replicate(context.Background(), st, sealed(t, fx.Receipt, 40, op, storeNow(t, st), nil), op, 1))
 	_, err := connect(t, fx).Exec(context.Background(), `SELECT setval('operations_seq_seq', 7)`)
 	require.NoError(t, err)
 

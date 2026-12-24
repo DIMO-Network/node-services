@@ -126,7 +126,16 @@ func newMirrorWith(t *testing.T, st store.Store, opts mirror.Options, log zerolo
 		st = mirrorStore(t)
 	}
 	clk := newClock()
-	opts.Network, opts.PageSize, opts.PollInterval, opts.MaxLag, opts.Now = did.NetworkProd, 100, 10*time.Millisecond, 5*time.Second, clk.now
+	opts.Network, opts.PageSize = did.NetworkProd, 100
+	if opts.PollInterval == 0 {
+		opts.PollInterval = 10 * time.Millisecond
+	}
+	if opts.MaxLag == 0 {
+		opts.MaxLag = 5 * time.Second
+	}
+	if opts.Now == nil {
+		opts.Now = clk.now
+	}
 	if opts.RootPins == nil {
 		opts.RootPins = storetest.New(t).Pins
 	}
@@ -571,8 +580,6 @@ func TestMirrorWithOldPinsDoesNotHalt(t *testing.T) {
 	current.sync()
 	assert.Equal(t, int64(3), current.m.Applied())
 
-	_, err = old.m.SyncPage(ctx)
-	require.NoError(t, err, "it goes on from what the other one stored")
 	for range 2 {
 		_, err = old.m.SyncPage(ctx)
 		require.ErrorIs(t, err, store.ErrEntriesUnfit)

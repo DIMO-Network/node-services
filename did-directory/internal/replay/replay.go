@@ -39,10 +39,12 @@ type Refusal struct {
 func (r *Refusal) Error() string { return fmt.Sprintf("seq %d: %v", r.Seq, r.Err) }
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// ErrOvertaken is returned by Apply when another process that shares the store
-// wrote to it meanwhile. What Apply found then says nothing about the record: go
-// on from what the store holds now. No rule's error is in its chain.
-var ErrOvertaken = errors.New("another process wrote to the store while the record was checked")
+// ErrOvertaken is returned by Apply when the store does not end at the record that
+// the caller goes on from, or no longer does once the line is checked. Another
+// process that shares the store wrote to it, or it lost records, as one does that
+// fails over to an asynchronous standby. What Apply found then says nothing about
+// the line: go on from what the store holds now. No rule's error is in its chain.
+var ErrOvertaken = errors.New("the store does not end where the caller goes on")
 
 // Applier checks records and stores them, in the order of the log. It is the only
 // caller of store.Store's Replicate and ReplicateEntry, which leave the check
@@ -103,7 +105,11 @@ func (a *Applier) position(ctx context.Context) (position, error) {
 }
 
 // Apply checks line, which was decoded by did.DecodeLine, as the next record of
-// the store, and stores it. It checks, in this order, the form of its createdAt,
+// the store, and stores it. after is the seq of the store's last record as far as
+// the caller knows, 0 for none, so the one that the line comes after: a line stored
+// after an earlier one would hide for good that the records between are missing.
+//
+// It checks, in this order, the form of its createdAt,
 // that its seq and createdAt come after the record before, that it is not from
 // the future, its receipt, and then every rule at its createdAt and under the
 // sunset in force there. An entry's receipt comes after its rules, which say what
@@ -112,10 +118,13 @@ func (a *Applier) position(ctx context.Context) (position, error) {
 // A *Refusal is permanent. did.ErrCreatedAtFuture is a pause: the record is taken
 // once the clock has come closer. After any other error a later try can succeed,
 // after ErrOvertaken at once.
-func (a *Applier) Apply(ctx context.Context, line did.Line) error {
+func (a *Applier) Apply(ctx context.Context, after int64, line did.Line) error {
 	before, err := a.position(ctx)
 	if err != nil {
 		return err
+	}
+	if before.seq != after {
+		return fmt.Errorf("%w: seq %d comes after %d, and the store ends at %d", ErrOvertaken, line.Seq(), after, before.seq)
 	}
 	at, err := a.apply(ctx, line, before)
 	switch {
@@ -129,8 +138,9 @@ func (a *Applier) Apply(ctx context.Context, line did.Line) error {
 	}
 	// The checks read the store more than once. If another process stored this
 	// record in between, or the ones after it as well, then the record was held
-	// against a later state than the one it belongs to. Each write moves the head
-	// seq, so if that is where it was, all the reads were of one state.
+	// against a later state than the one it belongs to, and against an earlier one
+	// if the store lost records. Either moves the head seq, so if that is where it
+	// was, all the reads were of one state.
 	head, rerr := a.st.HeadSeq(ctx)
 	if rerr != nil {
 		return fmt.Errorf("apply seq %d: read the head seq again: %w", line.Seq(), rerr)
@@ -160,12 +170,12 @@ func (a *Applier) apply(ctx context.Context, line did.Line, before position) (ti
 		return at, fmt.Errorf("%w: %s, and this process's clock says %s", did.ErrCreatedAtFuture, line.CreatedAt(), did.FormatCreatedAt(now))
 	}
 	if line.Entry != nil {
-		return at, a.st.ReplicateEntry(ctx, *line.Entry)
+		return at, a.st.ReplicateEntry(ctx, *line.Entry, before.seq)
 	}
-	return at, a.applyOperation(ctx, line.Op, at)
+	return at, a.applyOperation(ctx, line.Op, at, before.seq)
 }
 
-func (a *Applier) applyOperation(ctx context.Context, line *did.OpLine, at time.Time) error {
+func (a *Applier) applyOperation(ctx context.Context, line *did.OpLine, at time.Time, after int64) error {
 	registry, err := a.st.Registry(ctx)
 	if err != nil {
 		return err
@@ -183,7 +193,7 @@ func (a *Applier) applyOperation(ctx context.Context, line *did.OpLine, at time.
 	if acc.CID != line.CID {
 		return fmt.Errorf("%w: it is for the CID %s, and the operation's is %s", did.ErrReceipt, line.CID, acc.CID)
 	}
-	return a.st.Replicate(ctx, *line, acc.Request(line.DID, &line.Operation), registry.N())
+	return a.st.Replicate(ctx, *line, acc.Request(line.DID, &line.Operation), after, registry.N())
 }
 
 // isVerdict reports whether err says that the record breaks a rule. Anything else
@@ -234,13 +244,15 @@ func VerifiedCopy(ctx context.Context, opts store.Options, maxOps int, now func(
 	}
 	slices.SortStableFunc(lines, func(a, b did.Line) int { return cmp.Compare(a.Seq(), b.Seq()) })
 	a := New(st, opts.Network, maxOps, now)
+	after := int64(0)
 	for i, l := range lines {
-		if i > 0 && l.Seq() == lines[i-1].Seq() {
+		if i > 0 && l.Seq() == after {
 			return nil, fmt.Errorf("there are two records at seq %d", l.Seq())
 		}
-		if err := a.Apply(ctx, l); err != nil {
+		if err := a.Apply(ctx, after, l); err != nil {
 			return nil, err
 		}
+		after = l.Seq()
 	}
 	return st, nil
 }

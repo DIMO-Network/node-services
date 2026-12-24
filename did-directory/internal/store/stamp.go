@@ -62,17 +62,27 @@ func (m *moment) after(createdAt string) (time.Time, error) {
 	return at, nil
 }
 
+// follows checks that the record at seq, which was checked after the one at seq
+// after, is the next one at m.
+func (m *moment) follows(seq, after int64) error {
+	if seq <= m.head || after != m.head {
+		return fmt.Errorf("%w: seq %d was checked after %d, the store is at %d", ErrSeqOrder, seq, after, m.head)
+	}
+	return nil
+}
+
 // replicated checks line, an operation of the central registry, as the next
 // record at m, and returns it and the number of the entry that authorized its
 // receipt key.
 //
-// What another process sharing the store can cause comes first. A record that
-// it has just stored here is also behind in time, and one that was checked
-// under the entry before last may have the wrong sunset, but neither is a fault
-// of the record, and a mirror stops for good at one that is.
-func (m *moment) replicated(line *did.OpLine, req *AppendRequest, entryN int64, controllerHead string) (*OperationRecord, int64, error) {
-	if line.Seq <= m.head {
-		return nil, 0, ErrSeqOrder
+// What another process sharing the store can cause, or a failover of the store,
+// comes first. A record that another process has just stored here is also behind in
+// time, and one that was checked under the entry before last may have the wrong
+// sunset, but neither is a fault of the record, and a mirror stops for good at one
+// that is.
+func (m *moment) replicated(line *did.OpLine, req *AppendRequest, after, entryN int64, controllerHead string) (*OperationRecord, int64, error) {
+	if err := m.follows(line.Seq, after); err != nil {
+		return nil, 0, err
 	}
 	if n := m.state.N(); n != entryN {
 		return nil, 0, fmt.Errorf("%w: checked under entry %d, the store is at %d", ErrEntryMoved, entryN, n)
@@ -93,9 +103,9 @@ func (m *moment) replicated(line *did.OpLine, req *AppendRequest, entryN int64, 
 }
 
 // replicatedEntry is replicated for a registry entry.
-func (m *moment) replicatedEntry(ctx context.Context, r records, line *did.EntryLine) (*EntryRecord, int64, error) {
-	if line.Seq <= m.head {
-		return nil, 0, ErrSeqOrder
+func (m *moment) replicatedEntry(ctx context.Context, r records, line *did.EntryLine, checkedAfter int64) (*EntryRecord, int64, error) {
+	if err := m.follows(line.Seq, checkedAfter); err != nil {
+		return nil, 0, err
 	}
 	at, err := m.after(line.CreatedAt)
 	if err != nil {
