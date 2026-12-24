@@ -2,6 +2,8 @@ package tests
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const roleKMSKey = "arn:aws:kms:eu-central-1:000000000000:key/1"
+
 // openRoleLake opens a lake on S3 with nothing but a role whose credentials last
 // for lifetime.
 func openRoleLake(t *testing.T, lifetime, refresh time.Duration) (*lake.Lake, *s3test.Role) {
@@ -25,7 +29,7 @@ func openRoleLake(t *testing.T, lifetime, refresh time.Duration) (*lake.Lake, *s
 	}
 	lk, err := lake.Open(t.Context(), lake.Config{
 		CatalogDSN: t.TempDir() + "/lake.ducklake", DataPath: "s3://lake/lake/",
-		S3Region: s3test.Region, S3Endpoint: role.Endpoint, S3RefreshInterval: refresh,
+		S3Region: s3test.Region, S3Endpoint: role.Endpoint, S3RefreshInterval: refresh, S3KMSKeyID: roleKMSKey,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = lk.Close() })
@@ -44,19 +48,21 @@ func roleEvents(batch string) []cloudevent.StoredEvent {
 }
 
 // A pod's role credentials last about an hour, din runs for weeks: it must still
-// write, compact and read the lake after they ran out. This is a role as EKS Pod
-// Identity gives it. With a token file (IRSA) only the first step differs, where
-// DuckDB trades the token for credentials, and that is unproven here: DuckDB asks
-// AWS itself, wherever the environment points.
+// write, compact and read the lake after they ran out, under the node's KMS key as
+// before. This is a role as EKS Pod Identity gives it. With a token file (IRSA) only
+// the first step differs, where DuckDB trades the token for credentials: the relay's
+// e2e test on the images has that.
 func TestLake_OutlivesTheRolesCredentials(t *testing.T) {
 	const lifetime = 3 * time.Second
 	for _, tc := range []struct {
 		name    string
 		refresh time.Duration
+		outage  bool // of the service that hands them out, at the first renewals
 		refused bool
 	}{
-		{"renewed before they end", time.Second, false},
-		{"renewed once S3 refuses them", time.Hour, true},
+		{"renewed before they end", time.Second, false, false},
+		{"renewed after failures", 500 * time.Millisecond, true, false},
+		{"renewed once S3 refuses them", time.Hour, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lk, role := openRoleLake(t, lifetime, tc.refresh)
@@ -69,12 +75,18 @@ func TestLake_OutlivesTheRolesCredentials(t *testing.T) {
 				require.NoError(t, lake.NewMaintainer(lk, lake.MaintConfig{}, zerolog.Nop()).Cycle(t.Context()))
 			}
 			write("a")
+			if tc.outage {
+				role.Withhold(true)
+				time.Sleep(1200 * time.Millisecond)
+				role.Withhold(false)
+			}
 			time.Sleep(lifetime + 500*time.Millisecond)
 			write("b")
 			var n int
 			require.NoError(t, lk.DB().QueryRowContext(t.Context(), "SELECT count(id) FROM lake.raw_events").Scan(&n))
 			assert.Equal(t, 6000, n)
 			assert.Equal(t, tc.refused, role.Refused() > 0, "S3 refused %d requests", role.Refused())
+			assert.Equal(t, []string{roleKMSKey}, slices.Collect(maps.Keys(role.KMSKeys())), "every file is under the node's key")
 		})
 	}
 }
