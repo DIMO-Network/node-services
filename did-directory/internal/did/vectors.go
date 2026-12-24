@@ -14,20 +14,6 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// Fixed private keys for the golden vectors. They are test material only.
-const (
-	vectorWalletKeyHex = "1111111111111111111111111111111111111111111111111111111111111111" // secp256k1
-	vectorPhoneKeyHex  = "2222222222222222222222222222222222222222222222222222222222222222" // P-256
-	vectorCLIKeyHex    = "3333333333333333333333333333333333333333333333333333333333333333" // secp256k1
-	vectorOrgRootHex   = "4444444444444444444444444444444444444444444444444444444444444444" // secp256k1, org root
-	vectorOrgKeyHex    = "5555555555555555555555555555555555555555555555555555555555555555" // P-256, #dimo_org
-	vectorCustodyHex   = "6666666666666666666666666666666666666666666666666666666666666666" // secp256k1, car custody key
-	vectorBuyerHex     = "7777777777777777777777777777777777777777777777777777777777777777" // secp256k1, the buyer's car custody key
-	vectorRotatedHex   = "8888888888888888888888888888888888888888888888888888888888888888" // secp256k1, the custody key after revoke_since
-	vectorResaleHex    = "9999999999999999999999999999999999999999999999999999999999999999" // secp256k1, the second buyer's car custody key
-	vectorMovedHex     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // secp256k1, the car custody key a move hands custody to
-)
-
 // VectorCarSalt is the fixed 32-byte salt (bytes 0x00..0x1f, base64url, no
 // padding) of the car genesis control commitment.
 const VectorCarSalt = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"

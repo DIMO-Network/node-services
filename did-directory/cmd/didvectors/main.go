@@ -28,6 +28,8 @@ var files = []vectorFile{
 		func() (any, error) { return odrl.GenerateVectors() }},
 	{"control-state-out", "testdata/vectors/control-state.json", "resolved control state vectors output file",
 		func() (any, error) { return did.GenerateControlStateVectors() }},
+	{"pq-ops-out", "testdata/vectors/pq-ops.json", "post-quantum operation vectors output file",
+		func() (any, error) { return did.GeneratePQVectors() }},
 }
 
 func main() {

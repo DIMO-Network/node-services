@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -19,7 +20,8 @@ func TestVectorsGolden(t *testing.T) {
 			require.NoError(t, err)
 			got, err := render(f)
 			require.NoError(t, err)
-			assert.Equal(t, string(want), string(got))
+			// The files are too large for a failure to print them.
+			assert.True(t, bytes.Equal(want, got), "%s is out of date: run make vectors and look at the diff", f.path)
 		})
 	}
 }
