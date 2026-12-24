@@ -69,3 +69,12 @@ fresh copy of the secret and can't start with the old key.
 {{- include "node-relay.fullname" . }}-secret
 {{- with index .Values.podAnnotations "node-relay/restore" }}-{{ . | toString | sha256sum | trunc 8 }}{{ end }}
 {{- end }}
+
+{{/*
+90% of the memory limit: Go doesn't know of it by itself, and near it has to collect harder instead of growing.
+*/}}
+{{- define "node-relay.goMemLimit" -}}
+{{- $limit := .Values.resources.limits.memory -}}
+{{- if not (regexMatch "^[0-9]+Mi$" $limit) }}{{ fail "resources.limits.memory has to be in Mi" }}{{ end -}}
+{{- div (mul 9 (trimSuffix "Mi" $limit | int)) 10 }}MiB
+{{- end }}

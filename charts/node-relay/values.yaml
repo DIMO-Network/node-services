@@ -81,7 +81,8 @@ ports:
     protocol: TCP
 resources:
   limits:
-    # Allow 40 MiB for each connected node: that is what one that is down can hold.
+    # Enough for 8 connected nodes. Allow 55 MiB for each: that is what one takes that catches up, and after an outage of
+    # the org host or of the relay all of them do at once. One that is down holds 40.
     memory: 512Mi
   requests:
     cpu: 100m

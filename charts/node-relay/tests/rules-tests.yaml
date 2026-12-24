@@ -275,5 +275,5 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, namespace: prod, pod: node-relay-prod-1}
             exp_annotations:
-              summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 40 MiB: raise the limit in the chart."
+              summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 55 MiB: raise the limit in the chart."
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory

@@ -140,5 +140,5 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has little memory left. Each node takes up to 40 MiB: raise the limit in the chart.'
+            summary: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has little memory left. Each node takes up to 55 MiB: raise the limit in the chart.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory

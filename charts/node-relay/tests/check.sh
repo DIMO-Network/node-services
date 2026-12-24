@@ -56,6 +56,8 @@ for env in dev prod; do
   # node-control's Linkerd rule names this identity.
   check "$env: the pod runs as node-relay-$env" has $env "^ +serviceAccountName: node-relay-$env\$"
   check "$env: node-control's internal address" has $env "^  NODE_CONTROL_INTERNAL_URL: \"http://node-control-$env\.$env\.svc\.cluster\.local:8082\"\$"
+  check "$env: Go knows 90% of the memory limit" test "$(grep -A1 'name: GOMEMLIMIT$' "$WORK/$env" | sed -n 's/^ *value: "\(.*\)MiB"$/\1/p')" = \
+    "$(($(sed -n '/^ *limits:$/,/requests:/s/^ *memory: \([0-9]*\)Mi$/\1/p' "$WORK/$env") * 9 / 10))"
   check "$env: liveness touches nothing" test "$(grep -A3 'livenessProbe:' "$WORK/$env" | grep -c 'path: /live$')" = 1
   check "$env: readiness needs the database" test "$(grep -A3 'readinessProbe:' "$WORK/$env" | grep -c 'path: /ready$')" = 1
   check "$env: no Ingress, no NetworkPolicy, no Namespace" hasnt $env '^kind: (Ingress|NetworkPolicy|Namespace)$'

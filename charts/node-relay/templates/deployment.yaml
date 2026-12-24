@@ -47,6 +47,9 @@ spec:
                 name: {{ include "node-relay.fullname" . }}-config
             - secretRef:
                 name: {{ include "node-relay.secretName" . }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ include "node-relay.goMemLimit" . | quote }}
           ports:
             {{- toYaml .Values.ports | nindent 12 }}
           # /live touches nothing: restarting the pods brings no database back.

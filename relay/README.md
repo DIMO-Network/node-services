@@ -90,7 +90,7 @@ After a new signing key, set `podAnnotations.node-relay/restore` to the time: th
 
 In prod the topics keep 72 hours (dis, `charts/dis`), in dev 2. A node that is down for longer loses the oldest data.
 
-The pods' memory limit is enough for about 12 nodes, at 40 MiB each: all of them wait at once when the org host is out. `NodeRelayMemory` says when to raise it.
+**The pods' memory limit, 512 MiB, is for 8 connected nodes.** Each takes up to 40 MiB while it is down and 55 while it catches up, and after an outage of the org host or of the relay all of them do that at once. Each pod has a delivery for every node. So before the ninth, raise `resources.limits.memory` by 55 MiB for each more; the chart sets `GOMEMLIMIT` to 90% of it, so a few more make the relay slower and don't end it. `NodeRelayMemory` says when a pod is near its limit.
 
 ## Tests
 
