@@ -89,3 +89,42 @@ func TestFairQueue_OwnersTakeTurns(t *testing.T) {
 	_, ok := q.take()
 	require.False(t, ok)
 }
+
+// An owner alone has as many calls under way as were asked for, whatever the number.
+// Owners whose calls never end leave the last worker to one without a call.
+func TestFairQueue_Shares(t *testing.T) {
+	t.Parallel()
+	hang := func(q *fairQueue, owner string) (running int) {
+		for range 200 {
+			q.put(ownedJob(owner))
+		}
+		for q.running < q.workers {
+			if _, ok := q.nextLocked(); !ok {
+				break
+			}
+			running++
+		}
+		return running
+	}
+	for n := 1; n <= 100; n++ {
+		require.Equal(t, n, hang(newFairQueue(1000, n), "alone"), n)
+	}
+	q := newFairQueue(1000, 32)
+	var got []int
+	for _, owner := range []string{"a", "b", "c", "d"} {
+		got = append(got, hang(q, owner))
+	}
+	require.Equal(t, []int{32, 8, 1, 1}, got)
+	q.done("b")
+	require.Equal(t, 1, hang(q, "e"), "the next owner is before those with a call")
+
+	// Places: as many as were asked for, for one alone, and some for the next.
+	q = newFairQueue(12, 1)
+	places := func(owner string) (n int) {
+		for q.put(ownedJob(owner)) {
+			n++
+		}
+		return n
+	}
+	require.Equal(t, []int{12, 3, 1}, []int{places("a"), places("b"), places("c")})
+}

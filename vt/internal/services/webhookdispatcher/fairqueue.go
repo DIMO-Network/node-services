@@ -10,9 +10,13 @@ import (
 // then holds up its own owner's webhooks and nobody else's.
 //
 // Both what one owner may have waiting and what it may have running is up to
-// ownerShare times what is free, so there is always room for one more owner. An
-// owner alone gets the size and the workers that were asked for: there is a third
-// more of each (withRoom).
+// ownerShare times what is free, and the last free worker is for an owner that has
+// no call under way. An owner alone gets the size and the workers that were asked
+// for: there is a third more of each (withRoom), and one worker more at least.
+//
+// So there is a worker for the next owner as long as few have endpoints that hang:
+// of 32 workers and the 10 more, three such owners take 32, 8 and 1, and a fourth
+// the last. Then the next waits until one of those calls ends, and is first in turn.
 type fairQueue struct {
 	size, workers int
 
@@ -35,8 +39,11 @@ type ownerQueue struct {
 // withRoom is how many there have to be for an owner alone to get n of them.
 func withRoom(n int) int { return n + n/ownerShare }
 
+// workersFor is how many workers there are for an owner alone to have n.
+func workersFor(n int) int { return max(withRoom(n), n+1) }
+
 func newFairQueue(size, workers int) *fairQueue {
-	q := &fairQueue{size: withRoom(size), workers: withRoom(workers), owners: map[string]*ownerQueue{}}
+	q := &fairQueue{size: withRoom(size), workers: workersFor(workers), owners: map[string]*ownerQueue{}}
 	q.changed = sync.NewCond(&q.mu)
 	return q
 }
@@ -68,22 +75,7 @@ func (q *fairQueue) take() (Job, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for {
-		for i, o := range q.turn {
-			if !q.closed && o.running >= ownerShare*(q.workers-q.running) {
-				continue
-			}
-			j := o.jobs[0]
-			o.jobs[0] = Job{}
-			o.jobs = o.jobs[1:]
-			q.turn = slices.Delete(q.turn, i, i+1)
-			if len(o.jobs) > 0 {
-				q.turn = append(q.turn, o)
-			} else {
-				o.jobs = nil
-			}
-			o.running++
-			q.running++
-			q.waiting--
+		if j, ok := q.nextLocked(); ok {
 			return j, true
 		}
 		if q.closed && q.waiting == 0 {
@@ -91,6 +83,30 @@ func (q *fairQueue) take() (Job, bool) {
 		}
 		q.changed.Wait()
 	}
+}
+
+// nextLocked takes the first job in turn that may run now, if there is one.
+func (q *fairQueue) nextLocked() (Job, bool) {
+	free := q.workers - q.running
+	for i, o := range q.turn {
+		if !q.closed && o.running > 0 && (free == 1 || o.running >= ownerShare*free) {
+			continue
+		}
+		j := o.jobs[0]
+		o.jobs[0] = Job{}
+		o.jobs = o.jobs[1:]
+		q.turn = slices.Delete(q.turn, i, i+1)
+		if len(o.jobs) > 0 {
+			q.turn = append(q.turn, o)
+		} else {
+			o.jobs = nil
+		}
+		o.running++
+		q.running++
+		q.waiting--
+		return j, true
+	}
+	return Job{}, false
 }
 
 func (q *fairQueue) done(owner string) {

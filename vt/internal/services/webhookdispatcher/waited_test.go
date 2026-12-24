@@ -59,9 +59,9 @@ func TestDispatcher_AJobThatWaitedIsCheckedAgain(t *testing.T) {
 		cancel()
 		<-done
 		if waits {
-			require.Equal(t, []string{"first", "new"}, sender.urls)
+			require.ElementsMatch(t, []string{"first", "new"}, sender.urls)
 		} else {
-			require.Equal(t, []string{"first", "moved", "withdrawn", "no answer"}, sender.urls)
+			require.ElementsMatch(t, []string{"first", "moved", "withdrawn", "no answer"}, sender.urls)
 		}
 		require.Empty(t, repo.failed)
 	}

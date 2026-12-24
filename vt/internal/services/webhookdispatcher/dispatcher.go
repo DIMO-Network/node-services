@@ -142,8 +142,8 @@ const (
 
 // Config tunes pool size and queue depth.
 type Config struct {
-	// Workers is how many jobs of one owner run at once. A third more goroutines
-	// are for the other owners (fairQueue). 0 means
+	// Workers is how many jobs of one owner run at once. A third more goroutines,
+	// and one at least, are for the other owners (fairQueue). 0 means
 	// synchronous mode: Enqueue does the work on the caller's goroutine.
 	Workers int
 	// QueueSize is how many jobs of one owner may wait, with a third more for the
@@ -387,7 +387,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		// explicitly via Close() after the workers have finished.
 		go d.coalescer.Run(context.Background())
 	}
-	for i := range withRoom(d.cfg.Workers) {
+	for i := range workersFor(d.cfg.Workers) {
 		d.wg.Add(1)
 		go d.worker(ctx, i)
 	}
