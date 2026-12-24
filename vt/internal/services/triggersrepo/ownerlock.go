@@ -25,6 +25,8 @@ const (
 	ownerLocks = 0x7674
 	// ownerLockWait is how long a request waits for the owner's others.
 	ownerLockWait = 10 * time.Second
+	// ownerWriteTime is how long one transaction may take under the lock.
+	ownerWriteTime = 10 * time.Second
 )
 
 var errOwnerBusy = errors.New("other requests of this owner are being written")
@@ -34,26 +36,30 @@ var errOwnerBusy = errors.New("other requests of this owner are being written")
 // request that has to wait keeps no connection meanwhile: an owner with many at
 // once would take all of them from the others.
 func (r *Repository) underOwnerLock(ctx context.Context, owner string, write func(tx *sql.Tx) error) error {
-	ctx, cancel := context.WithTimeout(ctx, ownerLockWait)
-	defer cancel()
+	until := time.Now().Add(r.lockWait)
 	for wait := 5 * time.Millisecond; ; wait = min(2*wait, 100*time.Millisecond) {
 		locked, err := r.tryOwnerLock(ctx, owner, write)
 		if locked || err != nil {
 			return err
 		}
-		select {
-		case <-time.After(wait/2 + rand.N(wait)):
-		case <-ctx.Done():
+		if time.Now().After(until) {
 			return richerrors.Error{
 				ExternalMsg: "Too many of your requests at once, try again",
 				Err:         errOwnerBusy,
 				Code:        http.StatusTooManyRequests,
 			}
 		}
+		select {
+		case <-time.After(wait/2 + rand.N(wait)):
+		case <-ctx.Done():
+			return ownerLockError(ctx.Err())
+		}
 	}
 }
 
 func (r *Repository) tryOwnerLock(ctx context.Context, owner string, write func(tx *sql.Tx) error) (locked bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, ownerWriteTime)
+	defer cancel()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, ownerLockError(err)

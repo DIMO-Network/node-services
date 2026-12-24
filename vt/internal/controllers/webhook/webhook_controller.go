@@ -193,6 +193,9 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 
 	trigger, err := w.repo.CreateTrigger(c.Context(), req)
 	if err != nil {
+		if _, ok := richerrors.AsRichError(err); ok {
+			return err
+		}
 		var over *triggersrepo.OverLimitError
 		if errors.As(err, &over) {
 			return tooManyWebhooks(over)

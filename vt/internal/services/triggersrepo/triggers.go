@@ -127,12 +127,12 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 	} else {
 		err = insert(r.db)
 	}
+	if _, ok := richerrors.AsRichError(err); ok {
+		return nil, err // it says what its caller may know
+	}
 	var over *OverLimitError
 	if errors.As(err, &over) {
 		return nil, over
-	}
-	if errors.Is(err, errOwnerBusy) {
-		return nil, err
 	}
 	if err != nil {
 		if isDuplicateDisplayNameError(err) {

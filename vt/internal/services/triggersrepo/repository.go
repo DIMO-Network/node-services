@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 	"github.com/rs/zerolog"
@@ -55,10 +56,12 @@ func IsEventService(service string) bool {
 type Repository struct {
 	db     *sql.DB
 	cipher secrets.Cipher
+	// lockWait is ownerLockWait, but for tests.
+	lockWait time.Duration
 }
 
 func NewRepository(db *sql.DB) *Repository {
-	return &Repository{db: db, cipher: secrets.Plaintext{}}
+	return &Repository{db: db, cipher: secrets.Plaintext{}, lockWait: ownerLockWait}
 }
 
 // Ping verifies the database connection is alive. Used by /health so K8s

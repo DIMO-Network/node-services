@@ -11,6 +11,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -56,10 +57,19 @@ func TestLimits_Webhooks(t *testing.T) {
 	status, body = register(2, nil)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, "You have 3 webhooks, and may have 3 here")
+	created = richerrors.Error{ExternalMsg: "try again", Code: http.StatusTooManyRequests} // the repository's own word
+	status, body = register(2, nil)
+	require.Equal(t, http.StatusTooManyRequests, status)
+	require.Contains(t, body, "try again")
+	created = nil
 	for field, max := range map[string]int{"condition": 40, "targetURL": maxURLBytes, "metricName": maxNameBytes, "displayName": maxNameBytes, "description": maxDescriptionBytes} {
 		status, body = register(0, map[string]string{field: strings.Repeat("x", max+1)})
 		require.Equal(t, http.StatusBadRequest, status, field)
 		require.Contains(t, body, field+" has ", field)
+		if field == "displayName" || field == "description" {
+			status, body = register(0, map[string]string{field: strings.Repeat("x", max)})
+			require.Equal(t, http.StatusCreated, status, body)
+		}
 	}
 }
 
