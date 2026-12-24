@@ -271,6 +271,7 @@ func TestBackfill_CarErasedMeanwhile(t *testing.T) {
 	for catalog, open := range backfillCatalogs {
 		for stage, run := range stages {
 			t.Run(catalog+"/"+stage, func(t *testing.T) {
+				t.Parallel()
 				live, beside := open(t)
 				createErasures(t, live.DB())
 				// The erasure's DELETE finds rows in the one and none in the other,

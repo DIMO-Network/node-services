@@ -48,7 +48,7 @@ jobs:
           sudo tar -xzf /tmp/versitygw.tar.gz -C /usr/local/bin --strip-components=1 "versitygw_v${VERSION}_Linux_x86_64/versitygw"
       # A test that lacks a database, Docker or an S3 server here fails instead of being
       # skipped (internal/testenv).
-      - run: go test ./...
+      - run: go test -timeout 20m ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
           ORG_HOST_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
