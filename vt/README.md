@@ -50,6 +50,15 @@ To regenerate models:
 - `/opt/homebrew/opt/kafka/bin/kafka-topics --create --topic topics.signals --bootstrap-server localhost:9092 --partitions 1 --replication-factor 1`
 - Make sure to check .env to have the correct KAFKA_BROKERS and DEVICE_SIGNALS_TOPIC name
 
+## Probes
+
+Both are public, so neither says more than its status. What fails is in the log.
+
+| Path | For | Answers |
+|---|---|---|
+| `/ping` | liveness | `200` while the process serves. A restart mends neither Postgres nor NATS, so it doesn't look at them |
+| `/health` | readiness | `200` when Postgres answers, NATS is connected and every stream has a leader, or `503` |
+
 ## API Documentation
 
 The vt provides webhook functionality for real-time vehicle telemetry notifications. Webhooks can be triggered by vehicle signals (like speed) or events (like harsh braking).
