@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/aarondl/null/v8"
 )
@@ -15,10 +16,6 @@ import (
 // expose only the stored value, which is the same secret until the next
 // rotation.
 func (r *Repository) RotateSigningSecret(ctx context.Context, triggerID string, owner string) (string, error) {
-	trigger, err := r.GetTriggerByIDAndOwner(ctx, triggerID, owner)
-	if err != nil {
-		return "", err
-	}
 	secret, err := randomHex(32)
 	if err != nil {
 		return "", richerrors.Error{
@@ -35,8 +32,7 @@ func (r *Repository) RotateSigningSecret(ctx context.Context, triggerID string, 
 			Code:        http.StatusInternalServerError,
 		}
 	}
-	trigger.SigningSecret = null.StringFrom(stored)
-	if err := r.UpdateTrigger(ctx, trigger); err != nil {
+	if err := r.UpdateTrigger(ctx, triggerID, owner, func(row *models.Trigger) { row.SigningSecret = null.StringFrom(stored) }); err != nil {
 		return "", err
 	}
 	return secret, nil

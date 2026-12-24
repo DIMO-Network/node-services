@@ -193,17 +193,17 @@ func (mr *MockRepositoryMockRecorder) RotateSigningSecret(ctx, triggerID, owner 
 }
 
 // UpdateTrigger mocks base method.
-func (m *MockRepository) UpdateTrigger(ctx context.Context, trigger *models.Trigger) error {
+func (m *MockRepository) UpdateTrigger(ctx context.Context, triggerID, owner string, change func(*models.Trigger)) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateTrigger", ctx, trigger)
+	ret := m.ctrl.Call(m, "UpdateTrigger", ctx, triggerID, owner, change)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateTrigger indicates an expected call of UpdateTrigger.
-func (mr *MockRepositoryMockRecorder) UpdateTrigger(ctx, trigger any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) UpdateTrigger(ctx, triggerID, owner, change any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTrigger", reflect.TypeOf((*MockRepository)(nil).UpdateTrigger), ctx, trigger)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTrigger", reflect.TypeOf((*MockRepository)(nil).UpdateTrigger), ctx, triggerID, owner, change)
 }
 
 // MockWebhookCache is a mock of WebhookCache interface.

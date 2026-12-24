@@ -38,6 +38,10 @@ type failureCoalescer struct {
 	done chan struct{}
 }
 
+// pendingKey keeps the outcomes at a webhook's old target URL apart from those
+// at its new one: the repository writes only the latter.
+func pendingKey(trigger *models.Trigger) string { return trigger.ID + " " + trigger.TargetURI }
+
 type pendingFailure struct {
 	trigger *models.Trigger
 	// reset: a delivery succeeded, and count is what failed after it.
@@ -103,10 +107,10 @@ func (c *failureCoalescer) Record(trigger *models.Trigger, reason error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p, ok := c.pending[trigger.ID]
+	p, ok := c.pending[pendingKey(trigger)]
 	if !ok {
 		p = &pendingFailure{trigger: trigger}
-		c.pending[trigger.ID] = p
+		c.pending[pendingKey(trigger)] = p
 	}
 	p.count++
 	p.reason = reason
@@ -118,7 +122,7 @@ func (c *failureCoalescer) Record(trigger *models.Trigger, reason error) {
 func (c *failureCoalescer) RecordSuccess(trigger *models.Trigger) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pending[trigger.ID] = &pendingFailure{trigger: trigger, reset: true}
+	c.pending[pendingKey(trigger)] = &pendingFailure{trigger: trigger, reset: true}
 }
 
 func (c *failureCoalescer) flush(ctx context.Context) {

@@ -20,7 +20,7 @@ type Repository interface {
 	CreateTrigger(ctx context.Context, req triggersrepo.CreateTriggerRequest) (*models.Trigger, error)
 	GetTriggersByOwner(ctx context.Context, owner string) ([]*models.Trigger, error)
 	GetTriggerByIDAndOwner(ctx context.Context, triggerID string, owner string) (*models.Trigger, error)
-	UpdateTrigger(ctx context.Context, trigger *models.Trigger) error
+	UpdateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger)) error
 	DeleteTrigger(ctx context.Context, triggerID string, owner string) error
 	RotateSigningSecret(ctx context.Context, triggerID string, owner string) (string, error)
 
@@ -296,25 +296,16 @@ func (w *WebhookController) UpdateWebhook(c *fiber.Ctx) error {
 		if err := validateStatus(*payload.Status); err != nil {
 			return err
 		}
-		event.Status = *payload.Status
 	}
 	if payload.Condition != nil {
 		if err := validateServiceAndMetricNameAndCondition(event.Service, event.MetricName, *payload.Condition); err != nil {
 			return err
 		}
-		event.Condition = *payload.Condition
 	}
 	if payload.CoolDownPeriod != nil {
 		if err := validateCoolDownPeriod(*payload.CoolDownPeriod, w.maxCooldownPeriod); err != nil {
 			return err
 		}
-		event.CooldownPeriod = *payload.CoolDownPeriod
-	}
-	if payload.Description != nil {
-		event.Description = null.StringFrom(*payload.Description)
-	}
-	if payload.DisplayName != nil {
-		event.DisplayName = *payload.DisplayName
 	}
 	if targetURLChanged {
 		// Prove ownership of the new endpoint, as registration does, before
@@ -323,12 +314,31 @@ func (w *WebhookController) UpdateWebhook(c *fiber.Ctx) error {
 		if err := w.verifyWebhookURL(c.Context(), *payload.TargetURL, *payload.VerificationToken); err != nil {
 			return err
 		}
-		event.TargetURI = *payload.TargetURL
 	}
-	// Always reset failure count to 0 when updating a webhook
-	event.FailureCount = 0
 
-	if err := w.repo.UpdateTrigger(c.Context(), event); err != nil {
+	if err := w.repo.UpdateTrigger(c.Context(), event.ID, owner, func(row *models.Trigger) {
+		if payload.Status != nil {
+			row.Status = *payload.Status
+		}
+		if payload.Condition != nil {
+			row.Condition = *payload.Condition
+		}
+		if payload.CoolDownPeriod != nil {
+			row.CooldownPeriod = *payload.CoolDownPeriod
+		}
+		if payload.Description != nil {
+			row.Description = null.StringFrom(*payload.Description)
+		}
+		if payload.DisplayName != nil {
+			row.DisplayName = *payload.DisplayName
+		}
+		if targetURLChanged {
+			row.TargetURI = *payload.TargetURL
+		}
+		// Always reset failure count to 0 when updating a webhook
+		row.FailureCount = 0
+		event = row
+	}); err != nil {
 		return fmt.Errorf("failed to update webhook: %w", err)
 	}
 

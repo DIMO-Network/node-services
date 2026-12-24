@@ -183,25 +183,6 @@ func (r *Repository) GetTriggerByIDAndOwner(ctx context.Context, triggerID strin
 	return trigger, nil
 }
 
-// GetTriggerByIDAndOwnerForUpdate retrieves a specific trigger by ID and developer license in the given transaction for update.
-func (r *Repository) GetTriggerByIDAndOwnerForUpdate(ctx context.Context, triggerID string, owner string) (*models.Trigger, *sql.Tx, error) {
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{
-		Isolation: sql.LevelReadCommitted,
-	})
-	if err != nil {
-		return nil, nil, richerrors.Error{
-			ExternalMsg: "Error starting transaction",
-			Err:         err,
-			Code:        http.StatusInternalServerError,
-		}
-	}
-	trigger, err := r.getTriggerByIDAndOwner(tx, ctx, triggerID, owner, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	return trigger, tx, nil
-}
-
 func (r *Repository) getTriggerByIDAndOwner(tx *sql.Tx, ctx context.Context, triggerID string, owner string, forUpdate bool) (*models.Trigger, error) {
 	if triggerID == "" {
 		return nil, richerrors.Error{
@@ -245,8 +226,19 @@ func (r *Repository) getTriggerByIDAndOwner(tx *sql.Tx, ctx context.Context, tri
 	return trigger, nil
 }
 
-func (r *Repository) UpdateTrigger(ctx context.Context, trigger *models.Trigger) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+// UpdateTrigger changes a trigger of the owner's. change gets the row as it is
+// now, locked, and sets only what is to be different: whatever another request
+// or a delivery has written since the caller read the row stays.
+func (r *Repository) UpdateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger)) error {
+	return r.updateTrigger(ctx, triggerID, owner, func(row *models.Trigger) bool {
+		change(row)
+		return true
+	})
+}
+
+// updateTrigger writes the row if change says that it changed it.
+func (r *Repository) updateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger) bool) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return richerrors.Error{
 			ExternalMsg: "Error starting transaction",
@@ -255,34 +247,19 @@ func (r *Repository) UpdateTrigger(ctx context.Context, trigger *models.Trigger)
 		}
 	}
 	defer RollbackTx(ctx, tx)
-	err = r.updateTrigger(tx, ctx, trigger)
+	trigger, err := r.getTriggerByIDAndOwner(tx, ctx, triggerID, owner, true)
 	if err != nil {
 		return err
 	}
-	err = tx.Commit()
-	if err != nil {
-		return richerrors.Error{
-			ExternalMsg: "Failed to commit Update.",
-			Err:         err,
-			Code:        http.StatusInternalServerError,
-		}
+	if !change(trigger) {
+		return nil
 	}
-	return nil
-}
-
-func (r *Repository) UpdateTriggerWithTx(ctx context.Context, tx *sql.Tx, trigger *models.Trigger) error {
-	return r.updateTrigger(tx, ctx, trigger)
-}
-
-func (r *Repository) updateTrigger(tx *sql.Tx, ctx context.Context, trigger *models.Trigger) error {
 	trigger.UpdatedAt = time.Now().UTC()
-	ret, err := trigger.Update(ctx, tx, boil.Blacklist(models.TriggerColumns.ID,
-		models.TriggerColumns.ID,
+	if _, err := trigger.Update(ctx, tx, boil.Blacklist(models.TriggerColumns.ID,
 		models.TriggerColumns.OwnerDid,
 		models.TriggerColumns.Service,
 		models.TriggerColumns.CreatedAt,
-	))
-	if err != nil {
+	)); err != nil {
 		if isDuplicateDisplayNameError(err) {
 			return richerrors.Error{
 				ExternalMsg: "Display name must be unique",
@@ -297,11 +274,11 @@ func (r *Repository) updateTrigger(tx *sql.Tx, ctx context.Context, trigger *mod
 			Code:        http.StatusInternalServerError,
 		}
 	}
-	if ret == 0 {
+	if err := tx.Commit(); err != nil {
 		return richerrors.Error{
-			ExternalMsg: "Webhook not found",
-			Err:         sql.ErrNoRows,
-			Code:        http.StatusNotFound,
+			ExternalMsg: "Failed to commit Update.",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
 		}
 	}
 	return nil

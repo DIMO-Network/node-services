@@ -697,10 +697,24 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			if tt.wantSaved != nil {
 				wantURL := tt.wantSaved(currentURL, newURL)
 				mockRepo.EXPECT().
-					UpdateTrigger(gomock.Any(), gomock.Any()).
-					DoAndReturn(func(_ context.Context, trigger *models.Trigger) error {
-						assert.Equal(t, wantURL, trigger.TargetURI)
-						assert.Equal(t, 0, trigger.FailureCount)
+					UpdateTrigger(gomock.Any(), triggerID, owner, gomock.Any()).
+					DoAndReturn(func(_ context.Context, _, _ string, change func(*models.Trigger)) error {
+						// The row as it is by now: other requests changed it
+						// while this one verified its URL.
+						row := &models.Trigger{
+							ID: triggerID, OwnerDid: owner, TargetURI: currentURL, FailureCount: 5,
+							Status: triggersrepo.StatusFailed, SigningSecret: null.StringFrom("rotated"), CooldownPeriod: 99,
+						}
+						change(row)
+						assert.Equal(t, wantURL, row.TargetURI)
+						assert.Equal(t, 0, row.FailureCount)
+						assert.Equal(t, "rotated", row.SigningSecret.String)
+						assert.Equal(t, 99, row.CooldownPeriod)
+						if s := tt.payload(currentURL, newURL).Status; s != nil {
+							assert.Equal(t, *s, row.Status)
+						} else {
+							assert.Equal(t, triggersrepo.StatusFailed, row.Status, "a status that the request doesn't name")
+						}
 						return nil
 					}).
 					Times(1)
