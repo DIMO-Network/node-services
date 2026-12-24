@@ -4,6 +4,16 @@ DATABASE_URL: "postgres://dimo:dimo@localhost:5432/did_directory?sslmode=disable
 # Required. "prod" on production, elsewhere a name of [a-z0-9-], at most 32. It is
 # inside every DID made here, and a genesis made for another network is refused.
 REGISTRY_NETWORK: "local"
+# Required: the root keys that sign the registry's entries, as a JSON list of
+# {"key": "did:key:z...", "fromN": 1}, here or in a file.
+REGISTRY_ROOT_KEYS: ""
+REGISTRY_ROOT_KEYS_FILE: ""
+# The signed registry entries of this deployment, a JSON list. A registry accepts
+# writes only while its store holds all of them.
+REGISTRY_ENTRIES_FILE: ""
+# The registry's receipt key: a file with a 32-byte seed in hex. Refused on "prod"
+# and on a mirror.
+RECEIPT_KEY_SEED_FILE: ""
 LOG_LEVEL: "info"
 MAX_OPERATIONS_PER_DID: 1000
 EXPORT_PAGE_SIZE: 100

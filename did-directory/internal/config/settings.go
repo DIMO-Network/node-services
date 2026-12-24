@@ -39,15 +39,21 @@ type Settings struct {
 	// a mirror too: nothing that the registry serves can replace it.
 	RegistryRootKeys     string `yaml:"REGISTRY_ROOT_KEYS"`
 	RegistryRootKeysFile string `yaml:"REGISTRY_ROOT_KEYS_FILE"`
+	// RegistryEntriesFile holds the JSON list of the signed registry entries that
+	// the deployment lists (did.DecodeSignedEntries). A registry accepts writes
+	// only while its store holds every one of them. It applies none itself,
+	// except to an in-memory store.
+	RegistryEntriesFile string `yaml:"REGISTRY_ENTRIES_FILE"`
 	// ReceiptKeySeedFile holds the 32-byte ML-DSA-65 seed of the registry's
 	// receipt key, in hex. It is for a registry outside AWS and for local runs:
 	// prod refuses it, and so does a mirror, which signs no receipts.
 	ReceiptKeySeedFile string `yaml:"RECEIPT_KEY_SEED_FILE"`
 
-	// RootPins and ReceiptKey are the parsed forms LoadConfig fills in.
-	// ReceiptKey is nil without a seed.
-	RootPins   []did.RootPin `yaml:"-"`
-	ReceiptKey didkey.Signer `yaml:"-"`
+	// RootPins, RegistryEntries and ReceiptKey are the parsed forms LoadConfig
+	// fills in. ReceiptKey is nil without a seed.
+	RootPins        []did.RootPin     `yaml:"-"`
+	RegistryEntries []did.SignedEntry `yaml:"-"`
+	ReceiptKey      didkey.Signer     `yaml:"-"`
 
 	// UpstreamURL, when set, runs the directory as a verified read-only
 	// mirror of the central registry at that URL: it pulls GET /export,
@@ -175,6 +181,7 @@ func LoadConfig(path string) (*Settings, error) {
 	}{
 		{"REGISTRY_ROOT_KEYS", &s.RegistryRootKeys},
 		{"REGISTRY_ROOT_KEYS_FILE", &s.RegistryRootKeysFile},
+		{"REGISTRY_ENTRIES_FILE", &s.RegistryEntriesFile},
 		{"RECEIPT_KEY_SEED_FILE", &s.ReceiptKeySeedFile},
 		{"RATE_LIMIT_RPS", &s.RateLimitRPS},
 		{"RATE_LIMIT_BURST", &s.RateLimitBurst},
@@ -219,7 +226,7 @@ func LoadConfig(path string) (*Settings, error) {
 		return nil, fmt.Errorf("REGISTRY_NETWORK: %w", err)
 	}
 
-	if err := s.loadRegistryKeys(); err != nil {
+	if err := s.loadRegistry(); err != nil {
 		return nil, err
 	}
 
@@ -240,8 +247,8 @@ func LoadConfig(path string) (*Settings, error) {
 	return s, nil
 }
 
-// loadRegistryKeys fills in RootPins and ReceiptKey.
-func (s *Settings) loadRegistryKeys() error {
+// loadRegistry fills in RootPins, RegistryEntries and ReceiptKey.
+func (s *Settings) loadRegistry() error {
 	name, roots := "REGISTRY_ROOT_KEYS", []byte(s.RegistryRootKeys)
 	switch {
 	case s.RegistryRootKeys != "" && s.RegistryRootKeysFile != "":
@@ -258,6 +265,16 @@ func (s *Settings) loadRegistryKeys() error {
 	var err error
 	if s.RootPins, err = did.ParseRootPins(roots); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
+	}
+
+	if s.RegistryEntriesFile != "" {
+		data, err := os.ReadFile(s.RegistryEntriesFile)
+		if err == nil {
+			s.RegistryEntries, err = did.DecodeSignedEntries(data)
+		}
+		if err != nil {
+			return fmt.Errorf("REGISTRY_ENTRIES_FILE: %w", err)
+		}
 	}
 
 	if s.ReceiptKeySeedFile == "" {

@@ -49,6 +49,11 @@ func main() {
 		log.Fatal().Err(err).Msg("Failed to open the store")
 	}
 	defer func() { _ = st.Close() }()
+	if cfg.UpstreamURL == "" {
+		if err := st.WriteReady(ctx); err != nil {
+			log.Error().Err(err).Msg("The registry takes no writes until this is put right")
+		}
+	}
 
 	// A mirror syncs from the central registry and serves only reads.
 	var opts []server.Option
@@ -95,13 +100,13 @@ func main() {
 	}
 }
 
-// openStore opens the store that cfg names, to write with cfg's receipt key. A
-// mirror has none.
+// openStore opens the store that cfg names, to write with cfg's receipt key and
+// only while the store holds the entries cfg lists. A mirror does neither.
 func openStore(ctx context.Context, cfg *config.Settings, allowMemory bool, log zerolog.Logger) (store.Store, error) {
 	if cfg.UpstreamURL == "" && cfg.ReceiptKey == nil {
 		return nil, errors.New("a registry needs a receipt key, which signs every record it stores: set RECEIPT_KEY_SEED_FILE")
 	}
-	opts := store.Options{Network: cfg.RegistryNetwork, RootPins: cfg.RootPins, ReceiptKey: cfg.ReceiptKey}
+	opts := store.Options{Network: cfg.RegistryNetwork, RootPins: cfg.RootPins, ReceiptKey: cfg.ReceiptKey, Required: cfg.RegistryEntries}
 	if cfg.DatabaseURL != "" {
 		st, err := store.NewPostgresStore(ctx, cfg.DatabaseURL, opts, log)
 		if err != nil {
@@ -116,6 +121,15 @@ func openStore(ctx context.Context, cfg *config.Settings, allowMemory bool, log 
 	st, err := store.NewMemoryStore(opts)
 	if err != nil {
 		return nil, err
+	}
+	// No other process can reach this memory, so what applies the entries to a
+	// database cannot do it here. A mirror gets them from the registry.
+	if cfg.UpstreamURL == "" {
+		for _, e := range cfg.RegistryEntries {
+			if _, err := st.ApplyEntry(ctx, e, false); err != nil {
+				return nil, fmt.Errorf("apply registry entry %d: %w", e.Entry.N, err)
+			}
+		}
 	}
 	log.Warn().Msg("Using in-memory store (ALLOW_MEMORY_STORE=true)")
 	return st, nil

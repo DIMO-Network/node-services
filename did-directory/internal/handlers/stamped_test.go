@@ -43,6 +43,8 @@ func TestSubmit_StoreRefusals(t *testing.T) {
 		"after the sunset":   {&store.Refused{Err: did.ErrClassicalAfterSunset}, http.StatusBadRequest, did.ErrClassicalAfterSunset.Error(), ""},
 		"the controller":     {&store.Refused{Err: did.ErrStaleControllerHead}, http.StatusBadRequest, did.ErrStaleControllerHead.Error(), ""},
 		"the skew":           {&store.Refused{Err: errors.New("effectiveAt must be within 5m0s of the directory clock")}, http.StatusBadRequest, "effectiveAt must be within 5m0s of the directory clock", ""},
+		"the write gate":     {fmt.Errorf("%w: entry 2 is not stored", store.ErrWriteGate), http.StatusServiceUnavailable, did.ErrWriteGate.Error(), "5"},
+		"the freeze":         {store.ErrClassicalFrozen, http.StatusServiceUnavailable, did.ErrClassicalFrozen.Error(), "5"},
 		"the clocks":         {fmt.Errorf("%w: by 3s", store.ErrClockSkew), http.StatusServiceUnavailable, did.ErrClockSkew.Error(), "5"},
 		"the receipt key":    {fmt.Errorf("%w: seq 7", store.ErrReceiptKeyNotInForce), http.StatusServiceUnavailable, did.ErrReceiptKeyNotInForce.Error(), "5"},
 		"a database failure": {errors.New("connection refused"), http.StatusInternalServerError, "failed to store operation", ""},

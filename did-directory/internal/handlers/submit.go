@@ -123,7 +123,7 @@ const retryAfterSeconds = "5"
 // now, or this kind of write, and nil if err is something else. The answer shows
 // the reason alone: what err adds to it is for the log.
 func cannotWrite(err error) error {
-	for _, reason := range []error{store.ErrClockSkew, store.ErrReceiptKeyNotInForce} {
+	for _, reason := range []error{store.ErrWriteGate, store.ErrClassicalFrozen, store.ErrClockSkew, store.ErrReceiptKeyNotInForce} {
 		if errors.Is(err, reason) {
 			return reason
 		}

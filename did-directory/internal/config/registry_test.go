@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/require"
 )
@@ -116,4 +117,32 @@ func TestLoadConfigReceiptKeySeedFile(t *testing.T) {
 	t.Setenv("RECEIPT_KEY_SEED_FILE", filepath.Join(t.TempDir(), "none"))
 	_, err = LoadConfig("/dev/null")
 	require.ErrorContains(t, err, "RECEIPT_KEY_SEED_FILE")
+}
+
+// The list may be empty, as a new deployment's is, but not unreadable: a gate
+// that was meant to hold writes back would be open.
+func TestLoadConfigRegistryEntriesFile(t *testing.T) {
+	s, err := LoadConfig("/dev/null")
+	require.NoError(t, err)
+	require.Empty(t, s.RegistryEntries)
+
+	fx := storetest.New(t)
+	list := []did.SignedEntry{fx.First, fx.Sign(did.KindSunset, storetest.Ptr("2030-01-01T00:00:00Z"), nil, nil)}
+	raw, err := json.Marshal(list)
+	require.NoError(t, err)
+	t.Setenv("REGISTRY_ENTRIES_FILE", file(t, string(raw)))
+	s, err = LoadConfig("/dev/null")
+	require.NoError(t, err)
+	require.Equal(t, list, s.RegistryEntries)
+
+	t.Setenv("REGISTRY_ENTRIES_FILE", file(t, "[]"))
+	s, err = LoadConfig("/dev/null")
+	require.NoError(t, err)
+	require.Empty(t, s.RegistryEntries)
+
+	for _, path := range []string{filepath.Join(t.TempDir(), "none"), file(t, ""), file(t, "null"), file(t, string(raw[:len(raw)-1])), file(t, `[{"entry":{}}]`)} {
+		t.Setenv("REGISTRY_ENTRIES_FILE", path)
+		_, err = LoadConfig("/dev/null")
+		require.ErrorContains(t, err, "REGISTRY_ENTRIES_FILE")
+	}
 }
