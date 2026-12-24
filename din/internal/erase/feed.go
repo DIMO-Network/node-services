@@ -66,7 +66,9 @@ func (l exportLine) hardCandidate() bool {
 // A head below the cursor means that the directory lost operations, as when it
 // is restored from a backup, and gives their numbers out again. The feed is then
 // read again from the start, once in a Poll: deletes already recorded are
-// skipped, so a head that was wrong for a moment costs no more than the reading.
+// skipped, so a head that was wrong for a moment costs no more than the reading. The
+// head is compared with the cursor from before the page: the directory reads its head
+// first, so the page may have an operation past it.
 func (f *Feed) Poll(ctx context.Context) (added int, err error) {
 	cur, err := readCursor(ctx, f.DB)
 	if err != nil {
@@ -74,7 +76,8 @@ func (f *Feed) Poll(ctx context.Context) (added int, err error) {
 	}
 	wentBack := false
 	for {
-		n, last, head, perr := f.page(ctx, cur)
+		asked := cur
+		n, last, head, perr := f.page(ctx, asked)
 		added += n
 		if last > cur {
 			cur = last
@@ -82,13 +85,13 @@ func (f *Feed) Poll(ctx context.Context) (added int, err error) {
 		if perr != nil {
 			return added, perr
 		}
-		if head < cur {
+		if head < asked {
 			if wentBack {
-				return added, fmt.Errorf("export: the head is %d, again below what was read (%d)", head, cur)
+				return added, fmt.Errorf("export: the head is %d, again below what was read (%d)", head, asked)
 			}
 			wentBack = true
 			eraseFeedWentBackTotal.Inc()
-			f.Log.Error().Int64("cursor", cur).Int64("head", head).Msg("erase: the directory's feed went back, as after a restore; reading it again from the start")
+			f.Log.Error().Int64("cursor", asked).Int64("head", head).Msg("erase: the directory's feed went back, as after a restore; reading it again from the start")
 			cur = 0
 			if err := inTxn(ctx, f.DB, func(conn *sql.Conn) error { return saveCursorOn(ctx, conn, 0, f.now()) }); err != nil {
 				return added, err

@@ -356,3 +356,29 @@ func TestFeed_LowHeadForAMoment(t *testing.T) {
 	assert.ErrorContains(t, err, "below")
 	assert.LessOrEqual(t, n, 4)
 }
+
+// The directory reads its head before the page, so an operation that is written in
+// between is on the page, past the head. That is growth, and nothing is read again.
+func TestFeed_LinePastTheHead(t *testing.T) {
+	db := openTestDB(t)
+	head, asked := 3, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		w.Header().Set("X-Registry-Seq", strconv.Itoa(head))
+		head++
+		for seq := after + 1; seq <= head; seq++ {
+			_, _ = fmt.Fprintln(w, createLine(int64(seq), "did:dimo:c").json)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	before := testutil.ToFloat64(eraseFeedWentBackTotal)
+	f := &Feed{BaseURL: srv.URL, HTTP: srv.Client(), Control: &fakeControl{}, DB: db}
+	for polls := 1; polls <= 3; polls++ {
+		_, err := f.Poll(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, polls, asked, "one request a poll")
+		assert.Equal(t, int64(3+polls), cursor(t, db))
+	}
+	assert.Equal(t, before, testutil.ToFloat64(eraseFeedWentBackTotal))
+}
