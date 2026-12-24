@@ -136,11 +136,11 @@ type Options struct {
 	memories *memories
 }
 
-// New builds the Fiber app.
 // maxBodyBytes caps a request body. A record may have maxRecordBytes, and the
 // same record takes more written out.
 const maxBodyBytes = 256 << 10
 
+// New builds the Fiber app.
 func New(o Options) *fiber.App {
 	if o.PageSize <= 0 {
 		o.PageSize = 100
