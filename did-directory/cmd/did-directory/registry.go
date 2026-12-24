@@ -175,11 +175,18 @@ func (t *registryTool) confirm(yes bool, question string) error {
 		return errors.New("not confirmed, and nothing was done: run it on a terminal, or read the above and add --yes")
 	}
 	t.note("%s Type yes to go on: ", question)
-	answer, _ := bufio.NewReader(t.stdin).ReadString('\n')
-	if strings.TrimSpace(answer) != "yes" {
+	answer, err := bufio.NewReader(t.stdin).ReadString('\n')
+	if err != nil {
+		t.note("\n") // Nobody pressed return.
+	}
+	switch strings.TrimSpace(answer) {
+	case "yes":
+		return nil
+	case "":
+		return errors.New("not confirmed, and nothing was done: where nobody can answer, read the above and add --yes")
+	default:
 		return errors.New("not confirmed, and nothing was done")
 	}
-	return nil
 }
 
 // fingerprint names a key in what a person reads and compares: the first 80 bits

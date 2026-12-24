@@ -78,7 +78,7 @@ func (t *registryTool) apply(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(pending) == 0 {
-		if err := t.say("The database holds all %d entries of the list: nothing to apply\n", len(list)); err != nil {
+		if err := t.say("The database holds every entry of the list (%d): nothing to apply\n", len(list)); err != nil {
 			return err
 		}
 	}
@@ -126,8 +126,8 @@ func (t *registryTool) showJumps(entries []did.SignedEntry, head int64) bool {
 		e := &entries[i].Entry
 		if e.LastSeq != nil && *e.LastSeq > head {
 			t.note("entry %d (%s) was signed for a log that had reached seq %d, and this one ends at seq %d.\n"+
-				"The sequence moves from seq %d to seq %d, and the entry goes to seq %d. The %d seqs in between stay unused.\n",
-				e.N, e.Kind, *e.LastSeq, head, head, *e.LastSeq, *e.LastSeq+1, *e.LastSeq-head)
+				"The sequence moves from seq %d to seq %d, which skips %d, and the entry goes to seq %d.\n",
+				e.N, e.Kind, *e.LastSeq, head, head, *e.LastSeq, *e.LastSeq-head, *e.LastSeq+1)
 			jumps = true
 			head = *e.LastSeq
 		}
