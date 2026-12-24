@@ -117,6 +117,9 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		}
 		repo.SetCipher(cipher)
 	}
+	if err := repo.CheckSigningSecrets(ctx); err != nil {
+		return nil, err
+	}
 
 	webhookCache, err := startWebhookCache(ctx, settings, repo)
 	if err != nil {

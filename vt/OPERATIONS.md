@@ -105,6 +105,27 @@ Verify with `/health` and `triggers-state dump` / `triggers-dlq list`.
 
 ---
 
+## Encrypting the signing secrets
+
+vt signs each call of a webhook with a secret that is in its database. With
+`SIGNING_SECRET_KEY_HEX` (64 hex characters, as from `openssl rand -hex 32`) it
+stores these secrets encrypted. The setting is optional. Without it whoever can
+read the database or a backup of it can sign calls as vt.
+
+- **Setting it** changes nothing for the webhooks that are there: their secrets
+  stay stored as they are, and calls are signed as before. A secret is encrypted
+  when its owner rotates it, and those of new webhooks are from the start. While
+  replicas without the key still run, their calls of such a webhook are unsigned.
+- **Once set it has to stay**, and be kept where the backups of the database are not.
+  With another key, or without one, vt doesn't start while a webhook has an
+  encrypted secret, and says how many can't be read. Give it the old key again.
+- **There is no change of key.** If it is lost, set `signing_secret` to NULL in the
+  table `triggers` where it is longer than 64 characters. Those webhooks send
+  unsigned calls until their owners ask for a new secret with `rotate-secret`.
+- The migration that made room for encrypted secrets can't be undone while there are any.
+
+---
+
 ## Common incidents
 
 ### Webhook deliveries silently failing

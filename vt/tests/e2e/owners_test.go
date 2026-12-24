@@ -41,9 +41,15 @@ type node struct {
 	hang     chan struct{} // calls to a path with "hang" stay open until it is closed
 	mu       sync.Mutex
 	calls    map[string][]time.Time // by path
+	last     map[string]sentCall    // the last of them
 }
 
-func startNode(t *testing.T) *node {
+type sentCall struct {
+	header http.Header
+	body   string
+}
+
+func startNode(t *testing.T, change ...func(*config.Settings)) *node {
 	t.Helper()
 	tc := GetTestServices(t)
 	server, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true})
@@ -62,9 +68,12 @@ func startNode(t *testing.T) *node {
 	settings.MaxWebhookFailureCount = 5
 	settings.APIRateLimitRPS = 0
 	settings.NATS.Mode, settings.NATS.URL = "exclusive", server.ClientURL()
+	for _, c := range change {
+		c(&settings)
+	}
 	require.NoError(t, settings.Validate())
 
-	n := &node{t: t, tc: tc, hang: make(chan struct{}), calls: map[string][]time.Time{}}
+	n := &node{t: t, tc: tc, hang: make(chan struct{}), calls: map[string][]time.Time{}, last: map[string]sentCall{}}
 	n.app, err = app.CreateServers(t.Context(), &settings, zerolog.New(os.Stdout).Level(zerolog.ErrorLevel))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -77,12 +86,14 @@ func startNode(t *testing.T) *node {
 	running.Go(func() { _ = n.app.Dispatcher.Run(ctx) })
 	running.Go(func() { _ = n.app.AuditQueue.Run(ctx) })
 	n.endpoint = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if body, _ := io.ReadAll(r.Body); string(body) == `{"verification": "test"}` {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) == `{"verification": "test"}` {
 			_, _ = w.Write([]byte("token"))
 			return
 		}
 		n.mu.Lock()
 		n.calls[r.URL.Path] = append(n.calls[r.URL.Path], time.Now())
+		n.last[r.URL.Path] = sentCall{r.Header.Clone(), string(body)}
 		n.mu.Unlock()
 		if strings.Contains(r.URL.Path, "hang") {
 			<-n.hang
@@ -129,13 +140,13 @@ func (n *node) api(d *developer, method, path string, body any) string {
 }
 
 // webhook makes one that calls path for car.
-func (n *node) webhook(d *developer, metric, condition, path, car string) {
+func (n *node) webhook(d *developer, metric, condition, path, car string) (made struct{ ID, SigningSecret string }) {
 	n.t.Helper()
-	var made struct{ ID string }
 	require.NoError(n.t, json.Unmarshal([]byte(n.api(d, http.MethodPost, "/v1/webhooks", map[string]any{
 		"service": "signals", "metricName": metric, "condition": condition, "targetURL": n.endpoint.URL + path, "verificationToken": "token",
 	})), &made))
 	n.api(d, http.MethodPost, "/v1/webhooks/"+made.ID+"/subscribe/"+car, nil)
+	return made
 }
 
 // send publishes one reading and waits until vt is done with it.

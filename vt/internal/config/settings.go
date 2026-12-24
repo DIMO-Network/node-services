@@ -81,9 +81,9 @@ type Settings struct {
 
 	// SigningSecretKeyHex is a 64-char hex (32-byte) key used to AES-256-GCM
 	// encrypt per-trigger HMAC signing secrets at rest in Postgres. Empty
-	// disables encryption (legacy plaintext storage). Rows written before
-	// the key is enabled remain readable - the cipher falls back to
-	// plaintext when the stored value doesn't look encrypted.
+	// disables encryption (legacy plaintext storage). Secrets stored before
+	// the key is set go on as they are until they are rotated. Once set, the
+	// key has to stay: vt doesn't start when it can't read a secret.
 	SigningSecretKeyHex string `env:"SIGNING_SECRET_KEY_HEX"`
 
 	// WebhookAllowedCIDRs exempts these ranges (e.g. "127.0.0.0/8") from the

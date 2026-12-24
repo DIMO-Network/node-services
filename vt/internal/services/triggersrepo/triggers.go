@@ -58,7 +58,8 @@ func (req CreateTriggerRequest) Validate() error {
 	return nil
 }
 
-// CreateTrigger creates a new trigger/webhook.
+// CreateTrigger creates a new trigger/webhook. The returned one has its signing
+// secret as the owner uses it, not as it is stored.
 func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest) (*models.Trigger, error) {
 	if err := req.Validate(); err != nil {
 		return nil, richerrors.Error{
@@ -148,6 +149,8 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 		}
 	}
 
+	// For the answer to the owner, who gets it only here.
+	trigger.SigningSecret = null.StringFrom(plaintextSecret)
 	return trigger, nil
 }
 

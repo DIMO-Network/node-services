@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/did"
+	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/aarondl/sqlboiler/v4/boil"
@@ -1700,6 +1702,44 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 			assert.Equal(t, status, updatedTrigger.Status)
 		}
 	})
+}
+
+// The longest that the API and the settings let through, of characters that an
+// index can't compress.
+func TestTheLongestValuesFit(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	cipher, err := secrets.NewAESGCM(make([]byte, 32))
+	require.NoError(t, err)
+	repo.SetCipher(cipher)
+	long := func(prefix string, n int) string {
+		hex, err := randomHex(n)
+		require.NoError(t, err)
+		return prefix + hex[:n-len(prefix)]
+	}
+	req := CreateTriggerRequest{
+		Service: ServiceSignal, MetricName: long("vss.", 256), Condition: long("", 2048), TargetURI: long("https://", 2048),
+		Description: long("", 2048), DisplayName: long("", 256), OwnerDID: long("did:dimo:", did.MaxLen), Status: StatusEnabled, CooldownPeriod: 2592000,
+	}
+	made, err := repo.CreateTrigger(t.Context(), req)
+	require.NoError(t, err)
+	car := long("did:dimo:", did.MaxLen)
+	failed, err := repo.SubscribeVehicles(t.Context(), req.OwnerDID, made.ID, []string{car}, 0)
+	require.NoError(t, err)
+	require.Empty(t, failed)
+
+	row, err := repo.GetTriggerByIDAndOwner(t.Context(), made.ID, req.OwnerDID)
+	require.NoError(t, err)
+	require.Equal(t, [6]string{req.MetricName, req.Condition, req.TargetURI, req.Description, req.DisplayName, req.OwnerDID},
+		[6]string{row.MetricName, row.Condition, row.TargetURI, row.Description.String, row.DisplayName, row.OwnerDid})
+	subs, err := repo.GetVehicleSubscriptionsByTriggerID(t.Context(), made.ID)
+	require.NoError(t, err)
+	require.Equal(t, car, subs[0].AssetDid)
+	secret, err := repo.DecryptSigningSecret(row.SigningSecret.String)
+	require.NoError(t, err)
+	require.Equal(t, made.SigningSecret.String, secret)
+	require.NotEqual(t, secret, row.SigningSecret.String)
 }
 
 func TestCountsByOwner(t *testing.T) {

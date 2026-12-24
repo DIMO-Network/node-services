@@ -11,9 +11,10 @@
 //     wrapping on top by implementing this interface in a custom package.
 //
 // The default Cipher when no key is configured is Plaintext, which writes
-// and reads the raw secret. That preserves backwards compatibility with the
-// existing schema while letting deployments opt in to encryption by setting
-// SIGNING_SECRET_KEY_HEX to a 64-char hex string (32 bytes).
+// and reads the raw secret. Deployments opt in to encryption by setting
+// SIGNING_SECRET_KEY_HEX to a 64-char hex string (32 bytes). What was stored
+// before is read as it is, and is encrypted when its owner rotates it. The key
+// has to stay from then on: without it the encrypted secrets can't be read.
 package secrets
 
 import (
@@ -35,16 +36,35 @@ type Cipher interface {
 }
 
 // Plaintext is the no-op cipher used when SIGNING_SECRET_KEY_HEX is unset.
-// Existing rows continue to round-trip unchanged.
+// It reads no encrypted secret: signing with the stored text would look like a
+// forgery to the receiver.
 type Plaintext struct{}
 
 func (Plaintext) Encrypt(s string) (string, error) { return s, nil }
-func (Plaintext) Decrypt(s string) (string, error) { return s, nil }
+func (Plaintext) Decrypt(s string) (string, error) {
+	if encrypted(s) != nil {
+		return "", errors.New("secrets: the secret is encrypted, and SIGNING_SECRET_KEY_HEX is not set")
+	}
+	return s, nil
+}
+
+// secretSize is how many bytes a signing secret has; it is stored as their hex.
+const secretSize = 32
+
+// encrypted returns the bytes of an encrypted secret, and nil for one that is
+// stored as it is. Both are hex, and a nonce and a tag make the encrypted one
+// longer.
+func encrypted(stored string) []byte {
+	raw, err := hex.DecodeString(stored)
+	if err != nil || len(raw) <= secretSize {
+		return nil
+	}
+	return raw
+}
 
 // AESGCM encrypts each secret with a fresh 96-bit nonce, prefixed to the
 // ciphertext: storage layout is base16(nonce || ciphertext). The output is
-// distinguishable from plaintext by length (32 hex prefix for nonce) and by
-// the leading byte being valid hex, so we don't need a magic prefix.
+// distinguishable from a stored plaintext by its length (see encrypted).
 type AESGCM struct {
 	aead cipher.AEAD
 }
@@ -77,23 +97,16 @@ func (c *AESGCM) Encrypt(plaintext string) (string, error) {
 	return hex.EncodeToString(out), nil
 }
 
-// Decrypt accepts either a hex-encoded encrypted blob or, for backwards
-// compatibility with rows persisted before encryption was enabled, a raw
-// plaintext secret. Heuristic: if the input hex-decodes AND the decoded
-// length is at least nonce + 16 (auth tag), treat as encrypted; otherwise
-// return as-is.
+// Decrypt accepts either a hex-encoded encrypted blob or a secret that was stored
+// before encryption was enabled, which it returns as it is.
 func (c *AESGCM) Decrypt(stored string) (string, error) {
-	raw, err := hex.DecodeString(stored)
-	if err != nil || len(raw) < c.aead.NonceSize()+16 {
-		// Doesn't look like our encrypted format. Treat as legacy plaintext.
-		return stored, nil //nolint:nilerr // not our encrypted format: legacy plaintext, returned as stored
+	raw := encrypted(stored)
+	if raw == nil {
+		return stored, nil
 	}
 	nonce, ct := raw[:c.aead.NonceSize()], raw[c.aead.NonceSize():]
 	pt, err := c.aead.Open(nil, nonce, ct, nil)
 	if err != nil {
-		// Looked like ciphertext but auth failed. Could be legacy plaintext
-		// that happens to hex-decode; surface a clear error rather than
-		// silently mishandling.
 		return "", errors.New("secrets: decrypt failed (auth tag mismatch); is SIGNING_SECRET_KEY_HEX wrong?")
 	}
 	return string(pt), nil
