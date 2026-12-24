@@ -63,7 +63,7 @@ func checkDomain(domain string) error {
 }
 
 // Frame returns 0x00 ‖ u8(len(domain)) ‖ domain ‖ msg, which is FIPS 204's
-// message representative for a signature over msg with domain as its context.
+// formatted message M′ for a signature over msg with domain as its context.
 //
 // ECDSA signs the SHA-256 of it. The leading zero byte keeps such a signature
 // apart from one over a JSON document, a sign-in text or a JWS, none of which
@@ -131,10 +131,7 @@ func (k *PublicKey) VerifyDomain(domain string, msg []byte, sig string) error {
 		return err
 	}
 	if k.mldsa != nil {
-		if err := mldsa.Verify(k.mldsa, msg, raw, &mldsa.Options{Context: domain}); err != nil {
-			return ErrBadSignature
-		}
-		return nil
+		return k.verifyMLDSA(msg, raw, domain)
 	}
 	return k.verifyECDSA(sha256.Sum256(Frame(domain, msg)), raw)
 }

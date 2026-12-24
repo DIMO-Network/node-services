@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -52,11 +53,19 @@ func (s *localSigner) SignDomain(_ context.Context, domain string, msg []byte) (
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// NewECDSASigner returns a Signer for a P-256 key. Other curves are refused.
+// NewECDSASigner returns a Signer for a P-256 key. Other curves are refused,
+// and so is a key that is not whole: a missing or off-curve public point, or a
+// private scalar that is out of range or belongs to another public key.
 func NewECDSASigner(key *ecdsa.PrivateKey) (Signer, error) {
+	if key == nil || key.Curve == nil {
+		return nil, errors.New("no ECDSA private key")
+	}
 	pub, err := FromECDSA(&key.PublicKey)
 	if err != nil {
 		return nil, err
+	}
+	if err := checkECDSAKey(key); err != nil {
+		return nil, fmt.Errorf("invalid P-256 private key: %w", err)
 	}
 	return newLocalSigner(pub, func(domain string, msg []byte) ([]byte, error) {
 		hash := sha256.Sum256(Frame(domain, msg))
@@ -69,6 +78,31 @@ func NewECDSASigner(key *ecdsa.PrivateKey) (Signer, error) {
 		s.FillBytes(rs[coordSize:])
 		return NormalizeLowS(AlgES256, rs)
 	}), nil
+}
+
+// checkECDSAKey reports whether key's public point is on its curve and is the
+// one its private scalar derives. A signer built from any other key would name
+// a did:key that none of its signatures verify under.
+func checkECDSAKey(key *ecdsa.PrivateKey) error {
+	// The standard library's encoders dereference these.
+	if key.X == nil || key.Y == nil || key.D == nil {
+		return errors.New("missing public point or private scalar")
+	}
+	if _, err := key.PublicKey.Bytes(); err != nil {
+		return err
+	}
+	d, err := key.Bytes()
+	if err != nil {
+		return err
+	}
+	derived, err := ecdsa.ParseRawPrivateKey(key.Curve, d)
+	if err != nil {
+		return err
+	}
+	if !derived.PublicKey.Equal(&key.PublicKey) {
+		return errors.New("public key does not match the private scalar")
+	}
+	return nil
 }
 
 // NewSecp256k1Signer returns a Signer for a secp256k1 key.
@@ -89,6 +123,10 @@ func NewSecp256k1Signer(key *secp256k1.PrivateKey) Signer {
 // is refused. Signing is hedged, FIPS 204's default: fresh randomness goes into
 // every signature, so two signatures over the same message differ.
 func NewMLDSASigner(key *mldsa.PrivateKey) (Signer, error) {
+	// PublicKey of a zero key has no parameter set, and asking for it panics.
+	if key == nil || *key == (mldsa.PrivateKey{}) {
+		return nil, errors.New("no ML-DSA private key")
+	}
 	pub, err := FromMLDSA(key.PublicKey())
 	if err != nil {
 		return nil, err

@@ -34,3 +34,9 @@ func TestDecodeCanonical(t *testing.T) {
 		assert.Nil(t, got, name)
 	}
 }
+
+// The sentinel also covers a high-s ECDSA signature and a commitment of the
+// wrong length, so its text does not name base64url.
+func TestErrNonCanonicalText(t *testing.T) {
+	assert.EqualError(t, ErrNonCanonical, "not canonical")
+}

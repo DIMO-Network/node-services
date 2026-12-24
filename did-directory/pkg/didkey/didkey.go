@@ -6,8 +6,8 @@
 //
 // Signer and VerifyDomain are the did:dimo form: every signature names what it
 // is for (the Domain constants) and has one valid encoding. Verify and
-// VerifyContext are the primitive a JWS needs, with no domain and with either
-// ECDSA s accepted.
+// VerifyContext are the primitive a JWS needs: unframed, and with either ECDSA
+// s accepted. Every did:dimo signature must be checked with VerifyDomain.
 package didkey
 
 import (
@@ -168,7 +168,11 @@ func (k *PublicKey) Verify(data []byte, sig string) error {
 // context.
 func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error {
 	if k.mldsa != nil {
-		return k.verifyMLDSA(data, sig, context)
+		raw, err := decodeSignature(sig, k.mldsa.Parameters().SignatureSize())
+		if err != nil {
+			return fmt.Errorf("decode signature: %w", err)
+		}
+		return k.verifyMLDSA(data, raw, context)
 	}
 	if context != "" {
 		return errors.New("context not supported for ECDSA")
@@ -207,12 +211,9 @@ func (k *PublicKey) verifyECDSA(hash [sha256.Size]byte, raw []byte) error {
 	}
 }
 
-func (k *PublicKey) verifyMLDSA(data []byte, sig string, context string) error {
-	want := k.mldsa.Parameters().SignatureSize()
-	raw, err := decodeSignature(sig, want)
-	if err != nil {
-		return fmt.Errorf("decode signature: %w", err)
-	}
+// verifyMLDSA checks raw, a pure FIPS 204 signature over data bound to
+// context.
+func (k *PublicKey) verifyMLDSA(data, raw []byte, context string) error {
 	if err := mldsa.Verify(k.mldsa, data, raw, &mldsa.Options{Context: context}); err != nil {
 		return ErrBadSignature
 	}

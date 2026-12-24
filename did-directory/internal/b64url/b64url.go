@@ -10,7 +10,7 @@ import (
 
 // ErrNonCanonical means a string is not the one base64url encoding, without
 // padding, of the bytes it stands for.
-var ErrNonCanonical = errors.New("not canonical base64url")
+var ErrNonCanonical = errors.New("not canonical")
 
 // Decode decodes unpadded base64url and accepts only the string that encoding
 // the result gives back. Go's decoder alone also takes non-zero trailing bits

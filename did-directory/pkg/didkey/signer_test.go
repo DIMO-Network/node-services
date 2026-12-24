@@ -91,3 +91,39 @@ func TestSignerRefusesEmptyDomain(t *testing.T) {
 		assert.Error(t, err, f.alg)
 	}
 }
+
+// A key that could not have been generated or parsed is an error, not a panic
+// and not a signer whose signatures never verify.
+func TestECDSASignerRefusesBrokenKey(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	offCurve := new(big.Int).Add(key.Y, big.NewInt(1))
+	for name, broken := range map[string]*ecdsa.PrivateKey{
+		"nil key":           nil,
+		"zero key":          {},
+		"no public point":   {PublicKey: ecdsa.PublicKey{Curve: elliptic.P256()}, D: key.D},
+		"off-curve point":   {PublicKey: ecdsa.PublicKey{Curve: elliptic.P256(), X: key.X, Y: offCurve}, D: key.D},
+		"no private scalar": {PublicKey: key.PublicKey},
+		"zero scalar":       {PublicKey: key.PublicKey, D: new(big.Int)},
+		"another key's D":   {PublicKey: key.PublicKey, D: other.D},
+	} {
+		assert.NotPanics(t, func() {
+			s, err := NewECDSASigner(broken)
+			assert.Error(t, err, name)
+			assert.Nil(t, s, name)
+		}, name)
+	}
+}
+
+func TestMLDSASignerRefusesZeroKey(t *testing.T) {
+	for name, broken := range map[string]*mldsa.PrivateKey{"nil key": nil, "zero key": {}} {
+		assert.NotPanics(t, func() {
+			s, err := NewMLDSASigner(broken)
+			assert.Error(t, err, name)
+			assert.Nil(t, s, name)
+		}, name)
+	}
+}
