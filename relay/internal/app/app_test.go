@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/defaultmodule"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -152,11 +155,17 @@ func (r *relayed) arrives(want ...float64) {
 // built is the relay as New puts it together, for the servers of w.
 func built(t *testing.T, w *worldtest.World, opts ...Option) *App {
 	t.Helper()
+	return builtWith(t, w, func(*Settings) {}, opts...)
+}
+
+func builtWith(t *testing.T, w *worldtest.World, change func(*Settings), opts ...Option) *App {
+	t.Helper()
 	keys := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(rw, `{"keys":[]}`) }))
 	t.Cleanup(keys.Close)
 	s := settings(t)
 	s.DatabaseURL, s.DauthJWKSURL, s.SessionJWKSURL = pgtest.URL(t), keys.URL, keys.URL
 	s.NodeControlURL, s.IdentityURL, s.DirectoryURL, s.OrgHostURL = w.NodeControl.URL, w.Identity.URL, w.Directory.URL, w.OrgHost.URL
+	change(&s)
 	a, err := New(t.Context(), s, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...)
 	require.NoError(t, err)
 	t.Cleanup(a.store.Close)
@@ -191,6 +200,86 @@ func TestNew_ProductionsLimits(t *testing.T) {
 	assert.Equal(t, contract, w.Contract)
 	assert.Equal(t, intervals{feed: 5 * time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
 	assert.Equal(t, 24*time.Hour, goneAfter)
+	assert.Equal(t, 30*24*time.Hour, keepStopped)
+}
+
+// The numbers of vehicles from the settings are what the store holds to.
+func TestNew_VehicleLimits(t *testing.T) {
+	for what, c := range map[string]struct {
+		perNode, total int
+		node           string // of the second vehicle
+		want           error
+	}{
+		"a node": {1, 10, "acme", links.ErrNodeFull},
+		"all":    {10, 1, "b", links.ErrRelayFull},
+	} {
+		t.Run(what, func(t *testing.T) {
+			a := builtWith(t, worldtest.New(t), func(s *Settings) { s.MaxPerNode, s.MaxTotal = c.perNode, c.total })
+			l := links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)}
+			_, _, err := a.store.Connect(t.Context(), l)
+			require.NoError(t, err)
+			l.TokenID, l.VehicleDID, l.NodeID = 2, did("car2"), c.node
+			_, _, err = a.store.Connect(t.Context(), l)
+			assert.ErrorIs(t, err, c.want)
+		})
+	}
+}
+
+// lines is a log that a test reads while it is written.
+type lines struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lines) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// Tidying up is three things: rows stopped for over 30 days and proofs past their
+// time go, and nodes that are gone are looked for. One that fails holds up neither
+// of the others.
+func TestLead_TidiesUp(t *testing.T) {
+	const never = time.Hour
+	w := worldtest.New(t)
+	w.SetNodes() // no node at all while a vehicle is connected: looking for gone ones says so
+	log := &lines{}
+	var url string
+	a := builtWith(t, w, func(s *Settings) { url = s.DatabaseURL }, func(a *App) {
+		a.every = intervals{feed: never, sweep: never, owners: never, tidy: 20 * time.Millisecond, lead: 20 * time.Millisecond, retry: 20 * time.Millisecond}
+		a.log = slog.New(slog.NewTextHandler(log, nil))
+	})
+	require.NoError(t, a.manager.Nodes.Refresh(t.Context()))
+	db, err := pgx.Connect(t.Context(), url)
+	require.NoError(t, err)
+	defer func() { _ = db.Close(context.Background()) }()
+	for token, stopped := range map[uint64]string{1: "", 2: "29 days", 3: "31 days"} {
+		_, _, err := a.store.Connect(t.Context(), links.Link{TokenID: token, VehicleDID: did(fmt.Sprint("car", token)), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+		require.NoError(t, err)
+		if stopped != "" {
+			_, err = db.Exec(t.Context(), `UPDATE links SET state = 'stopped', updated_at = now() - $2::interval WHERE token_id = $1`, token, stopped)
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, a.store.UseProof(t.Context(), "key", "old", -time.Minute))
+	require.NoError(t, a.store.UseProof(t.Context(), "key", "new", time.Hour))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); a.lead(ctx) }()
+	defer func() { cancel(); <-done }()
+	require.Eventually(t, func() bool {
+		var linked, proofs string
+		require.NoError(t, db.QueryRow(t.Context(), `SELECT (SELECT string_agg(token_id::text, ',' ORDER BY token_id) FROM links), (SELECT string_agg(jti, ',') FROM proofs)`).Scan(&linked, &proofs))
+		return linked == "1,2" && proofs == "new" && strings.Contains(log.String(), "node-control lists no node")
+	}, 5*time.Second, 20*time.Millisecond)
 }
 
 // The leader does each of its jobs, by itself.
