@@ -1,6 +1,6 @@
 module github.com/DIMO-Network/node-services/did-directory/pkg/relaycert/stepcatest
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/DIMO-Network/node-services v0.0.0

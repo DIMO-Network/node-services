@@ -1,6 +1,6 @@
 module github.com/DIMO-Network/node-services
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cloud.google.com/go/storage v1.72.0
