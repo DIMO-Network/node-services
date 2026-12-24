@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	zlog "github.com/rs/zerolog/log"
@@ -241,10 +242,8 @@ func (l *Lake) Close() error {
 }
 
 func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
-	var setup []string
-	if cfg.ExtensionDir != "" {
-		setup = append(setup, "SET extension_directory = "+sqlString(cfg.ExtensionDir))
-	}
+	setup := duckext.Setup(cfg.ExtensionDir)
+	load := func(names ...string) { setup = append(setup, duckext.Load(cfg.ExtensionDir, names...)...) }
 	if cfg.MemoryLimit != "" {
 		setup = append(setup, "SET memory_limit = "+sqlString(cfg.MemoryLimit))
 	}
@@ -267,19 +266,17 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	// raw_events is SORTED BY (subject,"time") so DuckLake orders rows on write, and
 	// every read uses an explicit ORDER BY — nothing relies on implicit order.
 	setup = append(setup, "SET preserve_insertion_order = false")
-	setup = append(setup, "INSTALL ducklake", "LOAD ducklake")
+	load("ducklake", "httpfs") // httpfs on a local disk too: DuckDB needs it to write an encrypted lake
 
 	if isPostgresDSN(cfg.CatalogDSN) {
-		setup = append(setup, "INSTALL postgres", "LOAD postgres")
+		load("postgres")
 	}
 	if strings.HasPrefix(cfg.DataPath, "s3://") {
-		setup = append(setup, "INSTALL httpfs", "LOAD httpfs", s3SecretSQL(cfg))
+		load("aws") // it has the credential_chain of the secret
+		setup = append(setup, s3SecretSQL(cfg))
 	}
-	if gcsauth.IsGCSPath(cfg.DataPath) {
-		// The GCS bearer secret is written below, between these statements and
-		// the ATTACH, because its token is fetched at run time.
-		setup = append(setup, "INSTALL httpfs", "LOAD httpfs")
-	}
+	// A GCS lake's bearer secret is written below, between these statements and the
+	// ATTACH, because its token is fetched at run time.
 	catalogDSN := withCatalogConnectTimeout(cfg.CatalogDSN)
 	// Same parts/Join shape as s3SecretSQL so adding a third ATTACH option later
 	// can't trip on a hand-managed separator.

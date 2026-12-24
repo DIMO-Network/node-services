@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	zlog "github.com/rs/zerolog/log"
@@ -241,18 +242,16 @@ func bootstrapQueries(cfg Config) []string {
 	// (~168 lines/min at idle) until it was found on 2026-07-29. Keep profiling
 	// out of the bootstrap: the arm/disarm pair must stay on one owned connection.
 
-	// extension_directory must be set before INSTALL/LOAD so pre-baked
-	// extensions (see Dockerfile) are found.
-	if cfg.DuckDBExtensionDir != "" {
-		queries = append(queries, fmt.Sprintf("SET extension_directory = %s", sqlString(cfg.DuckDBExtensionDir)))
-	}
+	// Before any LOAD, so that the image's extensions (see Dockerfile) are found.
+	queries = append(queries, duckext.Setup(cfg.DuckDBExtensionDir)...)
+	load := func(names ...string) { queries = append(queries, duckext.Load(cfg.DuckDBExtensionDir, names...)...) }
 
 	// spatial backs the geofencing location filters (ST_Distance_Sphere / ST_Contains
 	// in aggregations.go). Read/query connections only — its RTreeIndexScanOptimizer
 	// crashes the materializer's DuckLake delta read (see Config.LoadSpatial). Baked
-	// into the image by installext; INSTALL is a no-op when present, LOAD per-connection.
+	// into the image by installext.
 	if cfg.LoadSpatial {
-		queries = append(queries, "INSTALL spatial", "LOAD spatial")
+		load("spatial")
 		// geometry_always_xy=true makes ST_Distance_Sphere read ST_Point(x, y) as
 		// (longitude, latitude) — the order haversineWithinSQL builds. Before DuckDB
 		// 2.0, spatial silently assumed [latitude, longitude] for that function, so
@@ -266,22 +265,18 @@ func bootstrapQueries(cfg Config) []string {
 	if gcsauth.IsGCSPath(cfg.DataPath) {
 		// GCS lake: a bearer-token secret minted from Workload Identity. Its
 		// token changes, so NewService writes it in place of the placeholder.
-		queries = append(queries, "INSTALL httpfs", "LOAD httpfs", gcsSecretPlaceholder)
+		load("httpfs")
+		queries = append(queries, gcsSecretPlaceholder)
 	} else if cfg.S3Enabled {
-		queries = append(queries,
-			"INSTALL httpfs",
-			"LOAD httpfs",
-			"INSTALL aws",
-			"LOAD aws",
-			createS3SecretSQL(cfg),
-		)
+		load("httpfs", "aws") // aws has the credential_chain of the secret
+		queries = append(queries, createS3SecretSQL(cfg))
 	}
 
 	if cfg.DuckLakeEnabled {
-		queries = append(queries, "INSTALL ducklake", "LOAD ducklake")
+		load("ducklake", "httpfs") // httpfs on a local disk too: DuckDB needs it to write an encrypted lake
 		if cfg.CatalogIsPostgres() {
 			// The catalog lives in Postgres; the postgres extension backs it.
-			queries = append(queries, "INSTALL postgres", "LOAD postgres")
+			load("postgres")
 		}
 		queries = append(queries, attachDuckLakeSQL(cfg))
 		// Attach the catalog's side database as "meta" so the materializer can

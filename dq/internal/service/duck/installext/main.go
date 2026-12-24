@@ -8,10 +8,10 @@ package main
 import (
 	"database/sql"
 	"flag"
-	"fmt"
 	"log"
 	"strings"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	_ "github.com/duckdb/duckdb-go/v2"
 )
 
@@ -30,8 +30,10 @@ func main() {
 	}
 	defer db.Close() //nolint:errcheck
 
-	if _, err := db.Exec(fmt.Sprintf("SET extension_directory = '%s'", strings.ReplaceAll(*dir, "'", "''"))); err != nil {
-		log.Fatalf("failed to set extension_directory: %v", err)
+	for _, q := range duckext.Setup(*dir) {
+		if _, err := db.Exec(q); err != nil {
+			log.Fatalf("%s: %v", q, err)
+		}
 	}
 
 	for ext := range strings.SplitSeq(*extensions, ",") {
