@@ -10,8 +10,8 @@
 // identity token of the DID its booking role was written to, so the host's
 // role and policy checks are what bound it.
 //
-// Sync is idempotent: the same agreement at the same instant produces the same
-// writes, so a caller that fails partway simply calls it again. The clock is a
+// Sync is idempotent, and writes only what changed: a caller that fails partway
+// simply calls it again, and one may call it on a timer. The clock is a
 // parameter, as it is for Compile, and no state is kept between calls: what to
 // revoke is derived from the agreement (agreement.Keys), not remembered.
 package booking
@@ -41,6 +41,10 @@ import (
 // ability, which is the host telling the operator its booking role is set up
 // wrong.
 const OpPending = "pending"
+
+// OpUnchanged is the Outcome.Op of a record that was as it should be already, but
+// for the time it was issued. Nothing was written.
+const OpUnchanged = "unchanged"
 
 // Client writes to one org host as a booking service.
 type Client struct {
@@ -81,7 +85,8 @@ type Outcome struct {
 	// Key is the record key written, and URI the record's address.
 	Key string
 	URI string
-	// Op is what the host did: create, update or tombstone, or OpPending.
+	// Op is what the host did: create, update or tombstone, OpPending, or
+	// OpUnchanged for nothing.
 	Op string
 	// CID and Rev identify the commit, when there was one.
 	CID string
@@ -180,10 +185,23 @@ func (c *Client) Sync(ctx context.Context, a *agreement.Agreement, cat agreement
 	return res, nil
 }
 
-// put creates or updates one record.
+// put creates or updates one record, unless the live one says the same: every write
+// is another version of the key, and a host takes only so many.
 func (c *Client) put(ctx context.Context, org, collection, rkey string, record any) (*Outcome, error) {
 	path := recordPath(org, collection, rkey)
-	status, body, err := c.do(ctx, http.MethodPut, path, record)
+	status, body, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusOK && unchanged(collection, "at://"+org+"/"+collection+"/"+rkey, body, record) {
+		out, err := outcome(rkey, body)
+		if err != nil {
+			return nil, err
+		}
+		out.Op = OpUnchanged
+		return out, nil
+	}
+	status, body, err = c.do(ctx, http.MethodPut, path, record)
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +221,41 @@ func (c *Client) put(ctx context.Context, org, collection, rkey string, record a
 	default:
 		return nil, refused(http.MethodPut, path, status, body)
 	}
+}
+
+// unchanged is whether live, the host's answer to a read of uri, has record already.
+// When a grant was issued makes no difference.
+func unchanged(collection, uri string, live []byte, record any) bool {
+	var answer struct {
+		Record json.RawMessage `json:"record"`
+	}
+	want, err := json.Marshal(record)
+	if err != nil || json.Unmarshal(live, &answer) != nil {
+		return false
+	}
+	if collection == delegation.CollectionDelegation {
+		was, err := odrl.Decode(answer.Record)
+		if err != nil {
+			return false
+		}
+		_, is, err := odrl.Normalize(want, uri) // as the host does
+		if err != nil {
+			return false
+		}
+		was.CreatedAt = is.CreatedAt
+		return equal(was, is)
+	}
+	var was, is delegation.CustodyPeriod
+	return json.Unmarshal(answer.Record, &was) == nil && json.Unmarshal(want, &is) == nil && equal(was, is)
+}
+
+func equal(a, b any) bool {
+	x, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b)
+	return err == nil && bytes.Equal(x, y)
 }
 
 // revoke tombstones a record if it is live, and returns nil when there is
