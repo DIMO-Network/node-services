@@ -2,7 +2,6 @@ package documents_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -25,9 +24,7 @@ const docsURL = "https://din.example/v2/documents"
 
 func newChecker(t *testing.T, d *dt.Dauth, publicURL string) *documents.Checker {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	c, err := documents.New(ctx, documents.Config{
+	c, err := documents.New(documents.Config{
 		IssuerURL: d.Issuer,
 		JWKSURL:   d.JWKSURL,
 		Audience:  "din",
@@ -282,7 +279,7 @@ func TestNew_RequiresConfig(t *testing.T) {
 		"no audience": {IssuerURL: d.Issuer, JWKSURL: d.JWKSURL},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := documents.New(context.Background(), cfg); err == nil {
+			if _, err := documents.New(cfg); err == nil {
 				t.Fatal("New should refuse an incomplete config")
 			}
 		})

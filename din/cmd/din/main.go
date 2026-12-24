@@ -565,7 +565,7 @@ func run(log zerolog.Logger) error {
 		DocumentsRequestTimeout:  documentsRequestTimeout,
 	}
 
-	documentsHandler, err := documentsRoute(ctx, settings, handlers, log)
+	documentsHandler, err := documentsRoute(settings, handlers, log)
 	if err != nil {
 		return err
 	}
@@ -707,11 +707,11 @@ func run(log zerolog.Logger) error {
 // v2 documents about did:dimo cars, written under a dauth /exchange token.
 // It is nil, leaving the route off, when DOCUMENTS_TOKEN_JWK_KEY_SET_URL is
 // unset.
-func documentsRoute(ctx context.Context, settings config.Settings, handlers *handler.Handlers, log zerolog.Logger) (http.Handler, error) {
+func documentsRoute(settings config.Settings, handlers *handler.Handlers, log zerolog.Logger) (http.Handler, error) {
 	if settings.DocumentsJWKSURL == "" {
 		return nil, nil
 	}
-	checker, err := documents.New(ctx, documents.Config{
+	checker, err := documents.New(documents.Config{
 		IssuerURL: settings.DocumentsIssuerURL,
 		JWKSURL:   settings.DocumentsJWKSURL,
 		Audience:  settings.DocumentsAudience,

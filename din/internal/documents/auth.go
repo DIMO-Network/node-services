@@ -13,7 +13,6 @@
 package documents
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,10 +21,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
-	"github.com/MicahParks/keyfunc/v3"
+	"github.com/DIMO-Network/node-services/internal/jwks"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
-	"golang.org/x/time/rate"
 )
 
 var (
@@ -42,10 +40,6 @@ var (
 // leeway absorbs clock skew between dauth and din: dauth sets nbf and iat to
 // the second it signs, and the login presents the token right away.
 const leeway = 30 * time.Second
-
-// jwksTimeout bounds one JWKS fetch, so a dauth that does not answer cannot
-// hold din's startup for the library's default minute.
-const jwksTimeout = 10 * time.Second
 
 // Config is what din needs to check /v2/documents writes.
 type Config struct {
@@ -75,34 +69,21 @@ type Checker struct {
 	now       func() time.Time
 }
 
-// New builds a Checker. It fetches dauth's JWKS once now, without failing
-// when dauth does not answer, then refreshes it hourly and on an unknown key
-// id until ctx ends. The latter happens at most every 30 seconds: din often starts
-// before dauth, and keyfunc's own five minutes would refuse documents for as long.
-func New(ctx context.Context, cfg Config) (*Checker, error) {
+// New builds a Checker. It fetches dauth's JWKS for the first request, so din can start
+// before dauth.
+func New(cfg Config) (*Checker, error) {
 	if cfg.IssuerURL == "" || cfg.JWKSURL == "" || cfg.Audience == "" {
 		return nil, errors.New("documents need dauth's issuer URL, its JWKS URL and an audience")
-	}
-	log := cfg.Logger
-	keys, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{cfg.JWKSURL}, keyfunc.Override{
-		HTTPTimeout:       jwksTimeout,
-		RefreshUnknownKID: rate.NewLimiter(rate.Every(30*time.Second), 1),
-		RefreshErrorHandlerFunc: func(u string) func(context.Context, error) {
-			return func(_ context.Context, err error) {
-				log.Warn().Err(err).Str("url", u).Msg("refreshing dauth's JWKS for documents failed")
-			}
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("dauth JWKS: %w", err)
 	}
 	return &Checker{
 		issuer:    strings.TrimRight(cfg.IssuerURL, "/"),
 		audience:  cfg.Audience,
 		publicURL: strings.TrimRight(cfg.PublicURL, "/"),
-		keys:      keys.Keyfunc,
-		proofs:    dpop.NewVerifier(),
-		now:       time.Now,
+		keys: jwks.Remote(cfg.JWKSURL, func(err error) {
+			cfg.Logger.Warn().Err(err).Str("url", cfg.JWKSURL).Msg("fetching dauth's JWKS for documents failed")
+		}).Keyfunc,
+		proofs: dpop.NewVerifier(),
+		now:    time.Now,
 	}, nil
 }
 

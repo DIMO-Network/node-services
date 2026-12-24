@@ -33,7 +33,7 @@ func (identitySplitter) MaybeSplit(_ context.Context, e cloudevent.RawEvent) (cl
 }
 
 func TestDocumentsRoute_OffWithoutJWKS(t *testing.T) {
-	h, err := documentsRoute(context.Background(), config.Settings{}, &handler.Handlers{}, zerolog.Nop())
+	h, err := documentsRoute(config.Settings{}, &handler.Handlers{}, zerolog.Nop())
 	if err != nil || h != nil {
 		t.Fatalf("documentsRoute = %v, %v; want no route", h, err)
 	}
@@ -43,10 +43,8 @@ func TestDocumentsRoute_OffWithoutJWKS(t *testing.T) {
 // the document, and answers the configured browser origins.
 func TestDocumentsRoute_On(t *testing.T) {
 	d := dt.NewDauth(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	pub := &storePublisher{}
-	h, err := documentsRoute(ctx, config.Settings{
+	h, err := documentsRoute(config.Settings{
 		DocumentsIssuerURL:   d.Issuer,
 		DocumentsJWKSURL:     d.JWKSURL,
 		DocumentsAudience:    "din",
