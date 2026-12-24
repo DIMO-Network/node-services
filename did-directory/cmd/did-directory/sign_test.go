@@ -429,6 +429,16 @@ func TestSignAgainstTheStore(t *testing.T) {
 	mustWrite(t, c.pod(dsn, c.path("receipt.seed")), 2)
 	c.refused("signed for a log that ends at", c.cosignArgs(half)...)
 
+	// Of the two clocks the later one counts. A recovery dated too early is weaker,
+	// and nothing could tell. One dated too late is refused until its time has come.
+	for _, off := range []time.Duration{-time.Hour, time.Hour} {
+		c.now = func() time.Time { return time.Now().Add(off) }
+		signedAt, err := time.Parse(timeLayout, *decodeSigned(t, c.ok(c.signArgs("--kind", "receiptRecovery", "--key", fresh)...).stdout).Entry.Value)
+		require.NoError(t, err)
+		assert.WithinDuration(t, time.Now().Add(max(off, 0)), signedAt, 10*time.Second)
+	}
+	c.now = time.Now
+
 	// An old copy of the list would give the new entry a number that is taken.
 	c.writeEntries(c.entries()[:1])
 	c.refused("the database holds entry 2", c.signArgs("--kind", "pqSunset", "--value", future)...)

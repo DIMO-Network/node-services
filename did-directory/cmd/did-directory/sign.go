@@ -257,13 +257,19 @@ type signedLog struct {
 
 // readLog brings the state up to the end of the list. What the database holds is
 // judged at its real place and time.
+//
+// The new entry comes after that, and not before now. Of this process's clock and
+// the database's, now is the later one: a receiptRecovery that is dated too early is
+// weaker than the roots mean it to be, while one that is dated too late only has to
+// wait.
 func (t *registryTool) readLog(ctx context.Context, cfg *config.Settings, listed []did.SignedEntry) (*signedLog, error) {
+	now := t.now().UTC().Truncate(time.Microsecond)
 	if cfg.DatabaseURL == "" {
 		l, err := foldList(cfg.RegistryNetwork, cfg.RootPins, listed)
 		if err != nil {
 			return nil, err
 		}
-		l.at = later(l.at, t.now().UTC().Truncate(time.Microsecond))
+		l.at = later(l.at, now)
 		return l, nil
 	}
 	v, err := look(ctx, cfg, store.Options{Network: cfg.RegistryNetwork, RootPins: cfg.RootPins})
@@ -277,7 +283,7 @@ func (t *registryTool) readLog(ctx context.Context, cfg *config.Settings, listed
 	if err != nil {
 		return nil, err
 	}
-	l := &signedLog{network: cfg.RegistryNetwork, view: v, listed: listed, before: v.State, head: v.Head, at: v.Clock.Truncate(time.Microsecond)}
+	l := &signedLog{network: cfg.RegistryNetwork, view: v, listed: listed, before: v.State, head: v.Head, at: later(now, v.Clock)}
 	if n := len(v.Entries); n > 0 {
 		l.at = later(l.at, v.Entries[n-1].CreatedAt.Add(time.Microsecond))
 	}
