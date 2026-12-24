@@ -122,6 +122,12 @@ type Stored struct {
 // Live reports whether the record has not been tombstoned.
 func (s *Stored) Live() bool { return s.Tombstone == nil }
 
+// PendingPlace is where a list of pending writes goes on: after the one that is there.
+type PendingPlace struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // Pending is a write that needs a second approval before it is committed
 // (plan §3.2 step 4): the record as the author sent it, who sent it, and why
 // it stopped here. It is not in the log; approving it is what commits it.
@@ -296,14 +302,14 @@ type Store interface {
 	DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error)
 	// Authored returns org's live records whose current version was committed
 	// by member after since, ordered by seq.
-	Authored(ctx context.Context, org, member string, since time.Time) (_ []Stored, more bool, err error)
+	Authored(ctx context.Context, org, member string, since time.Time, after int64) (_ []Stored, more bool, err error)
 
 	// AddPending stores a write awaiting approval.
 	AddPending(ctx context.Context, p Pending) error
 	// GetPending returns one pending write, or ErrNotFound.
 	GetPending(ctx context.Context, org, id string) (*Pending, error)
-	// ListPending returns org's pending writes, oldest first.
-	ListPending(ctx context.Context, org string) (_ []Pending, more bool, err error)
+	// ListPending returns org's pending writes, oldest first, after the one at after.
+	ListPending(ctx context.Context, org string, after PendingPlace) (_ []Pending, more bool, err error)
 	// DeletePending removes a pending write, or returns ErrNotFound. It is
 	// called once the write is committed or withdrawn.
 	DeletePending(ctx context.Context, org, id string) error

@@ -166,7 +166,7 @@ func TestPostgres_PostQuantumDIDs(t *testing.T) {
 		acting, err := s.ActingFor(t.Context(), machine, []string{org})
 		require.NoError(t, err)
 		assert.Equal(t, []string{org}, acting)
-		written, _, err := s.Authored(t.Context(), org, machine, time.Time{})
+		written, _, err := s.Authored(t.Context(), org, machine, time.Time{}, 0)
 		require.NoError(t, err)
 		assert.Len(t, written, 2)
 		proof := Proof{JKT: "k", JTI: "1", Subject: machine, Expires: time.Now().Add(time.Hour)}

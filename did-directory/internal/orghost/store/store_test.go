@@ -376,14 +376,14 @@ func TestStore_AuthoredAndDelegationsOver(t *testing.T) {
 			_, err = s.DelegationsOver(ctx, "did:dimo:nobody", tag)
 			assert.True(t, IsNotFound(err))
 
-			byAlice, _, err := s.Authored(ctx, did, "did:dimo:alice", before)
+			byAlice, _, err := s.Authored(ctx, did, "did:dimo:alice", before, 0)
 			require.NoError(t, err)
 			require.Len(t, byAlice, 1, "a is now bob's version")
 			assert.Equal(t, "b", byAlice[0].RKey)
-			byBob, _, err := s.Authored(ctx, did, "did:dimo:bob", before)
+			byBob, _, err := s.Authored(ctx, did, "did:dimo:bob", before, 0)
 			require.NoError(t, err)
 			assert.Len(t, byBob, 2)
-			byBob, _, err = s.Authored(ctx, did, "did:dimo:bob", time.Now().UTC().Add(time.Hour))
+			byBob, _, err = s.Authored(ctx, did, "did:dimo:bob", time.Now().UTC().Add(time.Hour), 0)
 			require.NoError(t, err)
 			assert.Empty(t, byBob)
 
@@ -391,7 +391,7 @@ func TestStore_AuthoredAndDelegationsOver(t *testing.T) {
 			head, _ = s.Head(ctx, did)
 			c5 := commit(did, head, repo.OpTombstone, "network.dimo.delegation", "b", "", "")
 			require.NoError(t, s.AppendAfter(ctx, head, c5))
-			byAlice, _, err = s.Authored(ctx, did, "did:dimo:alice", before)
+			byAlice, _, err = s.Authored(ctx, did, "did:dimo:alice", before, 0)
 			require.NoError(t, err)
 			assert.Empty(t, byAlice)
 		})
@@ -405,7 +405,7 @@ func TestStore_Pending(t *testing.T) {
 			did := newOrg(t, s)
 
 			assert.True(t, IsNotFound(s.AddPending(ctx, Pending{ID: "p0", Org: "did:dimo:nobody", Record: []byte(`{}`)})))
-			_, _, err := s.ListPending(ctx, "did:dimo:nobody")
+			_, _, err := s.ListPending(ctx, "did:dimo:nobody", PendingPlace{})
 			assert.True(t, IsNotFound(err))
 
 			at := time.Now().UTC().Truncate(time.Microsecond)
@@ -422,7 +422,7 @@ func TestStore_Pending(t *testing.T) {
 			_, err = s.GetPending(ctx, did, "p3")
 			assert.True(t, IsNotFound(err))
 
-			list, _, err := s.ListPending(ctx, did)
+			list, _, err := s.ListPending(ctx, did, PendingPlace{})
 			require.NoError(t, err)
 			require.Len(t, list, 2)
 			assert.Equal(t, "p1", list[0].ID, "oldest first")
@@ -430,7 +430,7 @@ func TestStore_Pending(t *testing.T) {
 
 			require.NoError(t, s.DeletePending(ctx, did, "p1"))
 			assert.True(t, IsNotFound(s.DeletePending(ctx, did, "p1")))
-			list, _, err = s.ListPending(ctx, did)
+			list, _, err = s.ListPending(ctx, did, PendingPlace{})
 			require.NoError(t, err)
 			require.Len(t, list, 1)
 			assert.Equal(t, "p2", list[0].ID)

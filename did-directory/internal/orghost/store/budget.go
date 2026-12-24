@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync/atomic"
+	"sync"
 )
 
 // Anybody may write records that a request then has to look at, and all of them
@@ -28,16 +28,42 @@ type Budget struct {
 	Memory *Memory
 
 	held, large, pages int
+	caller             string
 }
 
 // Memory is how much requests may hold together of what they read, in bytes. What a
-// request read counts until Close, as if it kept all of it.
+// request read counts until it is Answered, as if it kept all of it.
 type Memory struct {
 	// All is for all of them, and Large for those that read more than SmallRequest,
 	// so that they leave room for the others.
 	All, Large int64
+	// Each is for all requests of one caller (SetCaller), 0 for no limit.
+	Each int64
 
-	all, large atomic.Int64
+	mu         sync.Mutex
+	all, large int64
+	each       map[string]int64
+}
+
+// take counts all and large more bytes, or fewer, for caller, and is whether that
+// is within the limits.
+func (m *Memory) take(caller string, all, large int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.all += int64(all)
+	m.large += int64(large)
+	var each int64
+	if m.Each > 0 && caller != "" {
+		if m.each == nil {
+			m.each = map[string]int64{}
+		}
+		if each = m.each[caller] + int64(all); each == 0 {
+			delete(m.each, caller)
+		} else {
+			m.each[caller] = each
+		}
+	}
+	return m.all <= m.All && (large <= 0 || m.large <= m.Large) && each <= m.Each
 }
 
 // SmallRequest is what a request may read without being a large one.
@@ -58,15 +84,19 @@ func WithBudget(ctx context.Context, b *Budget) context.Context {
 // which closes them once the response is sent.
 func SetBudget(set func(key, value any), b *Budget) { set(budgetKey{}, b) }
 
-// Close gives back what the request holds.
-func (b *Budget) Close() error {
-	if b.Memory != nil {
-		b.Memory.all.Add(-int64(b.held))
-		b.Memory.large.Add(-int64(b.large))
+// SetCaller says whose the request of ctx is, for Memory's Each. Nothing has been
+// read for it yet.
+func SetCaller(ctx context.Context, caller string) {
+	if b, _ := ctx.Value(budgetKey{}).(*Budget); b != nil {
+		b.caller = caller
 	}
-	b.held, b.large = 0, 0
-	return nil
 }
+
+// Answered leaves the request what its answer takes, until Close.
+func (b *Budget) Answered(answer int) { b.letGo(max(0, b.held-answer)) }
+
+// Close gives back what the request holds.
+func (b *Budget) Close() error { b.letGo(b.held); return nil }
 
 // hold counts n more bytes that the request has in memory.
 func (b *Budget) hold(n int) error {
@@ -74,15 +104,7 @@ func (b *Budget) hold(n int) error {
 		return nil
 	}
 	b.held += n
-	if b.Memory.all.Add(int64(n)) > b.Memory.All {
-		return ErrBusy
-	}
-	if b.held <= SmallRequest {
-		return nil
-	}
-	more := b.held - b.large
-	b.large = b.held
-	if b.Memory.large.Add(int64(more)) > b.Memory.Large {
+	if !b.Memory.take(b.caller, n, b.enlarge()) {
 		return ErrBusy
 	}
 	return nil
@@ -94,11 +116,16 @@ func (b *Budget) letGo(n int) {
 		return
 	}
 	b.held -= n
-	b.Memory.all.Add(-int64(n))
-	if over := b.large - b.held; b.large > 0 && over > 0 {
-		b.large -= over
-		b.Memory.large.Add(-int64(over))
+	b.Memory.take(b.caller, -n, b.enlarge())
+}
+
+// enlarge is by how much what the request has as a large one changed.
+func (b *Budget) enlarge() int {
+	before := b.large
+	if b.large = 0; b.held > SmallRequest {
+		b.large = b.held
 	}
+	return b.large - before
 }
 
 // spend is called with the size of each record that is read.

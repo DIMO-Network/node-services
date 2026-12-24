@@ -540,7 +540,7 @@ func (s *MemoryStore) DelegationsWithBasis(_ context.Context, uri string) ([]Sto
 	return out, nil
 }
 
-func (s *MemoryStore) Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, bool, error) {
+func (s *MemoryStore) Authored(ctx context.Context, org, member string, since time.Time, after int64) ([]Stored, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -556,7 +556,7 @@ func (s *MemoryStore) Authored(ctx context.Context, org, member string, since ti
 	sort.Slice(heads, func(i, j int) bool { return heads[i].record < heads[j].record })
 	out := []Stored{}
 	for _, h := range heads {
-		if st := o.stored(h); st.CommittedBy == member && st.CommittedAt.After(since) {
+		if st := o.stored(h); st.CommittedBy == member && st.CommittedAt.After(since) && st.Seq > after {
 			out = append(out, st)
 		}
 	}
@@ -593,7 +593,7 @@ func (s *MemoryStore) GetPending(_ context.Context, org, id string) (*Pending, e
 	return &p, nil
 }
 
-func (s *MemoryStore) ListPending(ctx context.Context, org string) ([]Pending, bool, error) {
+func (s *MemoryStore) ListPending(ctx context.Context, org string, after PendingPlace) ([]Pending, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, ok := s.orgs[org]; !ok {
@@ -601,7 +601,8 @@ func (s *MemoryStore) ListPending(ctx context.Context, org string) ([]Pending, b
 	}
 	out := []Pending{}
 	for _, p := range s.pending {
-		if p.Org == org {
+		at := p.CreatedAt.Compare(after.CreatedAt)
+		if p.Org == org && (at > 0 || at == 0 && p.ID > after.ID) {
 			p.Record = slices.Clone(p.Record)
 			p.Reasons = slices.Clone(p.Reasons)
 			out = append(out, p)

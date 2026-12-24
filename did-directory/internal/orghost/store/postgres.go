@@ -879,11 +879,11 @@ func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, uri string) ([
 		AND jsonb_typeof(r.record_json->'dimo:basis') = 'array' AND r.record_json->'dimo:basis' ? $1`, uri)
 }
 
-func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, bool, error) {
+func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time, after int64) ([]Stored, bool, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, false, err
 	}
-	return s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3 ORDER BY r.seq`, org, member, since)
+	return s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3 AND r.seq > $4 ORDER BY r.seq`, org, member, since, after)
 }
 
 func (s *PostgresStore) AddPending(ctx context.Context, p Pending) error {
@@ -930,7 +930,7 @@ func (s *PostgresStore) GetPending(ctx context.Context, org, id string) (*Pendin
 	return p, nil
 }
 
-func (s *PostgresStore) ListPending(ctx context.Context, org string) (out []Pending, more bool, err error) {
+func (s *PostgresStore) ListPending(ctx context.Context, org string, after PendingPlace) (out []Pending, more bool, err error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, false, err
 	}
@@ -949,7 +949,7 @@ func (s *PostgresStore) ListPending(ctx context.Context, org string) (out []Pend
 		}
 		out = append(out, *p)
 		return nil
-	}, `SELECT `+pendingColumns+` FROM pending WHERE org = $1 ORDER BY created_at, id`, org)
+	}, `SELECT `+pendingColumns+` FROM pending WHERE org = $1 AND (created_at, id) > ($2, $3) ORDER BY created_at, id`, org, after.CreatedAt, after.ID)
 	if err != nil && !errors.Is(err, errPageFull) {
 		return nil, false, fmt.Errorf("query pending: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 // listPending returns the org's writes awaiting approval that the caller may
 // see: those they could read once committed, and those they hold the
 // authority to approve (checkApprover). Approving is still checked per write.
+//
+// The answer has those of as many as fit, maybe none, and when there are more, next
+// is what ?after= takes for the rest.
 func (s *Server) listPending(c *fiber.Ctx) error {
 	org, _, _ := params(c)
 	who := caller(c)
@@ -24,7 +28,11 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	pending, more, err := s.repo.Store.ListPending(c.Context(), org)
+	after, err := pendingAfter(c)
+	if err != nil {
+		return s.fail(c, err)
+	}
+	pending, more, err := s.repo.Store.ListPending(c.Context(), org, after)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -46,10 +54,25 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 		}
 	}
 	resp := fiber.Map{"pending": out}
-	if more { // they come once these are dealt with
-		resp["more"] = true
+	if more {
+		last := pending[len(pending)-1]
+		resp["more"], resp["next"] = true, strconv.FormatInt(last.CreatedAt.UnixNano(), 10)+"@"+last.ID
 	}
 	return c.JSON(resp)
+}
+
+// pendingAfter is the place that a page's next named.
+func pendingAfter(c *fiber.Ctx) (store.PendingPlace, error) {
+	after := strings.Clone(c.Query("after"))
+	if after == "" {
+		return store.PendingPlace{}, nil
+	}
+	at, id, _ := strings.Cut(after, "@")
+	n, err := strconv.ParseInt(at, 10, 64)
+	if err != nil {
+		return store.PendingPlace{}, fmt.Errorf("%w: after is not what an answer's next said", ErrInvalid)
+	}
+	return store.PendingPlace{CreatedAt: time.Unix(0, n).UTC(), ID: id}, nil
 }
 
 // couldApprove reports whether member holds the authority an approver of p
@@ -196,6 +219,8 @@ type revokeAuthoredByRequest struct {
 	// URIs is the reviewed set. Absent, the call only lists what the member
 	// authored after since.
 	URIs []string `json:"uris"`
+	// After goes on with the list: the next of the answer before.
+	After int64 `json:"after"`
 }
 
 // authored is the live record at uri in r's org if member committed its current
@@ -246,7 +271,7 @@ func (s *Server) revokeAuthoredBy(c *fiber.Ctx) error {
 	}
 	who := caller(c)
 	if req.URIs == nil {
-		all, more, err := s.repo.Store.Authored(c.Context(), org, req.Member, since)
+		all, more, err := s.repo.Store.Authored(c.Context(), org, req.Member, since, req.After)
 		if err != nil {
 			return s.fail(c, err)
 		}
@@ -262,8 +287,8 @@ func (s *Server) revokeAuthoredBy(c *fiber.Ctx) error {
 			}
 		}
 		resp := fiber.Map{"records": authored}
-		if more { // they come once these are revoked
-			resp["more"] = true
+		if more {
+			resp["more"], resp["next"] = true, all[len(all)-1].Seq
 		}
 		return c.JSON(resp)
 	}

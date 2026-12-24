@@ -20,6 +20,7 @@ import (
 
 // flood is a host on which one car changed hands, asked with a limit of 20.
 type flood struct {
+	by     string // the member who writes, "" for the org
 	t      *testing.T
 	s      *Server
 	prefix string

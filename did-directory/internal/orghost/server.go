@@ -131,8 +131,8 @@ type Options struct {
 	ControlCacheTTL time.Duration
 	Log             zerolog.Logger
 
-	// memory is what requests may hold together, for tests; nil is the usual.
-	memory *store.Memory
+	// memories is what requests may hold together, for tests; nil is the usual.
+	memories *memories
 }
 
 // New builds the Fiber app.
@@ -198,22 +198,24 @@ func New(o Options) *fiber.App {
 	app.Get("/health", s.health())
 
 	app.Use(refuseCompressedBody)
-	memory := o.memory
-	if memory == nil {
-		memory = &store.Memory{All: maxHeldBytes, Large: maxHeldLargeBytes}
+	memory := newMemories()
+	if o.memories != nil {
+		memory = *o.memories
 	}
 	app.Use(func(c *fiber.Ctx) error {
 		b := requestBudget
-		b.Memory = memory
+		b.Memory = memory.of(c)
 		store.SetBudget(func(k, v any) { c.Context().SetUserValue(k, v) }, &b)
-		return c.Next()
+		err := c.Next()
+		b.Answered(len(c.Response().Body())) // its client may take long to read it
+		return err
 	})
 
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
+	app.Post(authorizePath, limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)
@@ -237,7 +239,7 @@ func New(o Options) *fiber.App {
 	orgs.Get("/:org/pending", read, s.listPending)
 	orgs.Post("/:org/pending/:id/approve", approve, s.approve)
 	orgs.Delete("/:org/pending/:id", write, s.withdraw)
-	orgs.Post("/:org/revoke-authored-by", approve, s.revokeAuthoredBy)
+	orgs.Post("/:org"+revokeAuthoredByPath, approve, s.revokeAuthoredBy)
 	orgs.Get("/:org/delegations/:rkey/proof", read, s.proof)
 	orgs.Get("/:org/delegations/:rkey/descendants", read, s.descendants)
 	orgs.Get("/:org/delegations/:rkey/vehicles", read, s.vehicles)
@@ -349,6 +351,9 @@ func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	c.Locals(callerKey, strings.Clone(id.DID))
 	c.Locals(scopesKey, id.Scopes)
 	c.Locals(nodeKey, id.Node)
+	if !allowRegistered || id.Node != "" {
+		store.SetCaller(c.Context(), strings.Clone(id.DID))
+	}
 	return c.Next()
 }
 

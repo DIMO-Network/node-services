@@ -62,7 +62,7 @@ func (f *flood) roles(org, member string, n, size int) {
 	data, head, commits := policy(f.t, &rec), first, make([]repo.Committed, 0, n)
 	for i := range n {
 		c := repo.Committed{Commit: repo.Commit{DID: did, Seq: head.Seq + 1, Prev: head.CID, Rev: fmt.Sprintf("z%s%06d", member, i), Op: repo.OpCreate, Collection: delegation.CollectionRole,
-			RKey: fmt.Sprint(member, i), CommittedAt: day(1), Record: data}}
+			RKey: fmt.Sprint(member, i), CommittedBy: f.by, CommittedAt: day(1), Record: data}}
 		c.CID, err = c.Commit.CID()
 		require.NoError(f.t, err)
 		head, commits = store.Head{Seq: c.Seq, CID: c.CID, Rev: c.Rev}, append(commits, c)
@@ -295,7 +295,7 @@ func TestLists_LargeRecords(t *testing.T) {
 			assert.EqualValues(t, head.Seq, commits, "none is left out")
 
 			// The answers above were more than may be held at once: each gave it back.
-			for range 2 * maxHeldLargeBytes / store.MaxPageBytes {
+			for range 50 {
 				status, body := h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionRole, org, nil)
 				require.Equal(t, http.StatusOK, status, body)
 			}
@@ -338,7 +338,7 @@ func TestWrite_ManyVersions(t *testing.T) {
 // that need little don't.
 func TestServer_Busy(t *testing.T) {
 	st, memory := store.NewMemoryStore(), &store.Memory{All: 2 * store.MaxPageBytes, Large: store.MaxPageBytes}
-	h := newHost(t, st, func(o *Options) { o.memory = memory })
+	h := newHost(t, st, func(o *Options) { o.memories = &memories{memory, memory, memory} })
 	org := newOrgDID()
 	h.stored(org, org+"-m", 3, store.MaxPageBytes/4)
 	list := "/orgs/" + org + "/" + delegation.CollectionRole
