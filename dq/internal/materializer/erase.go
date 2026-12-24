@@ -274,7 +274,8 @@ func eraseFilter(e dueErasure) (string, []any) {
 
 // eraseDecoded deletes the car's final-era rows from lake.signals and
 // lake.events in one lake transaction, then recounts them in a fresh read and
-// fails unless both are zero.
+// fails unless both are zero. The transaction is fenced against a backfill
+// (fenceErasures), so it also fails when one commits meanwhile.
 func (m *DuckLakeMaterializer) eraseDecoded(ctx context.Context, e dueErasure) error {
 	where, args := eraseFilter(e)
 	tx, err := m.db.BeginTx(ctx, nil)
@@ -282,6 +283,9 @@ func (m *DuckLakeMaterializer) eraseDecoded(ctx context.Context, e dueErasure) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := fenceErasures(ctx, tx); err != nil {
+		return err
+	}
 	for _, table := range eraseTables {
 		if m.skipDeleteForTest(table) {
 			continue

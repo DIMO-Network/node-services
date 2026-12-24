@@ -88,6 +88,12 @@ type DuckLakeMaterializer struct {
 	// erasures is meta.din_erasures as of the current pass (loadErasures); rows
 	// of those subjects are not materialized. Single-writer, unsynchronized.
 	erasures erasureSet
+	// outOfBand is set by BackfillTimeRange: this process writes beside the live
+	// materializer, which erases cars meanwhile (fenceErasures).
+	outOfBand bool
+	// backfillHook is a TEST-ONLY seam: called when a backfill has decoded its rows
+	// ("decoded") and right before it commits them ("commit"). nil in production.
+	backfillHook func(stage string)
 
 	// backfillMode tunes the writer for a large one-time catch-up: it skips the
 	// cross-batch dedup anti-join on insert (a clean historical load carries no
@@ -321,6 +327,18 @@ func (m *DuckLakeMaterializer) WithMaxDaysPerWindow(n int) *DuckLakeMaterializer
 func (m *DuckLakeMaterializer) WithWindowCommitHook(fn func(windowIndex int) error) *DuckLakeMaterializer {
 	m.windowCommitHook = fn
 	return m
+}
+
+// WithBackfillHook installs the TEST-ONLY seam of the backfillHook field. Returns m.
+func (m *DuckLakeMaterializer) WithBackfillHook(fn func(stage string)) *DuckLakeMaterializer {
+	m.backfillHook = fn
+	return m
+}
+
+func (m *DuckLakeMaterializer) callBackfillHook(stage string) {
+	if m.backfillHook != nil {
+		m.backfillHook(stage)
+	}
 }
 
 // WithBlobStore configures blob-payload resolution: when a raw_events row has
@@ -886,6 +904,10 @@ func setupStatements(exists map[string]bool, sigTmp, evTmp string, grain Partiti
 		`CREATE TABLE IF NOT EXISTS meta.din_consumer_progress (consumer VARCHAR, snapshot_id BIGINT, updated_at TIMESTAMP WITH TIME ZONE)`,
 		// dq's erasure progress, which din's eraser reads (erase.go).
 		dqErasuresDDL,
+		// One row that says nothing: see fenceErasures. Two first boots at once may
+		// leave two, which does no harm.
+		"CREATE TABLE IF NOT EXISTS "+eraseFenceTable+" (touched_at TIMESTAMP WITH TIME ZONE)",
+		fmt.Sprintf("INSERT INTO %[1]s SELECT now() WHERE NOT EXISTS (SELECT 1 FROM %[1]s)", eraseFenceTable),
 	)
 	return stmts
 }
@@ -1704,11 +1726,13 @@ func (m *DuckLakeMaterializer) readRawByTime(ctx context.Context, from, to time.
 // read-path QUALIFY dedup is the final guard on every query. Marks the touched
 // subjects dirty so the next FlushRollup / FlushEventRollup refreshes their rollups.
 // Returns the number of raw events decoded. Safe to run while the single-writer
-// materializer is offline OR alongside it (both go through the same idempotent insert).
+// materializer is offline OR alongside it (both go through the same idempotent insert,
+// and a car that is erased meanwhile stays erased: see fenceErasures).
 func (m *DuckLakeMaterializer) BackfillTimeRange(ctx context.Context, dec eventDecoder, from, to time.Time) (int, error) {
 	if !from.Before(to) {
 		return 0, fmt.Errorf("backfill range is empty or inverted: from %s must be before to %s", from, to)
 	}
+	m.outOfBand = true
 	if _, err := m.loadErasures(ctx); err != nil {
 		return 0, err
 	}
@@ -1720,9 +1744,9 @@ func (m *DuckLakeMaterializer) BackfillTimeRange(ctx context.Context, dec eventD
 		return 0, nil
 	}
 	decoded := dec.decodeEvents(ctx, events)
-	m.erasures.filterDecoded(decoded)
 	dedupClampedBatch(decoded)
-	if err := m.backfillWrite(ctx, decoded); err != nil {
+	m.callBackfillHook("decoded")
+	if err := retryConflict(ctx, func() error { return m.backfillWrite(ctx, decoded) }); err != nil {
 		return 0, err
 	}
 	return len(events), nil
@@ -1737,7 +1761,18 @@ func (m *DuckLakeMaterializer) BackfillTimeRange(ctx context.Context, dec eventD
 // idempotent — a probe floored to 30d would miss old duplicates and double-insert on a
 // re-run. The wider probe is the correct trade-off for a rare repair op. The dedup
 // anti-join is always kept (never skipDedup) for the same reason.
+//
+// Reading and decoding a range can take longer than an erasure does from end to end,
+// so the erased cars are dropped here, by the list as it is now: once before the
+// publish, which ends within its timeout, long before din and dq are through with a car
+// that is listed after that, and once under the fence for the lake. A commit conflict
+// is for the caller to retry.
 func (m *DuckLakeMaterializer) backfillWrite(ctx context.Context, dec *decodedBatch) error {
+	erased, err := m.loadErasures(ctx)
+	if err != nil {
+		return err
+	}
+	erased.filterDecoded(dec)
 	// Backfilled (arbitrarily-old) rows publish too: the fold discards anything
 	// older than the cache, and a backfill of a permanently-skipped range (#1a)
 	// may well carry a dormant subject's genuinely-latest reading.
@@ -1760,6 +1795,15 @@ func (m *DuckLakeMaterializer) backfillWrite(ctx context.Context, dec *decodedBa
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := fenceErasures(ctx, tx); err != nil {
+		return err
+	}
+	if erased != nil { // din has its table: asking for one that isn't there would abort tx
+		if erased, err = m.loadErasuresFrom(ctx, tx); err != nil {
+			return err
+		}
+		erased.filterDecoded(dec)
+	}
 
 	if len(dec.signals) > 0 {
 		tmp, err := writeTempParquet(m.tempDir, writeSignalParquet, dec.signals)
@@ -1810,6 +1854,7 @@ func (m *DuckLakeMaterializer) backfillWrite(ctx context.Context, dec *decodedBa
 		}
 	}
 
+	m.callBackfillHook("commit")
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit backfill: %w", err)
 	}
@@ -2649,6 +2694,21 @@ func (m *DuckLakeMaterializer) FlushRollup(ctx context.Context) error {
 	return nil
 }
 
+// beginRecompute starts a transaction that rewrites rollup rows from the base tables. A
+// backfill's is fenced: without that it could store what it read of a car right before
+// the live materializer erased it.
+func (m *DuckLakeMaterializer) beginRecompute(ctx context.Context) (*sql.Tx, error) {
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil || !m.outOfBand {
+		return tx, err
+	}
+	if err := fenceErasures(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 // recomputeSubjects DELETEs+recomputes the rollup rows of one bucket's given
 // subjects in a single transaction. The WHERE lives inside the recompute
 // subquery at QUALIFY level so the bucket predicate prunes partitions (B1).
@@ -2661,7 +2721,7 @@ func (m *DuckLakeMaterializer) recomputeSubjects(ctx context.Context, bucket int
 	}
 	where := fmt.Sprintf("WHERE subject_bucket = %d AND subject IN (%s)", bucket, strings.Join(marks, ", "))
 
-	tx, err := m.db.BeginTx(ctx, nil)
+	tx, err := m.beginRecompute(ctx)
 	if err != nil {
 		return err
 	}
@@ -2727,7 +2787,7 @@ func (m *DuckLakeMaterializer) recomputeBuckets(ctx context.Context, buckets []i
 }
 
 func (m *DuckLakeMaterializer) recomputeOneBucket(ctx context.Context, where string) error {
-	tx, err := m.db.BeginTx(ctx, nil)
+	tx, err := m.beginRecompute(ctx)
 	if err != nil {
 		return err
 	}
@@ -2895,7 +2955,7 @@ func (m *DuckLakeMaterializer) recomputeEventSubjects(ctx context.Context, bucke
 	}
 	where := fmt.Sprintf("WHERE subject_bucket = %d AND subject IN (%s)", bucket, strings.Join(marks, ", "))
 
-	tx, err := m.db.BeginTx(ctx, nil)
+	tx, err := m.beginRecompute(ctx)
 	if err != nil {
 		return err
 	}
@@ -2934,7 +2994,7 @@ func (m *DuckLakeMaterializer) recomputeEventRollupAll(ctx context.Context) erro
 }
 
 func (m *DuckLakeMaterializer) recomputeOneEventBucket(ctx context.Context, where string) error {
-	tx, err := m.db.BeginTx(ctx, nil)
+	tx, err := m.beginRecompute(ctx)
 	if err != nil {
 		return err
 	}

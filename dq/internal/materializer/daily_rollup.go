@@ -255,9 +255,17 @@ func (m *DuckLakeMaterializer) promoteDailyRollup(ctx context.Context) error {
 // execRetryConflict runs one DDL/DML statement, retrying commit conflicts and
 // a table that somebody else makes at the same time.
 func (m *DuckLakeMaterializer) execRetryConflict(ctx context.Context, stmt string) error {
+	return retryConflict(ctx, func() error {
+		_, err := m.db.ExecContext(ctx, stmt)
+		return err
+	})
+}
+
+// retryConflict runs fn up to five times, as long as it fails like that.
+func retryConflict(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
-		if _, err = m.db.ExecContext(ctx, stmt); err == nil || !isCommitConflict(err) && !isCreateRace(err) {
+		if err = fn(); err == nil || !isCommitConflict(err) && !isCreateRace(err) {
 			return err
 		}
 		select {
