@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -40,6 +41,9 @@ func Forward(w http.ResponseWriter, r *http.Request, endpoint string) {
 		return
 	}
 	for k, vs := range r.Header {
+		if strings.HasPrefix(k, "X-Amz-Server-Side-Encryption") {
+			continue // versitygw has no keys to encrypt with, and refuses
+		}
 		switch http.CanonicalHeaderKey(k) {
 		case "Authorization", "Host", "Content-Length", "Connection", "Accept-Encoding", "X-Amz-Security-Token":
 			continue

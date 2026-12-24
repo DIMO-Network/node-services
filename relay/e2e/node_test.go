@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 			bin = ready
 		}
 		build := exec.Command("go", "build", "-C", repo, "-o", dir, "./dauth/cmd/dauth", "./did-directory/cmd/did-directory", "./did-directory/cmd/org-host",
-			"./did-directory/cmd/dimocli", "./din/cmd/din", "./relay/cmd/node-relay")
+			"./did-directory/cmd/dimocli", "./din/cmd/din", "./dq/cmd/dq", "./vt/cmd/vt", "./relay/cmd/node-relay")
 		build.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=1")
 		named, err := orgHostThatDials(dir)
 		if err != nil {
@@ -150,9 +150,14 @@ func (o *output) String() string              { o.mu.Lock(); defer o.mu.Unlock()
 // start runs one of the binaries until the test ends.
 func start(t *testing.T, name string, args []string, env ...string) (*exec.Cmd, *output) {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(bin, name), args...)
-	cmd.Dir = t.TempDir() // no settings file or .env
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, env...)
+	var cmd *exec.Cmd
+	if p, ok := pods[name]; ok && images != "" {
+		cmd = podCommand(t, name, p, args, env)
+	} else {
+		cmd = exec.Command(filepath.Join(bin, name), args...)
+		cmd.Dir = t.TempDir() // no settings file or .env
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, env...)
+	}
 	out := &output{}
 	cmd.Stdout, cmd.Stderr = out, out
 	require.NoError(t, cmd.Start())
@@ -269,6 +274,9 @@ type node struct {
 	pool *x509.CertPool    // what a browser would trust
 	lake string            // the catalog's DSN
 	data string            // the lake's files
+
+	dinCmd *exec.Cmd
+	dinLog *output
 }
 
 // relayProvisioner is the CAE's second provisioner as nodectl renders it:
@@ -324,7 +332,7 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 		[]string{"SOURCES_DAUTH_URL=" + d.dauth, "SOURCES_GRANT_TTL=1s"}
 	if c != nil {
 		dauthEnv = append(dauthEnv, "SIGNIN_ALLOWED_AUDIENCES="+d.orgHost, "ORG_HOST_URL="+d.orgHost, "DAUTH_DID="+sharedDauthDID,
-			"EXCHANGE_ISSUER="+base+"/exchange", "EXCHANGE_SIGNING_KEY_1="+keyPEM(must(rsa.GenerateKey(rand.Reader, 2048))))
+			"EXCHANGE_ISSUER="+base+"/exchange", "EXCHANGE_AUDIENCE=dq,din", "EXCHANGE_SIGNING_KEY_1="+keyPEM(must(rsa.GenerateKey(rand.Reader, 2048))))
 		dinEnv = append(c.reach(t), "SOURCES_DAUTH_URL="+base, "SOURCES_GRANT_TTL="+c.grantTTL)
 	}
 	signKey := d.startDauth(t, dauthPort, base, dauthEnv...)
@@ -364,7 +372,7 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 	dinRoot := pemOf("CERTIFICATE", internal.Root.Raw)
 	n.addr["din"] = "127.0.0.1:" + port(t)
 	ops := port(t)
-	start(t, "din", nil, append(dinEnv,
+	dinEnv = append(dinEnv,
 		"DIS_CONNECTION_ADDRESS="+n.addr["din"], "DIS_ATTESTATION_ADDRESS=127.0.0.1:"+port(t), "OPS_ADDRESS=127.0.0.1:"+ops,
 		"TLS_CERT_FILE="+put("din.crt", crt), "TLS_KEY_FILE="+put("din.key", key), "TLS_CA_CERT_FILE="+put("clients.crt", caeRoot),
 		"SOURCES_ORG_HOST_URL="+d.orgHost, "SOURCES_DIRECTORY_URL="+d.directory,
@@ -375,7 +383,11 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 		"SIGNALS_MAX_BYTES=2147483648", "EVENTS_MAX_BYTES=1073741824",
 		"DUCKLAKE_CATALOG_DSN="+n.lake, "DUCKLAKE_DATA_PATH="+n.data, "SINK_MAX_AGE=200ms", "SINK_MIN_FLUSH_BYTES=1",
 		"LAKE_MAINTENANCE_ENABLED=true", "ERASE_DIRECTORY_URL="+d.directory, "ERASE_INTERVAL=1s",
-	)...)
+	)
+	if c != nil {
+		dinEnv = append(dinEnv, c.dinEnv...)
+	}
+	n.dinCmd, n.dinLog = start(t, "din", nil, dinEnv...)
 
 	proxy("storage-node", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/index.json" {

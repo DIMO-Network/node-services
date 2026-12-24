@@ -40,6 +40,8 @@ github.com/OneOfOne/xxhash v1.2.2 h1:KMrpdQIwFcEqXDklaen+P1axHaj9BSKzvpUUfnHldSE
 github.com/OneOfOne/xxhash v1.2.2/go.mod h1:HSdplMjZKSmBqAxg5vPj2TmRDmfkzw+cTzAElWljhcU=
 github.com/andybalholm/brotli v1.3.0 h1:IdkhjSe/+34U+fP7FSR2Q6Poj1hnHUa2GoWmzXJd6qY=
 github.com/andybalholm/brotli v1.3.0/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
+github.com/antithesishq/antithesis-sdk-go v0.9.0 h1:JQpWOgYSYBb9HqgPtaXBswHxZFmOnXRsPFDI0yeCJWM=
+github.com/antithesishq/antithesis-sdk-go v0.9.0/go.mod h1:FQyySiasQQM8735Ddel3MRojmy4dA1IqCeyJ5jmPMbI=
 github.com/apache/arrow-go/v18 v18.9.0 h1:o+CdPvv7G7tXRc3UCq7sAkMOEEzvPFhunnWPMtIDZeQ=
 github.com/apache/arrow-go/v18 v18.9.0/go.mod h1:QbEIuSG88lfEwkBfq1OKoZ5/aFXLObsS2awz9F5OKak=
 github.com/apache/thrift v0.25.0 h1:6LLlvoPjy8Cc/0b5TYRcTR3RZa2W0at3WQRcOkDwVGs=
@@ -47,6 +49,8 @@ github.com/apache/thrift v0.25.0/go.mod h1:4lwyToijD9T70w7GlevFk7FnpY60Wv8I8krMk
 github.com/armon/consul-api v0.0.0-20180202201655-eb2c6b5be1b6/go.mod h1:grANhF5doyWs3UAsr3K4I6qtAmlQcZDesFNEHPZAzj8=
 github.com/aws/aws-sdk-go-v2 v1.50.0 h1:7nzUhcDVbRWXbHmOuPHVMVFI5NRILmEtHNSY3gMdoeY=
 github.com/aws/aws-sdk-go-v2 v1.50.0/go.mod h1:jfi83902qfTkliiBRHS2tIAbEwJddIeAH1Cfz+cjFYo=
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.31 h1:8FDWv3T+v38eyGnMyOgO1rv+BGpDNu1S01CLMdTpfrE=
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.31/go.mod h1:OBmzXoFWpMWl7TcPi8uv3vfqotgX159WyntjRifYJ14=
 github.com/aws/aws-sdk-go-v2/config v1.34.0 h1:e9KXLy40uzUB0qrodDxVMrJid5o/8c9xeu10Z/GMdGI=
 github.com/aws/aws-sdk-go-v2/config v1.34.0/go.mod h1:h+pQQBvqsROPllPGkXnxOHlg6ImumhJwCHaPdyH80j8=
 github.com/aws/aws-sdk-go-v2/credentials v1.22.0 h1:9sMEtEn9plN3qHWH9MdsppyD4/16cZvk3x38SnWSxzU=
@@ -61,10 +65,16 @@ github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17 h1:inXfHgQeGiUnH15jXcMB5LSHM3F
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17/go.mod h1:JzZN0aie11KugBovlwgPnYGwifevSUdHy8gsCWgoEmU=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29 h1:1FLpyiKvWlXXHT7nf0nTIClHeoomoeo0QZU+9fUL6Fw=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29/go.mod h1:vQfHGK4MWl8Z8dd7x9teEGMBTYG0QvSszARQyCkZKyE=
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18 h1:rj9Os5usH1WB1616qtNL6U7+zmR+cGta7u53DXwcdUI=
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18/go.mod h1:G6VTdaVdGlvIvaThb1K6FRS5CVJsLwl6IW5rwn6x12I=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 h1:XZfRtvaYE+ZPpVzr4JPmmyREWXhSADq8OoPO4gj+Yi8=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17/go.mod h1:zzPqABjahohBaTPWgnHMKEZkvSHJlNgoAbLPtOrxZhM=
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 h1:Zs0Gv0644yw0LGO/1rWB5MyV+GzFnrYH/efYtdJVgyc=
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17/go.mod h1:3ri6+tYetbuEX+LFqxDQNUmRHaCMUrQ8QLkUelNhg3w=
 github.com/aws/aws-sdk-go-v2/service/kms v1.65.0 h1:5WkehQ63iRAsiIuuZmjX2j9GLgfSWd96gYZEOeifcIw=
 github.com/aws/aws-sdk-go-v2/service/kms v1.65.0/go.mod h1:gHJAqUK8ohtpFtxblIwk0pKwRXGR+OO7WEiCFsOH1Gw=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0 h1:o3qPU0MI3/JaytTmZfQlsWwNpywIOrsOea81QEydfRk=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0/go.mod h1:lHs8VyM62EivAPFD6GATgrfFGwx/NkNmn2ZTSdS4rrs=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 h1:q5GJt9g3e94kEtHhtqfABAfthOv1V+weSXTCUsj0+8U=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.0/go.mod h1:aRdANc4dgjI11+4CWRBcIo+plgHw/zxdGJz5Uemd450=
 github.com/aws/aws-sdk-go-v2/service/sso v1.41.0 h1:cAlsgaEuCDICSBkqGTaCqpdNEqFGCpoXGh9fN40lvlw=
@@ -225,6 +235,8 @@ github.com/mattn/go-isatty v0.0.24 h1:tGZZoVgT/KiqK1c8ocVLeDS8BSWMRd47J3Lbz7vsRe
 github.com/mattn/go-isatty v0.0.24/go.mod h1:nMCL3Zebbrt45jsMDgnfIwz6ydEQApk5oEI3HqDio6A=
 github.com/mgutz/ansi v0.0.0-20200706080929-d51e80ef957d h1:5PJl274Y63IEHC+7izoQE9x6ikvDFZS2mDVS3drnohI=
 github.com/mgutz/ansi v0.0.0-20200706080929-d51e80ef957d/go.mod h1:01TrycV0kFyexm33Z7vhZRXopbI8J3TDReVlkTgMUxE=
+github.com/minio/highwayhash v1.0.4 h1:asJizugGgchQod2ja9NJlGOWq4s7KsAWr5XUc9Clgl4=
+github.com/minio/highwayhash v1.0.4/go.mod h1:GGYsuwP/fPD6Y9hMiXuapVvlIUEhFhMTh0rxU3ik1LQ=
 github.com/mitchellh/copystructure v1.2.0 h1:vpKXTN4ewci03Vljg/q9QvCGUDttBOGBIa15WveJJGw=
 github.com/mitchellh/copystructure v1.2.0/go.mod h1:qLl+cE2AmVv+CoeAwDPye/v+N2HKCj9FbZEVFJRxO9s=
 github.com/mitchellh/go-homedir v1.1.0/go.mod h1:SfyaCUpYCn1Vlf4IUYiD9fPX4A5wJrkLzIz1N1q0pr0=
@@ -247,6 +259,14 @@ github.com/multiformats/go-varint v0.1.0 h1:i2wqFp4sdl3IcIxfAonHQV9qU5OsZ4Ts9IOo
 github.com/multiformats/go-varint v0.1.0/go.mod h1:5KVAVXegtfmNQQm/lCY+ATvDzvJJhSkUlGQV9wgObdI=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 h1:C3w9PqII01/Oq1c1nUAm88MOHcQC9l5mIlSMApZMrHA=
 github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822/go.mod h1:+n7T8mK8HuQTcFwEeznm/DIxMOiR9yIdICNftLE1DvQ=
+github.com/nats-io/jwt/v2 v2.9.1 h1:LR8ZF+fcRyMva3mhD9hPbS2biOY00lltFwEWTKGB82E=
+github.com/nats-io/jwt/v2 v2.9.1/go.mod h1:4vSurP5EQJuBLhMRyyn6BIrviDzS7NTdygvkW6Eqq9g=
+github.com/nats-io/nats-server/v2 v2.15.4 h1:raDsEeQGONl5JugX7oBRZO2YyJdixI9cmbS6WmhU9Uo=
+github.com/nats-io/nats-server/v2 v2.15.4/go.mod h1:DU/ml/nZzCnPqlHYBjgB/Zqj1SrrQN5MFS5YbYGzcKE=
+github.com/nats-io/nkeys v0.5.1 h1:vO/05EdcfkZ7NgeGSSn3PQbeBqb/qAAjPIhDbxMAGg0=
+github.com/nats-io/nkeys v0.5.1/go.mod h1:uW11UJeGch9rq87bAJivzw0wB1ns6ZmaumlPpcJbFB8=
+github.com/nats-io/nuid v1.0.1 h1:5iA8DT8V7q8WK2EScv2padNa/rTESc1KdnPw4TC2paw=
+github.com/nats-io/nuid v1.0.1/go.mod h1:19wcPz3Ph3q0Jbyiqsd0kePYG7A95tJPxeL+1OSON2c=
 github.com/newrelic/go-agent/v3 v3.46.0 h1:wCGK9M6f04H5VSMi/FASHnY8+udo8NZDGQPFoDndBoc=
 github.com/newrelic/go-agent/v3 v3.46.0/go.mod h1:IJ+4fk/lr7FksD8pNeV/pJIEEALWdVOHnzuvhhpdYxc=
 github.com/nsf/jsondiff v0.0.0-20260207060731-8e8d90c4c0ac h1:4YV96Dzy2csSnhzl14/Qk5YsSrKAQusGsIADDn/4/g8=
@@ -413,6 +433,7 @@ golang.org/x/sys v0.0.0-20190215142949-d0b11bdaac8a/go.mod h1:STP8DvDyc/dI5b8T5h
 golang.org/x/sys v0.0.0-20190626221950-04f50cda93cb/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.0.0-20200930185726-fdedc70b468f/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.0.0-20220310020820-b874c991c1a5/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+golang.org/x/sys v0.21.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/term v0.49.0 h1:oW3KVlANijdXEC55bgoaNdUeP5RwPj3Wlfc+I41q3+U=

@@ -3,12 +3,12 @@ package s3test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +18,7 @@ import (
 
 // Role plays AWS for a pod that has a role and no keys: it hands out temporary
 // credentials, and lets a request through to the S3 server only if it names ones
-// that haven't run out. It doesn't check the signature itself.
+// that haven't run out, for its region. It doesn't check the signature itself.
 type Role struct {
 	// Endpoint is where S3 is, for whoever has the role.
 	Endpoint string
@@ -31,13 +31,15 @@ type Role struct {
 	expiry   map[string]time.Time // by access key ID
 	refused  int
 	revoked  bool
+	withheld bool
+	kmsKeys  map[string]int
 }
 
 // StartRole stands before the S3 server at endpoint. The credentials it hands out
 // last for lifetime.
 func StartRole(t *testing.T, endpoint string, lifetime time.Duration) *Role {
 	t.Helper()
-	r := &Role{Backend: endpoint, lifetime: lifetime, expiry: map[string]time.Time{}}
+	r := &Role{Backend: endpoint, lifetime: lifetime, expiry: map[string]time.Time{}, kmsKeys: map[string]int{}}
 	s3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if signed, valid := r.check(req); !valid {
 			// What S3 answers to nobody, and to credentials that ran out.
@@ -48,6 +50,17 @@ func StartRole(t *testing.T, endpoint string, lifetime time.Duration) *Role {
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(status)
 			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>refused</Message></Error>`, code)
+			return
+		}
+		// S3 encrypts what is created, and refuses the header on what only reads.
+		q, key := req.URL.Query(), req.Header.Get("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id")
+		switch {
+		case req.Method == http.MethodPut && !q.Has("partNumber"), req.Method == http.MethodPost && q.Has("uploads"):
+			r.mu.Lock()
+			r.kmsKeys[key]++
+			r.mu.Unlock()
+		case key != "" && (req.Method == http.MethodGet || req.Method == http.MethodHead):
+			http.Error(w, "a KMS key on a read", http.StatusBadRequest)
 			return
 		}
 		Forward(w, req, endpoint)
@@ -68,8 +81,8 @@ func (r *Role) PodIdentity() map[string]string {
 }
 
 // TokenFile is the environment of a pod that trades the token in a file for the
-// role's credentials (IRSA). DuckDB can't be tested with it: its AWS client has no
-// setting for another STS than AWS's own.
+// role's credentials (IRSA). DuckDB's AWS client takes no notice of the last one and
+// goes to AWS's own STS: the relay's e2e test lets that name lead to STS.
 func (r *Role) TokenFile(t *testing.T) map[string]string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
@@ -81,10 +94,25 @@ func (r *Role) TokenFile(t *testing.T) map[string]string {
 	return env
 }
 
+// STS serves AWS's Security Token Service.
+func (r *Role) STS() http.Handler { return http.HandlerFunc(r.serveCredentials) }
+
 // Issued counts the credentials handed out, Refused the requests with ones that
 // had run out or were never handed out.
 func (r *Role) Issued() int  { r.mu.Lock(); defer r.mu.Unlock(); return len(r.expiry) }
 func (r *Role) Refused() int { r.mu.Lock(); defer r.mu.Unlock(); return r.refused }
+
+// KMSKeys counts the objects that were created, by the KMS key that their request
+// named. This server encrypts nothing.
+func (r *Role) KMSKeys() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.kmsKeys)
+}
+
+// Withhold makes the credentials service fail, or work again. Those that it handed
+// out stay good.
+func (r *Role) Withhold(withheld bool) { r.mu.Lock(); r.withheld = withheld; r.mu.Unlock() }
 
 // Revoke takes the role away, or gives it back: without it no credentials are
 // handed out and none are good.
@@ -92,7 +120,7 @@ func (r *Role) Revoke(revoked bool) { r.mu.Lock(); r.revoked = revoked; r.mu.Unl
 
 func (r *Role) serveCredentials(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
-	if r.revoked {
+	if r.revoked || r.withheld {
 		r.mu.Unlock()
 		http.Error(w, "no such role", http.StatusForbidden)
 		return
@@ -112,18 +140,21 @@ func (r *Role) serveCredentials(w http.ResponseWriter, req *http.Request) {
 		"AccessKeyId": id, "SecretAccessKey": "secret", "Token": "session-" + id, "Expiration": expiry.UTC().Format(time.RFC3339Nano)})
 }
 
-var credential = regexp.MustCompile(`Credential=([^/]+)/`)
+var credential = regexp.MustCompile(`Credential=([^/]+)/[^/]+/([^/]+)/`)
 
 func (r *Role) check(req *http.Request) (signed, valid bool) {
 	q := req.URL.Query()
-	id, _, _ := strings.Cut(q.Get("X-Amz-Credential"), "/")
-	token := q.Get("X-Amz-Security-Token")
-	if m := credential.FindStringSubmatch(req.Header.Get("Authorization")); m != nil {
-		id, token = m[1], req.Header.Get("X-Amz-Security-Token")
+	auth, token := "Credential="+q.Get("X-Amz-Credential"), q.Get("X-Amz-Security-Token")
+	if a := req.Header.Get("Authorization"); a != "" {
+		auth, token = a, req.Header.Get("X-Amz-Security-Token")
+	}
+	var id, region string
+	if m := credential.FindStringSubmatch(auth); m != nil {
+		id, region = m[1], m[2]
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.revoked && time.Now().Before(r.expiry[id]) && token == "session-"+id {
+	if !r.revoked && time.Now().Before(r.expiry[id]) && token == "session-"+id && region == Region {
 		return true, true
 	}
 	r.refused++

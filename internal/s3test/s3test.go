@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,7 +22,7 @@ import (
 const (
 	KeyID  = "s3testroot"
 	Secret = "s3testsecret"
-	Region = "us-east-1"
+	Region = "eu-central-1" // not the one that clients take when nobody names one
 )
 
 // noKeys is an environment in which AWS's clients find no credentials.
@@ -82,7 +83,8 @@ func Start(t *testing.T, bucket string) string {
 	endpoint := "http://" + addr
 	client := Client(endpoint)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		_, err := client.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(bucket)})
+		_, err := client.CreateBucket(t.Context(), &s3.CreateBucketInput{Bucket: aws.String(bucket),
+			CreateBucketConfiguration: &types.CreateBucketConfiguration{LocationConstraint: Region}})
 		if err == nil {
 			break
 		}

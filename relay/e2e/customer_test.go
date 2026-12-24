@@ -48,6 +48,8 @@ type customer struct {
 	admin identity   // node-control's DID
 	front *front     // before the org host
 	log   *output    // the org host's
+
+	dinEnv []string // of its din, over the rig's
 }
 
 func newCustomer(t *testing.T, rps, burst int, grantTTL string) *customer {
@@ -156,16 +158,16 @@ func (f *front) questions() []question {
 }
 
 // reach is the environment in which a program reaches the node's dauth by its name
-// and trusts the public CA.
+// and trusts the public CA. It reaches nothing else over HTTPS.
 func (c *customer) reach(t *testing.T) []string {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		to := r.Host
-		if to == "dauth."+hostname+":443" {
-			to = c.dauth
+		if r.Method != http.MethodConnect || r.Host != "dauth."+hostname+":443" { // so nothing leaves this machine
+			http.Error(w, "no", http.StatusBadGateway)
+			return
 		}
-		up, err := net.Dial("tcp", to)
-		if err != nil || r.Method != http.MethodConnect {
+		up, err := net.Dial("tcp", c.dauth)
+		if err != nil {
 			http.Error(w, "no", http.StatusBadGateway)
 			return
 		}
