@@ -19,6 +19,13 @@ const (
 	ordinaryBytes      = 512 << 10
 )
 
+// costlyWaiting is how many costly questions of one asker may give their ordinary turns
+// back while they wait for the costly one, so that they don't hold up its ordinary
+// questions. More of them keep the turns they have. Up to where it is known to be costly
+// a question has read some megabytes, and each that makes room lets the next one do that:
+// without a limit two such askers would hold up everybody else.
+const costlyWaiting = 3
+
 // questionTime is how long an answer may take, waiting included. vt waits 5 s, and when it
 // heard nothing by then it takes the host for hanging and asks nothing for a while.
 const questionTime = 4 * time.Second
@@ -46,8 +53,9 @@ type turns struct {
 
 // asker is there for as long as a question of its is answered or waits.
 type asker struct {
-	turn chan struct{} // holds one for each that is answered
-	n    int
+	turn  chan struct{} // holds one for each that is answered
+	n     int
+	aside int // so many of which stepped aside and wait
 }
 
 // newTurns takes the default for an each below one: there is no turning it off.
@@ -62,28 +70,55 @@ func newTurns(each int, wait time.Duration) *turns {
 }
 
 // take waits for who's turn, and is not ok when none came in time, or before ctx ended.
-// done ends it.
-func (t *turns) take(ctx context.Context, who string) (done func(), ok bool) {
+// done ends it. aside, if set, is called when the turn begins or, for costlyWaiting of who,
+// before they wait for it.
+func (t *turns) take(ctx context.Context, who string, aside func()) (done func(), ok bool) {
 	a := t.come(who)
 	if a == nil {
 		return nil, false
 	}
-	done = func() { <-a.turn; t.leave(who, a) }
+	begin := func() (func(), bool) {
+		if aside != nil {
+			aside()
+		}
+		return func() { <-a.turn; t.leave(who, a) }, true
+	}
 	select {
 	case a.turn <- struct{}{}:
-		return done, true
+		return begin()
 	default:
+	}
+	if aside != nil && t.stepAside(a) {
+		defer t.stepBack(a)
+		aside()
+		aside = nil
 	}
 	timer := time.NewTimer(t.wait)
 	defer timer.Stop()
 	select {
 	case a.turn <- struct{}{}:
-		return done, true
+		return begin()
 	case <-timer.C:
 	case <-ctx.Done():
 	}
 	t.leave(who, a)
 	return nil, false
+}
+
+func (t *turns) stepAside(a *asker) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if a.aside >= costlyWaiting {
+		return false
+	}
+	a.aside++
+	return true
+}
+
+func (t *turns) stepBack(a *asker) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a.aside--
 }
 
 func (t *turns) come(who string) *asker {

@@ -126,6 +126,76 @@ func TestAuthorize_OneCostlyQuestionForEachAsker(t *testing.T) {
 	}
 }
 
+// One that waits for the costly turn has given its ordinary one back, so its asker's
+// ordinary questions go on. When more of them wait they keep the turns they have, and
+// hold up their asker and nobody else.
+func TestAuthorize_WaitingForTheCostlyTurn(t *testing.T) {
+	const wait = 3 * time.Second
+	h, st, ask := costlyHost(t, func(o *Options) {
+		o.turnWait, o.questionTime, o.AuthorizeConcurrency = wait, time.Minute, 1
+	})
+	token, other := h.node("n1", din1DID), h.node("n2", "did:dimo:din2")
+	st.halt.Store(true)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		status, body := ask(token, "clerk")
+		assert.Equal(t, http.StatusForbidden, status, body)
+	})
+	<-st.halted
+	costly := func(n int) {
+		for range n {
+			wg.Go(func() {
+				status, body := ask(token, "porter")
+				assert.Equal(t, http.StatusServiceUnavailable, status, body)
+			})
+		}
+	}
+	ordinary := func(token string) time.Duration {
+		time.Sleep(wait / 30)
+		began := time.Now()
+		status, body := ask(token, "app")
+		assert.Equal(t, http.StatusOK, status, body)
+		return time.Since(began)
+	}
+	costly(costlyWaiting)
+	for began := time.Now(); time.Since(began) < wait/3; {
+		require.Less(t, ordinary(token), wait/2, "while they wait")
+	}
+	costly(1)
+	var held atomic.Bool
+	wg.Go(func() {
+		for !held.Load() && !t.Failed() {
+			assert.Less(t, ordinary(other), wait/2, "another node's")
+		}
+	})
+	assert.Eventually(t, func() bool {
+		began := time.Now()
+		ask(token, "app")
+		return time.Since(began) > wait/2
+	}, 2*wait, time.Millisecond, "the fourth keeps its turn")
+	held.Store(true)
+	wg.Go(func() { time.Sleep(wait); close(st.may) })
+	wg.Wait()
+}
+
+// An own issuer asks for everybody. When there is no memory for a question it hears that
+// there is no answer to that one, and not that the host is busy.
+func TestAuthorize_NoMemoryForAnOwnIssuer(t *testing.T) {
+	h, _, ask := costlyHost(t, func(o *Options) {
+		m := newMemories()
+		m.authorize = &store.Memory{All: 200 << 10, Large: 100 << 10, Each: 200 << 10}
+		o.memories = &m
+	})
+	status, body := ask(h.static(), "clerk")
+	assert.Equal(t, http.StatusInternalServerError, status, body)
+	assert.Contains(t, body, "internal error")
+	status, body = ask(h.node("n1", din1DID), "clerk")
+	assert.Equal(t, http.StatusServiceUnavailable, status, body)
+	assert.Contains(t, body, `"code":"busy"`)
+	status, body = ask(h.static(), "app")
+	assert.Equal(t, http.StatusOK, status, body)
+}
+
 // When the time for a question is over there is no answer, and never a refusal. It
 // isn't looked for in another place either, and nothing of it is remembered.
 func TestAuthorize_TimeIsOver(t *testing.T) {

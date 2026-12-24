@@ -271,7 +271,10 @@ func TestMemory_EveryFormOfAuthorize(t *testing.T) {
 		h.stored(org, org+"-m", 3, 1000)
 		ask := AuthorizeRequest{AnyGrant: true, Caller: org + "-m", Vehicle: carOf(org), Abilities: []string{"telemetry:read"}}
 		status, body := h.do(http.MethodPost, path, dauthDID, ask)
-		assert.Equal(t, http.StatusServiceUnavailable, status, "%s: %v", path, body)
+		assert.Equal(t, http.StatusInternalServerError, status, "%s: %v", path, body)
+		m.authorize.All, m.authorize.Large = 1<<20, 1<<20
+		status, body = h.do(http.MethodPost, path, dauthDID, ask)
+		assert.Equal(t, http.StatusOK, status, "%s: %v", path, body)
 	}
 }
 
@@ -284,7 +287,7 @@ func TestMemory_IssuerAsksForAll(t *testing.T) {
 	h.stored(org, org+"-m", 3, 1000)
 	ask := AuthorizeRequest{AnyGrant: true, Caller: org + "-m", Vehicle: carOf(org), Abilities: []string{"telemetry:read"}}
 	status, body := h.do(http.MethodPost, "/authorize", dauthDID, ask)
-	assert.NotEqual(t, http.StatusServiceUnavailable, status, body)
+	assert.Equal(t, http.StatusOK, status, body)
 }
 
 // What gives less of a grant, and the end of a custody leg and of a membership, counts
