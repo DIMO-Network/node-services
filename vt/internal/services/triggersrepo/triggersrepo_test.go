@@ -1702,6 +1702,35 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 	})
 }
 
+func TestRepository_InternalFailCondition(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	ctx := context.Background()
+	status := func(trigger *models.Trigger) string {
+		t.Helper()
+		row, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, trigger.OwnerDid)
+		require.NoError(t, err)
+		return row.Status
+	}
+
+	seen := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	require.NoError(t, repo.InternalFailCondition(ctx, seen))
+	assert.Equal(t, StatusFailed, status(seen))
+
+	disabled := createTestTriggerWithFailures(t, repo, ctx, 0, StatusDisabled)
+	require.NoError(t, repo.InternalFailCondition(ctx, disabled))
+	assert.Equal(t, StatusDisabled, status(disabled))
+
+	changed := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	require.NoError(t, repo.UpdateTrigger(ctx, changed.ID, changed.OwnerDid, func(row *models.Trigger) { row.Condition = "valueNumber > 1" }))
+	require.NoError(t, repo.InternalFailCondition(ctx, changed))
+	assert.Equal(t, StatusEnabled, status(changed), "its owner has a new condition by now")
+
+	require.NoError(t, repo.DeleteTrigger(ctx, changed.ID, changed.OwnerDid))
+	require.NoError(t, repo.InternalFailCondition(ctx, changed))
+}
+
 // TestRepository_LateDeliveryOutcomes writes what became of deliveries that were
 // under way when the webhook's owner changed it. The owner's word stays.
 func TestRepository_LateDeliveryOutcomes(t *testing.T) {

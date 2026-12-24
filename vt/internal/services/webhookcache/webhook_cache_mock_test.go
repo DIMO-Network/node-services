@@ -56,6 +56,20 @@ func (mr *MockRepositoryMockRecorder) DecryptSigningSecret(stored any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DecryptSigningSecret", reflect.TypeOf((*MockRepository)(nil).DecryptSigningSecret), stored)
 }
 
+// InternalFailCondition mocks base method.
+func (m *MockRepository) InternalFailCondition(ctx context.Context, trigger *models.Trigger) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InternalFailCondition", ctx, trigger)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InternalFailCondition indicates an expected call of InternalFailCondition.
+func (mr *MockRepositoryMockRecorder) InternalFailCondition(ctx, trigger any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalFailCondition", reflect.TypeOf((*MockRepository)(nil).InternalFailCondition), ctx, trigger)
+}
+
 // InternalGetAllVehicleSubscriptions mocks base method.
 func (m *MockRepository) InternalGetAllVehicleSubscriptions(ctx context.Context) ([]*models.VehicleSubscription, error) {
 	m.ctrl.T.Helper()

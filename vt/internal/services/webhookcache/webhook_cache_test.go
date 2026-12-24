@@ -224,6 +224,27 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 		assert.Len(t, read(), 1)
 	})
 
+	t.Run("a condition that can't be used switches its webhook off, and no other", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockRepo := NewMockRepository(ctrl)
+		cache := NewWebhookCache(mockRepo, &config.Settings{})
+		ctx := context.Background()
+		car := randAssetDID(t)
+		hook := func(id, condition, status string) *models.Trigger {
+			return &models.Trigger{ID: id, Service: triggersrepo.ServiceEvent, MetricName: "behavior.harshBraking", Status: status, Condition: condition}
+		}
+		tooLong := "[1,2,3,4,5,6,7,8,9,10].all(a, [1,2,3,4,5,6,7,8,9,10].all(b, [1,2,3,4,5,6,7,8,9,10].all(c, true)))"
+		on, off := hook("too-long", tooLong, triggersrepo.StatusEnabled), hook("too-long-off", tooLong, triggersrepo.StatusDisabled)
+		mockRepo.EXPECT().InternalGetAllVehicleSubscriptions(ctx).Return([]*models.VehicleSubscription{
+			{AssetDid: car, TriggerID: "good"}, {AssetDid: car, TriggerID: on.ID}, {AssetDid: car, TriggerID: off.ID}}, nil)
+		mockRepo.EXPECT().InternalGetSubscribedTriggers(ctx).Return([]*models.Trigger{hook("good", "durationNs >= 0", triggersrepo.StatusEnabled), on, off}, nil)
+		mockRepo.EXPECT().InternalFailCondition(ctx, on).Return(errors.New("no database")) // and not for the one that is off
+		require.NoError(t, cache.PopulateCache(ctx))
+		hooks := cache.GetWebhooks(car, triggersrepo.ServiceEvent, "behavior.harshBraking")
+		require.Len(t, hooks, 1)
+		assert.Equal(t, "good", hooks[0].Trigger.ID)
+	})
+
 	t.Run("skips disabled triggers", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()

@@ -250,7 +250,7 @@ The previous event is the last one that this webhook sent for the vehicle. It is
 
 1. **Return Boolean**: All conditions must evaluate to true/false
 2. **Validation**: Conditions are validated when creating/updating webhooks
-3. **Performance**: Simple conditions perform better than complex ones
+3. **Cost**: An evaluation may take 1,000 of CEL's cost units. Comparisons take a few; loops over lists in lists and searches in texts of several KB take many. A condition that needs more from the start is refused with `400`. One that needs more for a certain reading counts as not met for it, and only vt's log says so. A webhook that vt can't use because its condition was made before this limit is `failed`: send a new condition with `"status": "enabled"`
 4. **Cross-Type Comparisons**: Numeric comparisons work across int/float types
 
 ### Display Name Behavior

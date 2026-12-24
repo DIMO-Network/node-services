@@ -63,3 +63,20 @@ func (r *Repository) IncrementTriggerFailureCount(ctx context.Context, trigger *
 	}
 	return nil
 }
+
+// InternalFailCondition sets an enabled trigger to StatusFailed because its
+// condition can't be used, unless its owner has changed the condition since. The
+// condition was checked when it was made, so it is one from before a check.
+func (r *Repository) InternalFailCondition(ctx context.Context, trigger *models.Trigger) error {
+	err := r.updateTrigger(ctx, trigger.ID, trigger.OwnerDid, func(row *models.Trigger) bool {
+		if row.Condition != trigger.Condition || row.Status != StatusEnabled {
+			return false
+		}
+		row.Status = StatusFailed
+		return true
+	})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to fail the trigger: %w", err)
+	}
+	return nil
+}

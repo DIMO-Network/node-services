@@ -297,8 +297,13 @@ func (w *WebhookController) UpdateWebhook(c *fiber.Ctx) error {
 			return err
 		}
 	}
-	if payload.Condition != nil {
-		if err := validateServiceAndMetricNameAndCondition(event.Service, event.MetricName, *payload.Condition); err != nil {
+	condition := payload.Condition
+	if condition == nil && payload.Status != nil && *payload.Status == triggersrepo.StatusEnabled {
+		// It may be from before a check, and the reason that the webhook is off.
+		condition = &event.Condition
+	}
+	if condition != nil {
+		if err := validateServiceAndMetricNameAndCondition(event.Service, event.MetricName, *condition); err != nil {
 			return err
 		}
 	}

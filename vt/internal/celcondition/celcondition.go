@@ -15,6 +15,9 @@ import (
 )
 
 const (
+	// CostLimit bounds one evaluation, of a condition on a signal as of one on an
+	// event. A developer writes the condition, and lists inside lists would
+	// otherwise keep a CPU busy without end.
 	CostLimit               = 1_000
 	InterruptCheckFrequency = 1000
 )
@@ -153,7 +156,10 @@ func compileEventCondition(celCondition string) (cel.Program, *cel.Ast, error) {
 	if issues != nil && issues.Err() != nil {
 		return nil, nil, issues.Err()
 	}
-	prg, err := env.Program(ast)
+	prg, err := env.Program(ast,
+		cel.CostLimit(CostLimit),
+		cel.InterruptCheckFrequency(InterruptCheckFrequency),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to program CEL expression: %w", err)
 	}

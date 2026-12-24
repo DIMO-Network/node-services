@@ -3,6 +3,7 @@ package webhook
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -568,6 +569,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 		wantStatus      int
 		wantMsg         string
 		wantProbes      int32
+		stored          string // the condition the webhook has, a good one if empty
 		// wantSaved is the target URL that must be saved; empty means no save.
 		wantSaved func(currentURL, newURL string) string
 	}{
@@ -643,6 +645,24 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			wantSaved:  func(currentURL, _ string) string { return currentURL },
 		},
 		{
+			name: "a webhook whose condition can't be used is not switched on",
+			payload: func(_, _ string) UpdateWebhookRequest {
+				return UpdateWebhookRequest{Status: ref("enabled")}
+			},
+			stored:     "[1,2,3,4,5,6,7,8,9].all(a, [1,2,3,4,5,6,7,8,9].all(b, [1,2,3,4,5,6,7,8,9].all(c, true)))",
+			wantStatus: fiber.StatusBadRequest,
+			wantMsg:    "cost limit",
+		},
+		{
+			name: "it is, with one that can",
+			payload: func(_, _ string) UpdateWebhookRequest {
+				return UpdateWebhookRequest{Status: ref("enabled"), Condition: ref("valueNumber > 60")}
+			},
+			stored:     "[1,2,3,4,5,6,7,8,9].all(a, [1,2,3,4,5,6,7,8,9].all(b, [1,2,3,4,5,6,7,8,9].all(c, true)))",
+			wantStatus: fiber.StatusOK,
+			wantSaved:  func(currentURL, _ string) string { return currentURL },
+		},
+		{
 			name: "resending the current URL needs no verificationToken",
 			payload: func(currentURL, _ string) UpdateWebhookRequest {
 				return UpdateWebhookRequest{TargetURL: &currentURL, Status: ref("disabled")}
@@ -680,6 +700,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			app.Put("/webhooks/:webhookId", controller.UpdateWebhook)
 
 			triggerID := uuid.New().String()
+			stored := cmp.Or(tt.stored, "valueNumber > 55")
 			mockRepo.EXPECT().
 				GetTriggerByIDAndOwner(gomock.Any(), triggerID, owner).
 				Return(&models.Trigger{
@@ -687,7 +708,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 					OwnerDid:       owner,
 					Service:        triggersrepo.ServiceSignal,
 					MetricName:     "vss.speed",
-					Condition:      "valueNumber > 55",
+					Condition:      stored,
 					TargetURI:      currentURL,
 					Status:         "enabled",
 					CooldownPeriod: 30,

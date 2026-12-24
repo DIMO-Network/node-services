@@ -40,6 +40,7 @@ type Repository interface {
 	InternalGetAllVehicleSubscriptions(ctx context.Context) ([]*models.VehicleSubscription, error)
 	InternalGetSubscribedTriggers(ctx context.Context) ([]*models.Trigger, error)
 	DecryptSigningSecret(stored string) (string, error)
+	InternalFailCondition(ctx context.Context, trigger *models.Trigger) error
 }
 
 // Notifier broadcasts a "config changed" event over NATS so other replicas
@@ -399,8 +400,8 @@ func (wc *WebhookCache) buildCompiledIndex(ctx context.Context, triggers []*mode
 
 // compileTriggersParallel CEL-compiles each trigger in parallel. Worker count
 // comes from CACHE_BUILD_WORKERS so prod can tune it against its CPU limit.
-// Triggers that fail to compile are logged and skipped, mirroring the previous
-// behaviour of the serial loop.
+// Triggers that fail to compile are logged and skipped, and an enabled one is set
+// to failed, which is how its owner learns that it does nothing.
 func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggers []*models.Trigger) map[string]*Webhook {
 	logger := zerolog.Ctx(ctx)
 
@@ -434,6 +435,11 @@ func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggers []
 				compiled, err := celcondition.Prepare(trigger.Service, trigger.Condition, valueType)
 				if err != nil {
 					logger.Error().Err(err).Str("trigger_id", trigger.ID).Msg("failed to prepare condition")
+					if trigger.Status == triggersrepo.StatusEnabled {
+						if err := wc.repo.InternalFailCondition(ctx, trigger); err != nil {
+							logger.Error().Err(err).Str("trigger_id", trigger.ID).Msg("failed to switch off a webhook whose condition can't be used")
+						}
+					}
 					continue
 				}
 				results <- result{id: trigger.ID, webhook: &Webhook{
