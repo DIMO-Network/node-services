@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,7 +74,8 @@ func (f *flood) roles(org, member string, n, size int) {
 // of another one who had it before. None of them waits for that. Whoever nothing
 // covers hears that not everything was looked at.
 func TestAuthorize_FormerControllersRoles(t *testing.T) {
-	const read, write, many = "telemetry:read", "telemetry:write", 2500
+	const read, write = "telemetry:read", "telemetry:write"
+	many := requestBudget.Histories + 1
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := newFlood(t, st, "first", "seller", "last", "buyer")
@@ -117,13 +120,14 @@ func TestAuthorize_FormerControllersRoles(t *testing.T) {
 // Records may be stored that are larger than what is taken now, and there may be
 // many. A question reads so much of them and no more, and is not answered then.
 func TestAuthorize_LargeRecords(t *testing.T) {
-	const read, size, most = "telemetry:read", 900_000, 12 << 20
+	const read, n = "telemetry:read", 40
+	size, most := 2*requestBudget.Bytes/n, 2*requestBudget.Bytes // of n records, and read
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			f := newFlood(t, st, "owner")
 			uri := f.grant("owner", "org", "g", delegation.Record{Abilities: []string{read}})
-			f.roles("org", "member", 40, size)
-			f.roles("owner", "member", 40, size)
+			f.roles("org", "member", n, size)
+			f.roles("owner", "member", n, size)
 			counted := &readCounter{Store: st}
 			f.s.repo.Store, f.s.resolver.Store = counted, counted
 			for _, req := range []AuthorizeRequest{{URI: uri}, {AnyGrant: true}, {}} {
@@ -144,13 +148,216 @@ func TestWrite_RecordTooLarge(t *testing.T) {
 	put := func(size int) (int, map[string]any) {
 		return h.do(http.MethodPost, "/orgs/"+org+"/"+delegation.CollectionTag, org, delegation.Tag{Name: strings.Repeat("x", size)})
 	}
-	status, body := put(60 << 10)
+	status, body := put(maxRecordBytes - 1<<10)
 	assert.Equal(t, http.StatusCreated, status, body)
-	status, body = put(64 << 10)
+	status, body = put(maxRecordBytes)
 	assert.Equal(t, http.StatusBadRequest, status, body)
 	assert.Contains(t, body["error"], "at most 65536")
-	status, _ = h.do(http.MethodPost, "/orgs/"+org+"/"+delegation.CollectionRole, org, roleRecord(org, org+"-m", delegation.Covers{Inherit: true}, "telemetry:"+strings.Repeat("x", 70_000)))
+	status, _ = h.do(http.MethodPost, "/orgs/"+org+"/"+delegation.CollectionRole, org, roleRecord(org, org+"-m", delegation.Covers{Inherit: true}, "telemetry:"+strings.Repeat("x", maxRecordBytes)))
 	assert.Equal(t, http.StatusBadRequest, status)
+}
+
+// member gets n roles of org, with records of about size bytes, as an earlier
+// version stored them.
+func (h *host) stored(org, member string, n, size int) {
+	h.t.Helper()
+	f := &flood{t: h.t, s: &Server{repo: h.repo}}
+	h.fleet(org)
+	f.roles(org, member, n, size)
+}
+
+func (h *host) pages(path, as, field string) (items []any, unread []any, pages int) {
+	h.t.Helper()
+	for next := ""; ; {
+		at := path
+		if next != "" {
+			at += "?after=" + url.QueryEscape(next)
+		}
+		status, body := h.do(http.MethodGet, at, as, nil)
+		require.Equal(h.t, http.StatusOK, status, body)
+		pages++
+		items = append(items, body[field].([]any)...)
+		if u, ok := body["unread"].([]any); ok {
+			unread = append(unread, u...)
+		}
+		if next, _ = body["next"].(string); next == "" {
+			return items, unread, pages
+		}
+		require.Less(h.t, pages, 50)
+	}
+}
+
+// What somebody holds comes in pages, each no larger than an answer may be, and
+// all of it comes, whatever else others gave them.
+func TestMe_Pages(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			base := newOrgDID()
+			me, own, large, many := base+"-me", base+"-b", base+"-a", base+"-c"
+			h.stored(own, me, 3, 0)
+			h.stored(large, me, 12, 2*requestBudget.Bytes/12)
+			h.stored(many, me, requestBudget.Histories+1, 0)
+			roles, unread, pages := h.pages("/me/roles", me, "roles")
+			assert.Len(t, roles, 3, "one org's too many don't hide another's")
+			assert.ElementsMatch(t, []any{large, many}, slices.Compact(unread))
+			assert.Greater(t, pages, 2)
+
+			// Delegations: as stored, and judged over a car.
+			for i := range 5 {
+				h.grantTo(own, me, fmt.Sprint("g", i), delegation.Record{Covers: delegation.Covers{Vehicle: carOf(own)}, Abilities: []string{"telemetry:read"}})
+			}
+			got, _, _ := h.pages("/me/delegations", me, "delegations")
+			assert.Len(t, got, 5)
+			status, body := h.do(http.MethodGet, "/me/delegations?after=nonsense", me, nil)
+			assert.Equal(t, http.StatusBadRequest, status, body)
+		})
+	}
+}
+
+// Two orgs gave somebody much, each no more than can be judged, but not both in one
+// request. Then the second is on the next page, and not unread.
+func TestMe_PagesByWhatIsJudged(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			base := newOrgDID()
+			me := base + "-me"
+			for _, org := range []string{base + "-a", base + "-b"} {
+				h.stored(org, me, 10, requestBudget.Bytes*3/100)
+			}
+			roles, unread, pages := h.pages("/me/roles", me, "roles")
+			assert.Len(t, roles, 20)
+			assert.Empty(t, unread)
+			assert.Equal(t, 2, pages)
+		})
+	}
+}
+
+// Who may read one record only gets it, whatever comes before it.
+func TestLists_ReadOnPastTheLarge(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			member := org + "-member"
+			h.stored(org, org+"-other", 12, store.MaxPageBytes/3)
+			h.grantRole(org, roleRecord(org, member, delegation.Covers{Inherit: true}, "telemetry:write"))
+			rec := roleRecord(org, org+"-x", delegation.Covers{Inherit: true}, "telemetry:write")
+			_, err := h.repo.Put(t.Context(), org, delegation.CollectionRole, "zz-own", policy(t, &rec), member, nil, nil)
+			require.NoError(t, err)
+			status, body := h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionRole, member, nil)
+			require.Equal(t, http.StatusOK, status, body)
+			require.Len(t, body["records"], 1)
+		})
+	}
+}
+
+// A list's page ends early when its records are large, and goes on after them.
+func TestLists_LargeRecords(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			const n, fleetRoles = 10, 2 // which fleet gave
+			h.stored(org, org+"-m", n, store.MaxPageBytes/3)
+			seen, pages := map[string]bool{}, 0
+			for after := ""; ; pages++ {
+				status, body := h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionRole+"?after="+after, org, nil)
+				require.Equal(t, http.StatusOK, status, body)
+				records := body["records"].([]any)
+				if len(records) == 0 {
+					break
+				}
+				assert.LessOrEqual(t, len(records), 3+fleetRoles)
+				for _, r := range records {
+					after = r.(map[string]any)["rkey"].(string)
+					assert.False(t, seen[after])
+					seen[after] = true
+				}
+			}
+			assert.Len(t, seen, n+fleetRoles)
+			assert.GreaterOrEqual(t, pages, n/3)
+			last, commits := 0.0, 0
+			for {
+				status, body := h.do(http.MethodGet, fmt.Sprintf("/orgs/%s/commits?after=%.0f", org, last), org, nil)
+				require.Equal(t, http.StatusOK, status, body)
+				page := body["commits"].([]any)
+				if len(page) == 0 {
+					break
+				}
+				assert.LessOrEqual(t, len(page), 100)
+				commits += len(page)
+				last = page[len(page)-1].(map[string]any)["seq"].(float64)
+			}
+			head, err := st.Head(t.Context(), org)
+			require.NoError(t, err)
+			assert.EqualValues(t, head.Seq, commits, "none is left out")
+
+			// The answers above were more than may be held at once: each gave it back.
+			for range 2 * maxHeldLargeBytes / store.MaxPageBytes {
+				status, body := h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionRole, org, nil)
+				require.Equal(t, http.StatusOK, status, body)
+			}
+		})
+	}
+}
+
+// Many versions of one record are read together, so there is a limit to them. One
+// that has reached it can still be taken back.
+func TestWrite_ManyVersions(t *testing.T) {
+	h := newHost(t, store.NewMemoryStore())
+	org := newOrgDID()
+	h.fleet(org)
+	put := func(key string, size int) (int, map[string]any) {
+		return h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionTag+"/"+key, org, delegation.Tag{Name: strings.Repeat("x", size)})
+	}
+	for range maxKeyVersions {
+		status, body := put("small", 1)
+		require.Less(t, status, 300, body)
+	}
+	status, body := put("small", 1)
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	const large = maxRecordBytes - 1<<10
+	n := 0
+	for status = 200; status < 300; n++ {
+		status, body = put("large", large)
+		require.Less(t, n, maxKeyVersions)
+	}
+	assert.Equal(t, http.StatusBadRequest, status, body)
+	assert.InDelta(t, maxKeyBytes/large, n, 2)
+	for _, key := range []string{"small", "large"} {
+		status, body = h.do(http.MethodDelete, "/orgs/"+org+"/"+delegation.CollectionTag+"/"+key, org, nil)
+		assert.Less(t, status, 300, body)
+	}
+	status, _ = put("another", 1)
+	assert.Less(t, status, 300)
+}
+
+// Requests that together need more memory than there is wait their turn, and those
+// that need little don't.
+func TestServer_Busy(t *testing.T) {
+	st, memory := store.NewMemoryStore(), &store.Memory{All: 2 * store.MaxPageBytes, Large: store.MaxPageBytes}
+	h := newHost(t, st, func(o *Options) { o.memory = memory })
+	org := newOrgDID()
+	h.stored(org, org+"-m", 3, store.MaxPageBytes/4)
+	list := "/orgs/" + org + "/" + delegation.CollectionRole
+	other := requestBudget
+	other.Memory = memory
+	_, err := st.List(store.WithBudget(t.Context(), &other), org, delegation.CollectionRole, "", 0)
+	require.NoError(t, err)
+	status, body := h.do(http.MethodGet, list, org, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "busy", body["code"])
+	for range 100 { // what a busy one took is given back too
+		status, _ = h.do(http.MethodGet, list, org, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status)
+	}
+	status, _ = h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionTag, org, nil)
+	assert.Equal(t, http.StatusOK, status, "a small one")
+	require.NoError(t, other.Close())
+	status, _ = h.do(http.MethodGet, list, org, nil)
+	assert.Equal(t, http.StatusOK, status)
 }
 
 // The routes that list what a party holds have a limit in bytes only.

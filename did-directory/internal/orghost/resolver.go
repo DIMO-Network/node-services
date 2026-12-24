@@ -79,7 +79,7 @@ func (r *Resolver) controlTTL() time.Duration {
 }
 
 func resolveErr(err error) error {
-	if errors.Is(err, store.ErrTooMany) {
+	if errors.Is(err, store.ErrTooMany) || errors.Is(err, store.ErrBusy) {
 		return fmt.Errorf("%w: %w", ErrResolve, err)
 	}
 	return fmt.Errorf("%w: %v", ErrResolve, err)

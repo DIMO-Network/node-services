@@ -64,13 +64,16 @@ const (
 // atMost runs query, and is the only place here that writes a LIMIT (bounded).
 func atMost[T any](ctx context.Context, s *PostgresStore, limit int, what string, scan pgx.RowToFunc[T], query string, args ...any) ([]T, error) {
 	return bounded(limit, what, func(most int) ([]T, error) {
-		rows, err := s.pool.Query(ctx, query+` LIMIT `+strconv.Itoa(most), args...)
+		out := []T{}
+		err := s.each(ctx, func(rows pgx.Rows) error {
+			v, err := scan(rows)
+			if err == nil {
+				out = append(out, v)
+			}
+			return err
+		}, query+` LIMIT `+strconv.Itoa(most), args...)
 		if err != nil {
 			return nil, fmt.Errorf("query %s: %w", what, err)
-		}
-		out, err := pgx.CollectRows(rows, scan)
-		if err != nil {
-			return nil, fmt.Errorf("scan %s: %w", what, err)
 		}
 		return out, nil
 	})
@@ -80,7 +83,12 @@ func atMost[T any](ctx context.Context, s *PostgresStore, limit int, what string
 // vehicle in, and that some grant is over. More than limit are an error.
 func (s *PostgresStore) tagsOf(ctx context.Context, vehicle string, orgs []string, limit int) (map[string][]string, error) {
 	type tagged struct{ Org, Tag string }
-	found, err := atMost(ctx, s, limit, "tags", pgx.RowToStructByPos[tagged], `SELECT DISTINCT o.org, m.tag FROM (SELECT DISTINCT org FROM unnest($2::text[]) AS x (org)) o,
+	found, err := atMost(ctx, s, limit, "tags", func(row pgx.CollectableRow) (t tagged, err error) {
+		if err := row.Scan(&t.Org, &t.Tag); err != nil {
+			return t, err
+		}
+		return t, spendText(ctx, t.Tag)
+	}, `SELECT DISTINCT o.org, m.tag FROM (SELECT DISTINCT org FROM unnest($2::text[]) AS x (org)) o,
 		LATERAL (SELECT c.record_json->>'tag' AS tag, c.rkey FROM commits c
 			WHERE c.org = o.org AND c.collection = 'network.dimo.org.tagMembership' AND c.record_json->>'vehicle' = $1 OFFSET 0) m
 		WHERE m.tag IS NOT NULL AND (SELECT h.tombstone_seq IS NULL FROM heads h WHERE h.org = o.org AND h.collection = 'network.dimo.org.tagMembership' AND h.rkey = m.rkey)

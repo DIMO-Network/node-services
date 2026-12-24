@@ -514,6 +514,10 @@ type opening struct {
 
 const unopened = `collection = 'network.dimo.org.vehicleControl' AND opens IS NULL AND record IS NOT NULL`
 
+// openingSQL is a vehicleControl record, or nothing for one that is too large to be
+// an opening: those may be as large as an earlier version took them.
+const openingSQL = `CASE WHEN octet_length(record) <= 4096 THEN record ELSE '' END`
+
 func scanOpening(row pgx.CollectableRow) (o opening, err error) {
 	var record string
 	err = row.Scan(&o.org, &o.seq, &record)
@@ -538,7 +542,7 @@ func storeOpenings(ctx context.Context, tx pgx.Tx, list []opening) error {
 // workOutOpenings returns the openings of vehicle that were stored without their
 // commitment, and stores it. What it returns is right also when storing fails.
 func (s *PostgresStore) workOutOpenings(ctx context.Context, vehicle string) ([]opening, error) {
-	rows, err := s.pool.Query(ctx, `SELECT org, seq, record FROM commits WHERE `+unopened+` AND rkey = $1`, vehicle)
+	rows, err := s.pool.Query(ctx, `SELECT org, seq, `+openingSQL+` FROM commits WHERE `+unopened+` AND rkey = $1`, vehicle)
 	if err != nil {
 		return nil, fmt.Errorf("query openings: %w", err)
 	}
@@ -565,7 +569,7 @@ func (s *PostgresStore) fillOpenings(ctx context.Context) (done int, err error) 
 	for {
 		var list []opening
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			rows, err := tx.Query(ctx, `SELECT org, seq, record FROM commits WHERE `+unopened+` LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`, fillBatch)
+			rows, err := tx.Query(ctx, `SELECT org, seq, `+openingSQL+` FROM commits WHERE `+unopened+` LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED`, fillBatch)
 			if err != nil {
 				return fmt.Errorf("query openings: %w", err)
 			}
@@ -603,8 +607,20 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-// scanStored reads one row of storedColumns, which counts for the budget of ctx.
+// scanStored is scanRecord, and counts the record for the budget of ctx.
 func scanStored(ctx context.Context, row rowScanner) (*Stored, error) {
+	st, err := scanRecord(row)
+	if err != nil {
+		return nil, err
+	}
+	if err := spend(ctx, len(st.Record)); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// scanRecord reads one row of storedColumns.
+func scanRecord(row rowScanner) (*Stored, error) {
 	var (
 		st        Stored
 		org       string
@@ -619,9 +635,6 @@ func scanStored(ctx context.Context, row rowScanner) (*Stored, error) {
 	}
 	st.URI = "at://" + org + "/" + st.Collection + "/" + st.RKey
 	if record != nil {
-		if err := spend(ctx, len(*record)); err != nil {
-			return nil, err
-		}
 		st.Record = []byte(*record)
 	}
 	if len(st.ApprovedBy) == 0 {
@@ -632,6 +645,52 @@ func scanStored(ctx context.Context, row rowScanner) (*Stored, error) {
 		st.Tombstone = &Tombstone{At: tAt.UTC(), By: *tBy, Seq: *tSeq, CID: *tCID}
 	}
 	return &st, nil
+}
+
+// each calls fn for every row of a query, until it returns an error. The rows after
+// that are not read, however much they hold: the connection is given up instead.
+func (s *PostgresStore) each(ctx context.Context, fn func(rows pgx.Rows) error, query string, args ...any) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := fn(rows); err != nil {
+			stop()
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// errPageFull ends each at the end of a page.
+var errPageFull = errors.New("the page is full")
+
+// storedPage runs a query of storedColumns for a page of a list.
+func (s *PostgresStore) storedPage(ctx context.Context, query string, args ...any) (out []Stored, more bool, err error) {
+	out, p := []Stored{}, newPage(ctx)
+	err = s.each(ctx, func(rows pgx.Rows) error {
+		st, err := scanRecord(rows)
+		if err != nil {
+			return err
+		}
+		ok, err := p.add(len(st.Record))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errPageFull
+		}
+		out = append(out, *st)
+		return nil
+	}, query, args...)
+	if err != nil && !errors.Is(err, errPageFull) {
+		return nil, false, fmt.Errorf("query records: %w", err)
+	}
+	return out, p.full, nil
 }
 
 func (s *PostgresStore) Current(ctx context.Context, org, collection, rkey string) (*Stored, error) {
@@ -654,22 +713,10 @@ func (s *PostgresStore) List(ctx context.Context, org, collection, afterRKey str
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+storedColumns+storedFrom+`
+	out, _, err := s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+`
 		WHERE h.org = $1 AND h.collection = $2 AND h.rkey > $3 AND h.tombstone_seq IS NULL
 		ORDER BY h.rkey ASC LIMIT $4`, org, collection, afterRKey, limit)
-	if err != nil {
-		return nil, fmt.Errorf("query records: %w", err)
-	}
-	defer rows.Close()
-	out := []Stored{}
-	for rows.Next() {
-		st, err := scanStored(ctx, rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan record: %w", err)
-		}
-		out = append(out, *st)
-	}
-	return out, rows.Err()
+	return out, err
 }
 
 // queryStored runs a query over the current view of records. where is applied
@@ -691,20 +738,18 @@ func collectStored(ctx context.Context) pgx.RowToFunc[Stored] {
 
 // collect runs a query of storedColumns.
 func (s *PostgresStore) collect(ctx context.Context, query string, args ...any) ([]Stored, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
+	out := []Stored{}
+	err := s.each(ctx, func(rows pgx.Rows) error {
+		st, err := scanStored(ctx, rows)
+		if err == nil {
+			out = append(out, *st)
+		}
+		return err
+	}, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query records: %w", err)
 	}
-	defer rows.Close()
-	out := []Stored{}
-	for rows.Next() {
-		st, err := scanStored(ctx, rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan record: %w", err)
-		}
-		out = append(out, *st)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // memberValues runs a query over the live memberships m that where selects and
@@ -714,27 +759,27 @@ func (s *PostgresStore) collect(ctx context.Context, query string, args ...any) 
 // member of some org wrote, and one that Postgres can't cast would fail the
 // whole statement, which for Exclusives is another party's /authorize.
 func (s *PostgresStore) memberValues(ctx context.Context, field string, at time.Time, where string, args ...any) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
+	seen := map[string]bool{}
+	out := []string{}
+	err := s.each(ctx, func(rows pgx.Rows) error {
+		var v, joined, left string
+		if err := rows.Scan(&v, &joined, &left); err != nil {
+			return err
+		}
+		if seen[v] || !intervalContains(joined, left, at) {
+			return nil
+		}
+		seen[v] = true
+		out = append(out, v)
+		return spendText(ctx, v)
+	}, `
 		SELECT COALESCE(m.record_json->>'`+field+`', ''), COALESCE(m.record_json->>'joinedAt', ''), COALESCE(m.record_json->>'leftAt', '')
 		FROM heads h JOIN commits m ON m.org = h.org AND m.seq = h.record_seq AND m.collection = h.collection AND m.rkey = h.rkey
 		WHERE h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL AND `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query memberships: %w", err)
 	}
-	defer rows.Close()
-	seen := map[string]bool{}
-	out := []string{}
-	for rows.Next() {
-		var v, joined, left string
-		if err := rows.Scan(&v, &joined, &left); err != nil {
-			return nil, fmt.Errorf("scan membership: %w", err)
-		}
-		if !seen[v] && intervalContains(joined, left, at) {
-			seen[v] = true
-			out = append(out, v)
-		}
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Time) (int, error) {
@@ -751,9 +796,19 @@ func (s *PostgresStore) Custody(ctx context.Context, org, vehicle, holder string
 		AND r.record_json->>'vehicle' = $2 AND r.record_json->>'holder' = $3`, org, vehicle, holder)
 }
 
-func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.collection = $1 AND r.collection IN ('network.dimo.org.role', 'network.dimo.delegation')
+func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error) {
+	return s.afterPlace(ctx, after, `h.collection = $1 AND r.collection IN ('network.dimo.org.role', 'network.dimo.delegation')
 		AND md5(r.collection || ' ' || (r.record_json->>'assignee')) = md5($1::text || ' ' || $2::text) AND r.record_json->>'assignee' = $2`, collection, assignee)
+}
+
+// afterPlace is a page of what where selects, by org and seq.
+func (s *PostgresStore) afterPlace(ctx context.Context, after Place, where, first, second string) ([]Stored, bool, error) {
+	out, more, err := s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE `+where+` AND (r.org, r.seq) > ($3, $4)
+		ORDER BY r.org, r.seq + 0 LIMIT $5`, first, second, after.Org, after.Seq, maxPageRecords+1)
+	if len(out) > maxPageRecords {
+		out, more = out[:maxPageRecords], true
+	}
+	return out, more, err
 }
 
 // grantedVehicleSQL is the SQL for the vehicle a delegation names, empty when it
@@ -768,19 +823,23 @@ func grantedVehicleSQL(record string) string {
 // namesNoOtherVehicle holds for a delegation r that names vehicle $2, or none.
 var namesNoOtherVehicle = `md5(` + grantedVehicleSQL(`r.record_json`) + `) IN (md5($2::text), md5('')) AND ` + grantedVehicleSQL(`r.record_json`) + ` IN ($2, '')`
 
-func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' 
+func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error) {
+	return s.afterPlace(ctx, after, `h.collection = 'network.dimo.delegation' 
 		AND md5(r.record_json->>'assignee') = md5($1::text) AND r.record_json->>'assignee' = $1
 		AND `+namesNoOtherVehicle, assignee, vehicle)
 }
 
 // strings runs a query of one text column.
 func (s *PostgresStore) strings(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("query: %w", err)
-	}
-	out, err := pgx.AppendRows([]string{}, rows, pgx.RowTo[string])
+	out := []string{}
+	err := s.each(ctx, func(rows pgx.Rows) error {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return err
+		}
+		out = append(out, v)
+		return spendText(ctx, v)
+	}, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
@@ -799,46 +858,20 @@ func (s *PostgresStore) VehicleTags(ctx context.Context, org, vehicle string) ([
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT r.record_json->>'tag' `+storedFrom+`
+	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'tag' `+storedFrom+`
 		WHERE h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
 			AND r.record_json->>'vehicle' = $2
 		ORDER BY 1`, org, vehicle)
-	if err != nil {
-		return nil, fmt.Errorf("query vehicle tags: %w", err)
-	}
-	defer rows.Close()
-	tags := []string{}
-	for rows.Next() {
-		var tag string
-		if err := rows.Scan(&tag); err != nil {
-			return nil, fmt.Errorf("scan vehicle tag: %w", err)
-		}
-		tags = append(tags, tag)
-	}
-	return tags, rows.Err()
 }
 
 func (s *PostgresStore) TagVehicles(ctx context.Context, org, tag string) ([]string, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT r.record_json->>'vehicle' `+storedFrom+`
+	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'vehicle' `+storedFrom+`
 		WHERE h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
 			AND r.record_json->>'tag' = $2
 		ORDER BY 1`, org, tag)
-	if err != nil {
-		return nil, fmt.Errorf("query tag vehicles: %w", err)
-	}
-	defer rows.Close()
-	vehicles := []string{}
-	for rows.Next() {
-		var vehicle string
-		if err := rows.Scan(&vehicle); err != nil {
-			return nil, fmt.Errorf("scan tag vehicle: %w", err)
-		}
-		vehicles = append(vehicles, vehicle)
-	}
-	return vehicles, rows.Err()
 }
 
 func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error) {
@@ -846,11 +879,11 @@ func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, uri string) ([
 		AND jsonb_typeof(r.record_json->'dimo:basis') = 'array' AND r.record_json->'dimo:basis' ? $1`, uri)
 }
 
-func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, error) {
+func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, bool, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return s.queryStored(ctx, `h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3`, org, member, since)
+	return s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3 ORDER BY r.seq`, org, member, since)
 }
 
 func (s *PostgresStore) AddPending(ctx context.Context, p Pending) error {
@@ -897,24 +930,30 @@ func (s *PostgresStore) GetPending(ctx context.Context, org, id string) (*Pendin
 	return p, nil
 }
 
-func (s *PostgresStore) ListPending(ctx context.Context, org string) ([]Pending, error) {
+func (s *PostgresStore) ListPending(ctx context.Context, org string) (out []Pending, more bool, err error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+pendingColumns+` FROM pending WHERE org = $1 ORDER BY created_at, id`, org)
-	if err != nil {
-		return nil, fmt.Errorf("query pending: %w", err)
-	}
-	defer rows.Close()
-	out := []Pending{}
-	for rows.Next() {
+	out, page := []Pending{}, newPage(ctx)
+	err = s.each(ctx, func(rows pgx.Rows) error {
 		p, err := scanPending(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan pending: %w", err)
+			return err
+		}
+		ok, err := page.add(len(p.Record))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errPageFull
 		}
 		out = append(out, *p)
+		return nil
+	}, `SELECT `+pendingColumns+` FROM pending WHERE org = $1 ORDER BY created_at, id`, org)
+	if err != nil && !errors.Is(err, errPageFull) {
+		return nil, false, fmt.Errorf("query pending: %w", err)
 	}
-	return out, rows.Err()
+	return out, page.full, nil
 }
 
 func (s *PostgresStore) DeletePending(ctx context.Context, org, id string) error {
@@ -968,45 +1007,62 @@ func (s *PostgresStore) Commits(ctx context.Context, org string, afterSeq int64,
 	if limit <= 0 {
 		limit = 1 << 30
 	}
-	return s.queryCommits(ctx, `org = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`, org, afterSeq, limit)
+	p := newPage(ctx)
+	return s.queryCommits(ctx, func(n int) error {
+		ok, err := p.add(n)
+		if err == nil && !ok {
+			err = errPageFull
+		}
+		return err
+	}, `org = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3`, org, afterSeq, limit)
 }
 
 func (s *PostgresStore) KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.queryCommits(ctx, `org = $1 AND collection = $2 AND rkey = $3 ORDER BY seq ASC`, org, collection, rkey)
+	return s.queryCommits(ctx, func(n int) error { return spend(ctx, n) }, `org = $1 AND collection = $2 AND rkey = $3 ORDER BY seq ASC`, org, collection, rkey)
 }
 
-func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...any) ([]repo.Committed, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig
-		FROM commits WHERE `+where, args...)
+func (s *PostgresStore) KeySize(ctx context.Context, org, collection, rkey string) (versions int, bytes int64, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(octet_length(record)), 0)::bigint FROM commits WHERE org = $1 AND collection = $2 AND rkey = $3`,
+		org, collection, rkey).Scan(&versions, &bytes)
 	if err != nil {
-		return nil, fmt.Errorf("query commits: %w", err)
+		return 0, 0, fmt.Errorf("query a key's size: %w", err)
 	}
-	defer rows.Close()
+	return versions, bytes, nil
+}
+
+// queryCommits returns the commits that where selects. counted gets the size of
+// each one's record before it is kept.
+func (s *PostgresStore) queryCommits(ctx context.Context, counted func(n int) error, where string, args ...any) ([]repo.Committed, error) {
 	out := []repo.Committed{}
-	for rows.Next() {
+	err := s.each(ctx, func(rows pgx.Rows) error {
 		var c repo.Committed
 		var record *string
 		if err := rows.Scan(&c.DID, &c.Seq, &c.CID, &c.Prev, &c.Rev, &c.Op, &c.Collection, &c.RKey, &record,
 			&c.CommittedBy, &c.ApprovedBy, &c.CommittedAt, &c.Sig); err != nil {
-			return nil, fmt.Errorf("scan commit: %w", err)
+			return err
 		}
 		if record != nil {
-			if err := spend(ctx, len(*record)); err != nil {
-				return nil, err
-			}
 			c.Record = []byte(*record)
+		}
+		if err := counted(len(c.Record)); err != nil {
+			return err
 		}
 		if len(c.ApprovedBy) == 0 {
 			c.ApprovedBy = nil
 		}
 		c.CommittedAt = c.CommittedAt.UTC()
 		out = append(out, c)
+		return nil
+	}, `
+		SELECT org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig
+		FROM commits WHERE `+where, args...)
+	if err != nil && !errors.Is(err, errPageFull) {
+		return nil, fmt.Errorf("query commits: %w", err)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 const issuerColumns = `node_id, dauth_issuer, jwks_url, issuer_dids, updated_by, updated_at`

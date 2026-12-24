@@ -41,7 +41,7 @@ func newEverything(t *testing.T, w *worldtest.World, st store.Store) *everything
 	t.Helper()
 	e := &everything{roles: w.All}
 	for _, to := range w.All {
-		sts, err := st.Assigned(t.Context(), delegation.CollectionDelegation, to)
+		sts, _, err := st.Assigned(t.Context(), delegation.CollectionDelegation, to, store.Place{})
 		require.NoError(t, err)
 		e.grants = append(e.grants, sts...)
 	}
@@ -138,12 +138,10 @@ func said(cov *delegation.Coverage, err error) string {
 //
 // ORG_HOST_TEST_WORLDS=200 asks about that many hosts, new ones each time.
 func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
-	whole := questionBudget
-	t.Cleanup(func() { questionBudget = whole })
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			now, kinds, limited, another := uint64(time.Now().UnixNano()), map[string]int{}, map[string]int{}, 0
-			seed, worlds := uint64(13), 1
+			seed, worlds, budget := uint64(13), 1, requestBudget
 			if n, err := strconv.Atoi(os.Getenv("ORG_HOST_TEST_WORLDS")); err == nil {
 				seed, worlds = now, n
 			}
@@ -172,10 +170,10 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 					for nth, most := range map[string][]int{"memory": {1, 2, 3, 4, 6, 9, 14, maxGrants, maxGrants, maxGrants, maxGrants}, "postgres": {2, 5, maxGrants}}[name] {
 						s.resolver.most = most
 						if most == maxGrants { // little may be read instead
-							questionBudget = store.Budget{Bytes: 2000 * nth, Histories: nth}
+							budget = store.Budget{Bytes: 4000 * nth, Histories: nth}
 						}
 						got := ask()
-						questionBudget = whole
+						budget = requestBudget
 						switch {
 						case got == want:
 							limited["whole"]++
@@ -193,13 +191,14 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 					}
 				}
 				var reference func() *everything
+				ctx := func() context.Context { b := budget; return store.WithBudget(t.Context(), &b) }
 				ask := func(req AuthorizeRequest) {
 					t.Helper()
 					want := said(reference().authorize(t.Context(), req, at))
 					var cov *delegation.Coverage
 					same(fmt.Sprintf("%+v", req), want, func() string {
 						var err error
-						cov, _, err = s.answer(t.Context(), req, at)
+						cov, _, err = s.answer(ctx(), req, at)
 						return said(cov, err)
 					}, func(got string) bool {
 						if req.URI != "" || cov == nil || !strings.HasPrefix(want, "200") {
@@ -227,7 +226,7 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 						for _, g := range w.Grants {
 							want := said((&delegation.Evaluator{Resolver: reference()}).Coverage(t.Context(), g.URI, car, at))
 							same("proof of "+g.URI, want, func() string {
-								return said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(t.Context(), g.URI, car, at))
+								return said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(ctx(), g.URI, car, at))
 							}, func(string) bool { return false })
 						}
 					}

@@ -244,10 +244,10 @@ func stores(t *testing.T) map[string]store.Store {
 
 // newHost builds a host over st that knows the booking commit policy, as the
 // binary does.
-func newHost(t *testing.T, st store.Store) *host {
+func newHost(t *testing.T, st store.Store, opts ...func(*Options)) *host {
 	t.Helper()
 	booking := agreement.CommitPolicy()
-	return newHostWith(t, st, Policies{booking.Name: booking})
+	return newHostWith(t, st, Policies{booking.Name: booking}, opts...)
 }
 
 func newHostWith(t *testing.T, st store.Store, policies Policies, opts ...func(*Options)) *host {

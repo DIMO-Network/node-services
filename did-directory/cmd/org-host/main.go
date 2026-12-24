@@ -41,6 +41,10 @@ func main() {
 		zerolog.SetGlobalLevel(level)
 	}
 
+	if limit := limitMemory(); limit > 0 {
+		log.Info().Int64("bytes", limit).Msg("Memory limit, from the container's")
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 

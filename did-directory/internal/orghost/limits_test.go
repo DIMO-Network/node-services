@@ -171,7 +171,7 @@ func TestAuthorize_OversizedRequestsCostNothing(t *testing.T) {
 	many, long, huge := ok, ok, ok
 	many.Abilities = manyAbilities(maxAuthorizeAbilities + 1)
 	long.Vehicle = longDID(maxDIDLength + 1)
-	huge.Abilities = manyAbilities(100_000)
+	huge.Abilities = manyAbilities(maxAuthorizeBody / 10)
 	for name, token := range map[string]func() string{
 		"node":   func() string { return n1.identity(t, din1DID) },
 		"static": func() string { return h.issuer.identity(t, dauthDID) },

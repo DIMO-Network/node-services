@@ -99,7 +99,8 @@ func (f *flood) tagged(org, tag, key string) string {
 func (f *flood) says(req AuthorizeRequest) string {
 	f.t.Helper()
 	req.Vehicle, req.Caller = f.car, f.prefix+req.Caller
-	cov, _, err := f.s.answer(f.t.Context(), req, f.at)
+	budget := requestBudget
+	cov, _, err := f.s.answer(store.WithBudget(f.t.Context(), &budget), req, f.at)
 	got := said(cov, err)
 	switch {
 	case err == nil:

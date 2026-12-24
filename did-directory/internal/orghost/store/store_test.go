@@ -376,14 +376,14 @@ func TestStore_AuthoredAndDelegationsOver(t *testing.T) {
 			_, err = s.DelegationsOver(ctx, "did:dimo:nobody", tag)
 			assert.True(t, IsNotFound(err))
 
-			byAlice, err := s.Authored(ctx, did, "did:dimo:alice", before)
+			byAlice, _, err := s.Authored(ctx, did, "did:dimo:alice", before)
 			require.NoError(t, err)
 			require.Len(t, byAlice, 1, "a is now bob's version")
 			assert.Equal(t, "b", byAlice[0].RKey)
-			byBob, err := s.Authored(ctx, did, "did:dimo:bob", before)
+			byBob, _, err := s.Authored(ctx, did, "did:dimo:bob", before)
 			require.NoError(t, err)
 			assert.Len(t, byBob, 2)
-			byBob, err = s.Authored(ctx, did, "did:dimo:bob", time.Now().UTC().Add(time.Hour))
+			byBob, _, err = s.Authored(ctx, did, "did:dimo:bob", time.Now().UTC().Add(time.Hour))
 			require.NoError(t, err)
 			assert.Empty(t, byBob)
 
@@ -391,7 +391,7 @@ func TestStore_AuthoredAndDelegationsOver(t *testing.T) {
 			head, _ = s.Head(ctx, did)
 			c5 := commit(did, head, repo.OpTombstone, "network.dimo.delegation", "b", "", "")
 			require.NoError(t, s.AppendAfter(ctx, head, c5))
-			byAlice, err = s.Authored(ctx, did, "did:dimo:alice", before)
+			byAlice, _, err = s.Authored(ctx, did, "did:dimo:alice", before)
 			require.NoError(t, err)
 			assert.Empty(t, byAlice)
 		})
@@ -405,7 +405,7 @@ func TestStore_Pending(t *testing.T) {
 			did := newOrg(t, s)
 
 			assert.True(t, IsNotFound(s.AddPending(ctx, Pending{ID: "p0", Org: "did:dimo:nobody", Record: []byte(`{}`)})))
-			_, err := s.ListPending(ctx, "did:dimo:nobody")
+			_, _, err := s.ListPending(ctx, "did:dimo:nobody")
 			assert.True(t, IsNotFound(err))
 
 			at := time.Now().UTC().Truncate(time.Microsecond)
@@ -422,7 +422,7 @@ func TestStore_Pending(t *testing.T) {
 			_, err = s.GetPending(ctx, did, "p3")
 			assert.True(t, IsNotFound(err))
 
-			list, err := s.ListPending(ctx, did)
+			list, _, err := s.ListPending(ctx, did)
 			require.NoError(t, err)
 			require.Len(t, list, 2)
 			assert.Equal(t, "p1", list[0].ID, "oldest first")
@@ -430,7 +430,7 @@ func TestStore_Pending(t *testing.T) {
 
 			require.NoError(t, s.DeletePending(ctx, did, "p1"))
 			assert.True(t, IsNotFound(s.DeletePending(ctx, did, "p1")))
-			list, err = s.ListPending(ctx, did)
+			list, _, err = s.ListPending(ctx, did)
 			require.NoError(t, err)
 			require.Len(t, list, 1)
 			assert.Equal(t, "p2", list[0].ID)
@@ -500,7 +500,7 @@ func TestStore_Assigned(t *testing.T) {
 			add(b, repo.OpTombstone, roles, "r3", "")
 			add(b, repo.OpCreate, delegations, "d1", `{"assignee":"`+member+`"}`)
 
-			got, err := s.Assigned(ctx, roles, member)
+			got, _, err := s.Assigned(ctx, roles, member, Place{})
 			require.NoError(t, err)
 			uris := []string{}
 			for _, st := range got {
@@ -512,12 +512,12 @@ func TestStore_Assigned(t *testing.T) {
 				assert.Equal(t, st.RKey == "r3", !st.Live())
 			}
 
-			got, err = s.Assigned(ctx, delegations, member)
+			got, _, err = s.Assigned(ctx, delegations, member, Place{})
 			require.NoError(t, err)
 			require.Len(t, got, 1)
 			assert.Equal(t, "d1", got[0].RKey)
 
-			got, err = s.Assigned(ctx, roles, "did:dimo:nobody")
+			got, _, err = s.Assigned(ctx, roles, "did:dimo:nobody", Place{})
 			require.NoError(t, err)
 			assert.Empty(t, got)
 		})
@@ -557,7 +557,7 @@ func TestStore_AssignedOver(t *testing.T) {
 			add(b, repo.OpCreate, coll, "revoked", grant(relay, carA))
 			add(b, repo.OpTombstone, coll, "revoked", "")
 
-			got, err := s.AssignedOver(ctx, relay, carA)
+			got, _, err := s.AssignedOver(ctx, relay, carA, Place{})
 			require.NoError(t, err)
 			var rkeys []string
 			for _, st := range got {
@@ -566,7 +566,7 @@ func TestStore_AssignedOver(t *testing.T) {
 			}
 			assert.Equal(t, []string{"z-over-a", "tag", "inherited", "no-target", "moved-to-a", "revoked"}, rkeys, "in org and seq order")
 
-			got, err = s.AssignedOver(ctx, relay+"-nobody", carA)
+			got, _, err = s.AssignedOver(ctx, relay+"-nobody", carA, Place{})
 			require.NoError(t, err)
 			assert.Empty(t, got)
 		})

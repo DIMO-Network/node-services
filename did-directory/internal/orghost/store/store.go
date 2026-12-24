@@ -217,16 +217,20 @@ type Store interface {
 	// if nothing was ever committed under it.
 	Current(ctx context.Context, org, collection, rkey string) (*Stored, error)
 	// List returns live records in a collection ordered by record key, starting
-	// after afterRKey, at most limit.
+	// after afterRKey: a page of at most limit and MaxPageBytes. Only an empty one
+	// is the end.
 	List(ctx context.Context, org, collection, afterRKey string, limit int) ([]Stored, error)
 	// Commits returns the org's commits with seq greater than afterSeq, in order,
-	// at most limit.
+	// a page like List's.
 	Commits(ctx context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error)
 	// KeyCommits returns every commit to one record key, creates, updates and
 	// tombstones, in seq order: its history, which repo.Versions splits into
 	// versions. An org not on this host is ErrNotFound; a key never written
 	// has no commits.
 	KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error)
+	// KeySize is how many commits a record key has, and how large their records are
+	// together.
+	KeySize(ctx context.Context, org, collection, rkey string) (versions int, bytes int64, err error)
 
 	// The resolver queries (plan §3.3) read the current view of records. Each
 	// returns live records only unless it says otherwise, ordered by seq.
@@ -249,13 +253,14 @@ type Store interface {
 	// Assigned returns the records in collection, from every repository on
 	// this host, addressed to assignee, tombstoned ones included, ordered by
 	// org and seq. It is how a caller finds what it holds without knowing
-	// which orgs to ask.
-	Assigned(ctx context.Context, collection, assignee string) ([]Stored, error)
+	// which orgs to ask. It returns a page of those after a place, and whether there
+	// are more.
+	Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error)
 	// AssignedOver is Assigned for delegations, less those that name another
 	// vehicle outright: what is left names vehicle, a tag, or inherits. An
 	// ingest relay holds one grant per car, and din asks about each car every
 	// minute, so evaluating every grant for every car grows with the square.
-	AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error)
+	AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error)
 
 	// AssignedBy returns the delegations by org to assignee that may cover vehicle,
 	// tombstoned ones included.
@@ -291,14 +296,14 @@ type Store interface {
 	DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error)
 	// Authored returns org's live records whose current version was committed
 	// by member after since, ordered by seq.
-	Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, error)
+	Authored(ctx context.Context, org, member string, since time.Time) (_ []Stored, more bool, err error)
 
 	// AddPending stores a write awaiting approval.
 	AddPending(ctx context.Context, p Pending) error
 	// GetPending returns one pending write, or ErrNotFound.
 	GetPending(ctx context.Context, org, id string) (*Pending, error)
 	// ListPending returns org's pending writes, oldest first.
-	ListPending(ctx context.Context, org string) ([]Pending, error)
+	ListPending(ctx context.Context, org string) (_ []Pending, more bool, err error)
 	// DeletePending removes a pending write, or returns ErrNotFound. It is
 	// called once the write is committed or withdrawn.
 	DeletePending(ctx context.Context, org, id string) error

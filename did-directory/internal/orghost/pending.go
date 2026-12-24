@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
@@ -23,7 +24,7 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	pending, err := s.repo.Store.ListPending(c.Context(), org)
+	pending, more, err := s.repo.Store.ListPending(c.Context(), org)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -44,7 +45,11 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 			out = append(out, *p)
 		}
 	}
-	return c.JSON(fiber.Map{"pending": out})
+	resp := fiber.Map{"pending": out}
+	if more { // they come once these are dealt with
+		resp["more"] = true
+	}
+	return c.JSON(resp)
 }
 
 // couldApprove reports whether member holds the authority an approver of p
@@ -193,6 +198,26 @@ type revokeAuthoredByRequest struct {
 	URIs []string `json:"uris"`
 }
 
+// authored is the live record at uri in r's org if member committed its current
+// version after since and r may read it, and nil otherwise.
+func (s *Server) authored(ctx context.Context, r *reader, uri, member string, since time.Time) (*store.Stored, error) {
+	org, collection, rkey, err := delegation.ParseURI(uri)
+	if err != nil || org != r.org {
+		return nil, nil //nolint:nilerr // it is no record of the org
+	}
+	st, err := s.repo.Get(ctx, org, collection, rkey)
+	if store.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil || !st.Live() || st.CommittedBy != member || !st.CommittedAt.After(since) {
+		return nil, err
+	}
+	if ok, err := r.canReadStored(ctx, st); !ok {
+		return nil, err
+	}
+	return st, nil
+}
+
 // revokeAuthoredBy is the compromised-member procedure (spec §6.3): list every
 // live record whose current version the member committed after since, and,
 // when the caller sends the reviewed set back, tombstone it as one batch.
@@ -219,50 +244,49 @@ func (s *Server) revokeAuthoredBy(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	all, err := s.repo.Store.Authored(c.Context(), org, req.Member, since)
-	if err != nil {
-		return s.fail(c, err)
-	}
-	// The caller sees, and may send back, only what they could read.
-	authored := []store.Stored{}
-	for i := range all {
-		ok, err := r.canReadStored(c.Context(), &all[i])
+	who := caller(c)
+	if req.URIs == nil {
+		all, more, err := s.repo.Store.Authored(c.Context(), org, req.Member, since)
 		if err != nil {
 			return s.fail(c, err)
 		}
-		if ok {
-			authored = append(authored, all[i])
+		// The caller sees, and may send back, only what they could read.
+		authored := []store.Stored{}
+		for i := range all {
+			ok, err := r.canReadStored(c.Context(), &all[i])
+			if err != nil {
+				return s.fail(c, err)
+			}
+			if ok {
+				authored = append(authored, all[i])
+			}
 		}
-	}
-	if req.URIs == nil {
-		return c.JSON(fiber.Map{"records": authored})
+		resp := fiber.Map{"records": authored}
+		if more { // they come once these are revoked
+			resp["more"] = true
+		}
+		return c.JSON(resp)
 	}
 
-	byURI := map[string]*store.Stored{}
-	for i := range authored {
-		byURI[authored[i].URI] = &authored[i]
-	}
-	batch := make([]*store.Stored, 0, len(req.URIs))
+	keys := make([]Key, 0, len(req.URIs))
 	for _, uri := range req.URIs {
-		st, ok := byURI[uri]
-		if !ok {
+		st, err := s.authored(c.Context(), r, uri, req.Member, since)
+		if err != nil {
+			return s.fail(c, err)
+		}
+		if st == nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("%s is not a live record %s authored after %s", uri, req.Member, req.Since)})
 		}
-		if err := s.checkTombstone(c.Context(), org, caller(c), st); err != nil {
+		if err := s.checkTombstone(c.Context(), org, who, st); err != nil {
 			return s.fail(c, fmt.Errorf("%s: %w", uri, err))
 		}
-		batch = append(batch, st)
+		keys = append(keys, Key{Collection: st.Collection, RKey: st.RKey})
 	}
 
 	// One append: every tombstone commits or none does. Each is checked again
 	// under the org's write lock, as a DELETE by the caller would be; one that
 	// somebody else already tombstoned is skipped, since the outcome is the one
 	// asked for.
-	keys := make([]Key, len(batch))
-	for i, st := range batch {
-		keys[i] = Key{Collection: st.Collection, RKey: st.RKey}
-	}
-	who := caller(c)
 	revoked, err := s.repo.DeleteAll(c.Context(), org, keys, committedBy(c, org), func(ctx context.Context, curs []*store.Stored) error {
 		for _, cur := range curs {
 			if err := s.checkTombstone(ctx, org, who, cur); err != nil {

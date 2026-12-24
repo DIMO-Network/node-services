@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -254,16 +253,20 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
 }
 
-// What one question may read. A real one needs some dozens of records.
-var (
-	questionBudget = store.Budget{Bytes: 8 << 20, Histories: 2000}
-	// listBudget is for the routes that answer about everything a party holds.
-	listBudget = store.Budget{Bytes: 32 << 20, Histories: math.MaxInt32}
+// requestBudget is what one request may read, but for the pages of lists. A real
+// question needs some dozens of records.
+var requestBudget = store.Budget{Bytes: 8 << 20, Histories: 2000}
+
+// What requests may hold together: a third of what they are given with 256 MiB, as
+// a record takes about three times its size while it is looked at. Three requests
+// may take all they can at once, and leave room for some hundred usual ones.
+const (
+	maxHeldBytes      = 72 << 20
+	maxHeldLargeBytes = 24 << 20
 )
 
 // answer evaluates req, under the control state that the witness then has.
 func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time) (cov *delegation.Coverage, witness *controlWitness, err error) {
-	ctx = store.WithBudget(ctx, questionBudget)
 	witness = s.resolver.witness()
 	witness.asked = req.Abilities
 	ev := &delegation.Evaluator{Resolver: witness}
@@ -581,6 +584,8 @@ func (s *Server) refuse(c *fiber.Ctx, log zerolog.Logger, uri string, err error)
 			log.Info().Str("uri", logName(uri)).Str("path", logText(c.Path())).Str("code", "not_found").Msg("evaluation refused")
 		}
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error(), "code": "not_found"})
+	case errors.Is(err, store.ErrBusy):
+		return s.busy(c)
 	case errors.Is(err, ErrResolve):
 		log.Error().Str("error", logErr(err)).Str("uri", logName(uri)).Msg("evaluation: resolver failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})

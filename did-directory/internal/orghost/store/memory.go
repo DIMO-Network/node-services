@@ -240,7 +240,7 @@ func (o *memOrg) stored(h memHead) Stored {
 	return st
 }
 
-func (s *MemoryStore) List(_ context.Context, org, collection, afterRKey string, limit int) ([]Stored, error) {
+func (s *MemoryStore) List(ctx context.Context, org, collection, afterRKey string, limit int) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -265,10 +265,11 @@ func (s *MemoryStore) List(_ context.Context, org, collection, afterRKey string,
 	for _, k := range keys {
 		out = append(out, o.stored(o.heads[prefix+k]))
 	}
-	return out, nil
+	out, _, err := pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
+	return out, err
 }
 
-func (s *MemoryStore) Commits(_ context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error) {
+func (s *MemoryStore) Commits(ctx context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -285,7 +286,21 @@ func (s *MemoryStore) Commits(_ context.Context, org string, afterSeq int64, lim
 			break
 		}
 	}
-	return out, nil
+	out, _, err := pageOf(ctx, out, func(c repo.Committed) int { return len(c.Record) })
+	return out, err
+}
+
+func (s *MemoryStore) KeySize(_ context.Context, org, collection, rkey string) (versions int, bytes int64, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if o, ok := s.orgs[org]; ok {
+		for _, c := range o.commits {
+			if c.Collection == collection && c.RKey == rkey {
+				versions, bytes = versions+1, bytes+int64(len(c.Record))
+			}
+		}
+	}
+	return versions, bytes, nil
 }
 
 func (s *MemoryStore) KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error) {
@@ -415,7 +430,11 @@ func (s *MemoryStore) Custody(ctx context.Context, org, vehicle, holder string) 
 	return spendAll(ctx, out)
 }
 
-func (s *MemoryStore) Assigned(ctx context.Context, collection, assignee string) ([]Stored, error) {
+func (s *MemoryStore) Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error) {
+	return s.assigned(ctx, collection, assignee, after, func(Stored) bool { return true })
+}
+
+func (s *MemoryStore) assigned(ctx context.Context, collection, assignee string, after Place, wanted func(Stored) bool) ([]Stored, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgs := make([]string, 0, len(s.orgs))
@@ -437,12 +456,18 @@ func (s *MemoryStore) Assigned(ctx context.Context, collection, assignee string)
 		for _, h := range heads {
 			st := o.stored(h)
 			var rec map[string]any
-			if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == assignee {
+			if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == assignee && wanted(st) &&
+				(did > after.Org || did == after.Org && st.Seq > after.Seq) {
 				out = append(out, st)
 			}
 		}
 	}
-	return spendAll(ctx, out)
+	more := len(out) > maxPageRecords
+	if more {
+		out = out[:maxPageRecords]
+	}
+	out, full, err := pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
+	return out, more || full, err
 }
 
 func (s *MemoryStore) DelegationsOver(_ context.Context, org, over string) ([]Stored, error) {
@@ -515,12 +540,12 @@ func (s *MemoryStore) DelegationsWithBasis(_ context.Context, uri string) ([]Sto
 	return out, nil
 }
 
-func (s *MemoryStore) Authored(_ context.Context, org, member string, since time.Time) ([]Stored, error) {
+func (s *MemoryStore) Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	var heads []memHead
 	for _, h := range o.heads {
@@ -535,7 +560,7 @@ func (s *MemoryStore) Authored(_ context.Context, org, member string, since time
 			out = append(out, st)
 		}
 	}
-	return out, nil
+	return pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
 }
 
 func (s *MemoryStore) AddPending(_ context.Context, p Pending) error {
@@ -568,11 +593,11 @@ func (s *MemoryStore) GetPending(_ context.Context, org, id string) (*Pending, e
 	return &p, nil
 }
 
-func (s *MemoryStore) ListPending(_ context.Context, org string) ([]Pending, error) {
+func (s *MemoryStore) ListPending(ctx context.Context, org string) ([]Pending, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, ok := s.orgs[org]; !ok {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	out := []Pending{}
 	for _, p := range s.pending {
@@ -588,7 +613,7 @@ func (s *MemoryStore) ListPending(_ context.Context, org string) ([]Pending, err
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, nil
+	return pageOf(ctx, out, func(p Pending) int { return len(p.Record) })
 }
 
 func (s *MemoryStore) DeletePending(_ context.Context, org, id string) error {
@@ -682,21 +707,17 @@ func over(st Stored, rec map[string]any, org string, at time.Time) bool {
 }
 
 // AssignedOver implements Store.
-func (s *MemoryStore) AssignedOver(ctx context.Context, assignee, vehicle string) ([]Stored, error) {
-	all, err := s.Assigned(ctx, "network.dimo.delegation", assignee)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(all, func(st Stored) bool {
+func (s *MemoryStore) AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error) {
+	return s.assigned(ctx, collectionDelegation, assignee, after, func(st Stored) bool {
 		var rec struct {
 			Permission []struct {
 				Target string `json:"target"`
 			} `json:"permission"`
 		}
 		if json.Unmarshal(st.Record, &rec) != nil || len(rec.Permission) == 0 {
-			return false
+			return true
 		}
 		t := rec.Permission[0].Target
-		return strings.HasPrefix(t, "did:") && t != vehicle
-	}), nil
+		return !strings.HasPrefix(t, "did:") || t == vehicle
+	})
 }

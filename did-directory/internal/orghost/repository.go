@@ -242,6 +242,11 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 		if err != nil {
 			return nil, err
 		}
+		if op != repo.OpTombstone {
+			if err := r.roomFor(ctx, org, collection, rkey, len(record)); err != nil {
+				return nil, err
+			}
+		}
 		c, err := r.commit(ctx, org, head, op, collection, rkey, record, committedBy, approvedBy)
 		if err != nil {
 			return nil, err
@@ -257,6 +262,26 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 		return &Result{URI: c.URI(), CID: c.CID, Rev: c.Rev, Seq: c.Seq, Op: c.Op}, nil
 	}
 	return nil, ErrContended
+}
+
+// All versions of a record are read to judge it, so it may not have more of them, or
+// larger ones, than a question can read.
+const (
+	maxKeyVersions = 1000
+	maxKeyBytes    = 4 << 20
+)
+
+// roomFor is an error when a record can't have another version. It can always be
+// tombstoned.
+func (r *Repository) roomFor(ctx context.Context, org, collection, rkey string, size int) error {
+	versions, bytes, err := r.Store.KeySize(ctx, org, collection, rkey)
+	if err != nil {
+		return err
+	}
+	if versions >= maxKeyVersions || bytes+int64(size) > maxKeyBytes {
+		return fmt.Errorf("%w: %s/%s has %d versions of %d bytes together; it can be tombstoned, and written under another key", ErrInvalid, collection, rkey, versions, bytes)
+	}
+	return nil
 }
 
 func (r *Repository) appended(org string) {

@@ -130,11 +130,15 @@ type Options struct {
 	// zero means DefaultControlCacheTTL.
 	ControlCacheTTL time.Duration
 	Log             zerolog.Logger
+
+	// memory is what requests may hold together, for tests; nil is the usual.
+	memory *store.Memory
 }
 
 // New builds the Fiber app.
-// maxBodyBytes caps a request body (Fiber's default, made explicit).
-const maxBodyBytes = 4 << 20
+// maxBodyBytes caps a request body. A record may have maxRecordBytes, and the
+// same record takes more written out.
+const maxBodyBytes = 256 << 10
 
 func New(o Options) *fiber.App {
 	if o.PageSize <= 0 {
@@ -172,8 +176,9 @@ func New(o Options) *fiber.App {
 	app := fiber.New(fiber.Config{
 		AppName:               "org-host",
 		DisableStartupMessage: true,
-		// Fiber's default, made explicit. A record may have maxRecordBytes.
-		BodyLimit: maxBodyBytes,
+		BodyLimit:             maxBodyBytes,
+		// No connection keeps the buffer of a large answer while it is idle.
+		ReduceMemoryUsage: true,
 		// fasthttp treats a zero timeout as none: without these a client
 		// that trickles its request holds a connection open forever.
 		ReadTimeout:  15 * time.Second,
@@ -193,6 +198,16 @@ func New(o Options) *fiber.App {
 	app.Get("/health", s.health())
 
 	app.Use(refuseCompressedBody)
+	memory := o.memory
+	if memory == nil {
+		memory = &store.Memory{All: maxHeldBytes, Large: maxHeldLargeBytes}
+	}
+	app.Use(func(c *fiber.Ctx) error {
+		b := requestBudget
+		b.Memory = memory
+		store.SetBudget(func(k, v any) { c.Context().SetUserValue(k, v) }, &b)
+		return c.Next()
+	})
 
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
@@ -674,13 +689,13 @@ func (s *Server) list(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	// Pages are filled with what the caller may read, reading on past what
-	// they may not, so a page short of the limit is the end of the list and
-	// the last record's key is still the cursor for the next one.
+	// Pages are filled with what the caller may read, reading on past what they
+	// may not, and the last record's key is the cursor for the next one. A page of
+	// large records ends early, so only an empty one is the end of the list.
 	limit := s.limit(c)
 	after := c.Query("after")
 	records := []store.Stored{}
-	for len(records) < limit {
+	for bytes := 0; len(records) < limit; {
 		page, err := s.repo.List(c.Context(), org, collection, after, s.pageSize)
 		if err != nil {
 			return s.fail(c, err)
@@ -691,13 +706,16 @@ func (s *Server) list(c *fiber.Ctx) error {
 				return s.fail(c, err)
 			}
 			if ok {
+				if bytes += len(page[i].Record); bytes > store.MaxPageBytes && len(records) > 0 {
+					return c.JSON(fiber.Map{"records": records})
+				}
 				records = append(records, page[i])
 				if len(records) == limit {
 					break
 				}
 			}
 		}
-		if len(page) < s.pageSize {
+		if len(page) == 0 {
 			break
 		}
 		after = page[len(page)-1].RKey
@@ -735,9 +753,23 @@ const (
 	codeDIDTaken    = "did_taken"
 )
 
+// codeTooMuch is for what takes more records to judge than are read for one request.
+const codeTooMuch = "too_much"
+
+// busy answers a request that needs memory which others have just now.
+func (s *Server) busy(c *fiber.Ctx) error {
+	c.Set(fiber.HeaderRetryAfter, "1")
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "busy, retry later", "code": "busy"})
+}
+
 // fail maps a repository or registry error to a response.
 func (s *Server) fail(c *fiber.Ctx, err error) error {
 	switch {
+	case errors.Is(err, store.ErrBusy):
+		return s.busy(c)
+	case errors.Is(err, store.ErrTooMany):
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("request needs more than it may read")
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "this takes more records than are read for one request", "code": codeTooMuch})
 	case errors.Is(err, ErrInvalid):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, ErrForbidden):
