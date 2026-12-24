@@ -272,7 +272,10 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 		}
 	}
 
-	cov, err := e.evaluateTop(ctx, s, vehicle, clientID, at)
+	// History is nobody's to hold: a request for that alone doesn't look at holds, nor
+	// wait for them where there are too many.
+	live := slices.ContainsFunc(abilities, func(a string) bool { return ClassOf(a) != Historical })
+	cov, err := e.evaluateTop(ctx, s, vehicle, clientID, at, live)
 	if err != nil {
 		// A suspended grant answers "somebody else is driving" only to a caller
 		// asking for something this grant actually carries. Asking for an ability
@@ -320,19 +323,20 @@ func (e *Evaluator) Coverage(ctx context.Context, uri, vehicle string, at time.T
 	if err != nil {
 		return nil, err
 	}
-	return e.evaluateTop(ctx, s, vehicle, anyClient, at)
+	return e.evaluateTop(ctx, s, vehicle, anyClient, at, true)
 }
 
 // evaluateTop evaluates the record being authorized and then applies the
 // exclusive holds over the vehicle. Exclusivity applies to that record only, not
 // to links inside its own chain: a custody hold must not suspend the grant it
-// derives from.
-func (e *Evaluator) evaluateTop(ctx context.Context, s *Stored, vehicle, clientID string, at time.Time) (*Coverage, error) {
+// derives from. Without holds the live abilities in the answer are only those granted,
+// and the caller may not go by them.
+func (e *Evaluator) evaluateTop(ctx context.Context, s *Stored, vehicle, clientID string, at time.Time, holds bool) (*Coverage, error) {
 	cov, err := e.evaluate(ctx, s, vehicle, clientID, at, 1, map[string]bool{})
 	if err != nil {
 		return nil, err
 	}
-	if len(cov.Live) == 0 {
+	if len(cov.Live) == 0 || !holds {
 		return cov, nil
 	}
 	if err := e.applyExclusives(ctx, s, vehicle, at, cov); err != nil {
