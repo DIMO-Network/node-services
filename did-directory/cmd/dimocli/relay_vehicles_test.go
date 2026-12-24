@@ -266,6 +266,42 @@ func TestRelayConnect(t *testing.T) {
 	assert.NotContains(t, w.out.String(), "custody key")
 }
 
+// Two runs at once, each with a part of the fleet, keep what the other noted.
+func TestVehicleBook(t *testing.T) {
+	w := newRelayWorld(t)
+	require.NoError(t, w.connect("1"))
+	first := w.f
+	w.again()
+	second := w.f
+	require.NoError(t, w.connect("2"))
+	w.f = first
+	require.NoError(t, w.connect("3"))
+	left, err := loadVehicleBook(first.Controller)
+	require.NoError(t, err)
+	assert.Len(t, left, 3)
+	assert.Equal(t, second.book["2"], left["2"])
+	info, err := os.Stat(vehicleBookPath(first.Controller))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	files := func() []string {
+		out, err := filepath.Glob(filepath.Join(keystoreDir(), "*vehicles*"))
+		require.NoError(t, err)
+		return out
+	}
+	assert.Len(t, files(), 1)
+	// It is replaced whole, never emptied and written again, which a full disk would
+	// leave half done.
+	open, err := os.Open(vehicleBookPath(first.Controller))
+	require.NoError(t, err)
+	defer func() { _ = open.Close() }()
+	require.NoError(t, w.connect("4"))
+	before, err := io.ReadAll(open)
+	require.NoError(t, err)
+	assert.NotContains(t, string(before), first.book["4"].DID)
+	assert.Contains(t, string(before), first.book["3"].DID)
+	assert.Len(t, files(), 1)
+}
+
 // A long run outlives the hour a session is good for. The owner's key signs in
 // again; a session from a file can't, and the vehicle fails with nothing published.
 func TestRelayConnect_SignsInAgain(t *testing.T) {

@@ -32,7 +32,7 @@ const (
   dimocli grant -vehicles <did|file> -to <did> -abilities <ability,...> [-controller <did>] [-yes]`
 	revokeUsage = `usage:
   dimocli revoke -vehicles <did|file> -to <did> [-controller <did>] [-yes]`
-	vehiclesFlag = "the vehicles' DIDs: one, a file with one a line (or a CSV with them in the first column), or a comma-separated list"
+	vehiclesFlag = "the vehicles' DIDs: one, a comma-separated list, a file with one a line (or a CSV with them in the first column), or the list that relay connect keeps in ~/.dimo/keys/<controller>.vehicles.json, with those disconnected since"
 )
 
 // abilities are what grant hands out, each with what it lets somebody do.
@@ -60,7 +60,8 @@ func asker(yes bool) func(question string) bool {
 	}
 }
 
-// vehicleDIDs reads -vehicles. A file's first line that is no DID is a heading.
+// vehicleDIDs reads -vehicles. A file's first line that is no DID is a heading. A file
+// may also be a vehicleBook.
 func vehicleDIDs(v string) ([]string, error) {
 	if v == "" {
 		return nil, errors.New("-vehicles is required")
@@ -71,18 +72,8 @@ func vehicleDIDs(v string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("-vehicles is neither a DID nor a file: %w", err)
 		}
-		r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(b, []byte("\ufeff"))))
-		r.FieldsPerRecord, r.Comment, r.TrimLeadingSpace = -1, '#', true
-		rows, err := r.ReadAll()
-		if err != nil {
+		if fields, err = didsIn(b); err != nil {
 			return nil, fmt.Errorf("%s: %w", v, err)
-		}
-		fields = nil
-		for i, row := range rows {
-			if i == 0 && !strings.HasPrefix(strings.TrimSpace(row[0]), "did:") {
-				continue
-			}
-			fields = append(fields, row[0])
 		}
 	}
 	var out []string
@@ -97,6 +88,34 @@ func vehicleDIDs(v string) ([]string, error) {
 	}
 	if len(out) == 0 {
 		return nil, errors.New("-vehicles: no DIDs")
+	}
+	return out, nil
+}
+
+// didsIn is what a file of -vehicles names.
+func didsIn(file []byte) (out []string, err error) {
+	file = bytes.TrimPrefix(file, []byte("\ufeff"))
+	if bytes.HasPrefix(bytes.TrimSpace(file), []byte("{")) {
+		var book vehicleBook
+		if json.Unmarshal(file, &book) != nil { // its error may repeat a key file's content
+			return nil, errors.New("it is JSON, but not the list that relay connect keeps")
+		}
+		for _, token := range book.numbers() {
+			out = append(out, book[token].DID)
+		}
+		return out, nil
+	}
+	r := csv.NewReader(bytes.NewReader(file))
+	r.FieldsPerRecord, r.Comment, r.TrimLeadingSpace = -1, '#', true
+	rows, err := r.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	for i, row := range rows {
+		if i == 0 && !strings.HasPrefix(strings.TrimSpace(row[0]), "did:") {
+			continue
+		}
+		out = append(out, row[0])
 	}
 	return out, nil
 }

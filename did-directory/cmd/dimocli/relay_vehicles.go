@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"encoding/csv"
@@ -11,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -111,7 +113,12 @@ func (b vehicleBook) save(controller string) error {
 	if err != nil {
 		return err
 	}
-	return writeSecretFile(vehicleBookPath(controller), data)
+	return replaceSecretFile(vehicleBookPath(controller), data)
+}
+
+// numbers are b's token ids in order.
+func (b vehicleBook) numbers() []string {
+	return slices.SortedFunc(maps.Keys(b), func(x, y string) int { return cmp.Or(cmp.Compare(len(x), len(y)), cmp.Compare(x, y)) })
 }
 
 func newFleet(ctx context.Context, server, dauth, relay, orgHost, controller string, out io.Writer) (*fleet, error) {
@@ -526,9 +533,16 @@ func (f *fleet) granted(ctx context.Context, key string, since *time.Time) ([]st
 	return nil, nil
 }
 
+// note writes down what is known of token's vehicle, beside what another run noted
+// of others meanwhile.
 func (f *fleet) note(token string, b booked) error {
-	f.book[token] = b
-	return f.book.save(f.Controller)
+	book, err := loadVehicleBook(f.Controller)
+	if err != nil {
+		return err
+	}
+	book[token] = b
+	f.book = book
+	return book.save(f.Controller)
 }
 
 // grant lets relay send car's data, unless it may already. since is the start of car's

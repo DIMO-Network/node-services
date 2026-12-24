@@ -365,6 +365,15 @@ func TestVehicleDIDs(t *testing.T) {
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got)
 	}
+	// The list that relay connect keeps, by token id.
+	got, err := vehicleDIDs(file(`{"10":{"did":"` + a + `"},"9":{"did":"` + b + `","address":"https://nodes.acme.com"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{b, a}, got)
+	for _, bad := range []string{"{}", `{"1":{}}`, `{"1":{"did":"x"}}`, `{"1":{"did":"` + a, `{"did":"` + a + `","privateKeyBase64":"s3cret"}`} {
+		_, err := vehicleDIDs(file(bad))
+		require.Error(t, err, bad)
+		assert.NotContains(t, err.Error(), "s3cret")
+	}
 	for _, bad := range []string{"", "nofile", a + ",x", file(""), file("vehicle_did\n"), file(a + "\n12\n")} {
 		_, err := vehicleDIDs(bad)
 		assert.Error(t, err, bad)

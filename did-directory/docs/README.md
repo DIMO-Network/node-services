@@ -144,7 +144,7 @@ A move can't prove "same owner": both accounts' consent is the check. The direct
 
 ## Sharing and deleting vehicles
 
-For a fleet whose keys are in dimocli's keystore. `-vehicles` takes a DID, several with commas, or a file with one a line (or a CSV with them in the first column). `dimocli relay connect` prints each vehicle's DID, and keeps them in `~/.dimo/keys/<controller>.vehicles.json`. Every command says what it will do and asks; `-yes` answers for a script. It prints one line a vehicle, exits with an error if any failed, and can be run again: what is done stays done.
+For a fleet whose keys are in dimocli's keystore. `-vehicles` takes a DID, several with commas, or a file with one a line (or a CSV with them in the first column). `dimocli relay connect` prints each vehicle's DID, and keeps them all in `~/.dimo/keys/<controller>.vehicles.json`, which `-vehicles` takes as it is. The vehicles that were disconnected since are in it too. Every command says what it will do and asks; `-yes` answers for a script. It prints one line a vehicle, exits with an error if any failed, and can be run again: what is done stays done.
 
 ```
 dimocli grant  -vehicles <did|file> -to <did> -abilities <ability,...> [-controller <did>] [-yes]
