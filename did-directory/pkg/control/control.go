@@ -22,11 +22,17 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
 )
 
 const (
 	// CommitmentPrefix prefixes every encoded commitment.
 	CommitmentPrefix = "sha256:"
+
+	// commitmentLen is the length of every encoded commitment: the prefix and
+	// the 43 base64url characters of a SHA-256 digest.
+	commitmentLen = len(CommitmentPrefix) + 43
 
 	// SaltLen is the required salt length in bytes.
 	SaltLen = 32
@@ -247,11 +253,14 @@ func NewSalt() (string, error) {
 // Commit computes the commitment for an opening.
 //
 // digest = sha256(domain ‖ len32(controller) ‖ controller ‖ u64be(era) ‖ salt)
+//
+// The salt must be canonical base64url (b64url.ErrNonCanonical otherwise), so
+// that one opening has one spelling.
 func Commit(o Opening) (string, error) {
 	if o.Controller == "" {
 		return "", errors.New("controller is required")
 	}
-	salt, err := b64.DecodeString(o.Salt)
+	salt, err := b64url.Decode(o.Salt)
 	if err != nil {
 		return "", fmt.Errorf("decode salt: %w", err)
 	}
@@ -285,17 +294,21 @@ func Verify(commitment string, o Opening) error {
 	return nil
 }
 
-// ValidateFormat checks that s is a well-formed commitment string.
+// ValidateFormat checks that s is a well-formed commitment string: "sha256:"
+// and the 43 canonical base64url characters of a digest, 50 in all. One digest
+// has one such string, so the directory can compare commitments as strings.
+// Every error wraps b64url.ErrNonCanonical, which pkg/didkey exports.
 func ValidateFormat(s string) error {
-	if !strings.HasPrefix(s, CommitmentPrefix) {
-		return fmt.Errorf("control commitment must start with %q", CommitmentPrefix)
+	if len(s) != commitmentLen {
+		return fmt.Errorf("%w: control commitment must be %d characters, got %d", b64url.ErrNonCanonical, commitmentLen, len(s))
 	}
-	raw, err := b64.DecodeString(strings.TrimPrefix(s, CommitmentPrefix))
-	if err != nil {
+	digest, ok := strings.CutPrefix(s, CommitmentPrefix)
+	if !ok {
+		return fmt.Errorf("%w: control commitment must start with %q", b64url.ErrNonCanonical, CommitmentPrefix)
+	}
+	// 43 characters that decode are 32 bytes, so the length needs no check.
+	if _, err := b64url.Decode(digest); err != nil {
 		return fmt.Errorf("decode control commitment: %w", err)
-	}
-	if len(raw) != sha256.Size {
-		return fmt.Errorf("control commitment must be %d bytes, got %d", sha256.Size, len(raw))
 	}
 	return nil
 }
