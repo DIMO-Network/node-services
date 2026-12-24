@@ -402,7 +402,8 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 	fill(2_000, "", "")
 	_, err = s.pool.Exec(t.Context(), `ANALYZE commits, heads`)
 	require.NoError(t, err)
-	fill(20_000, foreign, car)
+	const strangers = 50_000
+	fill(strangers, foreign, car)
 
 	keys := func(sts []Stored, err error) (out []string) {
 		t.Helper()
@@ -436,10 +437,18 @@ func TestPostgresStore_StrangersRecords(t *testing.T) {
 			}
 			took = append(took, time.Since(start))
 		}
-		t.Logf("analyzed %v: %s", analyzed, took)
-		// A few milliseconds. Reading the strangers' records of one kind takes longer.
-		assert.Less(t, slices.Min(took[:5]), 20*time.Millisecond)
-		assert.Less(t, slices.Min(took[5:]), 20*time.Millisecond)
+		// A lookup that reads the strangers' records of one kind takes longer than only
+		// that, on a machine of any speed.
+		var reads []time.Duration
+		for range 5 {
+			start, n := time.Now(), 0
+			require.NoError(t, s.pool.QueryRow(t.Context(), `SELECT count(record_json->>'assignee') FROM commits WHERE org = $1 AND collection = 'network.dimo.delegation'`, foreign).Scan(&n))
+			require.GreaterOrEqual(t, n, strangers)
+			reads = append(reads, time.Since(start))
+		}
+		t.Logf("analyzed %v: %s, and to read the strangers' delegations %s", analyzed, took, reads)
+		assert.Less(t, slices.Min(took[:5]), slices.Min(reads))
+		assert.Less(t, slices.Min(took[5:]), slices.Min(reads))
 	}
 }
 
