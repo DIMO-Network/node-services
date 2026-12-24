@@ -43,7 +43,7 @@ type Lake interface {
 	DeleteSubjectRows(ctx context.Context, subject string, from *time.Time, keys []string) (int64, error)
 	CountSubjectRows(ctx context.Context, subject string, from *time.Time) (int64, error)
 	RewriteTables(ctx context.Context, tables []string, progress func()) (replaced []string, err error)
-	FilesReleased(ctx context.Context, paths []string) (bool, error)
+	FilesReleased(ctx context.Context, paths []string, until time.Time) (bool, error)
 	DeletedInlinedRows(ctx context.Context, subject string) (int64, error)
 	DB() *sql.DB
 }
@@ -303,7 +303,7 @@ func (e *Eraser) physicalReady(ctx context.Context, x Erasure) (ready bool, file
 	if err != nil {
 		return false, 0, err
 	}
-	released, err := e.lake.FilesReleased(ctx, paths)
+	released, err := e.lake.FilesReleased(ctx, paths, *x.RewriteDoneAt)
 	if err != nil || !released {
 		return false, len(paths), err
 	}

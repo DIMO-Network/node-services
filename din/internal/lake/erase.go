@@ -154,9 +154,10 @@ func (l *Lake) collectFilePaths(ctx context.Context, table string, out map[strin
 // RewriteTables rewrites every listed table that exists, with a zero delete
 // threshold, so merge-on-read delete files are folded into fresh data files.
 // It returns the (sorted, deduplicated) absolute paths of the data and delete
-// files the rewrite replaced, plus every file already ended or scheduled for
-// deletion: those can still hold erased bytes until FilesReleased says
-// otherwise. A mixed-partition-path refusal is returned as ErrMixedPartitionPaths.
+// files the rewrite replaced, plus every file already ended: those can still
+// hold erased bytes until FilesReleased says otherwise. So can the files that are
+// scheduled for deletion already, but those are every file that was replaced in the
+// last days, so FilesReleased finds them by their time. A mixed-partition-path refusal is returned as ErrMixedPartitionPaths.
 // It works in parts of rewriteFiles, each a transaction of its own, so that a failure
 // loses one part and the next call goes on from there. It calls progress before each.
 func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func()) ([]string, error) {
@@ -222,20 +223,6 @@ func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func
 		return nil, fmt.Errorf("erase list ended files: %w", err)
 	}
 	for _, p := range ended {
-		set[p] = struct{}{}
-	}
-	// Files snapshot expiry already scheduled for deletion are gone from the
-	// file tables but stay on disk until cleanup: e.g. a file the DELETE ended
-	// whole, expired before dq finished. Queried after the ended files, so a
-	// file expired between the two queries is still caught.
-	scheduled, err := l.scheduledFilePaths(ctx)
-	if err != nil {
-		if rewriteErr != nil {
-			return nil, rewriteErr
-		}
-		return nil, fmt.Errorf("erase list scheduled files: %w", err)
-	}
-	for _, p := range scheduled {
 		set[p] = struct{}{}
 	}
 	replaced := make([]string, 0, len(set))
@@ -325,34 +312,6 @@ func (l *Lake) endedFilePaths(ctx context.Context, tables []string) ([]string, e
 	return out, nil
 }
 
-// scheduledFilePaths returns the absolute paths of the files in
-// ducklake_files_scheduled_for_deletion (expired, not yet cleaned up). That
-// table has no table id, so it returns every scheduled file, which can only
-// make physical done later, never earlier: each is deleted at the next cleanup
-// past the grace. Its relative paths are relative to data_path itself.
-func (l *Lake) scheduledFilePaths(ctx context.Context) ([]string, error) {
-	dataPath, err := l.catalogDataPath(ctx)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := l.db.QueryContext(ctx,
-		`SELECT path, path_is_relative FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close() //nolint:errcheck
-	var out []string
-	for rows.Next() {
-		var p string
-		var rel bool
-		if err := rows.Scan(&p, &rel); err != nil {
-			return nil, err
-		}
-		out = append(out, catalogFilePath(dataPath, "", true, "", true, p, rel))
-	}
-	return out, rows.Err()
-}
-
 func (l *Lake) catalogDataPath(ctx context.Context) (string, error) {
 	var dataPath string
 	err := l.db.QueryRowContext(ctx,
@@ -375,15 +334,20 @@ func scanEndedPaths(rows *sql.Rows, dataPath string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// FilesReleased reports whether none of paths (as RewriteTables returned them)
-// is still referenced by the catalog: not in any data or delete file row, of any
-// snapshot, and not scheduled for deletion. DuckLake schedules superseded files
-// only when snapshot expiry runs and deletes them in cleanup, so this turns true
-// only after both. Catalog paths are relative, so files match on their unique
-// ducklake-<uuid> base name.
-func (l *Lake) FilesReleased(ctx context.Context, paths []string) (bool, error) {
-	if len(paths) == 0 {
-		return true, nil
+// FilesReleased reports whether none of the files that were replaced until then can
+// still be there: none of paths (as RewriteTables returned them) is referenced by the
+// catalog, in any data or delete file row, of any snapshot, or scheduled for deletion,
+// and nothing else is scheduled that was replaced by then. Cleanup takes a file's row
+// away when it has deleted the file. Catalog paths are relative, so files match on their
+// unique ducklake-<uuid> base name.
+func (l *Lake) FilesReleased(ctx context.Context, paths []string, until time.Time) (bool, error) {
+	var waits bool
+	if err := l.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1
+		FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion WHERE schedule_start <= ?)`, until).Scan(&waits); err != nil {
+		return false, fmt.Errorf("erase files released: %w", err)
+	}
+	if waits || len(paths) == 0 {
+		return !waits, nil
 	}
 	want := make(map[string]struct{}, len(paths))
 	for _, p := range paths {

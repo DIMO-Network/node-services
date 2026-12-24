@@ -253,7 +253,7 @@ func TestFilesReleased(t *testing.T) {
 		`SELECT column_name FROM (DESCRIBE SELECT * FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion)
 		 WHERE column_name = 'path'`).Scan(&col))
 
-	released, err := l.FilesReleased(ctx, nil)
+	released, err := l.FilesReleased(ctx, nil, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released, "no paths: nothing to wait for")
 
@@ -271,20 +271,20 @@ func TestFilesReleased(t *testing.T) {
 	}
 
 	assert.Positive(t, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the erased rows")
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "rewrite alone releases nothing")
 
 	// Expire without cleanup: files are scheduled, not deleted.
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: time.Hour}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "expired but not yet cleaned up")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	for _, p := range replaced {
@@ -352,18 +352,18 @@ func TestFilesReleased_WholeFileDrop(t *testing.T) {
 	require.NotEmpty(t, replaced)
 	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the erased rows")
 
-	released, err := l.FilesReleased(ctx, replaced)
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released)
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: time.Hour}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "expired, not cleaned up")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)))
@@ -406,7 +406,7 @@ func TestDeletedInlinedRows(t *testing.T) {
 	n, err = l.DeletedInlinedRows(ctx, eraseS)
 	require.NoError(t, err)
 	assert.Zero(t, n)
-	released, err := l.FilesReleased(ctx, replaced)
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)), "no parquet file holds the erased row")
@@ -444,16 +444,16 @@ func TestFilesReleased_LargePathList(t *testing.T) {
 	for i := range 2000 {
 		synthetic = append(synthetic, fmt.Sprintf("s3://b/main/raw_events/ducklake-fake-%d.parquet", i))
 	}
-	released, err := l.FilesReleased(ctx, synthetic)
+	released, err := l.FilesReleased(ctx, synthetic, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released, "unknown paths are released")
-	released, err = l.FilesReleased(ctx, append(synthetic, replaced...))
+	released, err = l.FilesReleased(ctx, append(synthetic, replaced...), time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "a real, still-referenced path among thousands is found")
 
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, append(synthetic, replaced...))
+	released, err = l.FilesReleased(ctx, append(synthetic, replaced...), time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 }
@@ -542,11 +542,11 @@ func TestRewriteTables_InParts(t *testing.T) {
 	})
 }
 
-// TestRewriteTables_TracksScheduledFiles: a file the DELETE ended whole and
+// TestFilesReleased_WaitsForScheduledFiles: a file the DELETE ended whole and
 // snapshot expiry already scheduled for deletion is gone from the file tables
-// but still on disk. RewriteTables must report it, so FilesReleased waits for
-// cleanup.
-func TestRewriteTables_TracksScheduledFiles(t *testing.T) {
+// but still on disk. RewriteTables doesn't report it, FilesReleased waits for its
+// cleanup all the same, and not for a file that was replaced later.
+func TestFilesReleased_WaitsForScheduledFiles(t *testing.T) {
 	t.Parallel()
 	l, dataPath := openTestLake(t)
 	ctx := context.Background()
@@ -565,14 +565,17 @@ func TestRewriteTables_TracksScheduledFiles(t *testing.T) {
 
 	replaced, err := l.RewriteTables(ctx, EraseTables, func() {})
 	require.NoError(t, err)
-	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the scheduled file, as an absolute path")
-	released, err := l.FilesReleased(ctx, replaced)
+	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, replaced))
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "scheduled but not cleaned up")
+	released, err = l.FilesReleased(ctx, replaced, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	assert.True(t, released, "replaced after that")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)))

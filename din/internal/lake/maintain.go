@@ -81,10 +81,12 @@ type MaintConfig struct {
 	// were in the data path before the catalog was made. See sweepHeld.
 	SweepOlderFiles string
 	// FileCleanupGrace is the ducklake_cleanup_old_files older_than window:
-	// a file scheduled for deletion (merged away, rewritten, or released by
-	// snapshot expiry) survives at least this long before the bytes are
-	// removed. The catalog commit that supersedes a file is transactional,
-	// but readers are not: a DuckDB transaction plans its file list against
+	// a file survives this long after another one took its place (merged away,
+	// rewritten, or every row deleted; see expire), and as long as a snapshot
+	// needs it, before the bytes are removed. It is how far back the catalog's
+	// database can be restored: the catalog of an earlier moment names the files
+	// of that moment. It also protects readers. The catalog commit that supersedes
+	// a file is transactional, but readers are not: a DuckDB transaction plans its file list against
 	// a pinned snapshot and then reads object storage for minutes — deleting
 	// a superseded file inside that window 404s the read mid-transaction
 	// (the dq materializer's 3–6 min spans lost 2–4 passes/hour to this,
@@ -92,8 +94,9 @@ type MaintConfig struct {
 	// slowest consumer cursor — ad-hoc readers (dq's query pods) never
 	// report progress, so no floor can protect them; only time can. The
 	// cost of a generous window is superseded files sitting in the data
-	// path one extra window. Negative restores immediate cleanup
-	// (cleanup_all — the pre-grace behavior, for tests and recovery).
+	// path one extra window, those with an erased car's rows too. Negative
+	// restores immediate cleanup (cleanup_all — the pre-grace behavior, for
+	// tests and recovery). Default SnapshotKeep, and 30 minutes at least.
 	FileCleanupGrace time.Duration
 	// MergeMaxFilesPerCall is an explicit ceiling on how many files one merge
 	// sub-call rewrites (max_compacted_files). Zero (the default) derives a
@@ -129,12 +132,12 @@ type MaintConfig struct {
 // rewritten when the rewrite at most halves its size.
 const defaultRewriteDeleteThreshold = 0.5
 
-// defaultFileCleanupGrace must exceed the longest reader transaction against
+// minDefaultFileCleanupGrace must exceed the longest reader transaction against
 // the lake. The dq materializer's decode spans run 3–6 minutes and its query
 // pods' worst fetches tens of seconds; 30 minutes clears both with margin at
 // the cost of superseded rollup-churn files (KB-scale) lingering one extra
 // window.
-const defaultFileCleanupGrace = 30 * time.Minute
+const minDefaultFileCleanupGrace = 30 * time.Minute
 
 func (c *MaintConfig) applyDefaults() {
 	if c.Interval == 0 {
@@ -150,7 +153,7 @@ func (c *MaintConfig) applyDefaults() {
 		c.OrphanRetention = 7 * 24 * time.Hour
 	}
 	if c.FileCleanupGrace == 0 {
-		c.FileCleanupGrace = defaultFileCleanupGrace
+		c.FileCleanupGrace = max(c.SnapshotKeep, minDefaultFileCleanupGrace)
 	}
 	if c.RewriteDeleteThreshold == 0 {
 		c.RewriteDeleteThreshold = defaultRewriteDeleteThreshold
@@ -531,7 +534,11 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, err := m.runStep(ctx, step)
+		exec := m.execCount
+		if step.name == "expire_snapshots" {
+			exec = m.expire
+		}
+		_, err := m.runStepWith(ctx, step, exec)
 		recordErr(step.name, err)
 	}
 	if firstErr == nil {
@@ -872,6 +879,63 @@ func (m *Maintainer) expireSQL(ctx context.Context) (string, error) {
 	// and matches the floor-binding branch above.
 	return fmt.Sprintf(
 		"CALL ducklake_expire_snapshots('lake', older_than => to_timestamp(%f))", cutoff), nil
+}
+
+// expire runs call, an expire_snapshots, and gives the files that it releases the time
+// at which they were replaced as the time from which FileCleanupGrace counts. DuckLake
+// takes the time of the call, so a file that its snapshots have kept for three days, with
+// an erased car's rows perhaps, would stay for three more.
+//
+// The call forgets when a file was replaced, and it commits on a connection of its own.
+// So the times are written down before it, and what a crash left with the later time is
+// dated in the next cycle.
+func (m *Maintainer) expire(ctx context.Context, call string) (int, error) {
+	if _, err := m.lake.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS meta.din_replaced_files (id BIGINT, replaced_at TIMESTAMP WITH TIME ZONE)"); err != nil {
+		return 0, fmt.Errorf("replaced files: %w", err)
+	}
+	if err := m.dateReleasedFiles(ctx); err != nil {
+		return 0, err
+	}
+	if err := m.noteReplacedFiles(ctx); err != nil {
+		return 0, fmt.Errorf("replaced files: %w", err)
+	}
+	n, err := m.execCount(ctx, call)
+	if err != nil {
+		return n, err
+	}
+	return n, m.dateReleasedFiles(ctx)
+}
+
+// noteReplacedFiles writes down when each file that only older snapshots need was
+// replaced.
+func (m *Maintainer) noteReplacedFiles(ctx context.Context) error {
+	tx, err := m.lake.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for _, q := range []string{"DELETE FROM meta.din_replaced_files",
+		// Data and delete files share their ids.
+		`INSERT INTO meta.din_replaced_files
+			SELECT f.id, s.snapshot_time FROM (
+				SELECT data_file_id AS id, end_snapshot FROM __ducklake_metadata_lake.ducklake_data_file
+				UNION ALL
+				SELECT delete_file_id, end_snapshot FROM __ducklake_metadata_lake.ducklake_delete_file) f
+			JOIN __ducklake_metadata_lake.ducklake_snapshot s ON s.snapshot_id = f.end_snapshot`} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (m *Maintainer) dateReleasedFiles(ctx context.Context) error {
+	if _, err := m.lake.db.ExecContext(ctx, `UPDATE __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion f
+		SET schedule_start = r.replaced_at FROM meta.din_replaced_files r
+		WHERE f.data_file_id = r.id AND f.schedule_start > r.replaced_at`); err != nil {
+		return fmt.Errorf("date the released files: %w", err)
+	}
+	return nil
 }
 
 // mixedPartitionPathsMsg is the text of the INTERNAL error DuckDB 1.5.x's DuckLake

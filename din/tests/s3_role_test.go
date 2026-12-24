@@ -110,14 +110,14 @@ func TestLake_KeepsTheNameOfAFileThatS3WouldNotDelete(t *testing.T) {
 	const cleanup = "CALL ducklake_cleanup_old_files('lake', cleanup_all => true)"
 	role.Revoke(true)
 	_, cleanupErr := lk.DB().ExecContext(t.Context(), cleanup)
-	released, err := lk.FilesReleased(t.Context(), replaced)
+	released, err := lk.FilesReleased(t.Context(), replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "the files are still in the bucket; cleanup said: %v", cleanupErr)
 
 	role.Revoke(false)
 	_, err = lk.DB().ExecContext(t.Context(), cleanup)
 	require.NoError(t, err)
-	released, err = lk.FilesReleased(t.Context(), replaced)
+	released, err = lk.FilesReleased(t.Context(), replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	out, err := s3test.Client(role.Backend).ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: aws.String("lake")})

@@ -203,11 +203,12 @@ type Settings struct {
 	// catalog with this id. The log names it when the sweep holds back for such files.
 	LakeSweepOlderFiles string // LAKE_SWEEP_OLDER_FILES
 	// LakeCleanupGrace is how long a superseded data file (merged away,
-	// rewritten, or released by expiry) survives before its bytes are
-	// deleted. Must exceed the slowest reader transaction against the lake —
+	// rewritten, or without rows) survives before its bytes are deleted, and so
+	// how far back the catalog's database can be restored. Must exceed the slowest reader transaction against the lake —
 	// readers plan file lists against a pinned snapshot and then read object
 	// storage for minutes; immediate deletion 404s them mid-transaction.
-	// Negative restores immediate cleanup. Default 30m (lake.MaintConfig).
+	// Negative restores immediate cleanup. Default LAKE_SNAPSHOT_RETENTION
+	// (lake.MaintConfig).
 	LakeCleanupGrace time.Duration // LAKE_CLEANUP_GRACE
 	// LakeWriterConnections is how many pinned DuckDB connections each sink's
 	// writer round-robins bundles across, so several bundles' S3 uploads overlap.
@@ -400,7 +401,7 @@ func Load() (Settings, error) {
 	if s.LakeOrphanRetention, err = envDuration("LAKE_ORPHAN_RETENTION", 7*24*time.Hour); err != nil {
 		return s, err
 	}
-	if s.LakeCleanupGrace, err = envDuration("LAKE_CLEANUP_GRACE", 30*time.Minute); err != nil {
+	if s.LakeCleanupGrace, err = envDuration("LAKE_CLEANUP_GRACE", 0); err != nil {
 		return s, err
 	}
 	writerConns, err := envInt("LAKE_WRITER_CONNECTIONS", 2)

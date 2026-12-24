@@ -85,11 +85,11 @@ Order matters — step 1 before anything else:
    - *Encrypted files written after T−Δ*: **unrecoverable** (keys lost).
      Record the subject/time ranges from filenames/partitions for the gap
      report; devices with retention may re-send.
-   Expect missing files too: compaction replaces small files all day, and they are deleted
-   `LAKE_CLEANUP_GRACE` (default 30m) after that. A catalog restored to a point before a
-   merge still names them, and a query that needs one fails with "No such file". The merged
-   file that replaced them is there, but its key is only in the newer catalog. So restore to
-   the latest point that is good, and never further back than you must.
+   No file is missing if T−Δ is less than `LAKE_CLEANUP_GRACE` ago (default 72h):
+   compaction replaces files all day, and each stays that long after it was replaced. A
+   catalog restored to an older point names files that are gone, and a query that needs one
+   fails with "No such file". The file that replaced them is there, but its key is only in
+   the newer catalog. The time runs on until the maintenance process is stopped.
 4. **Re-point consumers**: dq's cursor (`lake.ingest_progress`) came back at
    its T−Δ value — it will re-read from there; the insert anti-join dedups
    re-decoded rows. Verify `meta.din_consumer_progress` floor rows are sane.

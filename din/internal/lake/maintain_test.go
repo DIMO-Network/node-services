@@ -617,6 +617,49 @@ func TestMaintainer_CleanupGraceKeepsSupersededFiles(t *testing.T) {
 		"negative grace restores immediate cleanup")
 }
 
+// The grace of a file that expiry releases counts from when the file was replaced, also
+// when din ended between the two steps.
+func TestMaintainer_DatesReleasedFiles(t *testing.T) {
+	t.Parallel()
+	for _, crash := range []bool{false, true} {
+		l, _ := openTestLake(t)
+		ctx := context.Background()
+		count := func(from string) (n int) {
+			require.NoError(t, l.DB().QueryRowContext(ctx, "SELECT count(*) FROM __ducklake_metadata_lake."+from).Scan(&n))
+			return n
+		}
+		for _, q := range []string{"CREATE TABLE lake.t AS SELECT range AS c FROM range(5000)", "DELETE FROM lake.t WHERE c < 4000",
+			"DELETE FROM lake.t WHERE c < 4500", "DELETE FROM lake.t", "CREATE TABLE lake.quiet AS SELECT range AS c FROM range(5000)",
+			"UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = snapshot_time - INTERVAL 80 HOUR"} {
+			_, err := l.DB().ExecContext(ctx, q)
+			require.NoError(t, err)
+		}
+		var last string
+		require.NoError(t, l.DB().QueryRowContext(ctx, `SELECT f.path FROM __ducklake_metadata_lake.ducklake_data_file f
+			JOIN __ducklake_metadata_lake.ducklake_table USING (table_id) WHERE table_name = 'quiet'`).Scan(&last))
+		for _, q := range []string{"DELETE FROM lake.quiet", "INSERT INTO lake.t SELECT range FROM range(5000)"} {
+			_, err := l.DB().ExecContext(ctx, q)
+			require.NoError(t, err)
+		}
+		m := NewMaintainer(l, MaintConfig{FileCleanupGrace: 100 * time.Hour}, zerolog.Nop())
+		released := count("ducklake_data_file WHERE end_snapshot IS NOT NULL") + count("ducklake_delete_file WHERE end_snapshot IS NOT NULL")
+		released-- // quiet's
+		require.Positive(t, released)
+		if crash {
+			_, err := l.DB().ExecContext(ctx, "CREATE TABLE meta.din_replaced_files (id BIGINT, replaced_at TIMESTAMP WITH TIME ZONE)")
+			require.NoError(t, err)
+			require.NoError(t, m.noteReplacedFiles(ctx))
+			_, err = m.execCount(ctx, "CALL ducklake_expire_snapshots('lake', older_than => now() - INTERVAL 72 HOUR)")
+			require.NoError(t, err)
+			require.Zero(t, count("ducklake_files_scheduled_for_deletion WHERE schedule_start < now() - INTERVAL 79 HOUR"), "DuckLake takes the time of the call")
+		}
+		require.NoError(t, m.Cycle(ctx))
+		assert.Equal(t, released, count("ducklake_files_scheduled_for_deletion WHERE schedule_start < now() - INTERVAL 79 HOUR"), "crash: %v", crash)
+		assert.Equal(t, 1, count("ducklake_files_scheduled_for_deletion WHERE path LIKE '%"+last+"' AND schedule_start > now() - INTERVAL 1 HOUR"),
+			"replaced only now, though no snapshot of the last 72 hours needs it")
+	}
+}
+
 // TestMaintainer_OrphanSweepWindowAndDisable pins the B6 disaster-recovery
 // guard: the orphan sweep must honor LAKE_ORPHAN_RETENTION — a young orphan
 // (inside the window) survives, a negative window disables the sweep entirely
