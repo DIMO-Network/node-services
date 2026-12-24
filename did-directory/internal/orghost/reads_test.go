@@ -68,6 +68,52 @@ func (f *flood) roles(org, member string, n, size int) {
 	require.NoError(f.t, st.AppendAfter(f.t.Context(), first, commits...))
 }
 
+// Who sold the car writes roles, to the buyer's relay and staff, and to a reader
+// of another one who had it before. None of them waits for that. Whoever nothing
+// covers hears that not everything was looked at.
+func TestAuthorize_FormerControllersRoles(t *testing.T) {
+	const read, write, many = "telemetry:read", "telemetry:write", 2500
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "seller", "last", "buyer")
+			f.grant("buyer", "relay", "relay", delegation.Record{Abilities: []string{read, write}})
+			f.grant("first", "reader", "reader", delegation.Record{Abilities: []string{read}})
+			f.roles("buyer", "staff", 1, 0)
+			f.roles("last", "clerk", 1, 0)
+			counted := &readCounter{Store: st}
+			f.s.repo.Store, f.s.resolver.Store = counted, counted
+			ask := func(who, ability string, anyGrant bool) (string, int) {
+				counted.histories = 0
+				return f.says(AuthorizeRequest{AnyGrant: anyGrant, Caller: who, Abilities: []string{ability}}), counted.histories
+			}
+			questions := []struct {
+				who, ability string
+				anyGrant     bool
+				want         string
+			}{{"relay", write, true, "yes"}, {"relay", read, true, "yes"}, {"staff", read, false, "yes"}, {"staff", read, true, "yes"}, {"reader", read, true, "yes"}, {"clerk", read, false, "yes"}, {"clerk", read, true, "yes"}, {"nobody", write, true, CodeNotCovered}}
+			before := map[int]int{}
+			for i, q := range questions {
+				said, n := ask(q.who, q.ability, q.anyGrant)
+				require.Equal(t, q.want, said, "%+v", q)
+				before[i] = n
+			}
+			for _, who := range []string{"relay", "staff", "reader", "clerk", "nobody"} {
+				f.roles("seller", who, many, 0)
+			}
+			for i, q := range questions {
+				said, n := ask(q.who, q.ability, q.anyGrant)
+				assert.Equal(t, q.want, said, "%+v", q)
+				assert.LessOrEqual(t, n, before[i], "%+v", q)
+			}
+			for _, anyGrant := range []bool{true, false} {
+				said, n := ask("nobody", read, anyGrant)
+				assert.Equal(t, "error", said)
+				assert.Less(t, n, many)
+			}
+		})
+	}
+}
+
 // Records may be stored that are larger than what is taken now, and there may be
 // many. A question reads so much of them and no more, and is not answered then.
 func TestAuthorize_LargeRecords(t *testing.T) {

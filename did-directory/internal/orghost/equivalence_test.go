@@ -100,6 +100,15 @@ func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at tim
 	return nil, cmp.Or(found[ErrResolve], found[delegation.ErrExclusiveHold], found[delegation.ErrDeleted], delegation.ErrNotCovered)
 }
 
+// by is what the root or the grant at uri alone gives.
+func (e *everything) by(ctx context.Context, uri string, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
+	ev := &delegation.Evaluator{Resolver: e}
+	if org, collection, _, err := delegation.ParseURI(uri); err == nil && collection == delegation.CollectionVehicleControl {
+		return ev.AuthorizeController(ctx, req.Caller, []string{org}, req.Vehicle, req.Abilities, at)
+	}
+	return ev.Authorize(ctx, uri, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
+}
+
 // said is all of an answer, as text.
 func said(cov *delegation.Coverage, err error) string {
 	if err == nil {
@@ -112,22 +121,28 @@ func said(cov *delegation.Coverage, err error) string {
 	if errors.Is(err, ErrResolve) || store.IsNotFound(err) {
 		return "failed " + err.Error()
 	}
+	if errors.Is(err, delegation.ErrDeleted) {
+		err = delegation.ErrDeleted // whose delete it was is for the log only
+	}
 	return fmt.Sprintf("403 %s %s", codeOf(err), err)
 }
 
 // The answers are those of a host that lets the evaluator judge every record there
 // is: granted or refused, for the same reason, with the same coverage and chain. On
 // random hosts, for everybody on them, as controller, by one grant, by any, and for
-// a proof.
+// a proof. Where several roots or grants cover, the host may answer with another of
+// them: with one of the controller now before one of a former controller.
 //
-// And with a limit that what is on the host is far beyond, an answer is that one or
-// an error. By any grant it may be another grant that covers, if one does.
+// And with a limit that what is on the host is far beyond, or little that may be
+// read, an answer is such a one or an error.
 //
 // ORG_HOST_TEST_WORLDS=200 asks about that many hosts, new ones each time.
 func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
+	whole := questionBudget
+	t.Cleanup(func() { questionBudget = whole })
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
-			now, kinds, limited := uint64(time.Now().UnixNano()), map[string]int{}, map[string]int{}
+			now, kinds, limited, another := uint64(time.Now().UnixNano()), map[string]int{}, map[string]int{}, 0
 			seed, worlds := uint64(13), 1
 			if n, err := strconv.Atoi(os.Getenv("ORG_HOST_TEST_WORLDS")); err == nil {
 				seed, worlds = now, n
@@ -139,7 +154,8 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 				repo := &Repository{Store: st, Signer: noKeys{}, Now: func() time.Time { return at }}
 				s := &Server{repo: repo, resolver: &Resolver{Store: st, Control: w.States, Now: repo.now}, log: zerolog.Nop()}
 				all := newEverything(t, w, st)
-				same := func(question, want string, ask func() string) {
+				// other is whether got is what another root or grant gives.
+				same := func(question, want string, ask func() string, other func(got string) bool) {
 					t.Helper()
 					s.resolver.most = 0
 					got := ask()
@@ -148,16 +164,24 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 						k = strings.Fields(want)[:4]
 					}
 					kinds[strings.Join(k, " ")]++
-					require.Equal(t, want, got, "seed %d on %s: %s", seed+i, at.Format(time.DateOnly), question)
-					for _, most := range map[string][]int{"memory": {1, 2, 3, 4, 6, 9, 14}, "postgres": {2, 5}}[name] {
+					if got != want && other(got) {
+						another++
+					} else {
+						require.Equal(t, want, got, "seed %d on %s: %s", seed+i, at.Format(time.DateOnly), question)
+					}
+					for nth, most := range map[string][]int{"memory": {1, 2, 3, 4, 6, 9, 14, maxGrants, maxGrants, maxGrants, maxGrants}, "postgres": {2, 5, maxGrants}}[name] {
 						s.resolver.most = most
+						if most == maxGrants { // little may be read instead
+							questionBudget = store.Budget{Bytes: 2000 * nth, Histories: nth}
+						}
 						got := ask()
+						questionBudget = whole
 						switch {
 						case got == want:
 							limited["whole"]++
-						case strings.HasPrefix(got, "failed "+ErrResolve.Error()+": "+store.ErrTooMany.Error()):
+						case strings.HasPrefix(got, "failed ") && strings.Contains(got, store.ErrTooMany.Error()):
 							limited["too many"]++
-						case strings.Contains(question, "AnyGrant:true") && strings.HasPrefix(want, "200") && strings.HasPrefix(got, "200"):
+						case other(got):
 							limited["another grant"]++
 						case got == strings.Replace(want, `"recoveryUsed":true,`, "", 1):
 							// It overrode a hold of an ability that nobody asked for,
@@ -172,9 +196,17 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 				ask := func(req AuthorizeRequest) {
 					t.Helper()
 					want := said(reference().authorize(t.Context(), req, at))
+					var cov *delegation.Coverage
 					same(fmt.Sprintf("%+v", req), want, func() string {
-						cov, _, err := s.answer(t.Context(), req, at)
+						var err error
+						cov, _, err = s.answer(t.Context(), req, at)
 						return said(cov, err)
+					}, func(got string) bool {
+						if req.URI != "" || cov == nil || !strings.HasPrefix(want, "200") {
+							return false
+						}
+						alone := said(reference().by(t.Context(), cov.Chain[0], req, at))
+						return got == alone || s.resolver.most > 0 && got == strings.Replace(alone, `"recoveryUsed":true,`, "", 1)
 					})
 				}
 				for _, d := range map[string][]int{"memory": {9, 16, 23}, "postgres": {16}}[name] {
@@ -196,12 +228,12 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 							want := said((&delegation.Evaluator{Resolver: reference()}).Coverage(t.Context(), g.URI, car, at))
 							same("proof of "+g.URI, want, func() string {
 								return said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(t.Context(), g.URI, car, at))
-							})
+							}, func(string) bool { return false })
 						}
 					}
 				}
 			}
-			t.Logf("answers: %v, and with a limit: %v", kinds, limited)
+			t.Logf("answers: %v, %d of them by another that covers, and with a limit: %v", kinds, another, limited)
 			assert.Positive(t, limited["whole"])
 			assert.Positive(t, limited["too many"])
 			assert.Positive(t, kinds["200 chain of 1"])

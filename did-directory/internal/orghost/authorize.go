@@ -285,21 +285,84 @@ func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time)
 // asks to use the vehicle as its controller, or as a member of an org that
 // controls it (spec §7, the implicit root). The orgs it may act for are those
 // that gave it a role on this host; the evaluator checks each role.
+//
+// The controller now comes first. What a former one wrote is read only when that
+// doesn't cover, so nobody whom it lets waits for it.
 func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
-	live, former, err := s.controllers(ctx, ev, req.Vehicle, at)
+	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
 	if err != nil {
 		return nil, err
 	}
-	return s.asController(ctx, ev, req, append(live, former...), at)
+	live, former, err := s.resolver.controllers(ctx, state, req.Vehicle, at)
+	if err != nil {
+		return nil, err
+	}
+	var no refusal
+	if cov, err := no.or(s.asController(ctx, ev, req, live, at)); cov != nil || err != nil {
+		return cov, err
+	}
+	if historical(state, req) {
+		if cov, err := s.asFormer(ctx, ev, req, former, at, &no); cov != nil || err != nil {
+			return cov, err
+		}
+	}
+	return nil, no.err(req.Vehicle)
 }
 
-// controllers is Resolver.controllers under the control state ev goes by.
-func (s *Server) controllers(ctx context.Context, ev *delegation.Evaluator, vehicle string, at time.Time) (live, former []string, err error) {
-	state, err := ev.Resolver.ControlState(ctx, vehicle)
-	if err != nil {
-		return nil, nil, err
+// refusal collects why nothing covered so far.
+type refusal struct {
+	hold, deleted error
+	// cut is that not everything could be looked at.
+	cut bool
+}
+
+// or is cov, err, but for an err that says no: that is noted, and both are nil.
+func (r *refusal) or(cov *delegation.Coverage, err error) (*delegation.Coverage, error) {
+	switch {
+	case err == nil:
+		return cov, nil
+	case errors.Is(err, ErrResolve):
+		return nil, err
+	case errors.Is(err, delegation.ErrExclusiveHold) && r.hold == nil:
+		r.hold = err
+	case errors.Is(err, delegation.ErrDeleted) && r.deleted == nil:
+		r.deleted = err
 	}
-	return s.resolver.controllers(ctx, state, vehicle, at)
+	return nil, nil
+}
+
+// err is the refusal that says the most about the vehicle rather than about any
+// one grant: somebody holding it exclusively, then its hard delete (deleted, which
+// reaches the caller only through a root in the deleted era), and otherwise
+// not_covered. A caller with many grants would learn nothing from hearing that one
+// of them, picked by order, was revoked. When not everything could be looked at,
+// one of the others may cover, so that is an error and no refusal.
+func (r *refusal) err(vehicle string) error {
+	switch {
+	case r.cut:
+		return fmt.Errorf("%w: %w over %s, and none of those looked at covers it", ErrResolve, store.ErrTooMany, vehicle)
+	case r.hold != nil:
+		return r.hold
+	case r.deleted != nil:
+		return r.deleted
+	}
+	return delegation.ErrNotCovered
+}
+
+// asFormer is asController for former controllers, one by one, so that one who
+// wrote too many roles to read them all hides nothing of the others'.
+func (s *Server) asFormer(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, former []string, at time.Time, no *refusal) (*delegation.Coverage, error) {
+	for _, org := range former {
+		cov, err := no.or(s.asController(ctx, ev, req, []string{org}, at))
+		if errors.Is(err, store.ErrTooMany) {
+			no.cut = true
+			continue
+		}
+		if cov != nil || err != nil {
+			return cov, err
+		}
+	}
+	return nil, nil
 }
 
 // asController is authorizeController given the vehicle's controllers. A role from
@@ -359,18 +422,10 @@ func assignee(st store.Stored) string {
 	return rec.Assignee
 }
 
-// authorizeAny answers an AnyGrant request: the controller root first, then
-// every delegation to the caller, or to an org it acts for, that a chain from the
-// vehicle's controllers leads to, until one covers the vehicle with
-// every ability asked for. The coverage's chain says which one did.
-//
-// When none does, the refusal is the one that says the most about the vehicle
-// rather than about any one grant: somebody holding it exclusively, then its
-// hard delete (deleted, which reaches the caller only through a root in the
-// deleted era), and otherwise not_covered. A caller with many grants would
-// learn nothing from hearing that one of them, picked by order, was revoked. When
-// not every grant could be looked at, one of the others may cover, so that is an
-// error and no refusal.
+// authorizeAny answers an AnyGrant request: the root of the controller now first,
+// then every delegation to the caller, or to an org it acts for, that a chain from
+// it leads to, and then the same for former controllers, until one covers the
+// vehicle. The coverage's chain says which one did.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
 	if err != nil {
@@ -380,18 +435,9 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	if err != nil {
 		return nil, err
 	}
-	var hold, deleted error
-	cov, err := s.asController(ctx, ev, req, append(live, former...), at)
-	switch {
-	case err == nil:
-		return cov, nil
-	case errors.Is(err, delegation.ErrExclusiveHold):
-		hold = err
-	case errors.Is(err, delegation.ErrDeleted):
-		// A grant from an earlier era's controller may still cover.
-		deleted = err
-	case !errors.Is(err, delegation.ErrNotCovered):
-		return nil, err
+	var no refusal
+	if cov, err := no.or(s.asController(ctx, ev, req, live, at)); cov != nil || err != nil {
+		return cov, err
 	}
 	// covering is the first of grants to the caller that covers, nil for none.
 	covering := func(grants []store.Stored) (*delegation.Coverage, error) {
@@ -400,16 +446,9 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 			return nil, err
 		}
 		for i := range grants {
-			cov, err := ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-			switch {
-			case err == nil:
-				return cov, nil
-			case errors.Is(err, ErrResolve):
-				return nil, err
-			case errors.Is(err, delegation.ErrExclusiveHold) && hold == nil:
-				hold = err
-			case errors.Is(err, delegation.ErrDeleted) && deleted == nil:
-				deleted = err
+			cov, err := no.or(ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at))
+			if cov != nil || err != nil {
+				return cov, err
 			}
 		}
 		return nil, nil
@@ -420,39 +459,30 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	if err != nil {
 		return nil, err
 	}
-	// Former controllers' grants are looked at separately, and one by one only when
-	// nothing else covers: whoever has a grant from the controller now doesn't wait
-	// for all that a former one wrote.
-	tooMany := false
-	if historical(state, req) {
-		more, err := s.resolver.under(ctx, q, from(former...), 1)
-		if tooMany = errors.Is(err, store.ErrTooMany); err != nil && !tooMany {
-			return nil, err
-		}
-		grants = append(grants, more...)
+	no.cut = !all
+	if cov, err := covering(grants); cov != nil || err != nil {
+		return cov, err
+	}
+	if !historical(state, req) {
+		return nil, no.err(req.Vehicle)
+	}
+	// What former controllers wrote is looked at only now: whoever the controller now
+	// lets doesn't wait for it, however much it is.
+	grants, err = s.resolver.under(ctx, q, from(former...), 1)
+	if errors.Is(err, store.ErrTooMany) {
+		no.cut = true
+		grants, err = s.resolver.apart(ctx, q, former)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if cov, err := covering(grants); cov != nil || err != nil {
 		return cov, err
 	}
-	if tooMany {
-		all = false
-		if grants, err = s.resolver.apart(ctx, q, former); err != nil {
-			return nil, err
-		}
-		if cov, err := covering(grants); cov != nil || err != nil {
-			return cov, err
-		}
+	if cov, err := s.asFormer(ctx, ev, req, former, at, &no); cov != nil || err != nil {
+		return cov, err
 	}
-	if !all {
-		return nil, fmt.Errorf("%w: %w over %s, and none of those looked at covers it", ErrResolve, store.ErrTooMany, req.Vehicle)
-	}
-	if hold != nil {
-		return nil, hold
-	}
-	if deleted != nil {
-		return nil, deleted
-	}
-	return nil, delegation.ErrNotCovered
+	return nil, no.err(req.Vehicle)
 }
 
 // limitAuthorizeBody refuses a body no valid request has. The server has read
