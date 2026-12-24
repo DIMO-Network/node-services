@@ -53,7 +53,8 @@ func (e *everything) Exclusives(context.Context, string, time.Time) ([]delegatio
 	return e.claims, nil
 }
 
-// authorize answers as Server.authorize does.
+// authorize answers as Server.authorize does: the first root or grant that covers all
+// that is asked, or else the first of those that cover the most.
 func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	ev := &delegation.Evaluator{Resolver: e}
 	if req.URI != "" {
@@ -64,9 +65,9 @@ func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at tim
 		return nil, err
 	}
 	slices.Sort(acting)
-	cov, err := ev.AuthorizeController(ctx, req.Caller, acting, req.Vehicle, req.Abilities, at)
-	if !req.AnyGrant || err == nil {
-		return cov, err
+	best, err := ev.AuthorizeController(ctx, req.Caller, acting, req.Vehicle, req.Abilities, at)
+	if !req.AnyGrant || err == nil && len(best.Lacks(req.Abilities)) == 0 {
+		return best, err
 	}
 	found := map[error]error{}
 	note := func(err error) {
@@ -91,11 +92,14 @@ func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at tim
 		})
 		for _, g := range its {
 			cov, err := ev.Authorize(ctx, g.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-			if err == nil {
-				return cov, nil
+			if err == nil && len(cov.Lacks(req.Abilities)) < len(best.Lacks(req.Abilities)) {
+				best = cov
 			}
 			note(err)
 		}
+	}
+	if best != nil {
+		return best, nil
 	}
 	return nil, cmp.Or(found[ErrResolve], found[delegation.ErrExclusiveHold], found[delegation.ErrDeleted], delegation.ErrNotCovered)
 }
@@ -130,17 +134,19 @@ func said(cov *delegation.Coverage, err error) string {
 // The answers are those of a host that lets the evaluator judge every record there
 // is: granted or refused, for the same reason, with the same coverage and chain. On
 // random hosts, for everybody on them, as controller, by one grant, by any, and for
-// a proof. Where several roots or grants cover, the host may answer with another of
-// them: with one of the controller now before one of a former controller.
+// a proof. Where several roots or grants cover as much, the host may answer with
+// another of them: with one of the controller now before one of a former controller.
 //
 // And with a limit that what is on the host is far beyond, or little that may be
-// read, an answer is such a one or an error.
+// read, an answer is what one of them gives, which may be less, or an error. The reason
+// of a refusal may be missing then.
 //
 // ORG_HOST_TEST_WORLDS=200 asks about that many hosts, new ones each time.
 func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 	for name, st := range stores(t) {
 		t.Run(name, func(t *testing.T) {
 			now, kinds, limited, another := uint64(time.Now().UnixNano()), map[string]int{}, map[string]int{}, 0
+			partly := 0
 			seed, worlds, budget := uint64(13), 1, requestBudget
 			if n, err := strconv.Atoi(os.Getenv("ORG_HOST_TEST_WORLDS")); err == nil {
 				seed, worlds = now, n
@@ -153,7 +159,7 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 				s := &Server{repo: repo, resolver: &Resolver{Store: st, Control: w.States, Now: repo.now}, log: zerolog.Nop()}
 				all := newEverything(t, w, st)
 				// other is whether got is what another root or grant gives.
-				same := func(question, want string, ask func() string, other func(got string) bool) {
+				same := func(question, want string, history bool, ask func() string, other func(got string) bool) {
 					t.Helper()
 					s.resolver.most = 0
 					got := ask()
@@ -185,6 +191,8 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 							// It overrode a hold of an ability that nobody asked for,
 							// which isn't looked at then.
 							limited["recovery not said"]++
+						case history && strings.HasPrefix(want, "403 "+CodeExclusiveHold) && (strings.HasPrefix(got, "403 "+CodeNotCovered) || strings.HasPrefix(got, "403 "+CodeDeleted)):
+							limited["hold not said"]++
 						default:
 							require.Equal(t, want, got, "seed %d on %s, at most %d: %s", seed+i, at.Format(time.DateOnly), most, question)
 						}
@@ -194,15 +202,22 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 				ctx := func() context.Context { b := budget; return store.WithBudget(t.Context(), &b) }
 				ask := func(req AuthorizeRequest) {
 					t.Helper()
-					want := said(reference().authorize(t.Context(), req, at))
+					most, err := reference().authorize(t.Context(), req, at)
+					want := said(most, err)
 					var cov *delegation.Coverage
-					same(fmt.Sprintf("%+v", req), want, func() string {
+					if most != nil && len(most.Lacks(req.Abilities)) > 0 {
+						partly++
+					}
+					same(fmt.Sprintf("%+v", req), want, len(liveOf(req.Abilities)) == 0, func() string {
 						var err error
 						cov, _, err = s.answer(ctx(), req, at)
 						return said(cov, err)
 					}, func(got string) bool {
-						if req.URI != "" || cov == nil || !strings.HasPrefix(want, "200") {
+						if req.URI != "" || cov == nil || most == nil {
 							return false
+						}
+						if s.resolver.most == 0 && len(cov.Lacks(req.Abilities)) != len(most.Lacks(req.Abilities)) {
+							return false // nothing was left out, so there is no reason for less
 						}
 						alone := said(reference().by(t.Context(), cov.Chain[0], req, at))
 						return got == alone || s.resolver.most > 0 && got == strings.Replace(alone, `"recoveryUsed":true,`, "", 1)
@@ -214,7 +229,7 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 					require.NoError(t, err)
 					reference = func() *everything { return &everything{s.resolver.witness(), all.grants, claims, all.roles} }
 					for _, car := range w.Cars {
-						for _, abilities := range [][]string{{"telemetry:read"}, {"command:unlock"}, {"command:lock", "telemetry:write"}} {
+						for _, abilities := range [][]string{{"telemetry:read"}, {"command:unlock"}, {"command:lock", "telemetry:write"}, {"telemetry:read", "location:precise"}, {"location:precise", "command:unlock", "telemetry:read"}} {
 							for _, who := range w.All {
 								ask(AuthorizeRequest{Caller: who, Vehicle: car, Abilities: abilities})
 								ask(AuthorizeRequest{AnyGrant: true, Caller: who, Vehicle: car, Abilities: abilities})
@@ -225,14 +240,15 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 						}
 						for _, g := range w.Grants {
 							want := said((&delegation.Evaluator{Resolver: reference()}).Coverage(t.Context(), g.URI, car, at))
-							same("proof of "+g.URI, want, func() string {
+							same("proof of "+g.URI, want, false, func() string {
 								return said((&delegation.Evaluator{Resolver: s.recorder(at)}).Coverage(ctx(), g.URI, car, at))
 							}, func(string) bool { return false })
 						}
 					}
 				}
 			}
-			t.Logf("answers: %v, %d of them by another that covers, and with a limit: %v", kinds, another, limited)
+			t.Logf("answers: %v, %d of them not all that was asked, %d by another that covers as much, and with a limit: %v", kinds, partly, another, limited)
+			assert.Positive(t, partly)
 			assert.Positive(t, limited["whole"])
 			assert.Positive(t, limited["too many"])
 			assert.Positive(t, kinds["200 chain of 1"])

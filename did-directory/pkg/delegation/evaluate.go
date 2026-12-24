@@ -236,6 +236,18 @@ func (c *Coverage) Empty() bool {
 	return len(c.Live) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(c.Historical)), func(s Set) bool { return !s.IsEmpty() })
 }
 
+// Lacks returns those of abilities that c doesn't give, each once. Of two coverages the
+// one that lacks fewer covers more. c may be nil.
+func (c *Coverage) Lacks(abilities []string) []string {
+	var lacks []string
+	for _, a := range abilities {
+		if (c == nil || !slices.Contains(c.Live, a) && c.Historical[a].IsEmpty()) && !slices.Contains(lacks, a) {
+			lacks = append(lacks, a)
+		}
+	}
+	return lacks
+}
+
 // anyClient disables client allowlist checks for caller-less evaluation.
 const anyClient = "\x00any"
 

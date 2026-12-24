@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -19,7 +20,7 @@ func ControlURI(org, vehicle string) string {
 // The parties caller may act for are itself and the orgs in acting; in an org
 // it acts through a live role covering the vehicle with every ability asked
 // for, as a member exercising a grant to the org does (useRole). The first of
-// them that controlled the vehicle answers.
+// them that gives all of abilities answers, or else the one that gives the most.
 //
 // The controller reads every era it held, its opening proving each one, as a
 // root with afterTransfer retainHistory would: a seller keeps the history of
@@ -29,15 +30,17 @@ func ControlURI(org, vehicle string) string {
 // abilities are not data and are never in a coverage.
 //
 // A hard delete refuses every era it covers to its controller too
-// (ErrDeleted). That party's refusal does not end the search: another party
+// (ErrDeleted). A party's refusal does not end the search: another party
 // the caller acts for may have held an earlier era the delete does not
 // reach, one before the latest era a protected sale opened. A buyer's delete
 // reaches a seller's eras only through an erasable sale (or the seller's own
 // revoke-since before it).
-// ErrDeleted is the answer only when no party covers anything.
+// When no party covers anything, an exclusive hold is the answer before ErrDeleted.
 func (e *Evaluator) AuthorizeController(ctx context.Context, caller string, acting []string, vehicle string, abilities []string, at time.Time) (*Coverage, error) {
 	parties := append([]string{caller}, acting...)
-	var deleted error
+	asked := slices.DeleteFunc(slices.Clone(abilities), func(a string) bool { return ClassOf(a) == Admin })
+	var best *Coverage
+	var held, deleted error
 	for i, org := range parties {
 		if i > 0 && (org == caller || slices.Contains(parties[:i], org)) {
 			continue
@@ -53,20 +56,25 @@ func (e *Evaluator) AuthorizeController(ctx context.Context, caller string, acti
 		}
 		cov, err := e.controllerCoverage(ctx, org, vehicle, abilities, at)
 		switch {
-		case errors.Is(err, ErrNotCovered):
-			continue
-		case errors.Is(err, ErrDeleted):
-			if deleted == nil {
-				deleted = err
+		case err == nil:
+			if lacks := len(cov.Lacks(asked)); lacks == 0 {
+				return cov, nil
+			} else if best == nil || lacks < len(best.Lacks(asked)) {
+				best = cov
 			}
-			continue
+		case errors.Is(err, ErrNotCovered):
+		case errors.Is(err, ErrExclusiveHold):
+			held = cmp.Or(held, err)
+		case errors.Is(err, ErrDeleted):
+			deleted = cmp.Or(deleted, err)
+		default:
+			return nil, err
 		}
-		return cov, err
 	}
-	if deleted != nil {
-		return nil, deleted
+	if best != nil {
+		return best, nil
 	}
-	return nil, ErrNotCovered
+	return nil, cmp.Or(held, deleted, ErrNotCovered)
 }
 
 // controllerCoverage is what org holds over vehicle as its controller, limited

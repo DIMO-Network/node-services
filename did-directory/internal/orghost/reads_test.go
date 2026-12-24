@@ -19,7 +19,7 @@ import (
 // readCounter counts what a question makes the host read.
 type readCounter struct {
 	store.Store
-	histories, bytes int
+	histories, bytes, searches int
 }
 
 func (r *readCounter) Roles(ctx context.Context, org, member string) ([]store.Stored, error) {
@@ -28,6 +28,7 @@ func (r *readCounter) Roles(ctx context.Context, org, member string) ([]store.St
 }
 
 func (r *readCounter) GrantsUnder(ctx context.Context, q store.GrantQuery) ([]store.Stored, error) {
+	r.searches++
 	out, err := r.Store.GrantsUnder(ctx, q)
 	return r.count(out, err)
 }
@@ -392,6 +393,118 @@ func TestLists_ReadManyRoles(t *testing.T) {
 				status, body := h.do(http.MethodGet, path, org+"-m", nil)
 				assert.Equal(t, http.StatusOK, status, "%s: %v", path, body)
 			}
+		})
+	}
+}
+
+// Several grants, or roots, give the caller a part of what they ask. The answer is the
+// one that gives all, or the most, wherever it is found and whatever the order.
+func TestAuthorize_TheOneThatGivesMost(t *testing.T) {
+	const read, location, unlock, write = "telemetry:read", "location:precise", "command:unlock", "telemetry:write"
+	three := []string{read, location, unlock}
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "first", "seller", "owner")
+			f.s.resolver.most = 0
+			gives := func(who string, anyGrant bool, asked ...string) (string, []string) {
+				t.Helper()
+				budget := requestBudget
+				cov, _, err := f.s.answer(store.WithBudget(t.Context(), &budget), AuthorizeRequest{AnyGrant: anyGrant, Caller: f.prefix + who, Vehicle: f.car, Abilities: asked}, f.at)
+				require.NoError(t, err)
+				_, _, key, err := delegation.ParseURI(cov.Chain[0])
+				require.NoError(t, err)
+				return key, cov.Lacks(asked)
+			}
+			// Each order of a narrow and a wide one, and where equals come first.
+			for who, keys := range map[string][]string{"narrow-first": {"narrow", "wide"}, "wide-first": {"wide", "narrow"}} {
+				for _, k := range keys {
+					abilities := []string{read}
+					if k == "wide" {
+						abilities = append(abilities, location)
+					}
+					f.grant("owner", who, who+"-"+k, delegation.Record{Abilities: abilities})
+				}
+				key, lacks := gives(who, true, read, location)
+				assert.Equal(t, who+"-wide", key)
+				assert.Empty(t, lacks)
+				key, lacks = gives(who, true, three...)
+				assert.Equal(t, who+"-wide", key, "nobody gives all")
+				assert.Equal(t, []string{unlock}, lacks)
+				key, _ = gives(who, true, read)
+				assert.Equal(t, who+"-"+keys[0], key, "the first will do")
+				key, _ = gives(who, true, location, location, "events:read")
+				assert.Equal(t, who+"-wide", key)
+			}
+			// An org's grant after the caller's own, and a former controller's after both.
+			f.grant("owner", "app", "own", delegation.Record{Abilities: []string{unlock}})
+			f.grant("owner", "org", "org", delegation.Record{Abilities: []string{read, unlock, write}})
+			role := roleRecord(f.prefix+"org", f.prefix+"app", delegation.Covers{Inherit: true}, append(three, write)...)
+			f.put("org", delegation.CollectionRole, "app", policy(t, &role))
+			f.grant("seller", "app", "old", delegation.Record{Abilities: three})
+			key, lacks := gives("app", true, three...)
+			assert.Equal(t, "org", key, "as much as the former controller's, and before it")
+			assert.Equal(t, []string{location}, lacks)
+			key, lacks = gives("app", true, read, location)
+			assert.Equal(t, "old", key)
+			assert.Empty(t, lacks)
+			key, _ = gives("app", true, unlock, write)
+			assert.Equal(t, "org", key)
+			// The seller had the car, and has a role with who has it now.
+			staff := roleRecord(f.prefix+"owner", f.prefix+"seller", delegation.Covers{Inherit: true}, three...)
+			f.put("owner", delegation.CollectionRole, "seller", policy(t, &staff))
+			for _, anyGrant := range []bool{true, false} {
+				budget := requestBudget
+				cov, _, err := f.s.answer(store.WithBudget(t.Context(), &budget), AuthorizeRequest{AnyGrant: anyGrant, Caller: f.prefix + "seller", Vehicle: f.car, Abilities: three}, f.at)
+				require.NoError(t, err)
+				assert.Equal(t, delegation.ControlURI(f.prefix+"owner", f.car), cov.Chain[0])
+				assert.Empty(t, cov.Lacks(three))
+			}
+			// What was found stays the answer when there is more than can be looked at.
+			f.heavy("owner", "app")
+			key, lacks = gives("app", true, three...)
+			assert.Equal(t, "org", key)
+			assert.Equal(t, []string{location}, lacks)
+		})
+	}
+}
+
+// Going on past a grant that gives a part reads no more than finding that there is none.
+// One that gives all that is asked ends the search, as does one that nothing after it can
+// give more than.
+func TestAuthorize_GoingOnHasAnEnd(t *testing.T) {
+	const read, location, unlock = "telemetry:read", "location:precise", "command:unlock"
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "seller", "owner")
+			f.s.resolver.most = 0
+			f.grant("owner", "one", "z", delegation.Record{Abilities: []string{read, unlock}})
+			for i := range 30 {
+				for _, who := range []string{"one", "none", "other"} {
+					abilities := []string{read}
+					if who == "none" {
+						abilities = []string{"events:read"}
+					} else if who == "other" && i%2 == 0 {
+						abilities = []string{location, "events:read"}
+					}
+					f.grant("owner", who, fmt.Sprint(who, i), delegation.Record{Abilities: abilities})
+				}
+				f.grant("seller", "one", fmt.Sprint("s", i), delegation.Record{Abilities: []string{read}})
+			}
+			counted := &readCounter{Store: st}
+			f.s.repo.Store, f.s.resolver.Store = counted, counted
+			reads := func(who, want string, abilities ...string) int {
+				t.Helper()
+				counted.histories, counted.searches = 0, 0
+				require.Equal(t, want, f.says(AuthorizeRequest{AnyGrant: true, Caller: who, Abilities: abilities}))
+				return counted.histories + counted.searches
+			}
+			first, none := reads("one", "yes", read), reads("none", CodeNotCovered, read, location)
+			assert.Less(t, first, none/5)
+			live := first + 1 // who may hold the vehicle is another search
+			assert.Equal(t, live, reads("one", "yes", read, unlock))
+			assert.LessOrEqual(t, reads("one", "yes", read, location), first+4, "the others have no more in them: only the seller is asked")
+			assert.Equal(t, live, reads("one", "yes", read, unlock, "command:lock"), "the seller can't give more")
+			assert.LessOrEqual(t, reads("other", "yes", read, location), none)
 		})
 	}
 }
