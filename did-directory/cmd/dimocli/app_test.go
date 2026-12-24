@@ -53,6 +53,17 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			if strings.TrimPrefix(r.URL.Path, "/") == d { // the document
+				head := &recs[len(recs)-1].Operation
+				if head.IsTombstone() {
+					w.WriteHeader(http.StatusGone)
+					return
+				}
+				doc, err := did.GenerateDocument(d, head, nil)
+				assert.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(doc)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(recs)
 		}
 	}))

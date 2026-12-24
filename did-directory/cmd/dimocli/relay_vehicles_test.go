@@ -74,6 +74,8 @@ func newRelayWorld(t *testing.T) *relayWorld {
 	controller, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	require.NoError(t, saveSigner(controller, root))
+	_, err = dir.Submit(t.Context(), controller, op)
+	require.NoError(t, err)
 	pub, err := didkey.Decode(root.DIDKey())
 	require.NoError(t, err)
 
@@ -107,13 +109,17 @@ func newRelayWorld(t *testing.T) *relayWorld {
 		rec, ok := w.records[key]
 		switch {
 		case r.Method == http.MethodGet && !strings.Contains(key, "/"):
-			out := []map[string]string{}
-			for k := range w.records {
+			out := []map[string]any{}
+			for k, rec := range w.records {
 				if name, ok := strings.CutPrefix(k, key+"/"); ok && name > r.URL.Query().Get("after") {
-					out = append(out, map[string]string{"rkey": name})
+					e := map[string]any{"rkey": name, "record": rec}
+					if w.revoked[k] {
+						e["tombstone"] = map[string]string{"by": "x"}
+					}
+					out = append(out, e)
 				}
 			}
-			slices.SortFunc(out, func(a, b map[string]string) int { return strings.Compare(a["rkey"], b["rkey"]) })
+			slices.SortFunc(out, func(a, b map[string]any) int { return strings.Compare(a["rkey"].(string), b["rkey"].(string)) })
 			answer(rw, http.StatusOK, map[string]any{"records": out[:min(1, len(out))]})
 		case r.Method == http.MethodGet && w.revoked[key]: // as the real one answers for a tombstone
 			answer(rw, http.StatusGone, map[string]any{"uri": key, "record": rec, "tombstone": map[string]string{"by": "x"}})

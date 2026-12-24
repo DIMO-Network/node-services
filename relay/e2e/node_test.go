@@ -374,6 +374,7 @@ func (d *dimo) startNode(t *testing.T, din identity, relay string, catalog strin
 		// din's defaults reserve 110 GB, more than a CI machine has free. These are a node's.
 		"SIGNALS_MAX_BYTES=2147483648", "EVENTS_MAX_BYTES=1073741824",
 		"DUCKLAKE_CATALOG_DSN="+n.lake, "DUCKLAKE_DATA_PATH="+n.data, "SINK_MAX_AGE=200ms", "SINK_MIN_FLUSH_BYTES=1",
+		"LAKE_MAINTENANCE_ENABLED=true", "ERASE_DIRECTORY_URL="+d.directory, "ERASE_INTERVAL=1s",
 	)...)
 
 	proxy("storage-node", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

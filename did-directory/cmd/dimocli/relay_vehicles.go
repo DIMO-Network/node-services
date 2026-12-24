@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
@@ -412,6 +412,18 @@ func (f *fleet) write(ctx context.Context, collection, key string, body any) err
 // controls it.
 func (f *fleet) vehicle(ctx context.Context, token string, now connected) (string, error) {
 	car := f.book[token].DID
+	for _, known := range []*string{&car, &now.VehicleDID} {
+		if *known == "" {
+			continue
+		}
+		gone, err := f.deleted(ctx, *known)
+		if err != nil {
+			return "", err
+		}
+		if gone { // the vehicle starts again, under a DID of its own
+			*known = ""
+		}
+	}
 	if car == "" && now.VehicleDID != "" {
 		// Connected from another machine, or in another way: ours to go on with
 		// only if its key is here.
@@ -443,25 +455,47 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		}
 	}
 
-	var have json.RawMessage
-	ok, err := f.record(ctx, delegation.CollectionVehicleControl, car, &have)
+	return car, f.controls(ctx, car)
+}
+
+// deleted says whether car's DID is deactivated, which is for good.
+func (f *fleet) deleted(ctx context.Context, car string) (bool, error) {
+	_, op, err := getLatestCIDAndOp(ctx, f.Directory, car)
+	return err == nil && op.IsTombstone(), err
+}
+
+// controls makes sure that the controller controls car now, and that its org host
+// knows: a grant over car counts for nothing otherwise.
+func (f *fleet) controls(ctx context.Context, car string) error {
+	_, op, err := getLatestCIDAndOp(ctx, f.Directory, car)
+	switch {
+	case err != nil:
+		return err
+	case op.IsTombstone():
+		return errDeleted
+	case !op.IsControlled():
+		return errors.New("it is no vehicle: no other DID controls it")
+	}
+	var opening *control.Opening
+	ok, err := f.record(ctx, delegation.CollectionVehicleControl, car, &opening)
 	if err != nil {
-		return "", fmt.Errorf("read its control record: %w", err)
+		return fmt.Errorf("read its control record: %w", err)
+	}
+	if !ok {
+		if opening, err = LoadOpening(car); err != nil {
+			return fmt.Errorf("its control opening: %w", err)
+		}
+	}
+	if opening == nil || opening.Controller != f.Controller || control.Verify(*op.ControlCommitment, *opening) != nil {
+		return fmt.Errorf("%s doesn't control it now", f.Controller)
 	}
 	if ok {
-		return car, nil
-	}
-	opening, err := LoadOpening(car)
-	if err != nil {
-		return "", fmt.Errorf("its control opening: %w", err)
-	}
-	if opening.Controller != f.Controller {
-		return "", fmt.Errorf("%s is controlled by %s", car, opening.Controller)
+		return nil
 	}
 	if err := f.write(ctx, delegation.CollectionVehicleControl, car, opening); err != nil {
-		return "", fmt.Errorf("write its control record: %w", err)
+		return fmt.Errorf("write its control record: %w", err)
 	}
-	return car, nil
+	return nil
 }
 
 func (f *fleet) note(token string, b booked) error {
@@ -480,11 +514,16 @@ func (f *fleet) grant(ctx context.Context, relay, car string) error {
 	if ok {
 		return nil
 	}
+	return f.delegate(ctx, key, relay, car, []string{relayAbility})
+}
+
+// delegate writes, under key, that to may do what names say over car.
+func (f *fleet) delegate(ctx context.Context, key, to, car string, names []string) error {
 	// A second back, so that a clock a little ahead of the org host's doesn't make
 	// the grant one for later.
 	now := time.Now().Add(-time.Second).UTC().Truncate(time.Second)
 	body, err := odrl.Marshal(&delegation.Record{
-		Type: delegation.TypeDelegation, From: f.Controller, To: relay, Covers: delegation.Covers{Vehicle: car}, Abilities: []string{relayAbility},
+		Type: delegation.TypeDelegation, From: f.Controller, To: to, Covers: delegation.Covers{Vehicle: car}, Abilities: names,
 		Validity: delegation.Window{From: &now}, Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: now,
 	}, "")
 	if err != nil {
@@ -678,27 +717,6 @@ func (f *fleet) grantsOver(ctx context.Context, car string) ([]string, error) {
 	return out, nil
 }
 
-// eachVehicle runs do for every token and prints one line each. It reports how
-// many failed.
-func (f *fleet) eachVehicle(ctx context.Context, tokens []string, do func(token string) (string, error)) error {
-	failed := 0
-	for _, token := range tokens {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		line, err := do(token)
-		if err != nil {
-			failed++
-			line = "FAILED: " + strings.ReplaceAll(err.Error(), "\n", "; ")
-		}
-		fmt.Fprintf(f.Out, "%-12s %s\n", token, line)
-	}
-	if failed > 0 {
-		return fmt.Errorf("%d of %d vehicles failed; run the same command again to go on with them", failed, len(tokens))
-	}
-	return nil
-}
-
 func (f *fleet) connectAll(ctx context.Context, link string, tokens []string, confirm func(question string) bool) error {
 	t, err := f.target(ctx, link)
 	if err != nil {
@@ -712,7 +730,7 @@ func (f *fleet) connectAll(ctx context.Context, link string, tokens []string, co
 	if err != nil {
 		return err
 	}
-	return f.eachVehicle(ctx, tokens, func(token string) (string, error) {
+	return eachVehicle(ctx, f.Out, tokens, func(token string) (string, error) {
 		car, err := f.connect(ctx, t, token, have[token])
 		return "connected to " + t.Hostname + " as " + car, err
 	})
@@ -724,7 +742,7 @@ func (f *fleet) disconnectAll(ctx context.Context, tokens []string) error {
 		// The links can't be read, and the other two steps don't need them.
 		fmt.Fprintf(f.Out, "Warning: %v\n", err)
 	}
-	return f.eachVehicle(ctx, tokens, func(token string) (string, error) {
+	return eachVehicle(ctx, f.Out, tokens, func(token string) (string, error) {
 		return "disconnected", f.disconnect(ctx, token, have[token])
 	})
 }
@@ -947,13 +965,5 @@ func runRelayVehicles(cmd string, args []string) error {
 			return err
 		}
 	}
-	return f.connectAll(ctx, *link, ids, func(question string) bool {
-		if *yes {
-			return true
-		}
-		fmt.Printf("%s [y/N] ", question)
-		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer = strings.ToLower(strings.TrimSpace(answer))
-		return answer == "y" || answer == "yes"
-	})
+	return f.connectAll(ctx, *link, ids, asker(*yes))
 }

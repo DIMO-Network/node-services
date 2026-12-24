@@ -379,6 +379,47 @@ func TestDimocli(t *testing.T) {
 	c.run("relay", "disconnect", "-token-ids", fleet) // nothing is left to do
 	c.run(append(connect, "-yes")...)
 	assert.Contains(t, c.run("relay", "status"), hostname)
+	r.dimocliShares(t, c, car[1])
+
+	// Deleted: the node erases what it has by itself, and the vehicle can start again.
+	require.Equal(t, []float64{1}, r.speeds(car[1]))
+	out, err = c.try("delete", "-vehicles", car[1], "-yes")
+	require.Error(t, err)
+	assert.Contains(t, out, "-keep-history")
+	out, err = c.try("delete", "-vehicles", car[1], "-erase") // and nobody answers the question
+	require.Error(t, err)
+	assert.Contains(t, out, "nothing was changed")
+	assert.Contains(t, c.run("delete", "-vehicles", car[1], "-erase", "-yes"), car[1]+" deleted, and its data is being erased")
+	require.Eventually(t, func() bool { return len(r.speeds(car[1])) == 0 }, 60*time.Second, 200*time.Millisecond)
+	assert.Contains(t, c.run("delete", "-vehicles", car[1], "-erase", "-yes"), "deleted already")
+	require.Eventually(t, func() bool { return !strings.Contains(c.run("relay", "status"), "sending") }, 30*time.Second, 200*time.Millisecond)
+	out = c.run(append(connect, "-yes")...)
+	assert.Contains(t, out, "connected to "+hostname)
+	assert.NotContains(t, out, car[1])
+}
+
+// dimocliShares grants somebody a permission over car and takes it back, as the
+// real org host judges it.
+func (r *rig) dimocliShares(t *testing.T, c *cli, car string) {
+	t.Helper()
+	app := r.identity(t)
+	uri := regexp.MustCompile(`at://(did:dimo:[a-z2-7]{24})/network\.dimo\.delegation/(\S+)`)
+	m := uri.FindStringSubmatch(c.run("grant", "-vehicles", car, "-to", app.DID, "-abilities", "telemetry:read,telemetry:write", "-yes"))
+	require.NotNil(t, m)
+	proof := func() int {
+		status, _, _ := r.send(t, app, http.DefaultClient, r.dauth, "read", http.MethodGet, r.orgHost, "/orgs/"+m[1]+"/delegations/"+m[2]+"/proof?vehicle="+car, nil)
+		return status
+	}
+	require.Equal(t, http.StatusOK, proof())
+	assert.Contains(t, c.run("grant", "-vehicles", car, "-to", app.DID, "-abilities", "telemetry:write,telemetry:read", "-yes"), "granted already")
+	assert.Contains(t, c.run("grant", "-vehicles", car, "-to", app.DID, "-abilities", "telemetry:read", "-yes"), "in place of telemetry:read, telemetry:write")
+	require.Equal(t, http.StatusOK, proof())
+	assert.Contains(t, c.run("revoke", "-vehicles", car, "-to", app.DID, "-yes"), "revoked: telemetry:read")
+	assert.NotEqual(t, http.StatusOK, proof())
+	assert.Contains(t, c.run("revoke", "-vehicles", car, "-to", app.DID, "-yes"), "nothing to revoke")
+	out, err := c.try("grant", "-vehicles", car, "-to", "did:dimo:"+strings.Repeat("a", 24), "-abilities", "telemetry:read", "-yes")
+	require.Error(t, err)
+	assert.Contains(t, out, "is not in the directory")
 }
 
 // The real org host and dauth, and somebody who may not do this.

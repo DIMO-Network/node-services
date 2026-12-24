@@ -62,6 +62,14 @@ func main() {
 		runVerifyProof(args)
 	case "event":
 		runEvent(args)
+	case "delete":
+		if err := runDelete(args); err != nil {
+			fatal(err)
+		}
+	case "grant", "revoke":
+		if err := runShare(cmd, args); err != nil {
+			fatal(err)
+		}
 	case "relay":
 		runRelay(args)
 	default:
@@ -120,6 +128,11 @@ Commands:
                send your vehicles' data to a DIMO node through DIMO's relay; this makes
                public which node they use. relay status lists them, and
                relay disconnect -token-ids <file|csv> stops them
+  delete       delete -vehicles <did|file> with -erase or -keep-history: delete vehicles
+               for good; their nodes erase the data, or keep it for whoever may read it
+  grant        grant -vehicles <did|file> -to <did> -abilities <ability,...>: let an app
+               read vehicles, or a relay of your own send for them (telemetry:write)
+  revoke       revoke -vehicles <did|file> -to <did>: take back all that it may do
 
 Environment:
   DIRECTORY_URL  Directory server URL (default: http://localhost:8080)
