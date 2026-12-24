@@ -215,10 +215,11 @@ func (d *Directory) page(ctx context.Context, after int64) ([]exportLine, int64,
 	}
 }
 
-// Sweep reads the document of every linked vehicle. With no error it is a
+// Sweep reads the document of every linked vehicle, and of those that may come
+// back. With no error it is a
 // complete address check. One that fails keeps its address, and the sweep goes on.
 func (d *Directory) Sweep(ctx context.Context) error {
-	linked, err := d.Store.Checked(ctx)
+	linked, err := d.Store.Returning(ctx)
 	if err != nil {
 		return err
 	}

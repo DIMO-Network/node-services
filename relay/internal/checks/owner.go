@@ -165,25 +165,27 @@ func (i *Identity) OwnerNow(ctx context.Context, s *links.Store, token uint64) (
 }
 
 // OwnerPass asks for the owner of every linked vehicle and stops those that
-// belong to somebody else now, or to nobody. A request that fails marks nothing,
-// and the pass goes on; only a pass without one counts as complete.
+// belong to somebody else now, or to nobody. One that was stopped so and belongs
+// to its owner again goes on, from then: it was sold and bought back, or
+// identity-api was behind. A request that fails marks nothing, and the pass goes
+// on; only a pass without one counts as complete.
 //
 // Vehicles are sold and burned one by one. When identity-api says that over half of
 // those it answered for don't exist or belong to somebody else, and ten or more
 // (doubtful), it is behind, as when it reads the chain again from the start and
-// comes by every former owner. That stops none, and is no complete pass either.
+// comes by every former owner. That stops none, and is no complete pass either. But
+// when all of them went from one wallet to another, that is one owner's doing.
 func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
-	linked, err := s.Checked(ctx)
+	all, err := s.Returning(ctx)
 	if err != nil {
 		return err
 	}
 	var failed error
-	var changed []links.Link
-	missing := 0
-	asked := len(linked)
-	for len(linked) > 0 {
-		some := linked[:min(ownersAtOnce, len(linked))]
-		linked = linked[len(some):]
+	var changed, back []links.Link
+	asked, missing, moves := 0, 0, map[[2]string]bool{}
+	for len(all) > 0 {
+		some := all[:min(ownersAtOnce, len(all))]
+		all = all[len(some):]
 		tokens := make([]uint64, len(some))
 		for n, l := range some {
 			tokens[n] = l.TokenID
@@ -194,27 +196,43 @@ func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 				return ctx.Err()
 			}
 			failed = err
-			asked -= len(some) // it said nothing of these
 			continue
 		}
 		for _, l := range some {
-			if owners[l.TokenID] == "" {
+			now := owners[l.TokenID]
+			if l.State == links.Stopped {
+				if now == l.Owner {
+					back = append(back, l)
+				}
+				continue
+			}
+			asked++
+			if now == "" {
 				missing++
 			}
-			if owners[l.TokenID] != l.Owner {
+			if now != l.Owner {
 				changed = append(changed, l)
+				moves[[2]string{l.Owner, now}] = true
 			}
 		}
 		if err := s.OwnersSeen(ctx, tokens); err != nil {
 			return err
 		}
 	}
-	if doubtful(len(changed), asked) {
+	if doubtful(len(changed), asked) && (missing > 0 || len(moves) > 1) {
 		return fmt.Errorf("owner pass: of %d vehicles identity-api knows nothing of %d and another owner of %d; none is stopped", asked, missing, len(changed)-missing)
 	}
 	for _, l := range changed {
 		if err := s.StopOwner(ctx, l); err != nil {
 			return err
+		}
+	}
+	// While it is behind it may name the owner of before a sale that is over.
+	if len(changed) == 0 && failed == nil {
+		for _, l := range back {
+			if err := s.OwnerBack(ctx, l); err != nil {
+				return err
+			}
 		}
 	}
 	if failed != nil {

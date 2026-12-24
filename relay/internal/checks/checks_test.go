@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -267,38 +268,122 @@ func TestGiven(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-// identity-api reads the chain again from the start: at first it knows few of the
-// vehicles, and those with a former owner, and later all of them with one. That
-// stops nobody's connection for good.
+// identity-api reads the chain again from the start, while cars are sold: it knows
+// nothing of a car at first, then its owners one after the other. In the end
+// everybody's car is as if it had not: those sold are stopped, and the others go
+// on.
 func TestOwnerPass_IdentityReadsAgain(t *testing.T) {
+	for seed := range uint64(12) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		w, s := worldtest.New(t), newStore(t)
+		i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+		cars := 12 + r.IntN(80)
+		owners := make([][]string, cars) // each car's, in order
+		type event struct {
+			car  int
+			then string // its owner then; "" is that it wasn't minted
+		}
+		var chain []event
+		happens := func(car int, owner string) {
+			owners[car] = append(owners[car], owner)
+			chain = append(chain, event{car, owner})
+		}
+		for c := range cars {
+			for range 1 + r.IntN(3) {
+				happens(c, wallet(1+r.IntN(40)))
+			}
+			connect(t, s, uint64(c+1), owners[c][len(owners[c])-1])
+			w.SetOwner(uint64(c+1), owners[c][len(owners[c])-1])
+		}
+		r.Shuffle(len(chain), func(a, b int) {
+			if chain[a].car != chain[b].car {
+				chain[a], chain[b] = chain[b], chain[a]
+			}
+		})
+		// One car's own events stay in order.
+		at := map[int]int{}
+		for n := range chain {
+			c := chain[n].car
+			chain[n].then = owners[c][at[c]]
+			at[c]++
+		}
+		require.NoError(t, OwnerPass(t.Context(), s, i))
+
+		sold := map[int]bool{}
+		for c := range cars {
+			w.SetOwner(uint64(c+1), "")
+		}
+		for from := 0; from < len(chain); {
+			for range 1 + r.IntN(len(chain)/6+1) {
+				if from < len(chain) {
+					w.SetOwner(uint64(chain[from].car+1), chain[from].then)
+					from++
+				}
+			}
+			if c := r.IntN(cars); r.IntN(3) == 0 && !sold[c] { // sold meanwhile: at the end of the chain
+				sold[c] = true
+				happens(c, wallet(100+c))
+			}
+			_ = OwnerPass(t.Context(), s, i) // it may well say that it is in doubt
+		}
+		for range 2 {
+			require.NoError(t, OwnerPass(t.Context(), s, i), seed)
+		}
+		for token, state := range states(t, s) {
+			want := "linked"
+			if sold[int(token-1)] {
+				want = "stopped owner-changed"
+			}
+			assert.Equal(t, want, state, "seed %d, car %d of %d", seed, token, cars)
+		}
+	}
+}
+
+// A car that is stopped and comes back sends nothing of the time between.
+func TestOwnerPass_ComesBack(t *testing.T) {
 	w, s := worldtest.New(t), newStore(t)
 	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
-	const all = 100
-	for n := uint64(1); n <= all; n++ {
-		connect(t, s, n, wallet(1))
-	}
-	known := func(to uint64, owner string) {
-		for n := uint64(1); n <= to; n++ {
-			w.SetOwner(n, owner)
-		}
-	}
-	linked := func() (n int) {
-		for _, st := range states(t, s) {
-			if st == "linked" {
-				n++
-			}
-		}
-		return n
-	}
-	for _, to := range []uint64{20, 45, 60, all} {
-		known(to, wallet(2))
-		assert.Error(t, OwnerPass(t.Context(), s, i), to)
-		assert.Equal(t, all, linked(), to)
-	}
-	known(all, wallet(1))
-	w.SetOwner(3, wallet(2))
+	before := connect(t, s, 1, wallet(1))
+	w.SetOwner(1, wallet(2))
 	require.NoError(t, OwnerPass(t.Context(), s, i))
-	assert.Equal(t, all-1, linked(), "this one was sold")
+	require.Equal(t, "stopped owner-changed", states(t, s)[1])
+	between := time.Now()
+	w.SetOwner(1, wallet(1))
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	all, err := s.All(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, links.Linked, all[0].State)
+	assert.True(t, all[0].Since().After(before.Since()))
+	assert.WithinRange(t, all[0].Since(), between.Add(-time.Second), time.Now().Add(time.Second))
+	// One that was deleted meanwhile doesn't.
+	w.SetOwner(1, wallet(2))
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	require.NoError(t, s.StopDeleted(t.Context(), all[0].VehicleDID))
+	w.SetOwner(1, wallet(1))
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	assert.Equal(t, "stopped vehicle-deleted", states(t, s)[1])
+}
+
+// A fleet moves all of its cars to another wallet. That stops them, and nobody
+// else's.
+func TestOwnerPass_FleetChangesWallet(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	for n := uint64(1); n <= 50; n++ {
+		owner := wallet(1)
+		if n > 40 {
+			owner = wallet(int(n))
+		}
+		connect(t, s, n, owner)
+		if n <= 40 {
+			owner = wallet(2)
+		}
+		w.SetOwner(n, owner)
+	}
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	got := states(t, s)
+	assert.Equal(t, "stopped owner-changed", got[40])
+	assert.Equal(t, "linked", got[41])
 }
 
 // Who sold a car connects it again while identity-api still names them.

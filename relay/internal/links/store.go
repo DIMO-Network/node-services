@@ -87,6 +87,12 @@ func (s *Store) Checked(ctx context.Context) ([]Link, error) {
 	return s.list(ctx, `WHERE state = 'linked' ORDER BY owner_checked, token_id`)
 }
 
+// Returning is Checked and the vehicles that were stopped because their owner
+// changed, which come back when it is the same again (OwnerBack).
+func (s *Store) Returning(ctx context.Context) ([]Link, error) {
+	return s.list(ctx, `WHERE state = 'linked' OR (state = 'stopped' AND reason = $1) ORDER BY owner_checked, token_id`, OwnerChanged)
+}
+
 // Of is the links of a controller or an owner; an empty one matches nothing.
 func (s *Store) Of(ctx context.Context, controller, owner string) ([]Link, error) {
 	return s.list(ctx, `WHERE ($1 <> '' AND controller_did = $1) OR ($2 <> '' AND owner_address = $2) ORDER BY token_id`, controller, owner)
@@ -165,6 +171,14 @@ func (s *Store) StopOwner(ctx context.Context, l Link) error {
 	return err
 }
 
+// OwnerBack undoes StopOwner, from now on: what was recorded meanwhile may be
+// somebody else's.
+func (s *Store) OwnerBack(ctx context.Context, l Link) error {
+	_, err := s.pool.Exec(ctx, `UPDATE links SET state = 'linked', reason = '', linked_at = now(), updated_at = now()
+		WHERE token_id = $1 AND owner_address = $2 AND state = 'stopped' AND reason = $3`, int64(l.TokenID), l.Owner, OwnerChanged)
+	return err
+}
+
 // OwnersSeen records that the owners of tokens were read just now.
 func (s *Store) OwnersSeen(ctx context.Context, tokens []uint64) error {
 	ids := make([]int64, len(tokens))
@@ -190,7 +204,7 @@ func (s *Store) StopDeleted(ctx context.Context, vehicleDID string) error {
 }
 
 const stopDeleted = `UPDATE links SET state = 'stopped', reason = $2, address = '', address_at = now(), version = version + 1, updated_at = now()
-	WHERE vehicle_did = $1 AND state = 'linked'`
+	WHERE vehicle_did = $1 AND (state = 'linked' OR reason = '` + OwnerChanged + `')`
 
 // GrantRefused records that a node found no grant for the vehicle, and stops
 // the link once that has lasted for limit.
