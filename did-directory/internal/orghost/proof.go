@@ -400,22 +400,32 @@ func (s *Server) vehicles(c *fiber.Ctx) error {
 	ev := s.evaluator()
 	after, limit := c.Query("after"), s.limit(c)
 	out := []*delegation.Coverage{}
-	for _, vehicle := range candidates {
-		if vehicle <= after {
-			continue
-		}
+	resp := fiber.Map{"delegation": st.URI, "at": at}
+	from := sort.Search(len(candidates), func(i int) bool { return candidates[i] > after })
+	for i := from; i < len(candidates); i++ {
+		vehicle := candidates[i]
 		cov, err := ev.Coverage(c.Context(), st.URI, vehicle, at)
+		tooMany := errors.Is(err, store.ErrTooMany)
 		switch {
+		case tooMany && i > from:
+			// Those before it may have left it too little: the next page begins with it.
+			resp["next"] = candidates[i-1]
+		case tooMany:
+			resp["unread"] = []string{vehicle}
 		case err == nil:
 			out = append(out, cov)
 		case errors.Is(err, ErrResolve):
 			return s.fail(c, err)
 		}
-		if len(out) == limit {
+		if tooMany || len(out) == limit {
+			if resp["next"] == nil && i+1 < len(candidates) {
+				resp["next"] = vehicle
+			}
 			break
 		}
 	}
-	return c.JSON(fiber.Map{"delegation": st.URI, "at": at, "vehicles": out})
+	resp["vehicles"] = out
+	return c.JSON(resp)
 }
 
 // candidates is every vehicle rec could cover, sorted: its vehicle, its tag's

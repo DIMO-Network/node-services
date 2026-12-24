@@ -220,3 +220,33 @@ func TestMemory_IssuerAsksForAll(t *testing.T) {
 	status, body := h.do(http.MethodPost, "/authorize", dauthDID, ask)
 	assert.NotEqual(t, http.StatusServiceUnavailable, status, body)
 }
+
+// The end of a custody leg and of a membership counts to what revokes.
+func TestMemory_EndsRevoke(t *testing.T) {
+	m := newMemories()
+	m.rest = &store.Memory{All: store.SmallRequest / 2, Large: 1}
+	h := newHost(t, store.NewMemoryStore(), func(o *Options) { o.memories = &m })
+	org := newOrgDID()
+	h.fleet(org)
+	h.clock = day(9)
+	tag := "at://" + org + "/" + delegation.CollectionTag + "/fleet"
+	h.versions(org, delegation.CollectionTag, "fleet", 1, []byte(`{"name":"fleet"}`))
+	held := store.Budget{Bytes: store.SmallRequest, Memory: m.rest}
+	ctx, err := store.WithBudget(t.Context(), &held), error(nil)
+	for err == nil {
+		_, err = h.repo.Get(ctx, org, delegation.CollectionTag, "fleet")
+	}
+	require.ErrorIs(t, err, store.ErrBusy)
+	put := func(collection string, record any) int {
+		status, _ := h.do(http.MethodPut, "/orgs/"+org+"/"+collection+"/key", org, record)
+		return status
+	}
+	leg, member := delegation.CustodyPeriod{Vehicle: carOf(org), Holder: renter, From: day(1)}, delegation.MembershipRecord{Tag: tag, Vehicle: carOf(org), JoinedAt: day(1)}
+	h.versions(org, delegation.CollectionCustody, "key", 1, []byte(fmt.Sprintf(`{"vehicle":%q,"holder":%q,"from":"2026-01-01T00:00:00Z"}`, leg.Vehicle, leg.Holder)))
+	h.versions(org, delegation.CollectionTagMembership, "key", 1, []byte(fmt.Sprintf(`{"tag":%q,"vehicle":%q,"joinedAt":"2026-01-01T00:00:00Z"}`, tag, member.Vehicle)))
+	assert.Equal(t, http.StatusServiceUnavailable, put(delegation.CollectionCustody, leg))
+	assert.Equal(t, http.StatusServiceUnavailable, put(delegation.CollectionTagMembership, member))
+	leg.Until, member.LeftAt = tp(day(2)), tp(day(2))
+	assert.Equal(t, http.StatusOK, put(delegation.CollectionCustody, leg))
+	assert.Equal(t, http.StatusOK, put(delegation.CollectionTagMembership, member))
+}

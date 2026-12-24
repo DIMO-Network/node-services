@@ -73,8 +73,17 @@ type Result struct {
 	Op  string `json:"op"`
 }
 
-// maxRecordBytes is the most one record may take. A usual one has 1 or 2 KB.
-const maxRecordBytes = 64 << 10
+// No limit on what may be written refuses what takes access back: a tombstone, or
+// an earlier end (endsSooner). And a record that is tombstoned can be written again,
+// whatever its key has had.
+const (
+	// maxRecordBytes is the most one record may take. A usual one has 1 or 2 KB.
+	maxRecordBytes = 64 << 10
+	// All versions of a record are read to judge it, so it may not have more of them,
+	// or larger ones, than a question can read.
+	maxKeyVersions = 1000
+	maxKeyBytes    = 4 << 20
+)
 
 // Prepare canonicalises body and checks it structurally as a write of
 // collection/rkey to org's repository by committedBy ("" for the org itself).
@@ -94,9 +103,6 @@ func (r *Repository) Prepare(org, collection, rkey string, body []byte, committe
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	if len(record) > maxRecordBytes {
-		return nil, fmt.Errorf("%w: the record has %d bytes, at most %d are allowed", ErrInvalid, len(record), maxRecordBytes)
-	}
 	if err := checkRecord(org, collection, rkey, record, committedBy); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -113,11 +119,31 @@ func (r *Repository) Prepare(org, collection, rkey string, body []byte, committe
 // role tombstoned in between could still authorize a write.
 type Check func(ctx context.Context, cur *store.Stored) error
 
+func (c Check) pass(ctx context.Context, cur *store.Stored) error {
+	if c == nil {
+		return nil
+	}
+	return c(ctx, cur)
+}
+
 // Put creates or updates the record at collection/rkey in org's repository,
 // as a write by committedBy ("" for the org itself), approved by approvedBy.
 // record is Prepare's output; check, when not nil, must pass first.
 func (r *Repository) Put(ctx context.Context, org, collection, rkey string, record json.RawMessage, committedBy string, approvedBy []string, check Check) (*Result, error) {
-	return r.append(ctx, org, collection, rkey, check, func(cur *store.Stored) (string, json.RawMessage, error) {
+	limited := func(ctx context.Context, cur *store.Stored) error {
+		live := cur != nil && cur.Live()
+		if live && endsSooner(collection, cur.Record, record) {
+			return check.pass(ctx, cur)
+		}
+		if len(record) > maxRecordBytes {
+			return fmt.Errorf("%w: the record has %d bytes, at most %d are allowed", ErrInvalid, len(record), maxRecordBytes)
+		}
+		if err := check.pass(ctx, cur); err != nil || !live {
+			return err
+		}
+		return r.roomFor(ctx, org, collection, rkey, len(record))
+	}
+	return r.append(ctx, org, collection, rkey, limited, func(cur *store.Stored) (string, json.RawMessage, error) {
 		if cur != nil && cur.Live() {
 			return repo.OpUpdate, record, nil
 		}
@@ -242,11 +268,6 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 		if err != nil {
 			return nil, err
 		}
-		if op != repo.OpTombstone {
-			if err := r.roomFor(ctx, org, collection, rkey, len(record)); err != nil {
-				return nil, err
-			}
-		}
 		c, err := r.commit(ctx, org, head, op, collection, rkey, record, committedBy, approvedBy)
 		if err != nil {
 			return nil, err
@@ -264,22 +285,14 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 	return nil, ErrContended
 }
 
-// All versions of a record are read to judge it, so it may not have more of them, or
-// larger ones, than a question can read.
-const (
-	maxKeyVersions = 1000
-	maxKeyBytes    = 4 << 20
-)
-
-// roomFor is an error when a record can't have another version. It can always be
-// tombstoned.
+// roomFor is an error when a live record can't have another version.
 func (r *Repository) roomFor(ctx context.Context, org, collection, rkey string, size int) error {
 	versions, bytes, err := r.Store.KeySize(ctx, org, collection, rkey)
 	if err != nil {
 		return err
 	}
 	if versions >= maxKeyVersions || bytes+int64(size) > maxKeyBytes {
-		return fmt.Errorf("%w: %s/%s has %d versions of %d bytes together; it can be tombstoned, and written under another key", ErrInvalid, collection, rkey, versions, bytes)
+		return fmt.Errorf("%w: %s/%s has %d versions of %d bytes together; it can be tombstoned, and then written again", ErrInvalid, collection, rkey, versions, bytes)
 	}
 	return nil
 }

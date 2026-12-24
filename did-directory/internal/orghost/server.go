@@ -600,6 +600,9 @@ func (s *Server) write(c *fiber.Ctx, org, collection, rkey string) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
+	if isOver(collection, record) { // as the routes that revoke
+		store.SetMemory(c.Context(), s.memory.revoke)
+	}
 	w := &write{org: org, collection: collection, rkey: rkey, record: record, committedBy: by}
 	// The checks run under the org's write lock, against the head the commit
 	// follows (Repository.Check).

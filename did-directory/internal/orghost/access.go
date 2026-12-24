@@ -312,6 +312,9 @@ func (s *Server) checkMembershipWrite(ctx context.Context, w *write) error {
 	if err := json.Unmarshal(w.record, &m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if w.committedBy == "" && w.approvedBy == "" && m.LeftAt != nil && !m.LeftAt.After(s.repo.now()) {
+		return nil // the org says that the vehicle left: nothing grows, however much there is over the tag
+	}
 	covering, err := s.delegationsOverTag(ctx, w.org, m.Tag)
 	if err != nil {
 		return err

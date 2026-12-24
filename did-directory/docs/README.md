@@ -52,10 +52,34 @@ Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control
 
 **What a request may write and read.** Nothing here can be set.
 
-- A record has at most 64 KiB, and one key at most 1,000 versions of 4 MiB together. A write past that answers 400; a record can always be tombstoned.
-- A request reads at most 8 MiB of records, and 2,000 roles and memberships. Past that `/authorize` and proofs answer 500 and never refuse, and other routes 500 with the code `too_much`.
-- Lists come in pages of at most 4 MiB. `GET /orgs/:org/:collection` and `/commits` go on with `?after=`, and **only an empty page is the end**. `GET /me/roles` and `/me/delegations` have at most 1,000 entries and name the rest in `next`, which goes into `?after=`; without `next` it was all. An org that gave the caller too many roles to judge is named in `unread`, and a delegation that takes too much to judge is refused as `too_much`. `/pending` does too, and so does `/revoke-authored-by`, where it goes into the body as `after`.
-- All requests together hold at most 76 MiB of what they read, in three parts that take nothing from each other: 24 MiB for `/authorize`, 20 MiB for what revokes (every `DELETE`, and `/revoke-authored-by` with `uris`), and 32 MiB for the rest. In each part large requests have at most 16, 16 and 20 MiB, and one caller 12, 8 and 16 MiB. A registered node is one caller, whichever of its DIDs asks. The host's own issuers ask for everybody and have no limit of their own. What one caller may have is enough for the largest request there: the org itself revokes as many records at once as fit into a body, some 1,800, and a member, whose authority is read for each, some 600. Once a request is answered it counts with the size of its answer, until that is sent. Past any of these a request answers 503 with `Retry-After` and the code `busy`. In a container the process keeps itself under 90% of the memory limit, unless `GOMEMLIMIT` says otherwise. 256 MiB is enough.
+- A request body has at most 256 KiB (413 with plain text past it), and one to `/authorize` 32 KiB.
+- A record has at most 64 KiB, and one key at most 1,000 versions of 4 MiB together. A write past that answers 400.
+- **No limit refuses what takes access back.** Whatever a key has had, its record can be tombstoned, and changed to an earlier end: a custody leg's `until`, a membership's `leftAt`, a grant's or role's last day. A record that was tombstoned can be written again under the same key. A request that revokes has memory of its own (below). The org itself can always revoke; a member whose roles in the org are more than a request reads can't, as nobody can tell what they may do.
+- A request reads at most 8 MiB of records, and 2,000 roles and memberships, revoked ones included. Past that `/authorize` and proofs answer 500 and never refuse, and other routes 500 with the code `too_much`.
+- Lists come in pages of at most 4 MiB. `GET /orgs/:org/:collection` and `/commits` go on with `?after=`, and **only an empty page is the end**. `GET /me/roles` and `/me/delegations` have at most 1,000 entries and name the rest in `next`, which goes into `?after=`; without `next` it was all. An org that gave the caller too many roles to judge is named in `unread`, and a delegation that takes too much to judge is refused as `too_much`. `/pending` and `/orgs/:org/delegations/:rkey/vehicles` have `next` as well, and so does `/revoke-authored-by`, where it goes into the body as `after`. A page with `next` may be empty. The last of these lists names a vehicle that takes too much to judge in `unread`. `/me/...` and `/revoke-authored-by` go by the time of the last change, so a record that changes between two pages comes again: go by `uri`, the later one counts.
+- All requests together hold at most 76 MiB of what they read, in three parts that take nothing from each other: 24 MiB for `/authorize`, 20 MiB for what revokes (every `DELETE`, `/revoke-authored-by` with `uris`, and a custody leg or membership that has its end), and 32 MiB for the rest. In each part large requests have at most 16, 16 and 20 MiB, and one caller 12, 8 and 16 MiB. A registered node is one caller, whichever of its DIDs asks. The host's own issuers ask for everybody and have no limit of their own. What one caller may have is enough for the largest request there: the org itself revokes as many records at once as fit into a body, some 1,800, and a member, whose authority is read for each, some 600. Once a request is answered it counts with the size of its answer, until that is sent. Past any of these a request answers 503 with `Retry-After` and the code `busy`. In a container the process keeps itself under 90% of the memory limit, unless `GOMEMLIMIT` says otherwise. 256 MiB is enough.
+
+### Count what is over the limits
+
+Before the first deploy of a version with these limits over a database that had none. It only reads, on the old schema as well. Each query should find nothing:
+
+```sql
+BEGIN READ ONLY;
+-- Keys past 1,000 versions or 4 MiB. Their live record can only be ended or tombstoned, and then written again.
+SELECT org, collection, rkey, count(*) AS versions, sum(octet_length(record)) AS bytes
+FROM commits GROUP BY org, collection, rkey
+HAVING count(*) >= 1000 OR sum(octet_length(record)) > 4 * 1024 * 1024 ORDER BY bytes DESC;
+-- Writes over 64 KiB that wait for approval. They can only be withdrawn.
+SELECT org, id, collection, rkey, committed_by, octet_length(record) AS bytes
+FROM pending WHERE octet_length(record) > 64 * 1024 ORDER BY bytes DESC;
+-- Who has more roles in one org than are read for a request, revoked ones and all versions included. What they ask there is an error.
+SELECT org, record_json->>'assignee' AS member, count(DISTINCT rkey) AS roles, sum(octet_length(record)) AS bytes
+FROM commits WHERE collection = 'network.dimo.org.role' GROUP BY 1, 2
+HAVING count(DISTINCT rkey) > 2000 OR sum(octet_length(record)) + 1024 * count(*) > 8 * 1024 * 1024 ORDER BY roles DESC;
+COMMIT;
+```
+
+### Requests
 
 Request bodies must be uncompressed: any `Content-Encoding` but `identity` is 415.
 
@@ -78,7 +102,7 @@ Under `/orgs` the org itself may write anything to its own repository, subject t
 
 ### Booking SDK
 
-`pkg/agreement/booking` is what an operator's booking service links (plan §5, decision F). `Client.Sync(ctx, agreement, catalog, now)` compiles the agreement with `agreement.Compile` and brings the operator's repository into line with it: custody legs under `bookingID:<leg start>`, every compiled grant under its stable key, and a tombstone for every key `agreement.Keys` lists that the compilation no longer produces (custody after the return, roadside once the incident closes, everything after a cancellation before pickup). It is stateless and idempotent, writes as the booking service with the identity token its role was written to, and returns the host's answer per write; a write the host parks for approval is reported as `OpPending` rather than as an error. The host never learns what a booking is.
+`pkg/agreement/booking` is what an operator's booking service links (plan §5, decision F). `Client.Sync(ctx, agreement, catalog, now)` compiles the agreement with `agreement.Compile` and brings the operator's repository into line with it: custody legs under `bookingID:<leg start>`, every compiled grant under its stable key, and a tombstone for every key `agreement.Keys` lists that the compilation no longer produces (custody after the return, roadside once the incident closes, everything after a cancellation before pickup). It is stateless and idempotent, and can be called on a timer: it reads each record first and writes only what changed (`OpUnchanged` for the rest). It writes as the booking service with the identity token its role was written to, and returns the host's answer per write; a write the host parks for approval is reported as `OpPending` rather than as an error. The host never learns what a booking is.
 
 Tests run against the in-memory store by default; `make test-postgres` also runs them against a local `org_host_test` database.
 
