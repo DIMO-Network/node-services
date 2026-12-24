@@ -18,8 +18,8 @@ import (
 // of 32 workers and the 10 more, three such owners take 32, 8 and 1, and a fourth
 // the last. Then the next waits until one of those calls ends, and is first in turn.
 //
-// A job whose receiver is being tried (Breaker) stays here until that is over, and
-// its owner's others go before it. So it takes no worker.
+// An owner's receivers take turns as well, each with its jobs in the order they came.
+// While one is being tried (Breaker) its jobs stay here and take no worker.
 type fairQueue struct {
 	size, workers int
 	admit         func(Job) admission
@@ -35,9 +35,15 @@ type fairQueue struct {
 const ownerShare = 3
 
 type ownerQueue struct {
-	owner   string
-	jobs    []Job
-	running int
+	owner            string
+	receivers        map[string]*receiverQueue // those with jobs waiting, by target URL
+	ready            []*receiverQueue          // those that don't wait for a trial, the next first
+	waiting, running int
+}
+
+type receiverQueue struct {
+	jobs  []Job
+	waits bool // for a call to it to end: one is being tried
 }
 
 // withRoom is how many there have to be for an owner alone to get n of them.
@@ -58,16 +64,23 @@ func (q *fairQueue) put(j Job) bool {
 	defer q.mu.Unlock()
 	o := q.owners[j.Trigger.OwnerDid]
 	if o == nil {
-		o = &ownerQueue{owner: j.Trigger.OwnerDid}
+		o = &ownerQueue{owner: j.Trigger.OwnerDid, receivers: map[string]*receiverQueue{}}
 	}
-	if len(o.jobs) >= ownerShare*(q.size-q.waiting) {
+	if o.waiting >= ownerShare*(q.size-q.waiting) {
 		return false
 	}
-	if len(o.jobs) == 0 {
+	if o.waiting == 0 {
 		q.turn = append(q.turn, o)
 	}
 	q.owners[o.owner] = o
-	o.jobs = append(o.jobs, j)
+	r := o.receivers[j.Trigger.TargetURI]
+	if r == nil {
+		r = &receiverQueue{}
+		o.receivers[j.Trigger.TargetURI] = r
+		o.ready = append(o.ready, r)
+	}
+	r.jobs = append(r.jobs, j)
+	o.waiting++
 	q.waiting++
 	q.changed.Signal()
 	return true
@@ -96,23 +109,13 @@ func (q *fairQueue) nextLocked() (Job, bool) {
 		if !q.closed && o.running > 0 && (free == 1 || o.running >= ownerShare*free) {
 			continue
 		}
-		at, says := q.firstToGo(o.jobs)
-		if at < 0 {
+		j, ok := q.firstToGo(o)
+		if !ok {
 			continue
 		}
-		j := o.jobs[at]
-		j.admission = says
-		if at == 0 {
-			o.jobs[0] = Job{}
-			o.jobs = o.jobs[1:]
-		} else {
-			o.jobs = slices.Delete(o.jobs, at, at+1)
-		}
 		q.turn = slices.Delete(q.turn, i, i+1)
-		if len(o.jobs) > 0 {
+		if o.waiting > 0 {
 			q.turn = append(q.turn, o)
-		} else {
-			o.jobs = nil
 		}
 		o.running++
 		q.running++
@@ -122,31 +125,46 @@ func (q *fairQueue) nextLocked() (Job, bool) {
 	return Job{}, false
 }
 
-// firstToGo is the first of an owner's jobs that doesn't have to wait for a trial, or
-// -1. It must be taken: it may be a trial itself.
-func (q *fairQueue) firstToGo(jobs []Job) (int, admission) {
-	tried := "" // the URL that the last one waits for; often all of them do
-	for i, j := range jobs {
-		if tried != "" && j.Trigger.TargetURI == tried {
+// firstToGo takes the first job of the owner's next receiver that isn't being tried. Of
+// one that is, it looks at one job, and not again until a call to it is done.
+func (q *fairQueue) firstToGo(o *ownerQueue) (Job, bool) {
+	for len(o.ready) > 0 {
+		r := o.ready[0]
+		o.ready[0] = nil
+		o.ready = o.ready[1:]
+		j := r.jobs[0]
+		if j.admission = q.admit(j); j.admission == later {
+			r.waits = true
 			continue
 		}
-		says := q.admit(j)
-		if says != later {
-			return i, says
+		r.jobs[0] = Job{}
+		r.jobs = r.jobs[1:]
+		o.waiting--
+		if len(r.jobs) > 0 {
+			o.ready = append(o.ready, r)
+		} else {
+			delete(o.receivers, j.Trigger.TargetURI)
 		}
-		tried = j.Trigger.TargetURI
+		return j, true
 	}
-	return -1, later
+	return Job{}, false
 }
 
-func (q *fairQueue) done(owner string) {
+// done is told of every job that take handed out, as it was then, once it is over. If
+// it was the trial, the breaker knows the outcome by then. An older call that was still
+// under way can end the outage as well, so any lets its receiver be looked at again.
+func (q *fairQueue) done(j Job) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	o := q.owners[owner]
+	o := q.owners[j.Trigger.OwnerDid]
 	o.running--
 	q.running--
-	if o.running == 0 && len(o.jobs) == 0 {
-		delete(q.owners, owner)
+	if r := o.receivers[j.Trigger.TargetURI]; r != nil && r.waits {
+		r.waits = false
+		o.ready = append(o.ready, r)
+	}
+	if o.running == 0 && o.waiting == 0 {
+		delete(q.owners, o.owner)
 	}
 	q.changed.Broadcast()
 }

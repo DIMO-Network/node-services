@@ -432,7 +432,7 @@ func (d *Dispatcher) worker(ctx context.Context, id int) {
 		queueDepth.Set(float64(d.queue.len()))
 		d.process(ctx, j)
 		d.stopCooling(j)
-		d.queue.done(j.Trigger.OwnerDid)
+		d.queue.done(j)
 	}
 }
 
