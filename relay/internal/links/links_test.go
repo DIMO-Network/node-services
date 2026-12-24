@@ -319,6 +319,60 @@ func TestSet_Routes(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// The relay was off for less than an hour. It sends nothing before the owners and
+// the addresses are checked again, and from then on as ever.
+func TestSet_ChecksBeforeItSends(t *testing.T) {
+	for column, check := range map[string]func(s *Store) error{
+		"owners_ok_at":  func(s *Store) error { return s.OwnersOK(t.Context()) },
+		"address_ok_at": func(s *Store) error { return s.AddressesOK(t.Context()) },
+	} {
+		t.Run(column, func(t *testing.T) {
+			w, s := worldtest.New(t), newStore(t)
+			require.NoError(t, s.StartFeed(t.Context(), 0))
+			ago := func(d time.Duration) {
+				_, err := s.pool.Exec(t.Context(), `UPDATE checks SET `+column+` = now() - $1::interval`, d)
+				require.NoError(t, err)
+			}
+			ago(50 * time.Minute)
+			set, _ := newSet(t, w, s)
+			require.Error(t, set.Fresh())
+			require.NoError(t, check(s))
+			require.NoError(t, set.Reload(t.Context()))
+			require.NoError(t, set.Fresh())
+			ago(50 * time.Minute)
+			require.NoError(t, set.Reload(t.Context()))
+			require.NoError(t, set.Fresh(), "while it runs it goes on for an hour")
+			ago(61 * time.Minute)
+			require.NoError(t, set.Reload(t.Context()))
+			require.Error(t, set.Fresh())
+		})
+	}
+}
+
+// A check ends while a pod reads. What the pod knows of the links is then no older
+// than what it knows of the check.
+func TestSet_ReadsTheChecksFirst(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	w.SetNodes(worldtest.Node{ID: "a", Hostname: "nodes.acme.com", ConnectCode: "c"})
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	l := connect(t, s, link(1, "a"))
+	set, _ := newSet(t, w, s)
+	tx, err := s.pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(t.Context(), `LOCK TABLE checks`)
+	require.NoError(t, err)
+	read := make(chan error, 1)
+	go func() { read <- set.Reload(t.Context()) }()
+	time.Sleep(200 * time.Millisecond) // it waits for the checks
+	require.NoError(t, s.StopOwner(t.Context(), l))
+	require.NoError(t, tx.Commit(t.Context()))
+	require.NoError(t, <-read)
+	set.mu.RLock()
+	defer set.mu.RUnlock()
+	assert.Equal(t, Stopped, set.byToken[1].State)
+}
+
 // Two reads of the links overlap, and the one that began first ends last. It knows
 // less, and changes nothing.
 func TestSet_OlderReadEndsLast(t *testing.T) {

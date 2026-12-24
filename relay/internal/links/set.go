@@ -15,6 +15,9 @@ import (
 const (
 	MaxCheckAge  = 60 * time.Minute // the last complete owner pass or address check
 	MaxReloadAge = 5 * time.Minute  // the last time this pod read the links
+	// StartCheckAge is the same for a pod that starts: longer than from one check to
+	// the next. After a time without any pod it sends nothing until both are done.
+	StartCheckAge = 15 * time.Minute
 )
 
 // Set is the links as this pod knows them: what the deliveries ask.
@@ -29,6 +32,7 @@ type Set struct {
 	byNode   map[string][]Link // linked only
 	checks   Checks
 	checked  bool      // checks were ever started
+	started  bool      // both were as recent as StartCheckAge once
 	loadedAt time.Time // zero before the first load
 	// load numbers the reloads as they start, and stored is the newest one kept,
 	// so that a slow one never undoes a later one.
@@ -56,11 +60,12 @@ func (s *Set) Reload(ctx context.Context) error {
 	s.mu.Unlock()
 	// The age of what is read counts from before it was read.
 	at := s.now()
-	all, err := s.Store.All(ctx)
+	// The checks first: the links are then no older than a check that ended.
+	checks, ok, err := s.Store.Checks(ctx)
 	if err != nil {
 		return err
 	}
-	checks, ok, err := s.Store.Checks(ctx)
+	all, err := s.Store.All(ctx)
 	if err != nil {
 		return err
 	}
@@ -84,6 +89,7 @@ func (s *Set) Reload(ctx context.Context) error {
 		return nil
 	}
 	s.byToken, s.byNode, s.checks, s.checked, s.loadedAt, s.stored = byToken, byNode, checks, ok, at, n
+	s.started = s.started || ok && max(checks.OwnerAge, checks.AddressAge) < StartCheckAge
 	if !s.Nodes.Loaded() { // which nodes there are is not known yet
 		return nil
 	}
@@ -172,9 +178,9 @@ var errBlind = errors.New("the links or their checks are too old to go by")
 func (s *Set) Fresh() error {
 	owner, address, ok := s.CheckAges()
 	s.mu.RLock()
-	reload := s.now().Sub(s.loadedAt)
+	reload, started := s.now().Sub(s.loadedAt), s.started
 	s.mu.RUnlock()
-	if !ok || owner > MaxCheckAge || address > MaxCheckAge || reload > MaxReloadAge || !s.Nodes.Loaded() {
+	if !ok || !started || owner > MaxCheckAge || address > MaxCheckAge || reload > MaxReloadAge || !s.Nodes.Loaded() {
 		return errBlind
 	}
 	return nil
