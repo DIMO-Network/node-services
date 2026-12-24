@@ -110,7 +110,19 @@ type Job struct {
 	// while a sibling on the same metric does - the listener computes the
 	// flag across the whole fanout.
 	HistoryReferenced bool
+	// Recheck returns the trigger as it is now, or nil when the call isn't to be
+	// made any more. It is asked about a job that waited recheckAfter. Nil: the
+	// job is sent as it is.
+	Recheck func(ctx context.Context) (*models.Trigger, error)
+
+	queued time.Time
 }
+
+// recheckAfter is how long a job may wait before the reasons to send it are looked
+// at again. A receiver that keeps up has none that wait so long. With one that
+// doesn't, a job can wait for many minutes, in which the vehicle's data may have
+// stopped being the owner's to have.
+const recheckAfter = 10 * time.Second
 
 // FailureFlushInterval is how often the failure-count coalescer drains its
 // in-memory accumulator into the DB. Default 1s: short enough that the
@@ -206,6 +218,8 @@ type Dispatcher struct {
 
 	queue *fairQueue
 	wg    sync.WaitGroup
+
+	recheckAfter time.Duration
 }
 
 // WithClusterLimiter swaps the per-pod token bucket for a cluster-shared one
@@ -300,7 +314,10 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		limiter:     lim,
 		hostBreaker: hostBreaker,
 		log:         log,
-		queue:       newFairQueue(cfg.QueueSize, cfg.Workers),
+
+		recheckAfter: recheckAfter,
+
+		queue: newFairQueue(cfg.QueueSize, cfg.Workers),
 	}
 	flush := cfg.FailureFlushInterval
 	if flush == 0 {
@@ -360,6 +377,7 @@ func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 		d.process(ctx, j)
 		return nil
 	}
+	j.queued = time.Now()
 	if !d.queue.put(j) {
 		queueFull.Inc()
 		return ErrQueueFull
@@ -400,6 +418,19 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(detach(parent), d.cfg.JobTimeout)
 	defer cancel()
+
+	if j.Recheck != nil && !j.queued.IsZero() && start.Sub(j.queued) >= d.recheckAfter {
+		trigger, err := j.Recheck(ctx)
+		if trigger == nil || err != nil {
+			// Without an answer it isn't sent either. The org host answers each
+			// (owner, vehicle) once a minute, so this is one that waited while the
+			// org host was away.
+			d.log.Info().Err(err).Str("triggerId", j.Trigger.ID).Msg("webhook call dropped after it waited: no longer to be sent")
+			deliveryTotal.WithLabelValues("withdrawn").Inc()
+			return
+		}
+		j.Trigger = trigger
+	}
 
 	// Marshal ONCE per job: the same bytes serve every retry attempt's HTTP
 	// body and the audit record (scale review #17b - the payload used to be

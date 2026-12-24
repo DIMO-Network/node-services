@@ -95,6 +95,9 @@ type TriggerEvaluationResult struct {
 	// subscription stays, since the grant may cover later data.
 	NotCovered      bool
 	ConditionNotMet bool
+	// StillAllowed asks again whether the owner may be sent the data, for a call
+	// that had to wait. Set with ShouldFire.
+	StillAllowed func(ctx context.Context) (bool, error)
 }
 
 // AccessChecker says whether owner may be sent vehicle's data timestamped at,
@@ -203,7 +206,8 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 	}
 
 	return &TriggerEvaluationResult{
-		ShouldFire: true,
+		ShouldFire:   true,
+		StillAllowed: t.stillAllowed(trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp),
 	}, nil
 }
 
@@ -264,8 +268,16 @@ func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *mo
 	}
 
 	return &TriggerEvaluationResult{
-		ShouldFire: true,
+		ShouldFire:   true,
+		StillAllowed: t.stillAllowed(trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp),
 	}, nil
+}
+
+func (t *TriggerEvaluator) stillAllowed(owner, vehicle string, abilities []string, at time.Time) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		decision, err := t.access.Check(ctx, owner, vehicle, abilities, at)
+		return decision == access.Allowed, err
+	}
 }
 
 // refusal turns an access decision into the result that stops an evaluation,

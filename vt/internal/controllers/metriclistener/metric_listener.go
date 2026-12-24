@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
@@ -109,7 +110,7 @@ func NewMetricsListener(wc WebhookCache,
 // nak's it with the long backpressure delay. historyReferenced flags whether
 // the signal_history baseline write has any reader on this metric (see
 // anyReferencesPrevious).
-func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *models.Trigger, metricData []byte, payload *cloudevent.CloudEvent[webhook.WebhookPayload], historyReferenced bool) error {
+func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *models.Trigger, metricData []byte, payload *cloudevent.CloudEvent[webhook.WebhookPayload], historyReferenced bool, stillAllowed func(context.Context) (bool, error)) error {
 	if !m.ShouldAttemptWebhook(trigger) {
 		return nil
 	}
@@ -125,10 +126,30 @@ func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *mo
 		MetricName:        trigger.MetricName,
 		VehicleDID:        payload.Data.AssetDID,
 		HistoryReferenced: historyReferenced,
+		Recheck: func(ctx context.Context) (*models.Trigger, error) {
+			return m.recheck(ctx, trigger, payload.Data.AssetDID, stillAllowed)
+		},
 	}); err != nil {
 		return err
 	}
 	return nil
+}
+
+// recheck returns the webhook as it is now for a call that had to wait, or nil if
+// the call isn't to be made any more: the webhook was switched off or deleted, or
+// the vehicle unsubscribed, or its data is not the owner's to have.
+func (m *MetricListener) recheck(ctx context.Context, trigger *models.Trigger, vehicleDID string, stillAllowed func(context.Context) (bool, error)) (*models.Trigger, error) {
+	now := m.webhookCache.GetWebhooks(vehicleDID, trigger.Service, trigger.MetricName)
+	i := slices.IndexFunc(now, func(wh *webhookcache.Webhook) bool { return wh.Trigger.ID == trigger.ID })
+	if i < 0 {
+		return nil, nil
+	}
+	if stillAllowed != nil {
+		if ok, err := stillAllowed(ctx); !ok || err != nil {
+			return nil, err
+		}
+	}
+	return now[i].Trigger, nil
 }
 
 // createWebhookPayload creates a standardized webhook payload. The CloudEvent

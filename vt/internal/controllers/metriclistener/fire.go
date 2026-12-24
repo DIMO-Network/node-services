@@ -260,5 +260,5 @@ func evalAndFire[E any](
 	if err != nil {
 		return fmt.Errorf("failed to create webhook payload: %w", err)
 	}
-	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced || wh.ReferencesPrevious)
+	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced || wh.ReferencesPrevious, result.StillAllowed)
 }

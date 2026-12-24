@@ -28,7 +28,7 @@ var (
 		Namespace: "vt",
 		Subsystem: "dispatcher",
 		Name:      "delivery_total",
-		Help:      "Webhook delivery outcomes from the dispatcher path (ok|error).",
+		Help:      "Webhook delivery outcomes from the dispatcher path: ok, error, rate_limited, or withdrawn (not sent, because it waited and was no longer to be sent by then).",
 	}, []string{"outcome"})
 
 	overShareTotal = promauto.NewCounter(prometheus.CounterOpts{
