@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -409,8 +410,8 @@ func (f *fleet) write(ctx context.Context, collection, key string, body any) err
 }
 
 // vehicle finds token's DID, or makes one, and makes sure the org host knows who
-// controls it.
-func (f *fleet) vehicle(ctx context.Context, token string, now connected) (string, error) {
+// controls it, and since when (controls).
+func (f *fleet) vehicle(ctx context.Context, token string, now connected) (string, *time.Time, error) {
 	car := f.book[token].DID
 	for _, known := range []*string{&car, &now.VehicleDID} {
 		if *known == "" {
@@ -418,7 +419,7 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		}
 		gone, err := f.deleted(ctx, *known)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if gone { // the vehicle starts again, under a DID of its own
 			*known = ""
@@ -428,7 +429,7 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		// Connected from another machine, or in another way: ours to go on with
 		// only if its key is here.
 		if _, err := loadSigner(now.VehicleDID); err != nil {
-			return "", fmt.Errorf("it is connected as %s, whose key is not in %s", now.VehicleDID, keystoreDir())
+			return "", nil, fmt.Errorf("it is connected as %s, whose key is not in %s", now.VehicleDID, keystoreDir())
 		}
 		car = now.VehicleDID
 	}
@@ -439,23 +440,23 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		}
 		signer, err := newFileSignerNew()
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		car, err = executeCreate(ctx, f.Directory, createOptions{Services: map[string]did.Service{}, Controller: f.Controller}, signer, io.Discard)
 		if err != nil {
-			return "", fmt.Errorf("make its DID: %w", err)
+			return "", nil, fmt.Errorf("make its DID: %w", err)
 		}
 		if _, err := loadSigner(car); err != nil {
-			return "", fmt.Errorf("the key of %s was not stored: %w", car, err)
+			return "", nil, fmt.Errorf("the key of %s was not stored: %w", car, err)
 		}
 	}
 	if f.book[token].DID != car {
 		if err := f.note(token, booked{DID: car}); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
-
-	return car, f.controls(ctx, car)
+	since, err := f.controls(ctx, car)
+	return car, since, err
 }
 
 // deleted says whether car's DID is deactivated, which is for good.
@@ -465,37 +466,64 @@ func (f *fleet) deleted(ctx context.Context, car string) (bool, error) {
 }
 
 // controls makes sure that the controller controls car now, and that its org host
-// knows: a grant over car counts for nothing otherwise.
-func (f *fleet) controls(ctx context.Context, car string) error {
-	_, op, err := getLatestCIDAndOp(ctx, f.Directory, car)
-	switch {
-	case err != nil:
-		return err
-	case op.IsTombstone():
-		return errDeleted
-	case !op.IsControlled():
-		return errors.New("it is no vehicle: no other DID controls it")
+// knows: a grant over car counts for nothing otherwise. It returns the start of car's
+// era, nil for the first.
+//
+// The org host's record is of an earlier era after revoke-since, and when a car was
+// sold and bought back. The opening of the new one is in the keystore then.
+func (f *fleet) controls(ctx context.Context, car string) (*time.Time, error) {
+	_, ops, err := history(ctx, f.Directory, car)
+	if err != nil {
+		return nil, err
+	}
+	if ops[len(ops)-1].IsTombstone() {
+		return nil, errDeleted
+	}
+	era := did.ResolveControlState(car, ops).Current()
+	if era == nil {
+		return nil, errors.New("it is no vehicle: no other DID controls it")
+	}
+	opens := func(o *control.Opening) bool {
+		return o != nil && o.Controller == f.Controller && control.Verify(era.Commitment, *o) == nil
 	}
 	var opening *control.Opening
-	ok, err := f.record(ctx, delegation.CollectionVehicleControl, car, &opening)
+	recorded, err := f.record(ctx, delegation.CollectionVehicleControl, car, &opening)
 	if err != nil {
-		return fmt.Errorf("read its control record: %w", err)
+		return nil, fmt.Errorf("read its control record: %w", err)
 	}
-	if !ok {
-		if opening, err = LoadOpening(car); err != nil {
-			return fmt.Errorf("its control opening: %w", err)
-		}
+	if recorded && opens(opening) {
+		return era.Start, nil
 	}
-	if opening == nil || opening.Controller != f.Controller || control.Verify(*op.ControlCommitment, *opening) != nil {
-		return fmt.Errorf("%s doesn't control it now", f.Controller)
+	opening, err = LoadOpening(car)
+	if err != nil && (!recorded || !errors.Is(err, os.ErrNotExist)) {
+		return nil, fmt.Errorf("its control opening: %w", err)
 	}
-	if ok {
-		return nil
+	if !opens(opening) {
+		return nil, fmt.Errorf("%s doesn't control it now, or the opening of its present era isn't in %s", f.Controller, keystoreDir())
 	}
 	if err := f.write(ctx, delegation.CollectionVehicleControl, car, opening); err != nil {
-		return fmt.Errorf("write its control record: %w", err)
+		return nil, fmt.Errorf("write its control record: %w", err)
 	}
-	return nil
+	return era.Start, nil
+}
+
+// granted reads the grant under key: what it lets its recipient do, nil when there is
+// none to go by. One from before since, the start of the vehicle's era, is none: what
+// was granted in the time that revoke-since names is void for good.
+func (f *fleet) granted(ctx context.Context, key string, since *time.Time) ([]string, error) {
+	var have json.RawMessage
+	ok, err := f.record(ctx, delegation.CollectionDelegation, key, &have)
+	if err != nil {
+		return nil, fmt.Errorf("read the grant: %w", err)
+	}
+	if !ok {
+		return nil, nil
+	}
+	// One that can't be read is replaced as well.
+	if rec, _, _, err := odrl.Unmarshal(have); err == nil && (since == nil || !rec.CreatedAt.Before(*since)) {
+		return slices.Sorted(slices.Values(rec.Abilities)), nil
+	}
+	return nil, nil
 }
 
 func (f *fleet) note(token string, b booked) error {
@@ -503,16 +531,13 @@ func (f *fleet) note(token string, b booked) error {
 	return f.book.save(f.Controller)
 }
 
-// grant lets relay send car's data, unless it may already.
-func (f *fleet) grant(ctx context.Context, relay, car string) error {
+// grant lets relay send car's data, unless it may already. since is the start of car's
+// era.
+func (f *fleet) grant(ctx context.Context, relay, car string, since *time.Time) error {
 	key := grantKey(relay, car)
-	var have json.RawMessage
-	ok, err := f.record(ctx, delegation.CollectionDelegation, key, &have)
-	if err != nil {
-		return fmt.Errorf("read the grant: %w", err)
-	}
-	if ok {
-		return nil
+	have, err := f.granted(ctx, key, since)
+	if err != nil || slices.Contains(have, relayAbility) {
+		return err
 	}
 	return f.delegate(ctx, key, relay, car, []string{relayAbility})
 }
@@ -575,11 +600,11 @@ func (f *fleet) publish(ctx context.Context, car, address, only string) error {
 // connect connects one vehicle: the grant, the link, and only then the address,
 // which is public.
 func (f *fleet) connect(ctx context.Context, t *target, token string, now connected) (string, error) {
-	car, err := f.vehicle(ctx, token, now)
+	car, since, err := f.vehicle(ctx, token, now)
 	if err != nil {
 		return "", err
 	}
-	if err := f.grant(ctx, t.RelayDID, car); err != nil {
+	if err := f.grant(ctx, t.RelayDID, car, since); err != nil {
 		return "", err
 	}
 	put := map[string]string{"nodeId": t.NodeID, "code": t.code, "vehicleDid": car}

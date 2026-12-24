@@ -377,25 +377,20 @@ func shareKey(to, vehicle string) string {
 // share lets to do what names say over car, and nothing else that an earlier
 // grant command let it do.
 func (f *fleet) share(ctx context.Context, to, car string, names []string) (string, error) {
-	if err := f.controls(ctx, car); err != nil {
+	since, err := f.controls(ctx, car)
+	if err != nil {
 		return "", err
 	}
 	key := shareKey(to, car)
-	var have json.RawMessage
-	ok, err := f.record(ctx, delegation.CollectionDelegation, key, &have)
+	old, err := f.granted(ctx, key, since)
 	if err != nil {
-		return "", fmt.Errorf("read the grant: %w", err)
+		return "", err
 	}
 	before := ""
-	if ok {
-		// One that can't be read is replaced as well.
-		if rec, _, _, err := odrl.Unmarshal(have); err == nil {
-			old := slices.Sorted(slices.Values(rec.Abilities))
-			if slices.Equal(old, names) {
-				return "granted already", nil
-			}
-			before = ", in place of " + strings.Join(old, ", ")
-		}
+	if slices.Equal(old, names) {
+		return "granted already", nil
+	} else if old != nil {
+		before = ", in place of " + strings.Join(old, ", ")
 	}
 	if err := f.delegate(ctx, key, to, car, names); err != nil {
 		return "", err

@@ -246,6 +246,81 @@ func TestGrantAndRevoke(t *testing.T) {
 	assert.NotNil(t, w.grantOver(app, a), "and granted again")
 }
 
+// After revoke-since, or once a car is bought back, the same controller has it in a
+// new era, whose opening is in the keystore. The org host's is of the era before, and
+// so are the grants, which count for nothing when they were made in the time that was
+// revoked.
+func TestNewEra(t *testing.T) {
+	w := newRelayWorld(t)
+	require.NoError(t, w.connect("1"))
+	app, car := w.car(), w.f.book["1"].DID
+	read := []string{"telemetry:read"}
+	require.NoError(t, w.f.shareAll(t.Context(), app, []string{car}, read, yes))
+	aged := func(key string) { // as if made an hour ago
+		rec, _, _, err := odrl.Unmarshal(w.records[key])
+		require.NoError(t, err)
+		rec.CreatedAt = rec.CreatedAt.Add(-time.Hour)
+		body, err := odrl.Marshal(rec, "")
+		require.NoError(t, err)
+		w.records[key] = body
+	}
+	relayKey := "network.dimo.delegation/" + grantKey(testRelayDID, car)
+	aged(relayKey)
+	aged("network.dimo.delegation/" + shareKey(app, car))
+	w.sell(car, false)
+	w.took()
+	w.again()
+	require.NoError(t, w.f.shareAll(t.Context(), app, []string{car}, read, yes), w.out.String())
+	assert.Equal(t, []string{"org PUT network.dimo.org.vehicleControl", "org PUT network.dimo.delegation"}, w.took())
+	assert.Contains(t, w.out.String(), car+" granted: at://")
+	require.NoError(t, w.connect("1"), w.out.String())
+	assert.Equal(t, []string{"org PUT network.dimo.delegation", "relay PUT 1"}, w.took())
+	rec, _, _, err := odrl.Unmarshal(w.records[relayKey])
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), rec.CreatedAt, time.Minute)
+	assert.Equal(t, []string{relayAbility}, rec.Abilities)
+
+	// A car that was sold: the keystore's opening is as old as the org host's, or gone.
+	other, err := control.NewSalt()
+	require.NoError(t, err)
+	opening, err := LoadOpening(car)
+	require.NoError(t, err)
+	w.sell(car, false)
+	opening.Salt = other
+	require.NoError(t, SaveOpening(car, *opening))
+	assert.Error(t, w.f.shareAll(t.Context(), app, []string{car}, read, yes))
+	assert.Contains(t, w.out.String(), "FAILED: "+w.f.Controller+" doesn't control it now")
+	w.out.Reset()
+	require.NoError(t, os.Remove(openingFilePath(car)))
+	assert.Error(t, w.f.shareAll(t.Context(), app, []string{car}, read, yes))
+	assert.Contains(t, w.out.String(), "FAILED: "+w.f.Controller+" doesn't control it now")
+	assert.Empty(t, w.took())
+}
+
+// A record that dimocli can't read is no grant to go by: grant replaces its own, and
+// revoke says that there is one it leaves.
+func TestGrantAndRevoke_UnreadableRecords(t *testing.T) {
+	w := newRelayWorld(t)
+	require.NoError(t, w.connect("1"))
+	app, car := w.car(), w.f.book["1"].DID
+	own := "network.dimo.delegation/" + shareKey(app, car)
+	relayKey := "network.dimo.delegation/" + grantKey(testRelayDID, car)
+	w.records[own], w.records[relayKey] = []byte(`{"later":"format"}`), []byte(`{"later":"format"}`)
+	require.NoError(t, w.f.shareAll(t.Context(), app, []string{car}, []string{"telemetry:read"}, yes))
+	assert.Equal(t, []string{"telemetry:read"}, w.grantOver(app, car).Abilities)
+	require.NoError(t, w.connect("1"))
+	_, _, _, err := odrl.Unmarshal(w.records[relayKey])
+	assert.NoError(t, err)
+
+	w.records["network.dimo.delegation/3kother"] = []byte(`{"later":"format","assignee":"` + app + `"}`)
+	w.records["network.dimo.delegation/3kelse"] = []byte(`{"later":"format"}`)
+	w.out.Reset()
+	require.NoError(t, w.f.unshareAll(t.Context(), app, []string{car}, yes))
+	assert.Contains(t, w.out.String(), "Warning: it also has 1 grants")
+	assert.Nil(t, w.grantOver(app, car))
+	assert.False(t, w.revoked["network.dimo.delegation/3kother"])
+}
+
 // A grant that would allow nothing is refused, not written.
 func TestGrant_Refuses(t *testing.T) {
 	w := newRelayWorld(t)
