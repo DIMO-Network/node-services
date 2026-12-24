@@ -53,9 +53,10 @@ var (
 // maxDomainLen is the longest context FIPS 204 allows: its length is one byte.
 const maxDomainLen = 255
 
-// checkDomain refuses a domain that has no framing. The empty one matters: an
-// ML-DSA signature with an empty context is a JWS signature.
-func checkDomain(domain string) error {
+// CheckDomain refuses a domain that has no framing, which Frame would panic on.
+// The empty one matters: an ML-DSA signature with an empty context is a JWS
+// signature. A Signer outside this package calls it first.
+func CheckDomain(domain string) error {
 	if len(domain) == 0 || len(domain) > maxDomainLen {
 		return fmt.Errorf("signature domain must be 1 to %d bytes, got %d", maxDomainLen, len(domain))
 	}
@@ -73,7 +74,7 @@ func checkDomain(domain string) error {
 // It panics when domain is empty or longer than 255 bytes. Domains are the
 // constants above, so that is a programming error.
 func Frame(domain string, msg []byte) []byte {
-	if err := checkDomain(domain); err != nil {
+	if err := CheckDomain(domain); err != nil {
 		panic("didkey: " + err.Error())
 	}
 	out := make([]byte, 0, 2+len(domain)+len(msg))
@@ -123,7 +124,7 @@ func CheckSignature(alg, sig string) ([]byte, error) {
 // An empty domain is refused, never read as the JWS form. Use VerifyContext
 // for a JWS.
 func (k *PublicKey) VerifyDomain(domain string, msg []byte, sig string) error {
-	if err := checkDomain(domain); err != nil {
+	if err := CheckDomain(domain); err != nil {
 		return err
 	}
 	raw, err := CheckSignature(k.Algorithm(), sig)
@@ -149,7 +150,7 @@ func MLDSAMu(k *PublicKey, domain string, msg []byte) ([64]byte, error) {
 	if k.mldsa == nil {
 		return mu, fmt.Errorf("%s keys have no ML-DSA message representative", k.Algorithm())
 	}
-	if err := checkDomain(domain); err != nil {
+	if err := CheckDomain(domain); err != nil {
 		return mu, err
 	}
 	tr := sha3.SumSHAKE256(k.mldsa.Bytes(), 64)

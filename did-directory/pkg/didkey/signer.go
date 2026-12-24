@@ -28,7 +28,7 @@ type Signer interface {
 }
 
 // localSigner is a Signer for a private key held in the process. sign returns
-// the raw signature over msg under a domain that checkDomain has accepted.
+// the raw signature over msg under a domain that CheckDomain has accepted.
 type localSigner struct {
 	didKey string
 	alg    string
@@ -43,7 +43,7 @@ func (s *localSigner) DIDKey() string    { return s.didKey }
 func (s *localSigner) Algorithm() string { return s.alg }
 
 func (s *localSigner) SignDomain(_ context.Context, domain string, msg []byte) (string, error) {
-	if err := checkDomain(domain); err != nil {
+	if err := CheckDomain(domain); err != nil {
 		return "", err
 	}
 	raw, err := s.sign(domain, msg)

@@ -158,9 +158,8 @@ func (s *signer) Algorithm() string { return s.pub.Algorithm() }
 
 // SignDomain implements didkey.Signer.
 func (s *signer) SignDomain(ctx context.Context, domain string, msg []byte) (string, error) {
-	// didkey.Frame panics on these, and an empty domain would be the JWS form.
-	if len(domain) == 0 || len(domain) > 255 {
-		return "", fmt.Errorf("signature domain must be 1 to 255 bytes, got %d", len(domain))
+	if err := didkey.CheckDomain(domain); err != nil {
+		return "", err
 	}
 	in := &kms.SignInput{KeyId: &s.keyID, SigningAlgorithm: signingAlgorithm(s.pub)}
 	if s.pub.IsPostQuantum() {
