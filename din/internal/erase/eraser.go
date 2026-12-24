@@ -27,15 +27,22 @@ type Config struct {
 	// expire, so the physical-done catalog scans are skipped until
 	// rewrite_done_at + SnapshotRetention. Zero checks every tick.
 	SnapshotRetention time.Duration
-	// Stalled is called when nothing moves for defaultStallLimit. Nil ends the process.
+	// Stalled is called when nothing moves for defaultStallLimit, or the rewrite of a
+	// table for defaultRewriteLimit. Nil ends the process.
 	Stalled func(what string)
 }
 
 const (
-	defaultInterval = 30 * time.Second
-	defaultSettle   = 10 * time.Minute
-	// defaultStallLimit is what the lake's maintenance allows the same rewrite.
+	defaultInterval   = 30 * time.Second
+	defaultSettle     = 10 * time.Minute
 	defaultStallLimit = time.Hour
+	// defaultRewriteLimit is for the rewrite of one table, which is one transaction: din
+	// must never end an honest one, or it would start from nothing, again and again. It
+	// takes every file with a row of the car, about one for each day and event type, of
+	// at most LAKE_TARGET_FILE_SIZE. Three years of three types in files of 512 MB are
+	// 1.7 TB, 9 hours at 50 MB/s. An erasure that waits meanwhile shows in
+	// din_erase_oldest_pending_seconds.
+	defaultRewriteLimit = 24 * time.Hour
 )
 
 // Lake is the lake surface the eraser drives; *lake.Lake implements it.
@@ -43,7 +50,7 @@ type Lake interface {
 	EraseBlobKeys(ctx context.Context, subject string, from *time.Time) ([]string, error)
 	DeleteSubjectRows(ctx context.Context, subject string, from *time.Time, keys []string) (int64, error)
 	CountSubjectRows(ctx context.Context, subject string, from *time.Time) (int64, error)
-	RewriteTables(ctx context.Context, tables []string) (replaced []string, err error)
+	RewriteTables(ctx context.Context, tables []string, progress func()) (replaced []string, err error)
 	FilesReleased(ctx context.Context, paths []string) (bool, error)
 	DeletedInlinedRows(ctx context.Context, subject string) (int64, error)
 	DB() *sql.DB
@@ -72,8 +79,9 @@ type Eraser struct {
 	now   func() time.Time
 	log   zerolog.Logger
 
-	guard      *stall.Guard // of the running tick
-	stallLimit time.Duration
+	guard        *stall.Guard // of the running tick
+	stallLimit   time.Duration
+	rewriteLimit time.Duration
 }
 
 // New wires an Eraser. Constructing one registers the din_erase_* metrics.
@@ -87,7 +95,7 @@ func New(cfg Config, feed *Feed, lk Lake, blobs objstore.Store, wal WAL, log zer
 	registerMetrics()
 	return &Eraser{
 		cfg: cfg, feed: feed, lake: lk, blobs: blobs, wal: wal, now: time.Now,
-		log: log.With().Str("component", "eraser").Logger(), stallLimit: defaultStallLimit,
+		log: log.With().Str("component", "eraser").Logger(), stallLimit: defaultStallLimit, rewriteLimit: defaultRewriteLimit,
 	}
 }
 
@@ -250,8 +258,8 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 		// car, so its replaced set would miss them. A second rewrite in a tick
 		// finds little to do, and RewriteTables' ended-file union still covers
 		// what an earlier one replaced.
+		replaced, rerr := e.lake.RewriteTables(ctx, lake.EraseTables, func() { e.guard.Allow(e.rewriteLimit) })
 		e.guard.Progress()
-		replaced, rerr := e.lake.RewriteTables(ctx, lake.EraseTables)
 		// Kept even when the rewrite failed part-way: the tables that did commit
 		// replaced files that still hold the erased bytes.
 		if len(replaced) > 0 {

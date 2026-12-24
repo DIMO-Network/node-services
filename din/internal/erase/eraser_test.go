@@ -133,7 +133,8 @@ type rewriteResult struct {
 	err error
 }
 
-func (f *fakeLake) RewriteTables(_ context.Context, tables []string) ([]string, error) {
+func (f *fakeLake) RewriteTables(_ context.Context, tables []string, progress func()) ([]string, error) {
+	progress()
 	f.mu.Lock()
 	f.rewriteTables = append(f.rewriteTables, slices.Clone(tables))
 	call := len(f.rewriteTables)
@@ -1273,4 +1274,28 @@ func TestEraser_NoticesAStall(t *testing.T) {
 	}
 	close(resume)
 	<-done
+}
+
+// The rewrite of a large node's tables takes longer than anything else, and must not
+// end din. One that hangs must still be noticed.
+func TestEraser_GivesARewriteItsTime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit time.Duration
+		want  int
+	}{"honest": {time.Minute, 0}, "hangs": {50 * time.Millisecond, 1}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, time.Hour)
+			createDQTable(t, r.db)
+			done := eraseT0
+			markDQ(t, r.db, subjS, &done)
+			saveErasure(t, r.db, lakeDone(subjS))
+			stalled := make(chan string, 1)
+			r.e.cfg.Stalled = func(what string) { stalled <- what }
+			r.e.stallLimit, r.e.rewriteLimit = time.Second, tc.limit
+			r.lake.onRewrite = func(int) { time.Sleep(1500 * time.Millisecond) }
+			r.e.tick(t.Context())
+			require.Len(t, r.lake.snapshot().rewriteTables, 1)
+			assert.Len(t, stalled, tc.want)
+		})
+	}
 }

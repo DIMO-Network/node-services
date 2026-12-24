@@ -101,7 +101,7 @@ func TestLake_KeepsTheNameOfAFileThatS3WouldNotDelete(t *testing.T) {
 	require.NoError(t, w.WriteBundle(t.Context(), roleEvents("a")))
 	_, err = lk.DeleteSubjectRows(t.Context(), carDID(1), nil, nil)
 	require.NoError(t, err)
-	replaced, err := lk.RewriteTables(t.Context(), lake.EraseTables)
+	replaced, err := lk.RewriteTables(t.Context(), lake.EraseTables, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	_, err = lk.DB().ExecContext(t.Context(), "CALL ducklake_expire_snapshots('lake', older_than => now())")

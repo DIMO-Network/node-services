@@ -235,7 +235,7 @@ func TestRewriteTables_ReclaimsDeletes(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, deleteFiles(t, l), "delete must leave a merge-on-read delete file")
 
-	replaced, err := l.RewriteTables(ctx, []string{"nope", "raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"nope", "raw_events"}, func() {})
 	require.NoError(t, err)
 	assert.NotEmpty(t, replaced)
 	assert.Zero(t, deleteFiles(t, l))
@@ -262,7 +262,7 @@ func TestFilesReleased(t *testing.T) {
 	from := eraseT
 	_, err = l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	for _, p := range replaced {
@@ -347,7 +347,7 @@ func TestFilesReleased_WholeFileDrop(t *testing.T) {
 	n, err := l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 300, n)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the erased rows")
@@ -394,8 +394,10 @@ func TestDeletedInlinedRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "other subject's rows are not counted")
 
-	replaced, err := l.RewriteTables(ctx, EraseTables)
+	steps := 0
+	replaced, err := l.RewriteTables(ctx, EraseTables, func() { steps++ })
 	require.NoError(t, err)
+	assert.Equal(t, 2, steps, "raw_events, the only table here: its flush and its rewrite")
 	require.NotEmpty(t, replaced, "the flush's file must be tracked")
 	assert.Equal(t, 1, subjectRowsInParquet(t, l, eraseS, replaced), "flushed deleted row is in a replaced file")
 
@@ -429,7 +431,7 @@ func TestFilesReleased_LargePathList(t *testing.T) {
 	from := eraseT
 	_, err := l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	seen := map[string]bool{}
@@ -477,7 +479,7 @@ func TestRewriteTables_TracksScheduledFiles(t *testing.T) {
 	require.NoError(t, m.Cycle(ctx))
 	require.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)), "scheduled file still on disk")
 
-	replaced, err := l.RewriteTables(ctx, EraseTables)
+	replaced, err := l.RewriteTables(ctx, EraseTables, func() {})
 	require.NoError(t, err)
 	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the scheduled file, as an absolute path")
 	released, err := l.FilesReleased(ctx, replaced)

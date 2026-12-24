@@ -149,7 +149,11 @@ func (l *Lake) collectFilePaths(ctx context.Context, table string, out map[strin
 // files the rewrite replaced, plus every file already ended or scheduled for
 // deletion: those can still hold erased bytes until FilesReleased says
 // otherwise. A mixed-partition-path refusal is returned as ErrMixedPartitionPaths.
-func (l *Lake) RewriteTables(ctx context.Context, tables []string) ([]string, error) {
+// It calls progress before each transaction, one or more for a table.
+func (l *Lake) RewriteTables(ctx context.Context, tables []string, progress func()) ([]string, error) {
+	call := func(q string) error {
+		return retryCatalog(ctx, func() error { progress(); _, err := l.execCountTxn(ctx, q); return err })
+	}
 	var existing []string
 	for _, t := range tables {
 		ok, err := l.tableExists(ctx, t)
@@ -165,7 +169,7 @@ func (l *Lake) RewriteTables(ctx context.Context, tables []string) ([]string, er
 	// Flushed here, that file lands in the before/after diff below.
 	for _, t := range existing {
 		q := fmt.Sprintf("CALL ducklake_flush_inlined_data('lake', table_name => %s)", sqlString(t))
-		if err := retryCatalog(ctx, func() error { _, err := l.execCountTxn(ctx, q); return err }); err != nil {
+		if err := call(q); err != nil {
 			return nil, fmt.Errorf("erase flush %s: %w", t, err)
 		}
 	}
@@ -176,7 +180,7 @@ func (l *Lake) RewriteTables(ctx context.Context, tables []string) ([]string, er
 	var rewriteErr error
 	for _, t := range existing {
 		q := fmt.Sprintf("CALL ducklake_rewrite_data_files('lake', %s, delete_threshold => 0)", sqlString(t))
-		if err := retryCatalog(ctx, func() error { _, err := l.execCountTxn(ctx, q); return err }); err != nil {
+		if err := call(q); err != nil {
 			rewriteErr = fmt.Errorf("erase rewrite %s: %w", t, err)
 			if isMixedPartitionPaths(err) {
 				rewriteErr = ErrMixedPartitionPaths
