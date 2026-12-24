@@ -27,11 +27,12 @@ type mockOrgHost struct {
 	mu      sync.Mutex
 	allowed map[string]bool
 	windows map[string]delegation.Set // by caller, instead of all times
+	asked   map[string][]bool         // by caller, for each question whether it was a background one
 }
 
 // setupOrgHost starts a host that takes /authorize from issuer alone.
 func setupOrgHost(_ *testing.T, dauth *mockDauth, issuer string) *mockOrgHost {
-	m := &mockOrgHost{dauth: dauth, issuer: issuer, verifier: dpop.NewVerifier(), allowed: map[string]bool{}, windows: map[string]delegation.Set{}}
+	m := &mockOrgHost{dauth: dauth, issuer: issuer, verifier: dpop.NewVerifier(), allowed: map[string]bool{}, windows: map[string]delegation.Set{}, asked: map[string][]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /authorize", m.authorize)
 	m.server = httptest.NewServer(mux)
@@ -55,6 +56,13 @@ func (m *mockOrgHost) SetWindow(caller string, times delegation.Set) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.windows[caller] = times
+}
+
+// Asked says for each question about caller, in turn, whether it was a background one.
+func (m *mockOrgHost) Asked(caller string) []bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.asked[caller])
 }
 
 func (m *mockOrgHost) authorize(w http.ResponseWriter, r *http.Request) {
@@ -89,12 +97,15 @@ func (m *mockOrgHost) authorize(w http.ResponseWriter, r *http.Request) {
 		Caller    string   `json:"caller"`
 		Vehicle   string   `json:"vehicle"`
 		Abilities []string `json:"abilities"`
+
+		Background bool `json:"background"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.AnyGrant || req.Caller == "" || req.Vehicle == "" {
 		refuse(w, http.StatusBadRequest, "bad authorize request", "")
 		return
 	}
 	m.mu.Lock()
+	m.asked[req.Caller] = append(m.asked[req.Caller], req.Background)
 	allowed := m.allowed[req.Caller]
 	times, narrowed := m.windows[req.Caller]
 	m.mu.Unlock()

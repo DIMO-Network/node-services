@@ -295,7 +295,7 @@ func TestOrgHost(t *testing.T) {
 	uri, err := host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
 	require.NoError(t, err)
 	assert.Equal(t, grant, uri)
-	assert.Equal(t, authorizeRequest{AnyGrant: true, Caller: relay, Vehicle: car, Abilities: []string{"telemetry:write"}}, got)
+	assert.Equal(t, authorizeRequest{AnyGrant: true, Caller: relay, Vehicle: car, Abilities: []string{"telemetry:write"}, Background: true}, got)
 
 	status, answer = http.StatusForbidden, `{"error":"no grant","code":"not_covered"}`
 	_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})

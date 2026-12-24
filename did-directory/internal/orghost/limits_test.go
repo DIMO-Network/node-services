@@ -261,7 +261,7 @@ func TestResolver_ControlCacheIsBounded(t *testing.T) {
 		ask(10*maxCachedControls + i)
 	}
 	assert.LessOrEqual(t, len(r.cache), maxCachedControls)
-	assert.NotContains(t, r.cache, fmt.Sprintf("did:dimo:v%d", last))
+	assert.NotContains(t, r.cache, controlKey{vehicle: fmt.Sprintf("did:dimo:v%d", last)})
 	calls = dir.calls
 	for i := range maxCachedControls {
 		ask(10*maxCachedControls + i)

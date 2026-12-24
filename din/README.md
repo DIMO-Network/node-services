@@ -75,7 +75,7 @@ The mTLS connection port takes events only from **relays** (did-directory `docs/
 - **Relay list:** with `SOURCES_RELAY_DIDS` set, only those DIDs; any other certificate gets **403** before its body is read. Unset, any relay the client CA certified.
 - **Body:** one CloudEvent or a JSON array of them, each with `source` = the certificate's DID, a DID `subject` (the vehicle), a telemetry `type` (`dimo.status`, `dimo.fingerprint`, `dimo.events`, `dimo.signals`, `dimo.raw.status`), and every header field set (`id`, `time`, `specversion`, `datacontenttype`): din fills in nothing, since the header is signed.
 - **Signatures:** the source's provenance signature over the header and the exact `data` bytes (and the producer's, when the producer is a DID).
-- **Grant:** the org host (`SOURCES_ORG_HOST_URL`) must answer that the relay holds `telemetry:write` on the subject. din stores the event as sent, plus `arrivedat` and `grant` extensions (`internal/admit`).
+- **Grant:** the org host (`SOURCES_ORG_HOST_URL`) must answer that the relay holds `telemetry:write` on the subject. din marks the question as `background`, so that nobody can tell from how fast the host answers about a car that it is sending. din stores the event as sent, plus `arrivedat` and `grant` extensions (`internal/admit`).
 - **Time:** each event's `time` must lie within `[arrival - MAX_EVENT_AGE, arrival + ALLOWABLE_TIME_SKEW]` (default 365 days back, 5 minutes ahead), bounds included. An event outside it is **400**: din does not rewrite a signed time, so a broken relay clock is refused rather than stored in a stray day partition.
 - **Batch size:** at most `MAX_EVENTS_PER_REQUEST` events (default 1000) per request; more is **413** with a message naming the cap. Split larger batches.
 

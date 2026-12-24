@@ -34,6 +34,16 @@ type OrgHost struct {
 	Key *dpop.Key
 	// HTTP is the client to send with; nil means orgHostClient.
 	HTTP *http.Client
+	// Background is that readings are the reason for its questions
+	// (authorizeRequest.Background).
+	Background bool
+}
+
+// ForReadings is h for the questions that readings are the reason for.
+func (h *OrgHost) ForReadings() *OrgHost {
+	r := *h
+	r.Background = true
+	return &r
 }
 
 // OrgHostConfig is what vt needs to ask an org host.
@@ -84,6 +94,10 @@ type authorizeRequest struct {
 	Caller    string   `json:"caller"`
 	Vehicle   string   `json:"vehicle"`
 	Abilities []string `json:"abilities"`
+	// Background is that a reading is the reason to ask, and no request of the
+	// caller's. The host then keeps what it remembers of the answer from everybody
+	// else's questions: a quicker answer would tell them of the reading.
+	Background bool `json:"background,omitempty"`
 }
 
 // Authorize implements Authorizer.
@@ -92,7 +106,7 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	if err != nil {
 		return nil, transient(fmt.Errorf("vt's identity token: %w", err))
 	}
-	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities})
+	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities, Background: h.Background})
 	if err != nil {
 		return nil, err
 	}

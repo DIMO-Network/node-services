@@ -50,11 +50,27 @@ type Resolver struct {
 	// most is maxGrants, but for tests.
 	most int
 
-	mu    sync.Mutex
-	cache map[string]cachedControl
+	mu sync.Mutex
+	// cache is what is remembered for everybody, and background what each asker's
+	// background questions left (asBackground).
+	cache, background map[controlKey]cachedControl
 }
 
-// maxCachedControls bounds the control states a Resolver remembers. A caller
+// controlKey is what a control state is remembered under. asker is empty but for
+// background questions.
+type controlKey struct{ asker, vehicle string }
+
+type backgroundKey struct{}
+
+// asBackground marks the request that set belongs to as asked because of something
+// that a vehicle sent. How fast an answer comes tells whether the state was
+// remembered, so such a question leaves nothing where anybody else's could find it: it
+// would tell them, whatever they may read of the vehicle, that it just sent
+// something, or met the condition of a webhook. asker is who may find it.
+func asBackground(set func(key, value any), asker string) { set(backgroundKey{}, "background "+asker) }
+
+// maxCachedControls bounds the control states a Resolver remembers, for everybody
+// and for background questions each, so that those push out nobody else's. A caller
 // names the vehicle, and one the directory does not hold is remembered too, so
 // without a bound callers decide how much memory this takes.
 const maxCachedControls = 10_000
@@ -203,8 +219,17 @@ func (r *Resolver) Roles(ctx context.Context, org, member string) ([]delegation.
 // evaluator turns into "not the controller of record".
 func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
 	now := r.now()
+	key := controlKey{vehicle: vehicle}
+	key.asker, _ = ctx.Value(backgroundKey{}).(string)
 	r.mu.Lock()
-	if c, ok := r.cache[vehicle]; ok && now.Sub(c.fetched) < r.controlTTL() {
+	if r.cache == nil {
+		r.cache, r.background = map[controlKey]cachedControl{}, map[controlKey]cachedControl{}
+	}
+	cache := r.cache
+	if key.asker != "" {
+		cache = r.background
+	}
+	if c, ok := cache[key]; ok && now.Sub(c.fetched) < r.controlTTL() {
 		r.mu.Unlock()
 		return c.state, nil
 	}
@@ -218,35 +243,32 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 	}
 
 	r.mu.Lock()
-	if r.cache == nil {
-		r.cache = map[string]cachedControl{}
-	}
 	defer r.mu.Unlock()
 	// Answers don't arrive in the order they were asked for, and one that was not
 	// asked for after the one that is here may be from before a sale.
-	if c, ok := r.cache[vehicle]; ok && !now.After(c.fetched) {
+	if c, ok := cache[key]; ok && !now.After(c.fetched) {
 		return c.state, nil
 	}
-	if _, ok := r.cache[vehicle]; !ok && len(r.cache) >= maxCachedControls {
-		r.makeRoomLocked(now)
+	if _, ok := cache[key]; !ok && len(cache) >= maxCachedControls {
+		r.makeRoomLocked(cache, now)
 	}
-	r.cache[vehicle] = cachedControl{state: state, fetched: now}
+	cache[key] = cachedControl{state: state, fetched: now}
 	return state, nil
 }
 
 // makeRoomLocked drops the expired control states, and when none are, a tenth
 // of the rest: they are only asked for again.
-func (r *Resolver) makeRoomLocked(now time.Time) {
-	for did, c := range r.cache {
+func (r *Resolver) makeRoomLocked(cache map[controlKey]cachedControl, now time.Time) {
+	for key, c := range cache {
 		if now.Sub(c.fetched) >= r.controlTTL() {
-			delete(r.cache, did)
+			delete(cache, key)
 		}
 	}
-	for did := range r.cache {
-		if len(r.cache) <= maxCachedControls-maxCachedControls/10 {
+	for key := range cache {
+		if len(cache) <= maxCachedControls-maxCachedControls/10 {
 			return
 		}
-		delete(r.cache, did)
+		delete(cache, key)
 	}
 }
 

@@ -50,6 +50,8 @@ Customer nodes may call `/authorize` too, once `ISSUER_ADMIN_DIDS` (node-control
 - Where only vt asks, half of this is enough.
 - After a cold start every active car is asked about at once, so the first answers take about a minute even at the right rate. Meanwhile vt delivers readings late and din may answer relays 503.
 
+**What this host remembers of a car, and for whom.** It keeps a car's control state for `CONTROL_CACHE_TTL` (30 s), and an answer from it comes quicker. So that nobody can tell by that what a car just did, a question to `/authorize` that something the car sent is the reason for carries `"background": true`, and what it leaves is found only by the same node's background questions (this host's own issuers count as one node). These carry it: din's when it admits events, and vt's when it evaluates a reading or checks a waiting webhook call again. Not dauth's, vt's for its API, or the relay's when somebody connects a car: a question counts as a person's unless a reading is known to be its reason.
+
 **What a request may write and read.** Nothing here can be set.
 
 - A request body has at most 256 KiB (413 with plain text past it), and one to `/authorize` 32 KiB.
@@ -98,7 +100,7 @@ Under `/orgs` the org itself may write anything to its own repository, subject t
 | `GET /orgs/:org/delegations/:rkey/proof?vehicle=` | The §11.3 coverage proof for one delegation over one vehicle, evaluated now: for the delegation's recipient or the org. Verify it offline with `pkg/proof.Verify` or `dimocli verify-proof`. |
 | `GET /orgs/:org/delegations/:rkey/descendants?vehicle=` | Every live delegation below this one, across the host's repositories, each resolved over the vehicle or listed with its refusal code (§9.3): for the org. |
 | `GET /orgs/:org/commits?after=&limit=` | The commit log, for sync and offline verification with `repo.VerifyLog`. |
-| `POST /authorize` | For the issuer: `{uri, caller, clientId?, vehicle, abilities}` runs `delegation.Evaluator.Authorize` at the host clock and returns the coverage plus `at`, or 403 with a `code` (`not_covered`, `exclusive_hold` with the `suspended` abilities, `unauthorized`, `revoked`, `not_valid`, ...) and 404 for a record that is not here. `at` in the request is refused in v1. |
+| `POST /authorize` | For the issuer: `{uri, caller, clientId?, vehicle, abilities, background?}` runs `delegation.Evaluator.Authorize` at the host clock and returns the coverage plus `at`, or 403 with a `code` (`not_covered`, `exclusive_hold` with the `suspended` abilities, `unauthorized`, `revoked`, `not_valid`, ...) and 404 for a record that is not here. `at` in the request is refused in v1. |
 | `PUT /parties/:did` | Admins record `{kind: person\|org, operator}` for a DID (plan §1 decision E). `GET` reads it. An org with no row is an org and not an operator; any other unlisted DID is nobody in particular. |
 
 ### Booking SDK

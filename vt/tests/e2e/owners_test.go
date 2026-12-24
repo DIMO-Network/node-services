@@ -222,6 +222,23 @@ func TestOwnersDoNotChangeEachOthersPreviousValue(t *testing.T) {
 	require.Equal(t, 1, n.called("/a"), "it was only sent 60")
 }
 
+// vt tells the org host which of its questions a reading is the reason for.
+func TestReadingsAskInTheBackground(t *testing.T) {
+	t.Parallel()
+	n := startNode(t)
+	did := tests.RandomDID(t)
+	n.tc.OrgHost.SetAccess(did, true)
+	d := n.tc.Auth.NewDeveloper(t, did, publicURL)
+	n.webhook(d, "vss.speed", "value > 50", "/background", "did:dimo:vehbackground")
+	require.Equal(t, []bool{false}, n.tc.OrgHost.Asked(did), "its owner subscribed")
+	settle()
+	for i, speed := range []float64{20, 70} {
+		n.send("did:dimo:vehbackground", vss.SignalData{Name: "speed", Timestamp: time.Now(), ValueNumber: speed})
+		require.Len(t, n.tc.OrgHost.Asked(did), 1+i, "asked once a condition is met")
+	}
+	require.Equal(t, []bool{false, true}, n.tc.OrgHost.Asked(did))
+}
+
 // One owner has a hundred webhooks at addresses that never answer, and readings for
 // all of them. Another owner's calls come in their usual time.
 func TestAnOwnerWithHangingEndpointsHoldsUpNobody(t *testing.T) {

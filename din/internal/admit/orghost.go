@@ -90,6 +90,10 @@ type authorizeRequest struct {
 	Caller    string   `json:"caller"`
 	Vehicle   string   `json:"vehicle"`
 	Abilities []string `json:"abilities"`
+	// Background is that something the vehicle sent is the reason to ask. The host
+	// then keeps what it remembers of the answer from everybody else's questions: a
+	// quicker answer would tell them that the vehicle is sending.
+	Background bool `json:"background"`
 }
 
 // Authorize returns the URI of the grant that lets source exercise abilities
@@ -137,7 +141,7 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 	if err != nil {
 		return "", fmt.Errorf("%w: %w: din's identity token: %w", ErrUnavailable, ErrIdentity, err)
 	}
-	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: source, Vehicle: vehicle, Abilities: abilities})
+	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: source, Vehicle: vehicle, Abilities: abilities, Background: true})
 	if err != nil {
 		return "", err
 	}

@@ -88,7 +88,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		RefusalTTL: settings.RefusalCacheTTL,
 		ErrorTTL:   settings.AuthorizeErrorCacheTTL,
 	}
-	accessChecker := access.NewChecker(orgHost, answers)
+	accessChecker := access.NewChecker(orgHost.ForReadings(), answers)
 	// The API remembers its answers apart. An answer that a delivery left behind
 	// would come quicker, and tell somebody without a grant that a condition was
 	// met. And a grant made just now counts for it soon.

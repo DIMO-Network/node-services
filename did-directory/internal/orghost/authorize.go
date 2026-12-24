@@ -62,6 +62,9 @@ type AuthorizeRequest struct {
 	// At is refused in v1: evaluation is at the host clock, and nobody is yet
 	// allowed to ask about the past.
 	At *time.Time `json:"at,omitempty"`
+	// Background is that the question comes from something that the vehicle sent, and
+	// not from anybody who waits for the answer (asBackground).
+	Background bool `json:"background,omitempty"`
 }
 
 // AuthorizeResponse is delegation.Coverage plus the time it was evaluated at,
@@ -230,6 +233,9 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.own()
+	if req.Background {
+		asBackground(c.Context().SetUserValue, callerNode(c)) // one for this host's own issuers
+	}
 	log := s.log
 	if node := callerNode(c); node != "" {
 		log = log.With().Str("node", node).Logger()
