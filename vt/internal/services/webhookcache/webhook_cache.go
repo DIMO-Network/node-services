@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -37,7 +38,7 @@ type Webhook struct {
 
 type Repository interface {
 	InternalGetAllVehicleSubscriptions(ctx context.Context) ([]*models.VehicleSubscription, error)
-	InternalGetTriggerByID(ctx context.Context, triggerID string) (*models.Trigger, error)
+	InternalGetSubscribedTriggers(ctx context.Context) ([]*models.Trigger, error)
 	DecryptSigningSecret(stored string) (string, error)
 }
 
@@ -57,10 +58,9 @@ func (noopNotifier) Notify(context.Context, string, string) error { return nil }
 // Two levels of caching live here:
 //   - `webhooks`: the per-vehicle dispatch index hit on every signal.
 //   - `compiled`: a shared cache of {trigger row + compiled CEL program}
-//     keyed by trigger ID. Rebuilds reuse compiled programs for triggers
-//     whose config hasn't changed, so a 5-min periodic refresh on a
-//     stable config does ~0 CEL compiles. CRUD invalidations drop the
-//     affected trigger from `compiled` so the next rebuild recompiles it.
+//     keyed by trigger ID. Every rebuild reads the rows again and reuses the
+//     program of a trigger whose condition is the same, so a 5-min periodic
+//     refresh on a stable config does ~0 CEL compiles.
 //
 // This is the "diff-rebuild" half of the V2 review. Full tenant-scoped
 // lazy loading (per-developer subscriptions fetched on first signal)
@@ -68,6 +68,10 @@ func (noopNotifier) Notify(context.Context, string, string) error { return nil }
 // the easy 80% of the CPU win and avoids the cache-coherence complexity
 // of partial scoping.
 type WebhookCache struct {
+	// rebuild is held for a whole rebuild, so that one that read the database
+	// earlier can't replace what a later one read.
+	rebuild sync.Mutex
+
 	mu           sync.RWMutex
 	webhooks     map[string]map[string][]*Webhook
 	repo         Repository
@@ -106,10 +110,8 @@ func NewWebhookCache(repo Repository, settings *config.Settings) *WebhookCache {
 }
 
 // InvalidateTrigger drops a single trigger from the compiled-program cache
-// so the next rebuild re-fetches and recompiles it. Called by the
-// cachebroadcast subscriber when a remote replica's CRUD broadcast carries
-// a specific webhook ID. Targeted invalidation lets a CRUD on one trigger
-// avoid recompiling every other trigger's CEL program on every replica.
+// so the next rebuild recompiles it. Called by the cachebroadcast subscriber
+// when a remote replica's CRUD broadcast carries a specific webhook ID.
 //
 // Does NOT trigger an immediate rebuild - the caller decides cadence via
 // ScheduleRefreshSilent. Keep these methods orthogonal so a burst of
@@ -136,6 +138,9 @@ func (wc *WebhookCache) SetNotifier(n Notifier) {
 
 // PopulateCache builds the cache from the database
 func (wc *WebhookCache) PopulateCache(ctx context.Context) error {
+	wc.rebuild.Lock()
+	defer wc.rebuild.Unlock()
+
 	logger := zerolog.Ctx(ctx)
 	start := time.Now()
 	logMemStats(logger, "populate_cache_enter")
@@ -304,18 +309,12 @@ func (wc *WebhookCache) fetchVehicleWebhooks(ctx context.Context) (map[string]ma
 		Msg("loaded vehicle subscriptions")
 	logMemStats(logger, "after_load_subs")
 
-	// Collect unique trigger IDs first; many subscriptions share triggers.
-	uniqueTriggerIDs := make(map[string]struct{}, len(subs))
-	for _, sub := range subs {
-		uniqueTriggerIDs[sub.TriggerID] = struct{}{}
-	}
-
-	// Diff-rebuild: split the set into already-compiled (cheap, reused)
-	// and new (must fetch + compile). Eviction of compiled-but-no-longer-
-	// subscribed entries is done at the end so we keep CPU bounded by
-	// "what actually changed since the last refresh."
 	triggerFetchStart := time.Now()
-	uniqueTriggers, reusedCount := wc.buildCompiledIndex(ctx, uniqueTriggerIDs)
+	triggers, err := wc.repo.InternalGetSubscribedTriggers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the subscribed triggers: %w", err)
+	}
+	uniqueTriggers, reusedCount := wc.buildCompiledIndex(ctx, triggers)
 
 	newData := make(map[string]map[string][]*Webhook)
 	for _, sub := range subs {
@@ -336,7 +335,7 @@ func (wc *WebhookCache) fetchVehicleWebhooks(ctx context.Context) (map[string]ma
 	}
 	logger.Info().
 		Int("sub_count", len(subs)).
-		Int("unique_trigger_ids", len(uniqueTriggerIDs)).
+		Int("unique_trigger_ids", len(triggers)).
 		Int("unique_trigger_cache", len(uniqueTriggers)).
 		Int("reused_compiled", reusedCount).
 		Int("asset_count", len(newData)).
@@ -355,59 +354,54 @@ func webhookKey(service, metricName string) string {
 }
 
 // buildCompiledIndex returns the full {triggerID -> *Webhook} index for the
-// requested IDs, reusing entries from wc.compiled when present and only
-// fetching + CEL-compiling the new ones. Returns (index, reusedCount).
+// rows just read, and how many CEL programs it reused. A program is compiled
+// from the trigger's service, metric and condition; whatever else changed
+// (target URL, status, signing secret, cooldown) is in the new row. A trigger
+// without a row any more drops out of wc.compiled.
 //
-// Eviction: triggers that fall out of triggerIDs (no remaining subscribers)
-// are dropped from wc.compiled at the end so the map can't grow unbounded
-// as customers churn triggers.
-func (wc *WebhookCache) buildCompiledIndex(ctx context.Context, triggerIDs map[string]struct{}) (map[string]*Webhook, int) {
+// The entries are new ones: in-flight evaluations go on with the old.
+func (wc *WebhookCache) buildCompiledIndex(ctx context.Context, triggers []*models.Trigger) (map[string]*Webhook, int) {
+	logger := zerolog.Ctx(ctx)
+	out := make(map[string]*Webhook, len(triggers))
+	var missing []*models.Trigger
 	wc.mu.RLock()
-	out := make(map[string]*Webhook, len(triggerIDs))
-	missing := make(map[string]struct{}, len(triggerIDs))
-	for id := range triggerIDs {
-		if w, ok := wc.compiled[id]; ok {
-			out[id] = w
+	for _, t := range triggers {
+		// Decrypt the signing secret here so downstream code paths
+		// (sender HMAC, audit) see plaintext. Failure to decrypt is
+		// not fatal - the trigger still functions for non-signing
+		// concerns; the sender just won't add a signature header.
+		if t.SigningSecret.Valid {
+			if pt, err := wc.repo.DecryptSigningSecret(t.SigningSecret.String); err == nil {
+				t.SigningSecret.String = pt
+			} else {
+				logger.Warn().Err(err).Str("trigger_id", t.ID).Msg("failed to decrypt signing secret; webhook will be sent unsigned")
+				t.SigningSecret.Valid = false
+			}
+		}
+		w, ok := wc.compiled[t.ID]
+		if !ok || w.Trigger.Service != t.Service || w.Trigger.MetricName != t.MetricName || w.Trigger.Condition != t.Condition {
+			missing = append(missing, t)
 			continue
 		}
-		missing[id] = struct{}{}
+		out[t.ID] = &Webhook{Trigger: t, Program: w.Program, ReferencesPrevious: w.ReferencesPrevious}
 	}
 	wc.mu.RUnlock()
 	reused := len(out)
 
-	var fresh map[string]*Webhook
 	if len(missing) > 0 {
-		fresh = wc.compileTriggersParallel(ctx, missing)
+		maps.Copy(out, wc.compileTriggersParallel(ctx, missing))
 	}
 	wc.mu.Lock()
-	for id, w := range fresh {
-		wc.compiled[id] = w
-		out[id] = w
-	}
-	// Evict compiled entries that no longer have any subscribers so the map
-	// stays bounded as triggers churn. Comparing against triggerIDs (the
-	// *current* subscription set) is the right invariant - anything not in
-	// there isn't being dispatched on. This sweep runs on EVERY refresh, not
-	// just when something new needed compiling (scale review #18): a trigger
-	// can lose its last subscriber without any CRUD broadcast (the
-	// permission-denied DeleteVehicleSubscription path), and gating the sweep
-	// on len(missing) > 0 left that trigger's row, decrypted signing secret,
-	// and cel.Program resident indefinitely on a stable config.
-	for id := range wc.compiled {
-		if _, ok := triggerIDs[id]; !ok {
-			delete(wc.compiled, id)
-		}
-	}
+	wc.compiled = maps.Clone(out)
 	wc.mu.Unlock()
 	return out, reused
 }
 
-// compileTriggersParallel fetches and CEL-compiles each unique trigger in
-// parallel. Worker count comes from CACHE_BUILD_WORKERS so prod can tune it
-// against its CPU limit and DB connection pool. Triggers that fail to fetch
-// or compile are logged and skipped, mirroring the previous behaviour of
-// the serial loop.
-func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggerIDs map[string]struct{}) map[string]*Webhook {
+// compileTriggersParallel CEL-compiles each trigger in parallel. Worker count
+// comes from CACHE_BUILD_WORKERS so prod can tune it against its CPU limit.
+// Triggers that fail to compile are logged and skipped, mirroring the previous
+// behaviour of the serial loop.
+func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggers []*models.Trigger) map[string]*Webhook {
 	logger := zerolog.Ctx(ctx)
 
 	workers := wc.buildWorkers
@@ -420,36 +414,19 @@ func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggerIDs 
 		webhook *Webhook
 	}
 
-	ids := make(chan string, len(triggerIDs))
-	for id := range triggerIDs {
-		ids <- id
+	todo := make(chan *models.Trigger, len(triggers))
+	for _, t := range triggers {
+		todo <- t
 	}
-	close(ids)
+	close(todo)
 
-	results := make(chan result, len(triggerIDs))
+	results := make(chan result, len(triggers))
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for w := 0; w < workers; w++ {
 		go func() {
 			defer wg.Done()
-			for id := range ids {
-				trigger, err := wc.repo.InternalGetTriggerByID(ctx, id)
-				if err != nil {
-					logger.Error().Err(err).Str("trigger_id", id).Msg("failed to get trigger by id for webhook cache")
-					continue
-				}
-				// Decrypt the signing secret here so downstream code paths
-				// (sender HMAC, audit) see plaintext. Failure to decrypt is
-				// not fatal - the trigger still functions for non-signing
-				// concerns; the sender just won't add a signature header.
-				if trigger.SigningSecret.Valid {
-					if pt, err := wc.repo.DecryptSigningSecret(trigger.SigningSecret.String); err == nil {
-						trigger.SigningSecret.String = pt
-					} else {
-						logger.Warn().Err(err).Str("trigger_id", id).Msg("failed to decrypt signing secret; webhook will be sent unsigned")
-						trigger.SigningSecret.Valid = false
-					}
-				}
+			for trigger := range todo {
 				valueType := ""
 				if triggersrepo.IsSignalService(trigger.Service) {
 					valueType = signals.GetSignalDefinitionOrDefault(signals.BareSignalName(trigger.MetricName), signals.NumberType).ValueType
@@ -459,7 +436,7 @@ func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggerIDs 
 					logger.Error().Err(err).Str("trigger_id", trigger.ID).Msg("failed to prepare condition")
 					continue
 				}
-				results <- result{id: id, webhook: &Webhook{
+				results <- result{id: trigger.ID, webhook: &Webhook{
 					Trigger:            trigger,
 					Program:            compiled.Program,
 					ReferencesPrevious: compiled.ReferencesPrevious,
@@ -473,7 +450,7 @@ func (wc *WebhookCache) compileTriggersParallel(ctx context.Context, triggerIDs 
 		close(results)
 	}()
 
-	out := make(map[string]*Webhook, len(triggerIDs))
+	out := make(map[string]*Webhook, len(triggers))
 	for r := range results {
 		out[r.id] = r.webhook
 	}

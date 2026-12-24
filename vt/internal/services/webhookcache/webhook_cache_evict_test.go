@@ -30,7 +30,7 @@ func TestBuildCompiledIndex_EvictsOnStableRefresh(t *testing.T) {
 	cache.compiled["live"] = &Webhook{Trigger: &models.Trigger{ID: "live"}}
 	cache.compiled["stale"] = &Webhook{Trigger: &models.Trigger{ID: "stale"}}
 
-	out, reused := cache.buildCompiledIndex(context.Background(), map[string]struct{}{"live": {}})
+	out, reused := cache.buildCompiledIndex(context.Background(), []*models.Trigger{{ID: "live"}})
 	require.Len(t, out, 1)
 	assert.Equal(t, 1, reused)
 

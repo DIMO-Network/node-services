@@ -550,9 +550,14 @@ func (d *Dispatcher) onRateLimited(j Job, err error) {
 func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	// Close the live trigger gate: a good delivery clears the fast-path
 	// failure state so the trigger is eligible to be enqueued again at once.
-	d.triggerBreaker.RecordSuccess(j.Trigger.ID)
-	if j.Trigger.FailureCount > 0 && d.repo != nil {
-		if err := d.repo.ResetTriggerFailureCount(ctx, j.Trigger); err != nil {
+	wasFailing := d.triggerBreaker.RecordSuccess(j.Trigger.ID)
+	// The failures since the last cache refresh aren't in j.Trigger. Left in the
+	// database they would add up over many good deliveries, and switch off a
+	// webhook whose endpoint works.
+	if (wasFailing || j.Trigger.FailureCount > 0) && d.repo != nil {
+		if d.coalescer != nil {
+			d.coalescer.RecordSuccess(j.Trigger)
+		} else if err := d.repo.ResetTriggerFailureCount(ctx, j.Trigger); err != nil {
 			d.log.Error().Err(err).Str("triggerId", j.Trigger.ID).Msg("failed to reset failure count")
 		}
 	}

@@ -372,6 +372,7 @@ func (w *WebhookController) RotateSigningSecret(c *fiber.Ctx) error {
 	w.publishAudit(c.Context(), configaudit.OpWebhookUpdate, webhookID, owner, map[string]any{
 		"secretRotated": true,
 	})
+	w.cache.ScheduleRefresh(c.Context())
 	return c.Status(fiber.StatusOK).JSON(RotateSigningSecretResponse{
 		ID:                 webhookID,
 		Message:            "Signing secret rotated",

@@ -135,15 +135,18 @@ func (b *Breaker) RecordFailure(key string) {
 	}
 }
 
-// RecordSuccess closes key. Deleting the entry (rather than zeroing it) keeps
-// the map bounded to keys that are currently failing.
-func (b *Breaker) RecordSuccess(key string) {
+// RecordSuccess closes key and reports whether it had failures. Deleting the
+// entry (rather than zeroing it) keeps the map bounded to keys that are
+// currently failing.
+func (b *Breaker) RecordSuccess(key string) (wasFailing bool) {
 	if b == nil {
-		return
+		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	_, wasFailing = b.entries[key]
 	delete(b.entries, key)
+	return wasFailing
 }
 
 // evictLocked keeps the map under maxKeys before inserting a new entry. It

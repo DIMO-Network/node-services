@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/aarondl/null/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -70,13 +71,8 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 			Times(1)
 
 		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-1").
-			Return(trigger1, nil).
-			Times(1)
-
-		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-2").
-			Return(trigger2, nil).
+			InternalGetSubscribedTriggers(ctx).
+			Return([]*models.Trigger{trigger1, trigger2}, nil).
 			Times(1)
 
 		// Execute
@@ -115,6 +111,7 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 			InternalGetAllVehicleSubscriptions(ctx).
 			Return([]*models.VehicleSubscription{}, nil).
 			Times(1)
+		mockRepo.EXPECT().InternalGetSubscribedTriggers(ctx).Return(nil, nil)
 
 		// Execute
 		err := cache.PopulateCache(ctx)
@@ -149,7 +146,7 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 		assert.ErrorIs(t, err, expectedErr)
 	})
 
-	t.Run("handles error when getting trigger", func(t *testing.T) {
+	t.Run("keeps what it has when the triggers can't be read", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
@@ -165,26 +162,66 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 			},
 		}
 
-		expectedErr := errors.New("trigger not found")
+		expectedErr := errors.New("connection refused")
+		before := &Webhook{Trigger: &models.Trigger{ID: "trigger-1"}}
+		cache.Update(map[string]map[string][]*Webhook{assetDid: {webhookKey(triggersrepo.ServiceSignal, "vss.speed"): {before}}})
 		mockRepo.EXPECT().
 			InternalGetAllVehicleSubscriptions(ctx).
 			Return(subs, nil).
 			Times(1)
 
 		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-1").
+			InternalGetSubscribedTriggers(ctx).
 			Return(nil, expectedErr).
 			Times(1)
 
-		// Execute
-		err := cache.PopulateCache(ctx)
+		require.ErrorIs(t, cache.PopulateCache(ctx), expectedErr)
+		assert.Equal(t, []*Webhook{before}, cache.GetWebhooks(assetDid, triggersrepo.ServiceSignal, "vss.speed"))
+	})
 
-		// Verify - should not error but should skip the problematic trigger
-		require.NoError(t, err)
+	t.Run("goes by a trigger's new row, and compiles again only for a new condition", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		mockRepo := NewMockRepository(ctrl)
+		mockRepo.EXPECT().DecryptSigningSecret(gomock.Any()).DoAndReturn(func(s string) (string, error) { return s, nil }).AnyTimes()
+		cache := NewWebhookCache(mockRepo, &config.Settings{})
+		ctx := context.Background()
+		assetDid := randAssetDID(t)
+		mockRepo.EXPECT().InternalGetAllVehicleSubscriptions(ctx).
+			Return([]*models.VehicleSubscription{{AssetDid: assetDid, TriggerID: "trigger-1"}}, nil).AnyTimes()
+		row := models.Trigger{
+			ID: "trigger-1", Service: triggersrepo.ServiceSignal, MetricName: "vss.speed", Status: triggersrepo.StatusEnabled,
+			Condition: "valueNumber > 10", TargetURI: "https://a.example", SigningSecret: null.StringFrom("one"),
+		}
+		// read rebuilds the cache with the row as it is now.
+		read := func() []*Webhook {
+			t.Helper()
+			now := row
+			mockRepo.EXPECT().InternalGetSubscribedTriggers(ctx).Return([]*models.Trigger{&now}, nil)
+			require.NoError(t, cache.PopulateCache(ctx))
+			return cache.GetWebhooks(assetDid, triggersrepo.ServiceSignal, "vss.speed")
+		}
+		first := read()
+		require.Len(t, first, 1)
 
-		// Cache should be empty since trigger couldn't be loaded
-		webhooks := cache.GetWebhooks(assetDid, triggersrepo.ServiceSignal, "vss.speed")
-		assert.Nil(t, webhooks)
+		row.TargetURI, row.SigningSecret, row.FailureCount = "https://b.example", null.StringFrom("two"), 3
+		second := read()
+		require.Len(t, second, 1)
+		assert.Equal(t, "https://b.example", second[0].Trigger.TargetURI)
+		assert.Equal(t, "two", second[0].Trigger.SigningSecret.String)
+		assert.Equal(t, 3, second[0].Trigger.FailureCount)
+		assert.Equal(t, first[0].Program, second[0].Program, "compiled again for nothing")
+		assert.Equal(t, "https://a.example", first[0].Trigger.TargetURI, "an evaluation under way must keep its row")
+
+		row.Condition = "valueNumber > 100"
+		third := read()
+		require.Len(t, third, 1)
+		assert.NotEqual(t, first[0].Program, third[0].Program)
+
+		row.Status = triggersrepo.StatusFailed
+		assert.Empty(t, read(), "a webhook that was switched off still runs")
+		row.Status = triggersrepo.StatusEnabled
+		assert.Len(t, read(), 1)
 	})
 
 	t.Run("skips disabled triggers", func(t *testing.T) {
@@ -217,8 +254,8 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 			Times(1)
 
 		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-1").
-			Return(disabledTrigger, nil).
+			InternalGetSubscribedTriggers(ctx).
+			Return([]*models.Trigger{disabledTrigger}, nil).
 			Times(1)
 
 		// Execute
@@ -274,13 +311,8 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 			Times(1)
 
 		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-1").
-			Return(trigger1, nil).
-			Times(1)
-
-		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-2").
-			Return(trigger2, nil).
+			InternalGetSubscribedTriggers(ctx).
+			Return([]*models.Trigger{trigger1, trigger2}, nil).
 			Times(1)
 
 		// Execute
@@ -336,8 +368,8 @@ func TestWebhookCache_PopulateCache(t *testing.T) {
 
 		// Should only be called once due to caching
 		mockRepo.EXPECT().
-			InternalGetTriggerByID(ctx, "trigger-1").
-			Return(trigger1, nil).
+			InternalGetSubscribedTriggers(ctx).
+			Return([]*models.Trigger{trigger1}, nil).
 			Times(1)
 
 		// Execute

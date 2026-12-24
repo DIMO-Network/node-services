@@ -40,8 +40,10 @@ type failureCoalescer struct {
 
 type pendingFailure struct {
 	trigger *models.Trigger
-	count   int
-	reason  error
+	// reset: a delivery succeeded, and count is what failed after it.
+	reset  bool
+	count  int
+	reason error
 }
 
 func newFailureCoalescer(repo FailureRepo, maxFailures int, flushInterval time.Duration, log zerolog.Logger) *failureCoalescer {
@@ -110,6 +112,15 @@ func (c *failureCoalescer) Record(trigger *models.Trigger, reason error) {
 	p.reason = reason
 }
 
+// RecordSuccess forgets the failures so far. The database's count is reset at
+// the next flush, by the same goroutine that writes the failures, so that none
+// of them is written after it.
+func (c *failureCoalescer) RecordSuccess(trigger *models.Trigger) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending[trigger.ID] = &pendingFailure{trigger: trigger, reset: true}
+}
+
 func (c *failureCoalescer) flush(ctx context.Context) {
 	c.mu.Lock()
 	if len(c.pending) == 0 {
@@ -121,6 +132,11 @@ func (c *failureCoalescer) flush(ctx context.Context) {
 	c.mu.Unlock()
 
 	for _, p := range batch {
+		if p.reset {
+			if err := c.repo.ResetTriggerFailureCount(ctx, p.trigger); err != nil {
+				c.log.Error().Err(err).Str("triggerId", p.trigger.ID).Msg("failurecoalescer: reset failed")
+			}
+		}
 		// Apply the accumulated count by calling Increment once per failure.
 		// IncrementTriggerFailureCount does a fetch-for-update + write per
 		// call; calling it N times here still beats calling it N times
