@@ -35,7 +35,7 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 		switch r.Method {
 		case http.MethodPost:
 			op := readOp(t, r)
-			acc, err := v.CheckSubmission(r.Context(), d, op, time.Now().UTC())
+			acc, err := v.CheckSubmission(r.Context(), d, op, time.Now().UTC(), nil)
 			if rej, ok := handlers.IsRejection(err); ok {
 				w.WriteHeader(rej.Status)
 				_ = json.NewEncoder(w).Encode(rej.Body)

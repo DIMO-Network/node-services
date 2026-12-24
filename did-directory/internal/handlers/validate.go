@@ -47,23 +47,40 @@ func NewValidator(st store.Store, network string, maxOps int) *Validator {
 
 // Accepted is an operation that passed every check. Append it after
 // ExpectedHead ("" for a genesis), the head it was checked against.
+//
+// The rest is what the checks that depend on the time or on another DID need to
+// run again when the operation is stored (did.CheckAtTime).
 type Accepted struct {
 	Genesis      bool
 	ExpectedHead string
 	CID          string
+	// Class is who signed it.
+	Class did.SignerClass
+	// Controller and ControllerHead are the controlReveal's: the controller,
+	// and the head of its log whose keys signed. Both are empty without one.
+	Controller, ControllerHead string
+	// HeadControlled is true when the operation changes a DID with a control
+	// commitment, a car. A tombstone does not say so itself.
+	HeadControlled bool
 }
 
 // Rejection is an operation the directory refuses, with the status and body
-// POST /:did answers it with. Every rejection follows from the operation and
-// the DID's stored log alone, so it is the same each time it is checked.
+// POST /:did answers it with. Every rejection follows from the operation, the
+// time and sunset it is judged at, and the stored logs of its DID and of the
+// controller it names, so it is the same each time it is checked against them.
 type Rejection struct {
 	Status int
 	Body   fiber.Map
+	// Err is the rule the operation breaks, for errors.Is, or nil for one that
+	// has no error of its own.
+	Err error
 }
 
 func (r *Rejection) Error() string {
 	return fmt.Sprintf("%d: %v", r.Status, r.Body["error"])
 }
+
+func (r *Rejection) Unwrap() error { return r.Err }
 
 // IsRejection reports whether err is a Rejection, and returns it.
 func IsRejection(err error) (*Rejection, bool) {
@@ -80,46 +97,88 @@ func reject(status int, msg string, extra ...any) *Rejection {
 	return &Rejection{Status: status, Body: body}
 }
 
+// refuse is a 400 for an operation that breaks err's rule. prefix says what
+// kind of rule it is, unless the error's own text is enough.
+func refuse(prefix string, err error) *Rejection {
+	r := reject(fiber.StatusBadRequest, prefix+err.Error())
+	r.Err = err
+	return r
+}
+
 // invalid rejects an operation that failed validation: 413 when it is over the
 // size cap, 400 otherwise.
 func invalid(kind string, err error) *Rejection {
-	status := fiber.StatusBadRequest
+	r := refuse("invalid "+kind+" operation: ", err)
 	if errors.Is(err, did.ErrOperationTooLarge) {
-		status = fiber.StatusRequestEntityTooLarge
+		r.Status = fiber.StatusRequestEntityTooLarge
 	}
-	return reject(status, fmt.Sprintf("invalid %s operation: %v", kind, err))
+	return r
 }
 
 // CheckSubmission runs every check on a new operation op for didStr against
-// the stored log, as POST /:did does. now is the directory's clock, which
-// time-bound fields (effectiveAt) are held to. It returns a *Rejection for an
-// operation the directory refuses, and any other error for a store failure.
-func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.Operation, now time.Time) (*Accepted, error) {
-	return v.check(ctx, didStr, op, now, true)
+// the stored log, as POST /:did does. at is the directory's clock, which
+// time-bound fields (effectiveAt) and the sunset are held to. sunset is the one
+// in force, nil for none: from then on classical keys no longer sign, and
+// commitments open (did.CheckPQ). It returns a *Rejection for an operation the
+// directory refuses, and any other error for a store failure.
+func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time) (*Accepted, error) {
+	return v.check(ctx, didStr, op, at, sunset, true)
 }
 
 // CheckReplay runs the checks stored history is held to on op, an operation
-// the central registry accepted at acceptedAt, which is the clock time-bound
-// fields are held to. It is CheckSubmission without the rules that apply only
-// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker,
-// did.ValidateTransferMarker).
-func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, acceptedAt time.Time) (*Accepted, error) {
-	return v.check(ctx, didStr, op, acceptedAt, false)
+// the central registry accepted at the time at, with sunset in force. It is
+// CheckSubmission without the rules that apply only to a new operation
+// (did.ValidateAppProfile, did.ValidateDeleteMarker,
+// did.ValidateTransferMarker). Every post-quantum rule is in both.
+func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time) (*Accepted, error) {
+	return v.check(ctx, didStr, op, at, sunset, false)
 }
 
 // check runs the checks; submission adds the rules for new operations.
-func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation, now time.Time, submission bool) (*Accepted, error) {
+func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
 	exists, err := v.store.Exists(ctx, didStr)
 	if err != nil {
 		return nil, fmt.Errorf("check DID existence: %w", err)
 	}
 	if !exists {
-		return v.checkCreate(didStr, op, submission)
+		return v.checkCreate(ctx, didStr, op, at, sunset, submission)
 	}
-	return v.checkUpdate(ctx, didStr, op, now, submission)
+	return v.checkUpdate(ctx, didStr, op, at, sunset, submission)
 }
 
-func (v *Validator) checkCreate(didStr string, op *did.Operation, submission bool) (*Accepted, error) {
+// authorize checks that op's signer may make this change to head (nil for a
+// genesis) at the time at. It reads at most one row, the head of the controller
+// a controlReveal names.
+func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at time.Time, sunset *time.Time) (did.SignerClass, error) {
+	auth, err := did.Authorize(ctx, headReader{v.store}, head, op)
+	var unread *did.HeadError
+	if errors.As(err, &unread) {
+		return "", err
+	}
+	if err != nil {
+		return "", refuse("", err)
+	}
+	if err := did.CheckPQ(op, auth.Class, at, sunset); err != nil {
+		return "", refuse("", err)
+	}
+	return auth.Class, nil
+}
+
+// headReader reads the heads of DIDs from a store.
+type headReader struct{ store store.Store }
+
+func (r headReader) Head(ctx context.Context, didStr string) (*did.Operation, string, bool, error) {
+	rec, err := r.store.GetLatest(ctx, didStr)
+	if store.IsNotFound(err) {
+		return nil, "", false, nil
+	}
+	if err != nil {
+		return nil, "", false, err
+	}
+	return &rec.Operation, rec.CID, true, nil
+}
+
+func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
 	if err := did.ValidateCreate(op, v.network); err != nil {
 		return nil, invalid("create", err)
 	}
@@ -145,19 +204,19 @@ func (v *Validator) checkCreate(didStr string, op *did.Operation, submission boo
 			"derived", derivedDID, "provided", didStr)
 	}
 
-	// Verify the signature against the rotation keys declared in this operation.
-	if _, err := did.VerifyOperationSignature(op, op.RotationKeys); err != nil {
-		return nil, reject(fiber.StatusBadRequest, err.Error())
+	class, err := v.authorize(ctx, nil, op, at, sunset)
+	if err != nil {
+		return nil, err
 	}
 
 	cid, err := did.ComputeCID(op)
 	if err != nil {
 		return nil, reject(fiber.StatusInternalServerError, "failed to compute CID")
 	}
-	return &Accepted{Genesis: true, CID: cid}, nil
+	return &Accepted{Genesis: true, CID: cid, Class: class}, nil
 }
 
-func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, now time.Time, submission bool) (*Accepted, error) {
+func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
 	if err := did.ValidateUpdate(op); err != nil {
 		return nil, invalid("update", err)
 	}
@@ -167,9 +226,10 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		}
 	}
 
-	// The head alone decides every check an unauthenticated caller can reach:
-	// deactivation, prev and the signature. The whole log is read only for an
-	// operation the DID's current rotation key signed.
+	// The heads of the DID and of the controller an operation names decide every
+	// check an unauthenticated caller can reach: deactivation, prev, the
+	// signature and the post-quantum rules. The whole log is read only for an
+	// operation that somebody who may change the DID now has signed.
 	head, err := v.store.GetLatest(ctx, didStr)
 	if err != nil {
 		return nil, fmt.Errorf("get the operation log head: %w", err)
@@ -195,9 +255,9 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, reject(fiber.StatusConflict, "prev CID does not match current head", "expected", head.CID)
 	}
 
-	// Verify signature against the current rotation keys.
-	if _, err := did.VerifyOperationSignature(op, head.Operation.RotationKeys); err != nil {
-		return nil, reject(fiber.StatusBadRequest, err.Error())
+	class, err := v.authorize(ctx, &head.Operation, op, at, sunset)
+	if err != nil {
+		return nil, err
 	}
 
 	// MAX_OPERATIONS_PER_DID, on a count, so a full log is refused without
@@ -229,8 +289,8 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	current := records[len(records)-1]
 	if current.CID != head.CID {
 		// Another writer appended between the two reads. The signature was
-		// checked against head's rotation keys, which may no longer be the
-		// DID's: the op must not land after the new head.
+		// checked against head's keys and commitments, which may no longer be
+		// the DID's: the op must not land after the new head.
 		return nil, reject(fiber.StatusConflict, "prev CID does not match current head", "expected", current.CID)
 	}
 
@@ -254,19 +314,23 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 
 	state := did.ResolveControlState(didStr, ops)
 
-	if err := did.ValidateTransition(&current.Operation, state, op, now); err != nil {
-		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid transition: %v", err))
+	if err := did.ValidateTransition(&current.Operation, state, op, at); err != nil {
+		return nil, refuse("invalid transition: ", err)
 	}
 	// A move's commitment is held to the whole log, not only the era's.
 	if err := did.ValidateMoveCommitment(ops, op); err != nil {
-		return nil, reject(fiber.StatusBadRequest, fmt.Sprintf("invalid transition: %v", err))
+		return nil, refuse("invalid transition: ", err)
 	}
 
 	cid, err := did.ComputeCID(op)
 	if err != nil {
 		return nil, reject(fiber.StatusInternalServerError, "failed to compute CID")
 	}
-	return &Accepted{ExpectedHead: head.CID, CID: cid}, nil
+	acc := &Accepted{ExpectedHead: head.CID, CID: cid, Class: class, HeadControlled: head.Operation.IsControlled()}
+	if r := op.ControlReveal; r != nil {
+		acc.Controller, acc.ControllerHead = r.Controller, r.ControllerHead
+	}
+	return acc, nil
 }
 
 // encodedSize sums the stored encodings of ops.

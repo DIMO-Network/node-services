@@ -324,8 +324,9 @@ func (m *Mirror) apply(ctx context.Context, rec *exportLine) error {
 	// accepted the operation: a transfer's effectiveAt was within the clock
 	// skew of then, not of now. The rules for new operations (the app
 	// profile) are not among them: an operation accepted before such a rule
-	// existed must not halt the mirror.
-	acc, err := m.check.CheckReplay(ctx, rec.DID, op, createdAt)
+	// existed must not halt the mirror. The export carries no sunset yet, so
+	// none is in force.
+	acc, err := m.check.CheckReplay(ctx, rec.DID, op, createdAt, nil)
 	if rej, ok := handlers.IsRejection(err); ok {
 		return m.stop(rec, fmt.Sprintf("the registry's checks refuse it (%d): %v", rej.Status, rej.Body["error"]))
 	}

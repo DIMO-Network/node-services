@@ -84,7 +84,8 @@ const (
 	// is the longest at about 3.5 KB.
 	MaxDIDKeyBytes = didkey.MaxLength
 	// ClassicalDIDKeyBytes is the length above which a did:key counts as
-	// post-quantum when the keys are counted, before any is decoded.
+	// post-quantum: when the keys are counted, before any is decoded, and in
+	// StateOf, after they were.
 	ClassicalDIDKeyBytes = 128
 	// MaxPQVerificationMethods bounds the post-quantum verification methods
 	// of one operation, so a long key list cannot buy CPU before signatures.
@@ -405,14 +406,9 @@ func validateKeys(op *Operation) error {
 			pqRotation++
 		}
 	}
-	pqMethod := ""
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
-		k, err := didkey.Decode(op.VerificationMethods[id])
-		if err != nil {
+		if _, err := didkey.Decode(op.VerificationMethods[id]); err != nil {
 			return fmt.Errorf("%w: verification method %q: %v", ErrInvalidKey, id, err)
-		}
-		if k.IsPostQuantum() {
-			pqMethod = id
 		}
 	}
 	if pqRotation != 0 && pqRotation != len(op.RotationKeys) {
@@ -420,12 +416,6 @@ func validateKeys(op *Operation) error {
 	}
 	if pqRotation != 0 && len(op.PQCommits) != 0 {
 		return ErrCommitOnLockedDID
-	}
-	if pqRotation != 0 {
-		return fmt.Errorf("rotation keys: %w", ErrPQNotYetAccepted)
-	}
-	if pqMethod != "" {
-		return fmt.Errorf("verification method %q: %w", pqMethod, ErrPQNotYetAccepted)
 	}
 	return nil
 }
@@ -722,17 +712,9 @@ func ValidateUpdate(op *Operation) error {
 		if err := validateTombstone(op); err != nil {
 			return err
 		}
-		if err := validateReveals(op); err != nil {
-			return err
-		}
-	} else if err := validateState(op); err != nil {
-		return err
+		return validateReveals(op)
 	}
-	// No rule says yet what a reveal authorizes, so none enters a log.
-	if op.PQReveal != nil || op.ControlReveal != nil {
-		return fmt.Errorf("reveal: %w", ErrPQNotYetAccepted)
-	}
-	return nil
+	return validateState(op)
 }
 
 // validateTombstone checks that a tombstone sets no state: whatever it carried
@@ -863,6 +845,9 @@ func ValidateTransition(head *Operation, state *control.State, op *Operation, no
 		}
 		if *op.ControlCommitment == *head.ControlCommitment {
 			return errors.New("transfer must set a different controlCommitment")
+		}
+		if err := checkTransferKeys(head, op); err != nil {
+			return err
 		}
 		at, _ := parseTimestamp(op.EffectiveAt, "effectiveAt")
 		if err := withinSkew(at, now, "effectiveAt"); err != nil {

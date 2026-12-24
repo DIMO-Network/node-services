@@ -58,7 +58,6 @@ var (
 	ErrBadID                = did.ErrBadID
 	ErrInvalidKey           = did.ErrInvalidKey
 	ErrMixedRotationKeys    = did.ErrMixedRotationKeys
-	ErrPQNotYetAccepted     = did.ErrPQNotYetAccepted
 	ErrBadPQCommit          = did.ErrBadPQCommit
 	ErrCommitOnLockedDID    = did.ErrCommitOnLockedDID
 	ErrPQCommitOnControlled = did.ErrPQCommitOnControlled

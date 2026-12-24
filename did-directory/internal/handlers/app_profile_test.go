@@ -117,8 +117,8 @@ func TestValidator_AppProfile(t *testing.T) {
 	k := newAppKey(t)
 
 	op, d := k.genesis(t, appServices("Fleet Example", "https://fleet.example/cb"))
-	for _, check := range []func(context.Context, string, *did.Operation, time.Time) (*Accepted, error){v.CheckSubmission, v.CheckReplay} {
-		acc, err := check(context.Background(), d, op, time.Now())
+	for _, check := range []func(context.Context, string, *did.Operation, time.Time, *time.Time) (*Accepted, error){v.CheckSubmission, v.CheckReplay} {
+		acc, err := check(context.Background(), d, op, time.Now(), nil)
 		require.NoError(t, err)
 		assert.True(t, acc.Genesis)
 	}
@@ -133,13 +133,13 @@ func TestValidator_AppProfile(t *testing.T) {
 	} {
 		t.Run(label, func(t *testing.T) {
 			bad, bd := newAppKey(t).genesis(t, services)
-			_, err := v.CheckSubmission(context.Background(), bd, bad, time.Now())
+			_, err := v.CheckSubmission(context.Background(), bd, bad, time.Now(), nil)
 			rej, ok := IsRejection(err)
 			require.True(t, ok, "%v", err)
 			assert.Equal(t, http.StatusBadRequest, rej.Status)
 			assert.Contains(t, rej.Body["error"], "invalid create operation")
 
-			acc, err := v.CheckReplay(context.Background(), bd, bad, time.Now())
+			acc, err := v.CheckReplay(context.Background(), bd, bad, time.Now(), nil)
 			require.NoError(t, err, "stored history replays")
 			assert.True(t, acc.Genesis)
 		})
@@ -148,7 +148,7 @@ func TestValidator_AppProfile(t *testing.T) {
 	t.Run("replay still holds every other check", func(t *testing.T) {
 		bad, bd := newAppKey(t).genesis(t, appServices("Fleet", "http://example.com/cb"))
 		bad.AlsoKnownAs = []string{"at://mallory"} // after signing
-		_, err := v.CheckReplay(context.Background(), bd, bad, time.Now())
+		_, err := v.CheckReplay(context.Background(), bd, bad, time.Now(), nil)
 		_, ok := IsRejection(err)
 		assert.True(t, ok, "%v", err)
 	})
@@ -156,7 +156,7 @@ func TestValidator_AppProfile(t *testing.T) {
 	t.Run("localhost, 127.0.0.1 and [::1] over http", func(t *testing.T) {
 		for _, uri := range []string{"http://localhost:8787/cb", "http://127.0.0.1:1/cb", "http://[::1]:1/cb"} {
 			ok, od := newAppKey(t).genesis(t, appServices("Fleet", uri))
-			_, err := v.CheckSubmission(context.Background(), od, ok, time.Now())
+			_, err := v.CheckSubmission(context.Background(), od, ok, time.Now(), nil)
 			assert.NoError(t, err, uri)
 		}
 	})
@@ -169,7 +169,7 @@ func TestValidator_AppProfileUpdateReplays(t *testing.T) {
 	v := NewValidator(st, did.NetworkProd, 0)
 	k := newAppKey(t)
 	gen, d := k.genesis(t, map[string]did.Service{})
-	acc, err := v.CheckSubmission(context.Background(), d, gen, time.Now())
+	acc, err := v.CheckSubmission(context.Background(), d, gen, time.Now(), nil)
 	require.NoError(t, err)
 	_, err = st.AppendAfter(context.Background(), d, "", acc.CID, gen)
 	require.NoError(t, err)
@@ -179,11 +179,11 @@ func TestValidator_AppProfileUpdateReplays(t *testing.T) {
 		VerificationMethods: map[string]string{"signing": k.did}, AlsoKnownAs: []string{},
 		Services: appServices("Fleet", "http://example.com/cb"), Prev: &acc.CID,
 	})
-	_, err = v.CheckSubmission(context.Background(), d, upd, time.Now())
+	_, err = v.CheckSubmission(context.Background(), d, upd, time.Now(), nil)
 	rej, ok := IsRejection(err)
 	require.True(t, ok, "%v", err)
 	assert.Contains(t, rej.Body["error"], "invalid update operation")
-	_, err = v.CheckReplay(context.Background(), d, upd, time.Now())
+	_, err = v.CheckReplay(context.Background(), d, upd, time.Now(), nil)
 	assert.NoError(t, err)
 }
 

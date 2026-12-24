@@ -40,7 +40,8 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 
 	ctx := c.Context()
 
-	acc, err := h.validator.CheckSubmission(ctx, didParam, op, time.Now().UTC())
+	// No sunset can be set yet, so none is in force.
+	acc, err := h.validator.CheckSubmission(ctx, didParam, op, time.Now().UTC(), nil)
 	if rej, ok := IsRejection(err); ok {
 		return c.Status(rej.Status).JSON(rej.Body)
 	}
@@ -50,11 +51,11 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 	}
 
 	// Store the operation, but only if the head is still the one validated
-	// against. Every check — the prev, the signature against its rotation
-	// keys, the count, the transition — was decided from that head, and a
-	// concurrent writer may have moved on since. The store enforces that, so
-	// it does not rest on the checks alone. A genesis lands only while the log
-	// is still empty.
+	// against. Every check (the prev, the signature against its rotation keys
+	// or commitments, the count, the transition) was decided from that head,
+	// and a concurrent writer may have moved on since. The store enforces that,
+	// so it does not rest on the checks alone. A genesis lands only while the
+	// log is still empty.
 	seq, err := h.store.AppendAfter(ctx, didParam, acc.ExpectedHead, acc.CID, op)
 	if err != nil {
 		if store.IsHeadChanged(err) {

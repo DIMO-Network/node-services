@@ -55,36 +55,51 @@ func TestOperationCapIs64KiB(t *testing.T) {
 		return op
 	}
 
-	err := ValidateCreate(sized(65<<10, []string{dk}), NetworkProd)
-	assert.ErrorIs(t, err, ErrOperationTooLarge)
+	assert.ErrorIs(t, ValidateCreate(sized(65<<10, []string{dk}), NetworkProd), ErrOperationTooLarge)
 
-	// 60 KiB with valid ML-DSA-87 rotation keys clears the limits and is
-	// refused only as post-quantum.
+	// The cap leaves an operation with ML-DSA-87 keys room for its services.
 	pq := []string{pqDIDKey(t, mldsa.MLDSA87()), pqDIDKey(t, mldsa.MLDSA87())}
-	err = ValidateCreate(sized(60<<10, pq), NetworkProd)
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrOperationTooLarge)
-	assert.ErrorIs(t, err, ErrPQNotYetAccepted)
+	assert.NoError(t, ValidateCreate(sized(60<<10, pq), NetworkProd))
 }
 
-func TestPQRotationKeyNotYetAccepted(t *testing.T) {
-	_, dk := generateTestKey(t)
-	op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{pqDIDKey(t, mldsa.MLDSA65())},
-		VerificationMethods: map[string]string{"signing": dk}})
-	assert.ErrorIs(t, ValidateCreate(op, NetworkProd), ErrPQNotYetAccepted)
-
-	op = wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{dk},
-		VerificationMethods: map[string]string{"signing": pqDIDKey(t, mldsa.MLDSA65())}})
-	assert.ErrorIs(t, ValidateCreate(op, NetworkProd), ErrPQNotYetAccepted)
-
-	up := updateOfType(t, OpTypeCreate)
-	up.RotationKeys = []string{pqDIDKey(t, mldsa.MLDSA87())}
-	up.VerificationMethods = map[string]string{"signing": dk}
-	assert.ErrorIs(t, ValidateUpdate(up), ErrPQNotYetAccepted)
+// Every slot that can hold a post-quantum key holds the longest one, and the
+// signature is the longest: such an operation is far below the size cap.
+func TestEveryPQSlotFullFitsTheCap(t *testing.T) {
+	k87 := func() string { return pqDIDKey(t, mldsa.MLDSA87()) }
+	op := &Operation{Type: OpTypeCreate, AlsoKnownAs: []string{}, Services: map[string]Service{},
+		VerificationMethods: map[string]string{}, PQReveal: &PQReveal{Key: k87(), Salt: testSalt(0)}, Prev: ptr("cid")}
+	for range MaxRotationKeys {
+		op.RotationKeys = append(op.RotationKeys, k87())
+	}
+	for i := range MaxPQVerificationMethods {
+		op.VerificationMethods[fmt.Sprintf("pq%d", i)] = k87()
+	}
+	sign(t, pqSigner(t, mldsa.MLDSA87(), 0), op)
+	require.NoError(t, ValidateUpdate(op))
+	enc, err := json.Marshal(op)
+	require.NoError(t, err)
+	assert.Greater(t, len(enc), 40_000)
+	assert.Less(t, len(enc), MaxOperationBytes*2/3)
 }
 
-func TestClassicalOpsUnchanged(t *testing.T) {
+// Rotation keys and verification methods may be of either parameter set, on a
+// person and on a car, and a verification method of either class stands beside
+// rotation keys of the other.
+func TestPQKeysAreAccepted(t *testing.T) {
 	_, dk := generateTestKey(t)
-	op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk}})
-	assert.NoError(t, ValidateCreate(op, NetworkProd))
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		pq := pqDIDKey(t, params)
+		for name, keys := range map[string]Operation{
+			"rotation key":        {RotationKeys: []string{pq}, VerificationMethods: map[string]string{"signing": dk}},
+			"verification method": {RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": pq}},
+			"both":                {RotationKeys: []string{pq}, VerificationMethods: map[string]string{"signing": pq}},
+			"a car's":             {RotationKeys: []string{pq}, ControlCommitment: ptr(testCommitment(t, "did:dimo:avis", 0))},
+		} {
+			op := keys
+			op.Type = OpTypeCreate
+			assert.NoError(t, ValidateCreate(wellSigned(&op), NetworkProd), "%s %s", params, name)
+			op.Prev = ptr("cid")
+			assert.NoError(t, ValidateUpdate(&op), "%s %s", params, name)
+		}
+	}
 }

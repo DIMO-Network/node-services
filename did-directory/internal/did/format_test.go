@@ -555,9 +555,9 @@ func TestRevealShapes(t *testing.T) {
 		}
 		edit := func(o *Operation) { o.PQReveal, o.ControlReveal = r.PQReveal, r.ControlReveal }
 		assert.ErrorIs(t, ValidateCreate(with(genesis, edit), NetworkProd), ErrRevealOnGenesis, name)
-		// Well formed, but no rule says yet what a reveal may do.
-		assert.ErrorIs(t, ValidateUpdate(with(update, edit)), ErrPQNotYetAccepted, name)
-		assert.ErrorIs(t, ValidateUpdate(with(updateOfType(t, OpTypeTombstone), edit)), ErrPQNotYetAccepted, name)
+		// Well formed. What it opens is Authorize's to check.
+		assert.NoError(t, ValidateUpdate(with(update, edit)), name)
+		assert.NoError(t, ValidateUpdate(with(updateOfType(t, OpTypeTombstone), edit)), name)
 	}
 	// A genesis with a reveal is refused as that, whatever else is wrong with
 	// the reveal.
@@ -595,9 +595,8 @@ func TestInvalidKeys(t *testing.T) {
 	}
 }
 
-// Rotation keys are all classical or all post-quantum. One class passes the
-// rule: classical keys are accepted, and post-quantum ones reach the refusal
-// that stands until their rules exist.
+// Rotation keys are all classical or all post-quantum. Within a class, keys of
+// different algorithms may stand together.
 func TestEveryRotationKeyClassMix(t *testing.T) {
 	_, p256a := generateTestKey(t)
 	_, p256b := generateTestKey(t)
@@ -613,12 +612,9 @@ func TestEveryRotationKeyClassMix(t *testing.T) {
 		for b, kb := range keys {
 			edit := func(o *Operation) { o.RotationKeys = []string{ka, kb} }
 			for _, err := range []error{ValidateCreate(with(genesis, edit), NetworkProd), ValidateUpdate(with(update, edit))} {
-				switch {
-				case isPQ(a) != isPQ(b):
+				if isPQ(a) != isPQ(b) {
 					assert.ErrorIs(t, err, ErrMixedRotationKeys, "%s and %s", a, b)
-				case isPQ(a):
-					assert.ErrorIs(t, err, ErrPQNotYetAccepted, "%s and %s", a, b)
-				default:
+				} else {
 					assert.NoError(t, err, "%s and %s", a, b)
 				}
 			}

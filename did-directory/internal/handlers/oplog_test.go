@@ -131,7 +131,7 @@ func TestSubmit_LogByteBudget(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))
 	assert.Contains(t, string(body), "operation log is full")
 	assert.Contains(t, string(body), strconv.Itoa(did.MaxLogBytes))
-	acc, err := NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), o.did, over, time.Now())
+	acc, err := NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), o.did, over, time.Now(), nil)
 	require.NoError(t, err, "history is not held to the budget")
 	assert.Equal(t, o.head, acc.ExpectedHead)
 

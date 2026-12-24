@@ -69,3 +69,16 @@ func TestDecodeRefusesUnknownWrongCaseAndDuplicateKeys(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrUnknownField)
 	assert.Nil(t, op)
 }
+
+// encoding/json decodes null into a zero Operation and reports nothing, so an
+// export line without its operation would look like an empty one.
+func TestDecodeRefusesWhatIsNoObject(t *testing.T) {
+	for _, text := range []string{"null", " null\n", "[]", "[" + decodable + "]", `"plc_operation"`, "1", "true", "", " ", "{"} {
+		op, err := DecodeOperation([]byte(text))
+		assert.Error(t, err, "%q", text)
+		assert.Nil(t, op, "%q", text)
+	}
+	op, err := DecodeOperation([]byte("\r\n\t " + decodable + "\n"))
+	require.NoError(t, err)
+	assert.Equal(t, OpTypeCreate, op.Type)
+}

@@ -39,10 +39,6 @@ var (
 	// ErrMixedRotationKeys means classical and post-quantum rotation keys stand
 	// together.
 	ErrMixedRotationKeys = errors.New("rotation keys must be all classical or all post-quantum")
-	// ErrPQNotYetAccepted means an operation carries a post-quantum key or a
-	// reveal. They decode, but no DID may hold one until the state rules for
-	// them exist.
-	ErrPQNotYetAccepted = errors.New("post-quantum keys are not accepted yet")
 )
 
 // Commitments and reveals.

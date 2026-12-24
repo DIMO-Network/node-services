@@ -164,7 +164,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 
 	land := func(d string, op *did.Operation, prev string) string {
 		t.Helper()
-		acc, err := v.CheckReplay(ctx, d, op, time.Now())
+		acc, err := v.CheckReplay(ctx, d, op, time.Now(), nil)
 		require.NoError(t, err)
 		_, err = st.AppendAfter(ctx, d, prev, acc.CID, op)
 		require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 	// A genesis that carries the marker.
 	gk := newAppKey(t)
 	gen, gd := gk.genesis(t, deleteMarker("hard"))
-	_, err := v.CheckSubmission(ctx, gd, gen, time.Now())
+	_, err := v.CheckSubmission(ctx, gd, gen, time.Now(), nil)
 	rej, ok := IsRejection(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, http.StatusBadRequest, rej.Status)
@@ -191,10 +191,10 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 			k := newAppKey(t)
 			op, d := carGenesis(t, k)
 			ts := tombstone(k, t, land(d, op, ""), services)
-			for entry, check := range map[string]func(context.Context, string, *did.Operation, time.Time) (*Accepted, error){
+			for entry, check := range map[string]func(context.Context, string, *did.Operation, time.Time, *time.Time) (*Accepted, error){
 				"submission": v.CheckSubmission, "replay": v.CheckReplay,
 			} {
-				_, err := check(ctx, d, ts, time.Now())
+				_, err := check(ctx, d, ts, time.Now(), nil)
 				rej, ok := IsRejection(err)
 				require.True(t, ok, "%s: %v", entry, err)
 				assert.Equal(t, http.StatusBadRequest, rej.Status, entry)
@@ -208,7 +208,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 		op, d := k.genesis(t, map[string]did.Service{})
 		head := land(d, op, "")
 		ts := tombstone(k, t, head, deleteMarker("hard"))
-		_, err := v.CheckSubmission(ctx, d, ts, time.Now())
+		_, err := v.CheckSubmission(ctx, d, ts, time.Now(), nil)
 		_, ok := IsRejection(err)
 		require.True(t, ok, "%v", err)
 		land(d, ts, head)
@@ -220,7 +220,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 		head := land(d, op, "")
 		ts := tombstone(k, t, head, deleteMarker("hard"))
 		ts.EffectiveAt = strPtr(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)) // after signing
-		_, err := v.CheckReplay(ctx, d, ts, time.Now())
+		_, err := v.CheckReplay(ctx, d, ts, time.Now(), nil)
 		_, ok := IsRejection(err)
 		assert.True(t, ok, "%v", err)
 	})
@@ -276,7 +276,7 @@ func TestSubmitPriorEraMarkerRefusedOnGenesis(t *testing.T) {
 			assert.Contains(t, string(body), "invalid create operation")
 			assert.Contains(t, string(body), control.PriorEraServiceID)
 
-			_, err = NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), d, op, time.Now())
+			_, err = NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), d, op, time.Now(), nil)
 			require.NoError(t, err, "replay does not run the marker rules")
 		})
 	}

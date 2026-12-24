@@ -189,7 +189,7 @@ func TestSubmitMoveRefusesACommitmentTheLogHeld(t *testing.T) {
 			assert.Contains(t, string(body), "already held")
 
 			// A mirror holds stored history to the same rule.
-			_, err := NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), car, op, now)
+			_, err := NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), car, op, now, nil)
 			rej, ok := IsRejection(err)
 			require.True(t, ok, "%v", err)
 			assert.Equal(t, http.StatusBadRequest, rej.Status)
