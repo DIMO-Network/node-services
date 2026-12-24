@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -159,7 +160,7 @@ func startNATS(t *testing.T) string {
 // A car's readings, one payload too large for its row, come back through dq. Then all
 // are stopped as pods are.
 func TestNodeOnAWS(t *testing.T) {
-	const bucket = "node"
+	const bucket, kmsKey = "node", "arn:aws:kms:" + s3test.Region + ":000000000000:key/00000000-0000-0000-0000-000000000000"
 	role := s3test.StartRole(t, s3test.Start(t, bucket), time.Hour)
 	nats := startNATS(t)
 	secret := make([]byte, 32)
@@ -170,7 +171,8 @@ func TestNodeOnAWS(t *testing.T) {
 	}
 	// What the pods of din and dq share.
 	storage := []string{"S3_AWS_REGION=" + s3test.Region, "S3_ENDPOINT=" + role.Endpoint, "BLOB_BUCKET=" + bucket, "DUCKLAKE_DATA_PATH=s3://" + bucket + "/lake/",
-		"LAKE_ENCRYPTION_ENABLED=true", "BLOB_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(secret), "DUCKDB_TEMP_DIRECTORY=" + spill, "NATS_URL=" + nats}
+		"LAKE_ENCRYPTION_ENABLED=true", "BLOB_ENCRYPTION_KEY=" + base64.StdEncoding.EncodeToString(secret), "DUCKDB_TEMP_DIRECTORY=" + spill, "NATS_URL=" + nats,
+		"S3_KMS_KEY_ID=" + kmsKey}
 	c := newCustomer(t, 20, 40, "1s")
 	for k, v := range roleEnv(t, c, role) {
 		storage = append(storage, k+"="+v)
@@ -178,7 +180,6 @@ func TestNodeOnAWS(t *testing.T) {
 	din := append([]string{"NATS_MODE=external", "BLOB_PREFIX=cloudevent/blobs/", "DECODESTREAM_ENABLED=true", "FINGERPRINT_VALIDATION=true",
 		"LAKE_MAINTENANCE_ENABLED=false", "LAKE_MAINTENANCE_INTERVAL=2s", "LAKE_SNAPSHOT_RETENTION=72h", "LAKE_TARGET_FILE_SIZE=512MB", "LAKE_ROW_GROUP_SIZE=16384",
 		"LAKE_WRITER_CONNECTIONS=2", "DUCKDB_MAX_TEMP_DIRECTORY_SIZE=4608MiB", "DUCKDB_MEMORY_LIMIT=1GB", "GOMEMLIMIT=980MiB", "NATS_STREAM_MAX_BYTES=268435456", "SIGNALS_MAX_BYTES=268435456", "EVENTS_MAX_BYTES=268435456",
-		"S3_KMS_KEY_ID=arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000",
 		"DOCUMENT_SIZE_THRESHOLD=20000"}, storage...) // a node's is 1 MiB
 
 	c.dinEnv = append(din, "ERASE_DIRECTORY_URL=")
@@ -296,6 +297,7 @@ func TestNodeOnAWS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, blobs.Contents, 1, "din put the large payload in the bucket")
 	assert.Zero(t, role.Refused(), "requests to S3 without the role's credentials")
+	assert.Equal(t, []string{kmsKey}, slices.Collect(maps.Keys(role.KMSKeys())), "every object is under the node's key")
 
 	for _, cmd := range stops {
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))

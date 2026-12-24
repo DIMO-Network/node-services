@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,17 +15,16 @@ import (
 // A pod's role credentials last about an hour, dq runs for weeks: the lake must be
 // readable and writable after they ran out. This is a role as EKS Pod Identity gives
 // it. With a token file (IRSA) only the first step differs, where DuckDB trades the
-// token for credentials, and that is unproven here: DuckDB asks AWS itself, wherever
-// the environment points.
+// token for credentials: the relay's e2e test on the images has that.
 func TestLake_OutlivesTheRolesCredentials(t *testing.T) {
-	const lifetime = 3 * time.Second
+	const lifetime, kmsKey = 3 * time.Second, "arn:aws:kms:eu-central-1:000000000000:key/1"
 	role := s3test.StartRole(t, s3test.Start(t, "lake"), lifetime)
 	for k, v := range role.PodIdentity() {
 		t.Setenv(k, v)
 	}
 	svc, err := duck.NewService(duck.Config{
 		DuckLakeEnabled: true, CatalogDSN: t.TempDir() + "/lake.ducklake", DataPath: "s3://lake/lake/",
-		S3Enabled: true, S3AWSRegion: s3test.Region, S3Endpoint: role.Endpoint,
+		S3Enabled: true, S3AWSRegion: s3test.Region, S3Endpoint: role.Endpoint, S3KMSKeyID: kmsKey,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
@@ -37,4 +38,5 @@ func TestLake_OutlivesTheRolesCredentials(t *testing.T) {
 	require.NoError(t, svc.DB().QueryRowContext(t.Context(), "SELECT count(i) FROM lake.main.t WHERE i >= 0").Scan(&n))
 	assert.Equal(t, 200000, n)
 	assert.Greater(t, role.Issued(), 1)
+	assert.Equal(t, []string{kmsKey}, slices.Collect(maps.Keys(role.KMSKeys())), "both files are under the node's key")
 }

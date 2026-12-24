@@ -31,7 +31,7 @@ func run(ctx context.Context, in io.Reader) error {
 		return err
 	}
 	blobs, err := s3client.New(ctx, s3client.Config{Bucket: s.BlobBucket, Region: s.S3Region, Endpoint: s.S3Endpoint,
-		AccessKeyID: s.S3AccessKeyID, SecretAccessKey: s.S3SecretAccessKey})
+		AccessKeyID: s.S3AccessKeyID, SecretAccessKey: s.S3SecretAccessKey, KMSKeyID: s.S3KMSKeyID})
 	if err != nil {
 		return err
 	}
@@ -51,7 +51,7 @@ func run(ctx context.Context, in io.Reader) error {
 		events = append(events, stored)
 	}
 	lk, err := lake.Open(ctx, lake.Config{CatalogDSN: s.LakeCatalogDSN, DataPath: s.LakeDataPath, S3Region: s.S3Region, S3Endpoint: s.S3Endpoint,
-		S3AccessKeyID: s.S3AccessKeyID, S3SecretAccessKey: s.S3SecretAccessKey})
+		S3AccessKeyID: s.S3AccessKeyID, S3SecretAccessKey: s.S3SecretAccessKey, S3KMSKeyID: s.S3KMSKeyID})
 	if err != nil {
 		return err
 	}

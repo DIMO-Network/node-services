@@ -110,6 +110,9 @@ type Settings struct {
 	S3AWSRegion          string `yaml:"S3_AWS_REGION"`
 	S3AWSAccessKeyID     string `yaml:"S3_AWS_ACCESS_KEY_ID"`
 	S3AWSSecretAccessKey string `yaml:"S3_AWS_SECRET_ACCESS_KEY"`
+	// S3KMSKeyID is the ARN of the KMS key for the files that the materializer writes
+	// (S3 SSE-KMS), as din's setting of that name. Empty leaves the bucket's default.
+	S3KMSKeyID string `yaml:"S3_KMS_KEY_ID"`
 	// S3Endpoint is a custom endpoint (full URL, e.g. "http://minio:9000") for the
 	// aws-sdk S3 client that handles blob presign/download and the materializer blob
 	// GET. Empty uses AWS's default region-based resolution. Set it (path-style is
@@ -488,6 +491,9 @@ func (s *Settings) Validate() error {
 	}
 	if s.DIMORegistryChainID == 0 {
 		return fmt.Errorf("DIMO_REGISTRY_CHAIN_ID must be non-zero (missing or malformed env?)")
+	}
+	if k := s.S3KMSKeyID; k != "" && (!strings.HasPrefix(k, "arn:") || !strings.Contains(k, ":kms:")) {
+		return fmt.Errorf("S3_KMS_KEY_ID must be a KMS key ARN (arn:aws:kms:...), got %q", k)
 	}
 	if s.BlobEncryptionKey != "" {
 		// Fail fast on a malformed key rather than 500ing on the first blob read.

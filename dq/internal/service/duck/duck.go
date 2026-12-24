@@ -412,6 +412,9 @@ func createS3SecretSQL(cfg Config) string {
 	if cfg.S3AWSRegion != "" {
 		params = append(params, fmt.Sprintf("REGION %s", sqlString(cfg.S3AWSRegion)))
 	}
+	if cfg.S3KMSKeyID != "" {
+		params = append(params, fmt.Sprintf("KMS_KEY_ID %s", sqlString(cfg.S3KMSKeyID)))
+	}
 
 	if cfg.S3Endpoint != "" {
 		endpoint := cfg.S3Endpoint

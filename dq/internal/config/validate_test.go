@@ -35,6 +35,7 @@ func TestSettingsValidate(t *testing.T) {
 		{"RATE_LIMIT_RPS negative", func(s *Settings) { s.RateLimitRPS = "-1" }},
 		{"RATE_LIMIT_BURST malformed", func(s *Settings) { s.RateLimitBurst = "4o" }},
 		{"TRUSTED_PROXIES malformed", func(s *Settings) { s.TrustedProxies = "10.0.0.0/8,traefik" }},
+		{"S3_KMS_KEY_ID bare key ID", func(s *Settings) { s.S3KMSKeyID = "1234abcd-12ab-34cd-56ef-1234567890ab" }},
 		{"MAX_OPERATION_PAYLOAD_BYTES negative", func(s *Settings) { s.MaxOperationPayloadBytes = -1 }},
 	}
 	for _, c := range cases {

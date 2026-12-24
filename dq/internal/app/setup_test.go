@@ -82,7 +82,9 @@ func TestBlobStore_ReportsBrokenCredentials(t *testing.T) {
 func TestLargePayload_WithNoKeysButARole(t *testing.T) {
 	role := s3test.StartRole(t, s3test.Start(t, "node"), time.Minute)
 	env := role.PodIdentity()
+	const kmsKey = "arn:aws:kms:eu-central-1:000000000000:key/1"
 	maps.Copy(env, map[string]string{
+		"S3_KMS_KEY_ID": kmsKey,
 		"S3_AWS_REGION": s3test.Region, "S3_ENDPOINT": role.Endpoint, "BLOB_BUCKET": "node",
 		"DUCKLAKE_CATALOG_DSN": filepath.Join(t.TempDir(), "lake.ducklake"), "DUCKLAKE_DATA_PATH": "s3://node/lake/",
 	})
@@ -108,7 +110,7 @@ func TestLargePayload_WithNoKeysButARole(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 
 	settings := &config.Settings{DuckLakeCatalogDSN: env["DUCKLAKE_CATALOG_DSN"], DuckLakeDataPath: env["DUCKLAKE_DATA_PATH"],
-		BlobBucket: "node", S3AWSRegion: s3test.Region, S3Endpoint: role.Endpoint}
+		BlobBucket: "node", S3AWSRegion: s3test.Region, S3Endpoint: role.Endpoint, S3KMSKeyID: kmsKey}
 	duckSvc, _, runner, err := buildDuckLakeMaterializer(settings, time.Second, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = duckSvc.Close() })
@@ -122,6 +124,10 @@ func TestLargePayload_WithNoKeysButARole(t *testing.T) {
 			"SELECT value_number FROM lake.signals WHERE subject = ? AND name = 'speed'", subject).Scan(&speed), subject)
 		assert.Equal(t, want, speed)
 	}
+	// Enough rows for a file; the few above are in the catalog.
+	_, err = duckSvc.DB().ExecContext(t.Context(), "CREATE TABLE lake.main.many AS SELECT range AS i FROM range(1000)")
+	require.NoError(t, err)
+	assert.Equal(t, []string{kmsKey}, slices.Collect(maps.Keys(role.KMSKeys())), "din's and the materializer's files are under the node's key")
 
 	blobs, err := blobStoreFromSettings(settings)
 	require.NoError(t, err)

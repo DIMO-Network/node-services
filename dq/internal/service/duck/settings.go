@@ -74,6 +74,9 @@ type Config struct {
 	S3AWSAccessKeyID string `yaml:"S3_AWS_ACCESS_KEY_ID"`
 	// S3AWSSecretAccessKey is the secret for S3AWSAccessKeyID.
 	S3AWSSecretAccessKey string `yaml:"S3_AWS_SECRET_ACCESS_KEY"`
+	// S3KMSKeyID is the KMS key (ARN) of the files DuckDB writes. Empty means the
+	// bucket's default.
+	S3KMSKeyID string `yaml:"S3_KMS_KEY_ID"`
 	// S3Endpoint is a custom S3 endpoint (e.g. MinIO). May include an
 	// http:// or https:// scheme; http disables SSL. When set, url_style=path is used.
 	S3Endpoint string `yaml:"S3_ENDPOINT"`
