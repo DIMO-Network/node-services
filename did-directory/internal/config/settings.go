@@ -129,9 +129,11 @@ const (
 // DefaultMaxOperationsPerDID is MAX_OPERATIONS_PER_DID when it is not set.
 const DefaultMaxOperationsPerDID = 1000
 
-// LoadConfig reads a YAML settings file and returns the parsed Settings.
-// Environment variables override YAML values when set.
-func LoadConfig(path string) (*Settings, error) {
+// Read reads a YAML settings file, which need not exist, and the environment
+// variables that name a database and a registry. Those override the file when
+// set. It checks nothing: LoadConfig does, for a server. A command that needs
+// less calls the Load methods for what it needs.
+func Read(path string) (*Settings, error) {
 	s := &Settings{
 		Port:                8080,
 		MonitoringPort:      8888,
@@ -149,13 +151,54 @@ func LoadConfig(path string) (*Settings, error) {
 		}
 	}
 
-	// Environment variable overrides.
+	for name, dst := range map[string]*string{"DATABASE_URL": &s.DatabaseURL, "REGISTRY_NETWORK": &s.RegistryNetwork, "UPSTREAM_URL": &s.UpstreamURL} {
+		if v := os.Getenv(name); v != "" {
+			*dst = v
+		}
+	}
+	for name, dst := range map[string]*string{
+		"REGISTRY_ROOT_KEYS":         &s.RegistryRootKeys,
+		"REGISTRY_ROOT_KEYS_FILE":    &s.RegistryRootKeysFile,
+		"REGISTRY_ENTRIES_FILE":      &s.RegistryEntriesFile,
+		"RECEIPT_KEY_KMS_CIPHERTEXT": &s.ReceiptKeyKMSCiphertext,
+		"RECEIPT_KEY_SEED_FILE":      &s.ReceiptKeySeedFile,
+	} {
+		if v, ok := os.LookupEnv(name); ok {
+			*dst = v
+		}
+	}
+	return s, nil
+}
+
+// DatabaseURL is the DATABASE_URL of the environment or, without one, of the
+// settings file at path. It reads nothing else, so no other setting can be the
+// reason that it fails: the freeze of a registry goes by it alone.
+func DatabaseURL(path string) (string, error) {
 	if v := os.Getenv("DATABASE_URL"); v != "" {
-		s.DatabaseURL = v
+		return v, nil
 	}
-	if v := os.Getenv("REGISTRY_NETWORK"); v != "" {
-		s.RegistryNetwork = v
+	var s struct {
+		DatabaseURL string `yaml:"DATABASE_URL"`
 	}
+	if data, err := os.ReadFile(path); err == nil {
+		if err := yaml.Unmarshal(data, &s); err != nil {
+			return "", fmt.Errorf("DATABASE_URL is not set, and %s cannot be read for it: %w", path, err)
+		}
+	}
+	if s.DatabaseURL == "" {
+		return "", errors.New("DATABASE_URL is required: the registry's database")
+	}
+	return s.DatabaseURL, nil
+}
+
+// LoadConfig reads a YAML settings file and returns the parsed Settings.
+// Environment variables override YAML values when set.
+func LoadConfig(path string) (*Settings, error) {
+	s, err := Read(path)
+	if err != nil {
+		return nil, err
+	}
+	// Environment variable overrides.
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			s.Port = p
@@ -183,18 +226,10 @@ func LoadConfig(path string) (*Settings, error) {
 		}
 		s.ExportPageSize = n
 	}
-	if v := os.Getenv("UPSTREAM_URL"); v != "" {
-		s.UpstreamURL = v
-	}
 	for _, e := range []struct {
 		name string
 		dst  *string
 	}{
-		{"REGISTRY_ROOT_KEYS", &s.RegistryRootKeys},
-		{"REGISTRY_ROOT_KEYS_FILE", &s.RegistryRootKeysFile},
-		{"REGISTRY_ENTRIES_FILE", &s.RegistryEntriesFile},
-		{"RECEIPT_KEY_KMS_CIPHERTEXT", &s.ReceiptKeyKMSCiphertext},
-		{"RECEIPT_KEY_SEED_FILE", &s.ReceiptKeySeedFile},
 		{"RATE_LIMIT_RPS", &s.RateLimitRPS},
 		{"RATE_LIMIT_BURST", &s.RateLimitBurst},
 		{"WRITE_RATE_LIMIT_RPS", &s.WriteRateLimitRPS},
@@ -231,14 +266,16 @@ func LoadConfig(path string) (*Settings, error) {
 		}
 	}
 
-	if s.RegistryNetwork == "" {
-		return nil, errors.New("REGISTRY_NETWORK is required: prod, or the name of the network this registry serves")
+	if err := s.LoadRoots(); err != nil {
+		return nil, err
 	}
-	if err := did.ValidateNetwork(s.RegistryNetwork); err != nil {
-		return nil, fmt.Errorf("REGISTRY_NETWORK: %w", err)
+	// A mirror gets the entries from the registry.
+	if s.RegistryEntriesFile != "" || s.UpstreamURL == "" {
+		if err := s.LoadEntries(); err != nil {
+			return nil, err
+		}
 	}
-
-	if err := s.loadRegistry(); err != nil {
+	if err := s.LoadReceiptKey(); err != nil {
 		return nil, err
 	}
 
@@ -259,8 +296,15 @@ func LoadConfig(path string) (*Settings, error) {
 	return s, nil
 }
 
-// loadRegistry fills in RootPins, RegistryEntries and the receipt key.
-func (s *Settings) loadRegistry() error {
+// LoadRoots checks the network and fills in RootPins, the two that registry
+// entries are judged by.
+func (s *Settings) LoadRoots() error {
+	if s.RegistryNetwork == "" {
+		return errors.New("REGISTRY_NETWORK is required: prod, or the name of the network this registry serves")
+	}
+	if err := did.ValidateNetwork(s.RegistryNetwork); err != nil {
+		return fmt.Errorf("REGISTRY_NETWORK: %w", err)
+	}
 	name, roots := "REGISTRY_ROOT_KEYS", []byte(s.RegistryRootKeys)
 	switch {
 	case s.RegistryRootKeys != "" && s.RegistryRootKeysFile != "":
@@ -279,25 +323,33 @@ func (s *Settings) loadRegistry() error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
-	if s.RegistryEntriesFile == "" && s.UpstreamURL == "" {
-		return errors.New("REGISTRY_ENTRIES_FILE is required on a registry: the signed entries that its store must hold before it takes a write")
-	}
-	if s.RegistryEntriesFile != "" {
-		data, err := os.ReadFile(s.RegistryEntriesFile)
-		if err == nil {
-			s.RegistryEntries, err = did.DecodeSignedEntries(data)
-		}
-		if err != nil {
-			return fmt.Errorf("REGISTRY_ENTRIES_FILE: %w", err)
-		}
-	}
-
-	return s.loadReceiptKey()
+	return nil
 }
 
-// loadReceiptKey fills in WrappedReceiptKey or ReceiptKey. A registry without
+// LoadEntries fills in RegistryEntries.
+func (s *Settings) LoadEntries() error {
+	if s.RegistryEntriesFile == "" {
+		return errors.New("REGISTRY_ENTRIES_FILE is required on a registry: the signed entries that its store must hold before it takes a write")
+	}
+	var err error
+	if s.RegistryEntries, err = ReadEntries(s.RegistryEntriesFile); err != nil {
+		return fmt.Errorf("REGISTRY_ENTRIES_FILE: %w", err)
+	}
+	return nil
+}
+
+// ReadEntries reads the list of signed registry entries in the file at path.
+func ReadEntries(path string) ([]did.SignedEntry, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return did.DecodeSignedEntries(data)
+}
+
+// LoadReceiptKey fills in WrappedReceiptKey or ReceiptKey. A registry without
 // either passes: a command that signs no receipt needs none.
-func (s *Settings) loadReceiptKey() error {
+func (s *Settings) LoadReceiptKey() error {
 	const wrapped, file = "RECEIPT_KEY_KMS_CIPHERTEXT", "RECEIPT_KEY_SEED_FILE"
 	hasWrapped, hasFile := s.ReceiptKeyKMSCiphertext != "", s.ReceiptKeySeedFile != ""
 	var err error

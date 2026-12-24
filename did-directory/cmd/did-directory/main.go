@@ -17,6 +17,15 @@ import (
 )
 
 func main() {
+	// What runs in a pod or a Job starts the server, unless its first word says that
+	// it is a command about the registry.
+	if len(os.Args) > 1 && os.Args[1] == "registry" {
+		os.Exit(newRegistryTool().run(context.Background(), os.Args[2:]))
+	}
+	serve()
+}
+
+func serve() {
 	settingsFile := flag.String("settings", "settings.yaml", "path to settings file")
 	flag.Parse()
 

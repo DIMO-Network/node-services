@@ -412,10 +412,28 @@ type Held struct {
 // caller's mistake, an error with no sentinel: the entry would be judged at a
 // time that no reader can judge it at.
 func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, held Held) (*RegistryState, error) {
+	next, err := s.Preview(&e.Entry, seq, at, held)
+	if err != nil {
+		return nil, err
+	}
+	if n, want := len(e.Sigs), SignaturesNeeded(e.Entry.Kind); n != want {
+		return nil, fmt.Errorf("%w: %d root signatures, %s takes %d", ErrRegistryEntry, n, e.Entry.Kind, want)
+	}
+	if err := s.VerifyRootSigs(e); err != nil {
+		return nil, err
+	}
+	next.applied[len(next.applied)-1].sigs = slices.Clone(e.Sigs)
+	return next, nil
+}
+
+// Preview is Next for an entry that no root has signed yet, or not all of them.
+// It is for the tool that signs entries: whoever is asked to sign one sees what
+// it would do, and does not sign one that could never be stored. The state it
+// returns is no log's, because nothing says that the roots agree.
+func (s *RegistryState) Preview(entry *RegistryEntry, seq int64, at time.Time, held Held) (*RegistryState, error) {
 	if t, err := ParseCreatedAt(FormatCreatedAt(at)); err != nil || !t.Equal(at) {
 		return nil, fmt.Errorf("no createdAt says %s: cut it to microseconds", at.UTC().Format(time.RFC3339Nano))
 	}
-	entry := &e.Entry
 	held.Head = max(held.Head, s.lastSeq())
 	if err := s.checkPlace(entry, seq, at, held.Head); err != nil {
 		return nil, err
@@ -427,7 +445,7 @@ func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, held Held)
 
 	next := *s
 	next.at = at
-	next.applied = append(slices.Clip(s.applied), appliedEntry{hash: entry.Hash(), seq: seq, sigs: slices.Clone(e.Sigs)})
+	next.applied = append(slices.Clip(s.applied), appliedEntry{hash: entry.Hash(), seq: seq})
 	next.keys = slices.Clone(s.keys)
 	switch {
 	case entry.Kind == KindSunset:
@@ -452,9 +470,6 @@ func (s *RegistryState) Next(e *SignedEntry, seq int64, at time.Time, held Held)
 			return nil, fmt.Errorf("%w: the pinned hash of entry %d is %s, this one's is %s",
 				ErrRegistryEntry, entry.N, p.HashAtToN, next.Hash())
 		}
-	}
-	if err := s.checkSignatures(e); err != nil {
-		return nil, err
 	}
 	return &next, nil
 }
@@ -565,23 +580,24 @@ func (s *RegistryState) retire(before *RegistryState, e *RegistryEntry, pub *did
 	return nil
 }
 
-// checkSignatures checks e's signatures by the roots in force in s, the state
-// before e. One stolen root must not be able to change the set of roots, nor to
-// replace the receipt keys by an entry that needs none of them, so those take
-// two.
-func (s *RegistryState) checkSignatures(e *SignedEntry) error {
-	want := 1
-	if e.Entry.Kind == KindRootKey || e.Entry.Kind == KindReceiptRecovery {
-		want = 2
+// SignaturesNeeded is how many different roots sign an entry of that kind. One
+// stolen root must not be able to change the set of roots, nor to replace the
+// receipt keys by an entry that needs none of them, so those take two.
+func SignaturesNeeded(kind string) int {
+	if kind == KindRootKey || kind == KindReceiptRecovery {
+		return 2
 	}
-	if len(e.Sigs) != want {
-		return fmt.Errorf("%w: %d root signatures, %s takes %d", ErrRegistryEntry, len(e.Sigs), e.Entry.Kind, want)
-	}
-	if want == 2 && e.Sigs[0].Root == e.Sigs[1].Root {
-		return fmt.Errorf("%w: one root signed it twice", ErrRegistryEntry)
-	}
+	return 1
+}
+
+// VerifyRootSigs checks the signatures that e has, however many, as those of the
+// entry after s: each is over e and by another root in force.
+func (s *RegistryState) VerifyRootSigs(e *SignedEntry) error {
 	msg := e.Entry.signingBytes()
 	for i, sig := range e.Sigs {
+		if slices.ContainsFunc(e.Sigs[:i], func(o RootSig) bool { return o.Root == sig.Root }) {
+			return fmt.Errorf("%w: one root signed it twice", ErrRegistryEntry)
+		}
 		pub, ok := s.rootInForce(sig.Root, e.Entry.N)
 		if !ok {
 			return fmt.Errorf("%w: signature [%d] is by %s, no root in force at entry %d",
@@ -711,6 +727,49 @@ func (s *RegistryState) ReceiptKeyN(didKey string, seq int64) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// KeyStatus is a key that the entries named, and since when and up to where it
+// is valid.
+type KeyStatus struct {
+	Kind, Key string
+	N         int64  // the entry that authorized it, 0 for a pinned root that an entry retired
+	LastSeq   *int64 // the last record it is valid for, nil while it is in force
+}
+
+// Keys returns every key that an entry named, in the order of the entries. It has
+// no root that is only pinned: Roots returns those that sign.
+func (s *RegistryState) Keys() []KeyStatus {
+	out := make([]KeyStatus, 0, len(s.keys))
+	for _, k := range s.keys {
+		status := KeyStatus{Kind: k.kind, Key: k.key, N: k.n}
+		if k.lastSeq != nil {
+			last := *k.lastSeq
+			status.LastSeq = &last
+		}
+		out = append(out, status)
+	}
+	return out
+}
+
+// Roots returns the did:keys that may sign the next entry: the pinned ones in the
+// order of the pins, then those that an entry added.
+func (s *RegistryState) Roots() []string {
+	var out []string
+	add := func(key string) {
+		if _, ok := s.rootInForce(key, s.N()+1); ok && !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	for _, p := range s.pins {
+		add(p.Key)
+	}
+	for _, k := range s.keys {
+		if k.kind == KindRootKey {
+			add(k.key)
+		}
+	}
+	return out
 }
 
 // PinsReached reports whether the log has come to the end of every pinned

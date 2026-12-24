@@ -1196,3 +1196,84 @@ func TestNewRegistryStateChecksItsInput(t *testing.T) {
 	_, err = s.Next(l.signed(l.add(KindReceiptKey, l.k1)), 1, l.at, Held{})
 	assert.ErrorIs(t, err, ErrRegistryEntry)
 }
+
+// Whoever signs an entry sees first what it would do: the state it would lead to,
+// by every rule but the one that counts and checks signatures.
+func TestPreview(t *testing.T) {
+	l := startedLog(t)
+	r3 := rootSigner(t, 3)
+	add := l.add(KindRootKey, r3)
+	after, err := l.state.Preview(&add, l.seq, l.at, l.held(0))
+	require.NoError(t, err)
+	assert.Equal(t, []string{l.r1.DIDKey(), l.r2.DIDKey(), r3.DIDKey()}, after.Roots())
+	assert.Equal(t, []string{l.r1.DIDKey(), l.r2.DIDKey()}, l.state.Roots(), "the state before stays as it is")
+	real, err := l.try(add, 0)
+	require.NoError(t, err)
+	assert.Equal(t, real.Hash(), after.Hash())
+	assert.Equal(t, real.Keys(), after.Keys())
+
+	// Each of the other rules holds.
+	for name, e := range map[string]RegistryEntry{
+		"no sunset to clear":   l.sunset(""),
+		"the only receipt key": l.retire(KindReceiptKey, l.k1, 5),
+		"another network":      func() RegistryEntry { e := l.sunset("2030-01-01T00:00:00Z"); e.Network = "const1"; return e }(),
+	} {
+		_, err := l.state.Preview(&e, l.seq, l.at, l.held(1))
+		assert.ErrorIs(t, err, ErrRegistryEntry, name)
+	}
+	stranding := l.retire(KindReceiptKey, l.k1, 5)
+	l.apply(l.add(KindReceiptKey, receiptSigner(t, 12)), 0)
+	stranding.N, stranding.Prev = l.state.N()+1, l.state.Hash()
+	_, err = l.state.Preview(&stranding, l.seq, l.at, l.held(7))
+	assert.ErrorIs(t, err, ErrRegistryEntry, "the key signed up to 7")
+}
+
+// The holder of the second root checks the first one's signature before signing.
+func TestVerifyRootSigs(t *testing.T) {
+	l := startedLog(t)
+	e := l.add(KindRootKey, rootSigner(t, 3))
+	assert.Equal(t, 2, SignaturesNeeded(KindRootKey))
+	assert.Equal(t, 2, SignaturesNeeded(KindReceiptRecovery))
+	for _, kind := range []string{KindSunset, KindReceiptKey, KindCheckpointKey} {
+		assert.Equal(t, 1, SignaturesNeeded(kind))
+	}
+	assert.NoError(t, l.state.VerifyRootSigs(l.signed(e, l.r1)), "one of the two")
+	assert.NoError(t, l.state.VerifyRootSigs(l.signed(e, l.r2, l.r1)))
+	assert.ErrorIs(t, l.state.VerifyRootSigs(l.signed(e, l.r1, l.r1)), ErrRegistryEntry)
+	assert.ErrorIs(t, l.state.VerifyRootSigs(l.signed(e, rootSigner(t, 99))), ErrRegistryEntry)
+	other := l.signed(e, l.r1)
+	other.Entry.Key = ptr(rootSigner(t, 98).DIDKey())
+	assert.ErrorIs(t, l.state.VerifyRootSigs(other), ErrRegistryEntry, "a signature over another entry")
+}
+
+func TestStateListsKeysAndRoots(t *testing.T) {
+	l := emptyLog(t)
+	assert.Empty(t, l.state.Keys())
+	l.apply(l.add(KindReceiptKey, l.k1), 0)
+	k2, c1, r3 := receiptSigner(t, 12), receiptSigner(t, 13), rootSigner(t, 3)
+	l.apply(l.add(KindReceiptKey, k2), 0)
+	l.apply(l.retire(KindReceiptKey, l.k1, 15), 15)
+	l.apply(l.add(KindCheckpointKey, c1), 0)
+	l.apply(l.add(KindRootKey, r3), 0)
+	last := l.seq - 10
+	l.apply(l.retire(KindRootKey, l.r1, last), 0, l.r2, r3)
+	assert.Equal(t, []KeyStatus{
+		{Kind: KindReceiptKey, Key: l.k1.DIDKey(), N: 1, LastSeq: ptr(int64(15))},
+		{Kind: KindReceiptKey, Key: k2.DIDKey(), N: 2},
+		{Kind: KindCheckpointKey, Key: c1.DIDKey(), N: 4},
+		{Kind: KindRootKey, Key: r3.DIDKey(), N: 5},
+		{Kind: KindRootKey, Key: l.r1.DIDKey(), LastSeq: &last}, // pinned: no entry authorized it
+	}, l.state.Keys())
+	assert.Equal(t, []string{l.r2.DIDKey(), r3.DIDKey()}, l.state.Roots())
+
+	// A caller that changes what it was given does not change the state.
+	*l.state.Keys()[0].LastSeq = 99
+	assert.Equal(t, int64(15), *l.state.Keys()[0].LastSeq)
+
+	// A window that has not begun, or has ended, is none in force.
+	pins := []RootPin{{Key: l.r1.DIDKey(), FromN: 1}, {Key: l.r2.DIDKey(), FromN: 1}, {Key: r3.DIDKey(), FromN: 3}}
+	l = startedLog(t, pins...)
+	assert.Equal(t, []string{l.r1.DIDKey(), l.r2.DIDKey()}, l.state.Roots(), "for entry 2")
+	l.apply(l.add(KindReceiptKey, k2), 0)
+	assert.Equal(t, []string{l.r1.DIDKey(), l.r2.DIDKey(), r3.DIDKey()}, l.state.Roots(), "for entry 3")
+}

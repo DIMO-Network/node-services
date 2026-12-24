@@ -563,9 +563,11 @@ func (s *PostgresStore) SetFreeze(ctx context.Context, f *Freeze) error {
 	return nil
 }
 
-func (s *PostgresStore) Freeze(ctx context.Context) (*Freeze, error) {
+func (s *PostgresStore) Freeze(ctx context.Context) (*Freeze, error) { return readFreeze(ctx, s.pool) }
+
+func readFreeze(ctx context.Context, q querier) (*Freeze, error) {
 	var f Freeze
-	err := s.pool.QueryRow(ctx, `SELECT at, reason FROM registry_freeze`).Scan(&f.At, &f.Reason)
+	err := q.QueryRow(ctx, `SELECT at, reason FROM registry_freeze`).Scan(&f.At, &f.Reason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil //nolint:nilnil // no freeze is not an error (Store.Freeze)
 	}
