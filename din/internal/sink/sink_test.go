@@ -363,3 +363,33 @@ func TestSink_DurablyBrokenWriterRestartsPod(t *testing.T) {
 		t.Fatal("Run did not trip the commit-failure backstop")
 	}
 }
+
+// A commit that is late, but comes back, is not a hang.
+func TestSink_WaitsTwiceTheDeadline(t *testing.T) {
+	t.Parallel()
+	js, cons := setup(t)
+	const timeout = time.Second
+	stalled := make(chan string, 1)
+	w := &lateWriter{late: 3 * timeout / 2}
+	s := sink.New(sink.Config{MaxAge: 50 * time.Millisecond, MinFlushBytes: 1, FlushTimeout: timeout,
+		Stalled: func(what string) { stalled <- what }}, cons, w, zerolog.Nop())
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	require.NoError(t, stream.NewPublisher(js, 1).Publish(ctx, event("e1", "dimo.status", "did:erc721:137:0xA:1", time.Now())))
+	require.Eventually(t, func() bool { return w.totalEvents() == 1 }, 10*time.Second, 10*time.Millisecond)
+	stop()
+	require.NoError(t, <-done)
+	assert.Empty(t, stalled)
+}
+
+// lateWriter takes no notice of the deadline.
+type lateWriter struct {
+	memWriter
+	late time.Duration
+}
+
+func (w *lateWriter) WriteBundle(ctx context.Context, events []cloudevent.StoredEvent) error {
+	time.Sleep(w.late)
+	return w.memWriter.WriteBundle(ctx, events)
+}

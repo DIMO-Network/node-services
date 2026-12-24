@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/DIMO-Network/node-services/internal/s3test"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,6 +51,10 @@ func TestLake_OpensWithTheImagesExtensions(t *testing.T) {
 				lk, err := lake.Open(t.Context(), cfg)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = lk.Close() })
+				var itself bool
+				require.NoError(t, lk.DB().QueryRowContext(t.Context(),
+					"SELECT current_setting('autoinstall_known_extensions') OR current_setting('autoload_known_extensions')").Scan(&itself))
+				assert.False(t, itself, "DuckDB fetches or loads what nobody asked for")
 				w, err := lk.NewWriter(t.Context(), lake.RawTable)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = w.Close() })

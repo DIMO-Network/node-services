@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -360,6 +361,20 @@ func TestMaintainer_NoticesAStalledStep(t *testing.T) {
 	}
 	require.NoError(t, m.Cycle(t.Context()))
 	require.Empty(t, stalled, "ten steps in 3 s, none of them long")
+
+	// The steps beside the merge, too.
+	func() {
+		m.guard = stall.Watch("steps", m.stallLimit, m.cfg.Stalled)
+		defer m.guard.Stop()
+		for range 5 {
+			_, err := m.runStepWith(t.Context(), maintStep{"slow", ""}, func(context.Context, string) (int, error) {
+				time.Sleep(600 * time.Millisecond)
+				return 0, nil
+			})
+			require.NoError(t, err)
+		}
+	}()
+	require.Empty(t, stalled, "five steps in 3 s, none of them long")
 
 	resume := make(chan struct{})
 	mergeExecFaultHook = func(int) (int, error) { <-resume; return 0, nil }

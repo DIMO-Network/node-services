@@ -74,6 +74,10 @@ func TestSink_NoticesASilentCatalog(t *testing.T) {
 	lk, err := lake.Open(t.Context(), lake.Config{CatalogDSN: catalog.url, DataPath: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = lk.Close() })
+	// A host that is gone is noticed by the connections themselves.
+	var plain int
+	require.NoError(t, lk.DB().QueryRow("SELECT count(*) FROM duckdb_databases() WHERE path LIKE '%postgres://%' AND NOT (path LIKE '%keepalives_idle=%' AND path LIKE '%connect_timeout=%')").Scan(&plain))
+	assert.Zero(t, plain, "connections to the catalog without keepalives and a timeout")
 	w, err := lk.NewWriter(t.Context(), lake.RawTable)
 	require.NoError(t, err)
 

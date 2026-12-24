@@ -67,6 +67,10 @@ func TestLake_OpensWithTheImagesExtensions(t *testing.T) {
 				r, err := duck.NewService(cfg)
 				require.NoError(t, err)
 				defer r.Close() //nolint:errcheck
+				var itself bool
+				require.NoError(t, r.DB().QueryRowContext(t.Context(),
+					"SELECT current_setting('autoinstall_known_extensions') OR current_setting('autoload_known_extensions')").Scan(&itself))
+				assert.False(t, itself, "DuckDB fetches or loads what nobody asked for")
 				var n int
 				require.NoError(t, r.DB().QueryRowContext(t.Context(),
 					"SELECT count(*) FROM lake.main.t WHERE ST_Distance_Sphere(ST_Point(0, 0), ST_Point(0, i / 100000)) < 1000000").Scan(&n))
