@@ -31,7 +31,7 @@ import (
 
 const (
 	testRelayDID = "did:dimo:relayrelayrelayrelayrela"
-	testLink     = "https://login.dimo.org/connect-node?node=acme&code=s3cret"
+	testLink     = "https://login.dimo.org/connect-node#code=s3cret&node=acme"
 )
 
 // relayWorld is the controller's org host and DIMO's relay, as far as dimocli
@@ -295,8 +295,14 @@ func TestRelayConnect_AsksFirst(t *testing.T) {
 	assert.ErrorContains(t, err, "nothing was changed")
 	assert.Empty(t, w.took())
 	assert.Empty(t, w.f.book)
-	for _, bad := range []string{"", "https://login.dimo.org/connect-node", "acme", "https://login.dimo.org/connect-node?node=acme", "https://login.dimo.org/connect-node?node=acme&code=old", "https://x/?node=../vehicles&code=s3cret"} {
+	for _, bad := range []string{"", "https://login.dimo.org/connect-node", "acme", "https://login.dimo.org/connect-node#node=acme", "https://login.dimo.org/connect-node#code=old&node=acme", "https://x/#node=../vehicles&code=s3cret", "https://x/#node=acme&code=%zz"} {
 		assert.Error(t, w.f.connectAll(t.Context(), bad, []string{"1"}, yes), bad)
+	}
+	// A code in the query was sent to a web server: a right one is refused too.
+	for _, old := range []string{"https://login.dimo.org/connect-node?node=acme&code=s3cret", "https://login.dimo.org/connect-node?code=s3cret#code=s3cret&node=acme"} {
+		err := w.f.connectAll(t.Context(), old, []string{"1"}, yes)
+		assert.ErrorContains(t, err, "Get a new link")
+		assert.NotContains(t, err.Error(), "s3cret")
 	}
 	assert.Empty(t, w.took())
 }

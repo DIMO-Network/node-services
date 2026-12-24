@@ -347,7 +347,7 @@ func TestDimocli(t *testing.T) {
 	key := file(t, "owner.key", []byte("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")) // Hardhat's first test key
 	r.w.SetOwner(token, "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266")
 	fleet := file(t, "fleet.csv", []byte(fmt.Sprintf("token_id,name\n%d,van\n99,not ours\n", token)))
-	connect := []string{"relay", "connect", "-connect-url", "https://login.dimo.org/connect-node?node=acme&code=code", "-token-ids", fleet, "-owner-key-file", key}
+	connect := []string{"relay", "connect", "-connect-url", "https://login.dimo.org/connect-node#code=code&node=acme", "-token-ids", fleet, "-owner-key-file", key}
 
 	out, err := c.try(connect...) // and nobody answers the question
 	require.Error(t, err)

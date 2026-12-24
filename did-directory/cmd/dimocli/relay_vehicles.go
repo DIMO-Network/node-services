@@ -341,13 +341,21 @@ type target struct {
 	code     string
 }
 
-// target reads the connect link. The link's own host is never contacted.
+// target reads the connect link. The link's own host is never contacted. The code
+// is a secret and stands in the link's fragment, which a browser sends to nobody.
 func (f *fleet) target(ctx context.Context, link string) (*target, error) {
 	u, err := url.Parse(link)
-	if err != nil || u.Query().Get("node") == "" || u.Query().Get("code") == "" {
-		return nil, errors.New("-connect-url is not a connect link: copy the whole link from the node's page")
+	if err == nil && u.Query().Has("code") {
+		return nil, errors.New("this connect link is an old one, with its code where web servers can read and log it: whoever opened it has shown the code to one. Get a new link from the node's page in the DIMO console")
 	}
-	id, code := u.Query().Get("node"), u.Query().Get("code")
+	var in url.Values
+	if err == nil {
+		in, err = url.ParseQuery(u.EscapedFragment())
+	}
+	id, code := in.Get("node"), in.Get("code")
+	if err != nil || id == "" || code == "" {
+		return nil, errors.New("-connect-url is not a connect link: copy the whole link from the node's page, in quotes, with what follows the #")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Relay+"/v1/nodes/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
