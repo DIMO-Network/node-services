@@ -154,10 +154,10 @@ func TestSubmitDeleteMarker(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, string(body))
 }
 
-// The marker rules are rules for new operations: a mirror replaying history
-// (CheckReplay) does not run them, as it does not run the app profile's, and
-// resolution reads anything they would refuse as a plain tombstone.
-func TestReplayIgnoresMarkerRules(t *testing.T) {
+// Where a marker may appear is a rule for new operations: a mirror replaying
+// history (CheckReplay) does not run it, as it does not run the app profile's.
+// What a tombstone may carry is the format's rule, and holds on replay.
+func TestMarkerRulesOnReplay(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemoryStore()
 	v := NewValidator(st, did.NetworkProd, 0)
@@ -180,42 +180,26 @@ func TestReplayIgnoresMarkerRules(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rej.Status)
 	land(gd, gen, "")
 
-	// Any other service is state, which no tombstone carries, replayed or not.
+	// A tombstone's services are the exact marker or none, replayed or not.
 	for label, services := range map[string]map[string]did.Service{
 		"beside another service": {control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: "hard"}, "x": {Type: "Other", Endpoint: "y"}},
 		"type under another id":  {"delete": {Type: control.DeleteServiceType, Endpoint: "hard"}},
+		"endpoint HARD":          deleteMarker("HARD"),
+		"another type":           {control.DeleteServiceID: {Type: "Other", Endpoint: "hard"}},
 	} {
 		t.Run(label, func(t *testing.T) {
 			k := newAppKey(t)
 			op, d := carGenesis(t, k)
-			_, err := v.CheckReplay(ctx, d, tombstone(k, t, land(d, op, ""), services), time.Now())
-			rej, ok := IsRejection(err)
-			require.True(t, ok, "%v", err)
-			assert.Contains(t, rej.Body["error"], did.ErrTombstoneState.Error())
-		})
-	}
-
-	for label, services := range map[string]map[string]did.Service{
-		"endpoint HARD": deleteMarker("HARD"),
-		"another type":  {control.DeleteServiceID: {Type: "Other", Endpoint: "hard"}},
-	} {
-		t.Run(label, func(t *testing.T) {
-			k := newAppKey(t)
-			op, d := carGenesis(t, k)
-			head := land(d, op, "")
-			ts := tombstone(k, t, head, services)
-
-			_, err := v.CheckSubmission(ctx, d, ts, time.Now())
-			rej, ok := IsRejection(err)
-			require.True(t, ok, "%v", err)
-			assert.Equal(t, http.StatusBadRequest, rej.Status)
-
-			land(d, ts, head)
-			records, err := st.GetLog(ctx, d)
-			require.NoError(t, err)
-			state := resolveControlState(d, records)
-			assert.True(t, state.Deactivated)
-			assert.False(t, state.HardDeleted, "a marker submission refuses is never hard")
+			ts := tombstone(k, t, land(d, op, ""), services)
+			for entry, check := range map[string]func(context.Context, string, *did.Operation, time.Time) (*Accepted, error){
+				"submission": v.CheckSubmission, "replay": v.CheckReplay,
+			} {
+				_, err := check(ctx, d, ts, time.Now())
+				rej, ok := IsRejection(err)
+				require.True(t, ok, "%s: %v", entry, err)
+				assert.Equal(t, http.StatusBadRequest, rej.Status, entry)
+				assert.Contains(t, rej.Body["error"], did.ErrTombstoneState.Error(), entry)
+			}
 		})
 	}
 

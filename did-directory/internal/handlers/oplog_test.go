@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -120,7 +121,7 @@ func TestSubmit_LogByteBudget(t *testing.T) {
 	sized := func(size int) *did.Operation {
 		op := plainUpdate(o, "")
 		op.Prev = &o.head
-		op.AlsoKnownAs[0] = strings.Repeat("a", size-encodedLen(t, signOp(t, o.key, op)))
+		op.AlsoKnownAs[0] = strings.Repeat("a", size-encodedLen(t, optest.Sign(t, o.key, op)))
 		return op
 	}
 	over := sized(room + 1)
@@ -149,10 +150,10 @@ func TestSubmit_OperationSizeCapped(t *testing.T) {
 	f := newFixture(t)
 	big := "at://" + strings.Repeat("a", did.MaxOperationBytes)
 
-	key, dk := newSigner(t)
+	key, dk := optest.NewSigner(t)
 	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 		AlsoKnownAs: []string{big}, Services: map[string]did.Service{}}
-	signOp(t, key, gen)
+	optest.Sign(t, key, gen)
 	id, err := did.DeriveFromGenesis(gen)
 	require.NoError(t, err)
 	raw, err := json.Marshal(gen)
@@ -214,14 +215,14 @@ func TestResolve_HeadOnlyPathsReadOneRow(t *testing.T) {
 func TestResolve_ControlledDIDReadsTheLog(t *testing.T) {
 	st := &countingStore{Store: store.NewMemoryStore()}
 	f := newFixtureWith(t, st, 0)
-	key, dk := newSigner(t)
+	key, dk := optest.NewSigner(t)
 	salt, err := control.NewSalt()
 	require.NoError(t, err)
 	commitment, err := control.Commit(control.Opening{Controller: "did:dimo:avis", Era: 0, Salt: salt})
 	require.NoError(t, err)
 	gen := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, AlsoKnownAs: []string{},
 		Services: map[string]did.Service{}, ControlCommitment: &commitment}
-	signOp(t, key, gen)
+	optest.Sign(t, key, gen)
 	id, err := did.DeriveFromGenesis(gen)
 	require.NoError(t, err)
 	raw, err := json.Marshal(gen)
@@ -251,10 +252,10 @@ func TestSubmit_UnsignedUpdateReadsOnlyTheHead(t *testing.T) {
 	f := newFixtureWith(t, st, 0)
 	o := f.ownedDID()
 
-	intruder, _ := newSigner(t)
+	intruder, _ := optest.NewSigner(t)
 	op := plainUpdate(o)
 	op.Prev = &o.head
-	signOp(t, intruder, op)
+	optest.Sign(t, intruder, op)
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 
@@ -308,10 +309,10 @@ func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
 	o := f.ownedDID() // K1 is the rotation key
 	genesis := o.head
 
-	_, dk2 := newSigner(t)
+	_, dk2 := optest.NewSigner(t)
 	rotation := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk2},
 		VerificationMethods: map[string]string{"signing": dk2}, AlsoKnownAs: []string{}, Services: map[string]did.Service{}, Prev: &genesis}
-	signOp(t, o.key, rotation)
+	optest.Sign(t, o.key, rotation)
 	rotationCID, err := did.ComputeCID(rotation)
 	require.NoError(t, err)
 	st.inject = func() error {

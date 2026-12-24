@@ -1,4 +1,5 @@
-package mirror_test
+// Package optest signs DID operations for tests.
+package optest
 
 import (
 	"context"
@@ -13,8 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newSigner returns a signer for a new P-256 key, and its did:key.
-func newSigner(t testing.TB) (didkey.Signer, string) {
+// NewSigner returns a signer for a new P-256 key, and its did:key.
+func NewSigner(t testing.TB) (didkey.Signer, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -23,9 +24,8 @@ func newSigner(t testing.TB) (didkey.Signer, string) {
 	return s, s.DIDKey()
 }
 
-// signOp signs op with s, in place, and returns it. Every operation a test in
-// this package sends is signed here.
-func signOp(t testing.TB, s didkey.Signer, op *did.Operation) *did.Operation {
+// Sign signs op with s, in place, and returns it. It sets alg, so no test does.
+func Sign(t testing.TB, s didkey.Signer, op *did.Operation) *did.Operation {
 	t.Helper()
 	signed, err := operation.Sign(context.Background(), s, op.ToUnsigned())
 	require.NoError(t, err)

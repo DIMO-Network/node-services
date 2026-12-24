@@ -24,8 +24,9 @@ import (
 //     which is all of them except the rules for new operations. An operation
 //     the registry accepted before such a rule existed must replay, or every
 //     new mirror would halt on it for good; readers check the app profile when
-//     they read it, and resolution reads a marker the rules refuse as a plain
-//     tombstone.
+//     they read it, and resolution reads a marker only where the rules allow
+//     it. The exact form of a tombstone's marker is not such a rule: it is
+//     part of the operation format, and a mirror refuses what breaks it.
 type Validator struct {
 	store   store.Store
 	network string
@@ -100,7 +101,8 @@ func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.
 // CheckReplay runs the checks stored history is held to on op, an operation
 // the central registry accepted at acceptedAt, which is the clock time-bound
 // fields are held to. It is CheckSubmission without the rules that apply only
-// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker, did.ValidateTransferMarker).
+// to a new operation (did.ValidateAppProfile, did.ValidateDeleteMarker,
+// did.ValidateTransferMarker).
 func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, acceptedAt time.Time) (*Accepted, error) {
 	return v.check(ctx, didStr, op, acceptedAt, false)
 }

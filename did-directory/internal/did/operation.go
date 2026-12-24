@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
+	"github.com/DIMO-Network/node-services/did-directory/internal/strictjson"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -114,6 +115,9 @@ var (
 	// idPattern keeps the order of a JSON object's keys the same in Go, which
 	// sorts by UTF-8 bytes, and in JavaScript, which sorts by UTF-16 units.
 	idPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	// didPattern is every string DeriveFromGenesis can return. IsValidDID takes
+	// more, and a reveal's controller is looked up in the store.
+	didPattern = regexp.MustCompile(`^did:dimo:[a-z2-7]{24}$`)
 )
 
 // Service represents a DID service endpoint.
@@ -338,8 +342,9 @@ func validateState(op *Operation) error {
 }
 
 // validateReveals checks the form of a reveal, not what it opens. An operation
-// carries at most one. validateLimits has checked the salts' length, and the
-// one canonical spelling of that length is 32 bytes.
+// carries at most one. validateLimits has checked the salts' length, and a
+// canonical string of that length is 32 bytes. One that is not canonical is
+// both ErrBadPQReveal and ErrNonCanonical.
 func validateReveals(op *Operation) error {
 	if op.PQReveal != nil && op.ControlReveal != nil {
 		return fmt.Errorf("%w: pqReveal and controlReveal exclude each other", ErrBadPQReveal)
@@ -353,18 +358,18 @@ func validateReveals(op *Operation) error {
 			return fmt.Errorf("%w: pqReveal.key is an %s key, not an ML-DSA one", ErrBadPQReveal, k.Algorithm())
 		}
 		if _, err := b64url.Decode(r.Salt); err != nil {
-			return fmt.Errorf("%w: pqReveal.salt: %v", ErrBadPQReveal, err)
+			return fmt.Errorf("%w: pqReveal.salt: %w", ErrBadPQReveal, err)
 		}
 	}
 	if r := op.ControlReveal; r != nil {
-		if !IsValidDID(r.Controller) {
-			return fmt.Errorf("%w: controlReveal.controller %q is not a did:dimo DID", ErrBadPQReveal, r.Controller)
+		if !didPattern.MatchString(r.Controller) {
+			return fmt.Errorf("%w: controlReveal.controller %q does not match %s", ErrBadPQReveal, r.Controller, didPattern)
 		}
 		if !isCID(r.ControllerHead) {
 			return fmt.Errorf("%w: controlReveal.controllerHead %q is not an operation's CID", ErrBadPQReveal, r.ControllerHead)
 		}
 		if _, err := b64url.Decode(r.Salt); err != nil {
-			return fmt.Errorf("%w: controlReveal.salt: %v", ErrBadPQReveal, err)
+			return fmt.Errorf("%w: controlReveal.salt: %w", ErrBadPQReveal, err)
 		}
 	}
 	return nil
@@ -374,25 +379,15 @@ func validateReveals(op *Operation) error {
 func validateIDs(op *Operation) error {
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
 		if !idPattern.MatchString(id) {
-			return fmt.Errorf("%w: verification method %s must match %s", ErrBadID, quoteID(id), idPattern)
+			return fmt.Errorf("%w: verification method %s must match %s", ErrBadID, strictjson.Quote(id), idPattern)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(op.Services)) {
 		if !idPattern.MatchString(id) {
-			return fmt.Errorf("%w: service %s must match %s", ErrBadID, quoteID(id), idPattern)
+			return fmt.Errorf("%w: service %s must match %s", ErrBadID, strictjson.Quote(id), idPattern)
 		}
 	}
 	return nil
-}
-
-// quoteID returns id as an error shows it, cut when it is longer than any valid
-// one: the caller chose it, and gets the error back.
-func quoteID(id string) string {
-	const most = 64
-	if len(id) > most {
-		return fmt.Sprintf("%q...", id[:most])
-	}
-	return fmt.Sprintf("%q", id)
 }
 
 // validateKeys checks that every rotation key and verification method decodes,
@@ -436,7 +431,7 @@ func validateKeys(op *Operation) error {
 }
 
 // validateLimits checks every count and length and the operation's encoded
-// size. It decodes nothing, so it runs first. A field whose length alone makes
+// size. It decodes no key, so it runs first. A field whose length alone makes
 // it malformed gets the error its own rule would give.
 func validateLimits(op *Operation) error {
 	if n := len(op.Alg); n > maxAlgBytes {
@@ -460,7 +455,7 @@ func validateLimits(op *Operation) error {
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
 		n := len(op.VerificationMethods[id])
 		if n > MaxDIDKeyBytes {
-			return fmt.Errorf("verification method %s is longer than %d bytes", quoteID(id), MaxDIDKeyBytes)
+			return fmt.Errorf("verification method %s is longer than %d bytes", strictjson.Quote(id), MaxDIDKeyBytes)
 		}
 		if n > ClassicalDIDKeyBytes {
 			pq++
@@ -499,19 +494,34 @@ func validateRevealLimits(op *Operation) error {
 		if len(r.Key) > MaxDIDKeyBytes {
 			return fmt.Errorf("%w: pqReveal.key is longer than %d bytes", ErrBadPQReveal, MaxDIDKeyBytes)
 		}
-		if n := len(r.Salt); n != saltChars {
-			return fmt.Errorf("%w: pqReveal.salt is %d characters, not %d", ErrBadPQReveal, n, saltChars)
+		if err := checkSaltLength("pqReveal.salt", r.Salt); err != nil {
+			return err
 		}
 	}
 	if r := op.ControlReveal; r != nil {
 		if len(r.Controller) > maxRevealRefBytes || len(r.ControllerHead) > maxRevealRefBytes {
 			return fmt.Errorf("%w: controlReveal.controller and controllerHead are at most %d bytes", ErrBadPQReveal, maxRevealRefBytes)
 		}
-		if n := len(r.Salt); n != saltChars {
-			return fmt.Errorf("%w: controlReveal.salt is %d characters, not %d", ErrBadPQReveal, n, saltChars)
+		if err := checkSaltLength("controlReveal.salt", r.Salt); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// checkSaltLength checks that a salt is as long as 32 bytes in base64url. One of
+// another length is refused whatever it holds, and decoding it, which costs no
+// more than reading it did, only tells whether it is also not canonical, as
+// padding makes it.
+func checkSaltLength(field, salt string) error {
+	if len(salt) == saltChars {
+		return nil
+	}
+	err := fmt.Errorf("%w: %s is %d characters, not %d", ErrBadPQReveal, field, len(salt), saltChars)
+	if _, notCanonical := b64url.Decode(salt); notCanonical != nil {
+		return fmt.Errorf("%w: %w", err, notCanonical)
+	}
+	return err
 }
 
 // validateStateShape enforces the controlled/uncontrolled invariants on a
@@ -565,9 +575,10 @@ func ValidateAppProfile(op *Operation) error {
 // endpoint soft or hard; no other operation may use its id or its type.
 //
 // Like ValidateAppProfile it applies only when the directory accepts a new
-// operation, never to stored history a mirror replays. Resolution reads hard
-// only from a marker this accepts, so a replayed marker it would refuse is a
-// plain tombstone.
+// operation, never to stored history a mirror replays, except that
+// ValidateUpdate holds every tombstone's marker to its exact form. Resolution
+// reads hard only from a marker this accepts, so a marker it would refuse, on
+// another operation or on a person's tombstone, deletes nothing.
 func ValidateDeleteMarker(op, head *Operation) error {
 	marked := false
 	for id, s := range op.Services {
@@ -586,10 +597,16 @@ func ValidateDeleteMarker(op, head *Operation) error {
 	if head == nil || !head.IsControlled() {
 		return fmt.Errorf("service %q is allowed only on the tombstone of a DID with a control commitment", control.DeleteServiceID)
 	}
-	if len(op.Services) != 1 {
-		return fmt.Errorf("a tombstone with service %q carries no other service", control.DeleteServiceID)
+	return checkDeleteMarker(op.Services)
+}
+
+// checkDeleteMarker checks that a tombstone's services are exactly the delete
+// marker: one service, with its id, its type and endpoint soft or hard.
+func checkDeleteMarker(services map[string]Service) error {
+	if len(services) != 1 {
+		return fmt.Errorf("the delete marker, service %q, stands alone", control.DeleteServiceID)
 	}
-	s, ok := op.Services[control.DeleteServiceID]
+	s, ok := services[control.DeleteServiceID]
 	if !ok || s.Type != control.DeleteServiceType {
 		return fmt.Errorf("the delete marker is service %q of type %q", control.DeleteServiceID, control.DeleteServiceType)
 	}
@@ -696,7 +713,7 @@ func ValidateUpdate(op *Operation) error {
 		return err
 	}
 	if op.Network != "" {
-		return fmt.Errorf("%w: only a genesis carries network", ErrNetwork)
+		return fmt.Errorf("%w: an operation on an existing DID carries no network", ErrNetwork)
 	}
 	if err := validateUpdateType(op); err != nil {
 		return err
@@ -719,9 +736,9 @@ func ValidateUpdate(op *Operation) error {
 }
 
 // validateTombstone checks that a tombstone sets no state: whatever it carried
-// would never be read, and its signer may believe otherwise. Its services may
-// hold the delete marker alone. What the marker says, and that the DID is a
-// car, is ValidateDeleteMarker's to check.
+// would never be read, and its signer may believe otherwise. Its services are
+// empty or exactly the delete marker. That only a car's tombstone carries one
+// is ValidateDeleteMarker's to check, which knows the head.
 func validateTombstone(op *Operation) error {
 	field := ""
 	switch {
@@ -739,8 +756,10 @@ func validateTombstone(op *Operation) error {
 	if field != "" {
 		return fmt.Errorf("%w: it sets %s", ErrTombstoneState, field)
 	}
-	if _, marker := op.Services[control.DeleteServiceID]; len(op.Services) > 1 || len(op.Services) == 1 && !marker {
-		return fmt.Errorf("%w: its only service is the delete marker %q", ErrTombstoneState, control.DeleteServiceID)
+	if len(op.Services) != 0 {
+		if err := checkDeleteMarker(op.Services); err != nil {
+			return fmt.Errorf("%w: %v", ErrTombstoneState, err)
+		}
 	}
 	return nil
 }

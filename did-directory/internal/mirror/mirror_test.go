@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/server"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
@@ -168,13 +169,13 @@ type key struct {
 
 func newKey(t *testing.T) key {
 	t.Helper()
-	s, dk := newSigner(t)
+	s, dk := optest.NewSigner(t)
 	return key{s, dk}
 }
 
 func sign(t *testing.T, k key, op *did.Operation) *did.Operation {
 	t.Helper()
-	return signOp(t, k.Signer, op)
+	return optest.Sign(t, k.Signer, op)
 }
 
 func commitment(t *testing.T, controller string, era uint64) *string {

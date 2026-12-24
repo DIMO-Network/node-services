@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -29,13 +30,13 @@ type appKey struct {
 
 func newAppKey(t *testing.T) appKey {
 	t.Helper()
-	k, d := newSigner(t)
+	k, d := optest.NewSigner(t)
 	return appKey{k, d}
 }
 
 func (k appKey) sign(t *testing.T, op *did.Operation) *did.Operation {
 	t.Helper()
-	return signOp(t, k.Signer, op)
+	return optest.Sign(t, k.Signer, op)
 }
 
 func (k appKey) genesis(t *testing.T, services map[string]did.Service) (*did.Operation, string) {

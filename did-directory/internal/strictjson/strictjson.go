@@ -99,13 +99,13 @@ func checkObject(dec *json.Decoder, t reflect.Type) error {
 			return fmt.Errorf("object key is not a string: %v", tok)
 		}
 		if _, dup := seen[key]; dup {
-			return fmt.Errorf("%w: %s appears twice", ErrUnknownField, quoted(key))
+			return fmt.Errorf("%w: %s appears twice", ErrUnknownField, Quote(key))
 		}
 		seen[key] = struct{}{}
 		next := elem
 		if fields != nil {
 			if next, ok = fields[key]; !ok {
-				return fmt.Errorf("%w: %s", ErrUnknownField, quoted(key))
+				return fmt.Errorf("%w: %s", ErrUnknownField, Quote(key))
 			}
 		}
 		if err := checkValue(dec, next); err != nil {
@@ -133,12 +133,12 @@ func fieldTypes(t reflect.Type) map[string]reflect.Type {
 	return fields
 }
 
-// quoted returns key as an error shows it. The input can be long, and the
-// error is sent back and logged.
-func quoted(key string) string {
+// Quote returns s, a key or an id of the caller's choosing, as an error shows
+// it. It can be long, and the error is sent back and logged, so it is cut.
+func Quote(s string) string {
 	const most = 64
-	if len(key) > most {
-		return fmt.Sprintf("%q...", key[:most])
+	if len(s) > most {
+		return fmt.Sprintf("%q...", s[:most])
 	}
-	return fmt.Sprintf("%q", key)
+	return fmt.Sprintf("%q", s)
 }

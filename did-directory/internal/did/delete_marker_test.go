@@ -79,9 +79,10 @@ func TestResolveHardTombstone(t *testing.T) {
 }
 
 // Resolution reads hard only from the exact marker, alone on a controlled
-// DID's tombstone, which is what submission accepts. Anything else, as a
-// mirror may replay it from a registry that predates the rules, is a plain
-// tombstone: a malformed marker never erases anything.
+// DID's tombstone. ValidateUpdate lets no other marker into a log, but
+// resolution reads whatever rows the store holds without validating them again,
+// so it does not rely on that: a malformed marker is a plain tombstone and
+// never erases anything.
 func TestResolveMarkerExactAndCarOnly(t *testing.T) {
 	genesis := controlledGenesis(t)
 	at := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)

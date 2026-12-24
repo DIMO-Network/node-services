@@ -188,10 +188,10 @@ func runCreate(args []string) {
 }
 
 // executeCreate builds, signs and submits the genesis operation for the
-// network c's directory serves, then keeps
-// what the CLI has to keep: the keystore key when signer is a fileSigner
-// (a Turnkey key is never copied out of Turnkey), the control opening, and a
-// generated #dimo_org key. It returns the new DID.
+// network c's directory serves, then keeps what the CLI has to keep: the
+// keystore key when signer is a fileSigner (a Turnkey key is never copied out
+// of Turnkey), the control opening, and a generated #dimo_org key. It returns
+// the new DID.
 func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer rootSigner, out io.Writer) (string, error) {
 	plan, err := buildCreate(opts, signer.DIDKey())
 	if err != nil {

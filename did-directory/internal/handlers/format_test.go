@@ -103,9 +103,17 @@ func TestFormatRulesHoldOnReplay(t *testing.T) {
 		})
 	}
 
-	// The same const1 genesis is what a const1 registry accepts.
-	_, err = NewValidator(store.NewMemoryStore(), "const1", 0).CheckSubmission(ctx, foreignDID, foreign, now)
-	assert.NoError(t, err)
+	// The same const1 genesis is what a const1 registry accepts, once. Sent
+	// again, it is an operation on a DID that exists.
+	st = store.NewMemoryStore()
+	v = NewValidator(st, "const1", 0)
+	acc, err = v.CheckSubmission(ctx, foreignDID, foreign, now)
+	require.NoError(t, err)
+	require.NoError(t, errOf(st.AppendAfter(ctx, foreignDID, "", acc.CID, foreign)))
+	_, err = v.CheckSubmission(ctx, foreignDID, foreign, now)
+	rej, ok := IsRejection(err)
+	require.True(t, ok, "%v", err)
+	assert.Contains(t, rej.Body["error"], did.ErrNetwork.Error()+": an operation on an existing DID carries no network")
 }
 
 func errOnly(_ *Accepted, err error) error { return err }

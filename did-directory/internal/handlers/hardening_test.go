@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,7 +25,7 @@ func signedGenesis(t *testing.T, key didkey.Signer, rotationKey, signingKey stri
 		AlsoKnownAs:         []string{},
 		Services:            map[string]did.Service{},
 	}
-	signOp(t, key, op)
+	optest.Sign(t, key, op)
 	didStr, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	return op, didStr
@@ -34,7 +35,7 @@ func signedGenesis(t *testing.T, key didkey.Signer, rotationKey, signingKey stri
 // a padded multicodec varint) is refused, so a stored key has one string.
 func TestSubmit_RefusesNonCanonicalDIDKeys(t *testing.T) {
 	f := newFixture(t)
-	key, dk := newSigner(t)
+	key, dk := optest.NewSigner(t)
 	pub, err := didkey.Decode(dk)
 	require.NoError(t, err)
 	hexForm := "did:key:f" + hex.EncodeToString(append([]byte{0x80, 0x24}, pub.Compressed()...))
@@ -73,7 +74,7 @@ type owned struct {
 
 func (f *fixture) ownedDID() *owned {
 	f.t.Helper()
-	key, dk := newSigner(f.t)
+	key, dk := optest.NewSigner(f.t)
 	op, didStr := signedGenesis(f.t, key, dk, dk)
 	raw, err := json.Marshal(op)
 	require.NoError(f.t, err)
@@ -90,7 +91,7 @@ func (f *fixture) ownedDID() *owned {
 func (o *owned) signed(f *fixture, op *did.Operation) []byte {
 	f.t.Helper()
 	op.Prev = &o.head
-	signOp(f.t, o.key, op)
+	optest.Sign(f.t, o.key, op)
 	raw, err := json.Marshal(op)
 	require.NoError(f.t, err)
 	return raw

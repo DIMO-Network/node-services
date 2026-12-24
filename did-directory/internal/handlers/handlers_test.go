@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
@@ -71,7 +72,7 @@ func (f *fixture) post(path string, body []byte) (int, []byte) {
 func (f *fixture) newDID() (string, string) {
 	f.t.Helper()
 
-	key, didKey := newSigner(f.t)
+	key, didKey := optest.NewSigner(f.t)
 
 	op := &did.Operation{
 		Type:                did.OpTypeCreate,
@@ -80,7 +81,7 @@ func (f *fixture) newDID() (string, string) {
 		AlsoKnownAs:         []string{"at://alice.dimo.zone"},
 		Services:            map[string]did.Service{"storage": {Type: "DimoStorageNode", Endpoint: "https://node7.dimo.zone"}},
 	}
-	signOp(f.t, key, op)
+	optest.Sign(f.t, key, op)
 
 	didStr, err := did.DeriveFromGenesis(op)
 	require.NoError(f.t, err)
@@ -197,13 +198,13 @@ func TestSubmit_Rejections(t *testing.T) {
 	assert.Contains(t, string(body), "invalid operation JSON")
 
 	// Genesis whose derived DID is not the one in the URL.
-	key, didKey := newSigner(t)
+	key, didKey := optest.NewSigner(t)
 	op := &did.Operation{
 		Type:                did.OpTypeCreate,
 		RotationKeys:        []string{didKey},
 		VerificationMethods: map[string]string{"signing": didKey},
 	}
-	signOp(t, key, op)
+	optest.Sign(t, key, op)
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 	status, body = f.post("/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", raw)
@@ -226,7 +227,7 @@ func TestSubmit_Rejections(t *testing.T) {
 		VerificationMethods: map[string]string{"signing": didKey},
 		Prev:                strPtr("bafyreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 	}
-	signOp(t, key, stale)
+	optest.Sign(t, key, stale)
 	raw, err = json.Marshal(stale)
 	require.NoError(t, err)
 	status, body = f.post("/"+didStr, raw)
@@ -234,10 +235,10 @@ func TestSubmit_Rejections(t *testing.T) {
 	assert.Contains(t, string(body), cid)
 
 	// Update signed by a key that is not a rotation key of the current state.
-	intruderKey, _ := newSigner(t)
+	intruderKey, _ := optest.NewSigner(t)
 	intruder := *stale
 	intruder.Prev = &cid
-	signOp(t, intruderKey, &intruder)
+	optest.Sign(t, intruderKey, &intruder)
 	raw, err = json.Marshal(&intruder)
 	require.NoError(t, err)
 	status, body = f.post("/"+didStr, raw)

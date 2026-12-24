@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"reflect"
@@ -214,6 +215,10 @@ func TestNetworkRules(t *testing.T) {
 	} {
 		assert.ErrorIs(t, err, ErrNetwork, name)
 	}
+
+	// A genesis sent again reaches ValidateUpdate, because its DID exists. The
+	// error must hold for it too: it is a genesis.
+	assert.EqualError(t, ValidateUpdate(on(genesis, "const1")), ErrNetwork.Error()+": an operation on an existing DID carries no network")
 }
 
 func TestValidateNetwork(t *testing.T) {
@@ -346,7 +351,10 @@ func TestLimitsRunBeforeDecoding(t *testing.T) {
 func TestTombstoneCarriesNoState(t *testing.T) {
 	tomb := func(edit func(*Operation)) *Operation { return with(updateOfType(t, OpTypeTombstone), edit) }
 	_, k := generateTestKey(t)
-	marker := map[string]Service{control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: control.DeleteModeHard}}
+	marker := deleteMarker(control.DeleteModeHard)
+	lone := func(id, typ, endpoint string) func(*Operation) {
+		return func(o *Operation) { o.Services = map[string]Service{id: {Type: typ, Endpoint: endpoint}} }
+	}
 
 	for name, edit := range map[string]func(*Operation){
 		"empty": func(*Operation) {},
@@ -354,7 +362,8 @@ func TestTombstoneCarriesNoState(t *testing.T) {
 			o.RotationKeys, o.VerificationMethods, o.AlsoKnownAs, o.Services = nil, nil, nil, nil
 		},
 		"effectiveAt":        func(o *Operation) { o.EffectiveAt = ptr("2026-12-24T00:00:00Z") },
-		"the delete marker":  func(o *Operation) { o.Services = marker },
+		"the soft marker":    lone("dimo_delete", "DimoDeleteMode", "soft"),
+		"the hard marker":    lone("dimo_delete", "DimoDeleteMode", "hard"),
 		"an empty pqCommits": func(o *Operation) { o.PQCommits = []string{} },
 	} {
 		assert.NoError(t, ValidateUpdate(tomb(edit)), name)
@@ -365,13 +374,17 @@ func TestTombstoneCarriesNoState(t *testing.T) {
 		"an alias":              func(o *Operation) { o.AlsoKnownAs = []string{"at://x"} },
 		"a controlCommitment":   func(o *Operation) { o.ControlCommitment = ptr(testCommitment(t, "did:dimo:avis", 0)) },
 		"pqCommits":             func(o *Operation) { o.PQCommits = testCommits(t, 0) },
-		"another service":       func(o *Operation) { o.Services = map[string]Service{"x": {Type: "Other", Endpoint: "y"}} },
+		"another service":       lone("x", "Other", "y"),
 		"the marker beside another": func(o *Operation) {
 			o.Services = map[string]Service{"x": {Type: "Other", Endpoint: "y"}, control.DeleteServiceID: marker[control.DeleteServiceID]}
 		},
-		"the marker's type under another id": func(o *Operation) {
-			o.Services = map[string]Service{"delete": marker[control.DeleteServiceID]}
-		},
+		"the marker's type under another id": lone("delete", "DimoDeleteMode", "hard"),
+		"the marker's id, another type":      lone("dimo_delete", "Other", "hard"),
+		"the marker's type in lower case":    lone("dimo_delete", "dimodeletemode", "hard"),
+		"endpoint HARD":                      lone("dimo_delete", "DimoDeleteMode", "HARD"),
+		"endpoint Soft":                      lone("dimo_delete", "DimoDeleteMode", "Soft"),
+		"endpoint with a space":              lone("dimo_delete", "DimoDeleteMode", "hard "),
+		"no endpoint":                        lone("dimo_delete", "DimoDeleteMode", ""),
 	} {
 		assert.ErrorIs(t, ValidateUpdate(tomb(edit)), ErrTombstoneState, name)
 	}
@@ -454,6 +467,7 @@ func TestRevealShapes(t *testing.T) {
 	pq := pqSigner(t, mldsa.MLDSA65(), 0).DIDKey()
 	pq87 := pqSigner(t, mldsa.MLDSA87(), 0).DIDKey()
 	salt := testSalt(0x80)
+	const owner = "did:dimo:abcdefghijklmnopqrstuvwx"
 	sha1, err := multihash.Encode(seq(0)[:20], multihash.SHA1)
 	require.NoError(t, err)
 	sha3, err := multihash.Encode(seq(0), multihash.SHA3_256)
@@ -469,14 +483,14 @@ func TestRevealShapes(t *testing.T) {
 		"no reveal":           {},
 		"pqReveal, ML-DSA-65": pqReveal(pq, salt),
 		"pqReveal, ML-DSA-87": pqReveal(pq87, salt),
-		"controlReveal":       controlReveal("did:dimo:abcdefghijklmnopqrstuvwx", cid, salt),
+		"controlReveal":       controlReveal(owner, cid, salt),
 	}
 	for name, r := range good {
 		assert.NoError(t, validateReveals(r), name)
 	}
 	bad := map[string]*Operation{
 		"both": {PQReveal: &PQReveal{Key: pq, Salt: salt},
-			ControlReveal: &ControlReveal{Controller: "did:dimo:abcdefghijklmnopqrstuvwx", ControllerHead: cid, Salt: salt}},
+			ControlReveal: &ControlReveal{Controller: owner, ControllerHead: cid, Salt: salt}},
 		"a classical key":                    pqReveal(genesis.RotationKeys[0], salt),
 		"an ML-DSA-44 key":                   pqReveal(mldsa44Key(t), salt),
 		"no key":                             pqReveal("", salt),
@@ -485,18 +499,54 @@ func TestRevealShapes(t *testing.T) {
 		"no pqReveal salt":                   pqReveal(pq, ""),
 		"a controller of another kind":       controlReveal("did:plc:abc", cid, salt),
 		"no controller":                      controlReveal("", cid, salt),
-		"a head that is no CID":              controlReveal("did:dimo:abc", "bafyreiprev", salt),
-		"a SHA-1 multihash as the head":      controlReveal("did:dimo:abc", multihash.Multihash(sha1).B58String(), salt),
-		"a SHA3-256 multihash as the head":   controlReveal("did:dimo:abc", multihash.Multihash(sha3).B58String(), salt),
-		"no head":                            controlReveal("did:dimo:abc", "", salt),
-		"a controlReveal salt too long":      controlReveal("did:dimo:abc", cid, base64.RawURLEncoding.EncodeToString(append(seq(0), 1))),
-		"a controlReveal salt, a line break": controlReveal("did:dimo:abc", cid, salt[:42]+"\n"),
+		"a controller of 23 characters":      controlReveal(owner[:len(owner)-1], cid, salt),
+		"a controller of 25 characters":      controlReveal(owner+"a", cid, salt),
+		"a controller with a space":          controlReveal(owner[:len(owner)-1]+" ", cid, salt),
+		"a controller with a NUL byte":       controlReveal(owner[:len(owner)-1]+"\x00", cid, salt),
+		"a controller and a line break":      controlReveal(owner+"\n", cid, salt),
+		"a controller with a 1":              controlReveal(owner[:len(owner)-1]+"1", cid, salt),
+		"a controller in upper case":         controlReveal("did:dimo:"+strings.ToUpper(owner[len("did:dimo:"):]), cid, salt),
+		"a controller with two prefixes":     controlReveal("did:dimo:did:dimo:x", cid, salt),
+		"text before the controller":         controlReveal("x"+owner, cid, salt),
+		"a head that is no CID":              controlReveal(owner, "bafyreiprev", salt),
+		"a SHA-1 multihash as the head":      controlReveal(owner, multihash.Multihash(sha1).B58String(), salt),
+		"a SHA3-256 multihash as the head":   controlReveal(owner, multihash.Multihash(sha3).B58String(), salt),
+		"no head":                            controlReveal(owner, "", salt),
+		"a controlReveal salt too long":      controlReveal(owner, cid, base64.RawURLEncoding.EncodeToString(append(seq(0), 1))),
+		"a controlReveal salt, a line break": controlReveal(owner, cid, salt[:42]+"\n"),
 	}
 	for name, r := range bad {
 		update := with(update, func(o *Operation) { o.PQReveal, o.ControlReveal = r.PQReveal, r.ControlReveal })
 		assert.ErrorIs(t, ValidateUpdate(update), ErrBadPQReveal, name)
 		tomb := with(updateOfType(t, OpTypeTombstone), func(o *Operation) { o.PQReveal, o.ControlReveal = r.PQReveal, r.ControlReveal })
 		assert.ErrorIs(t, ValidateUpdate(tomb), ErrBadPQReveal, "tombstone: "+name)
+	}
+
+	// Each row is refused for the reason it names: only its controller is
+	// wrong in the first, only its head in the second.
+	assert.ErrorContains(t, validateReveals(controlReveal(owner+"a", cid, salt)), "controlReveal.controller ")
+	assert.ErrorContains(t, validateReveals(controlReveal(owner, "", salt)), "controlReveal.controllerHead ")
+
+	// A salt that is not canonical is that as well, whichever check sees it: a
+	// spare bit or a line break within the length, or padding past it. A short
+	// salt has a canonical spelling, and is only a bad reveal.
+	for name, c := range map[string]struct {
+		salt      string
+		canonical bool
+	}{
+		"spare bits":              {salt[:42] + "9", false},
+		"a line break":            {salt[:42] + "\n", false},
+		"padding":                 {salt + "=", false},
+		"a CRLF at the end":       {salt + "\r\n", false},
+		"a short one, spare bits": {base64.RawURLEncoding.EncodeToString(seq(0)[:31])[:41] + "9", false},
+		"31 bytes":                {base64.RawURLEncoding.EncodeToString(seq(0)[:31]), true},
+		"33 bytes":                {base64.RawURLEncoding.EncodeToString(append(seq(0), 1)), true},
+	} {
+		for kind, r := range map[string]*Operation{"pqReveal": pqReveal(pq, c.salt), "controlReveal": controlReveal(owner, cid, c.salt)} {
+			err := ValidateUpdate(with(update, func(o *Operation) { o.PQReveal, o.ControlReveal = r.PQReveal, r.ControlReveal }))
+			assert.ErrorIs(t, err, ErrBadPQReveal, "%s: %s", kind, name)
+			assert.Equal(t, !c.canonical, errors.Is(err, ErrNonCanonical), "%s: %s: %v", kind, name, err)
+		}
 	}
 
 	for name, r := range good {

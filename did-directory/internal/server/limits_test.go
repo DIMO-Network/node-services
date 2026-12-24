@@ -16,6 +16,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -91,7 +92,7 @@ func TestSubmit_OneMegabyteBodyRefusedBeforeDecoding(t *testing.T) {
 // R3-F1, the other probe shape: 15,000 copies of a real key and a junk sig
 // (900 KB) are refused by size too.
 func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
-	_, dk := newSigner(t)
+	_, dk := optest.NewSigner(t)
 	keys := make([]string, 15_000)
 	for i := range keys {
 		keys[i] = dk
@@ -123,10 +124,10 @@ func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
 // The limit is maxBodyBytes (4x the operation cap): a valid genesis padded with whitespace to just under it
 // is read and accepted, and one byte over is refused.
 func TestSubmit_BodyLimit(t *testing.T) {
-	key, dk := newSigner(t)
+	key, dk := optest.NewSigner(t)
 	op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 		AlsoKnownAs: []string{}, Services: map[string]did.Service{}}
-	signOp(t, key, op)
+	optest.Sign(t, key, op)
 	id, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	raw, err := json.Marshal(op)
@@ -208,11 +209,11 @@ func TestServer_MaxOperationsPerDIDFromConfig(t *testing.T) {
 // whole and accepted.
 func TestSubmit_MaxOperationWithPaddingReachesValidator(t *testing.T) {
 	require.GreaterOrEqual(t, maxBodyBytes, 2*did.MaxOperationBytes)
-	key, dk := newSigner(t)
+	key, dk := optest.NewSigner(t)
 	build := func(pad int) (*did.Operation, []byte) {
 		op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 			AlsoKnownAs: []string{strings.Repeat("a", pad)}, Services: map[string]did.Service{}}
-		signOp(t, key, op)
+		optest.Sign(t, key, op)
 		raw, err := json.Marshal(op)
 		require.NoError(t, err)
 		return op, raw

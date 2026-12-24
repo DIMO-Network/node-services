@@ -14,6 +14,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -34,7 +35,7 @@ func newFlow(t *testing.T) *flow {
 }
 
 func (f *flow) key() (didkey.Signer, string) {
-	return newSigner(f.t)
+	return optest.NewSigner(f.t)
 }
 
 func (f *flow) commitment(controller string, era uint64) string {
@@ -46,7 +47,7 @@ func (f *flow) commitment(controller string, era uint64) string {
 }
 
 func (f *flow) sign(key didkey.Signer, op *did.Operation) *did.Operation {
-	return signOp(f.t, key, op)
+	return optest.Sign(f.t, key, op)
 }
 
 func (f *flow) submit(didStr string, op *did.Operation) (int, map[string]any) {
