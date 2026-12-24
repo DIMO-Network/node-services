@@ -119,12 +119,18 @@ func TestLoadConfigReceiptKeySeedFile(t *testing.T) {
 	require.ErrorContains(t, err, "RECEIPT_KEY_SEED_FILE")
 }
 
-// The list may be empty, as a new deployment's is, but not unreadable: a gate
-// that was meant to hold writes back would be open.
+// A registry that knows of no list, or cannot read it, does not start: what holds
+// its writes back until the entries are in force would be missing. A mirror gets
+// the entries from the registry and needs no list.
 func TestLoadConfigRegistryEntriesFile(t *testing.T) {
+	t.Setenv("REGISTRY_ENTRIES_FILE", "")
+	_, err := LoadConfig("/dev/null")
+	require.ErrorContains(t, err, "REGISTRY_ENTRIES_FILE")
+	t.Setenv("UPSTREAM_URL", "http://directory.example")
 	s, err := LoadConfig("/dev/null")
 	require.NoError(t, err)
 	require.Empty(t, s.RegistryEntries)
+	t.Setenv("UPSTREAM_URL", "")
 
 	fx := storetest.New(t)
 	list := []did.SignedEntry{fx.First, fx.Sign(did.KindSunset, storetest.Ptr("2030-01-01T00:00:00Z"), nil, nil)}
@@ -135,6 +141,8 @@ func TestLoadConfigRegistryEntriesFile(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, list, s.RegistryEntries)
 
+	// A new deployment's list is empty until entry 1 is signed. The store takes
+	// no write under it.
 	t.Setenv("REGISTRY_ENTRIES_FILE", file(t, "[]"))
 	s, err = LoadConfig("/dev/null")
 	require.NoError(t, err)

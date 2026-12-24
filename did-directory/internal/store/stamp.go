@@ -232,26 +232,41 @@ type records interface {
 	signedBelow(ctx context.Context, seq, keyN int64) (int64, error)
 }
 
-// next is the state after e, stored at seq with createdAt at.
-func next(ctx context.Context, r records, state *did.RegistryState, e *did.SignedEntry, seq int64, at time.Time) (*did.RegistryState, error) {
-	head, err := r.headBelow(ctx, seq)
-	if err != nil {
-		return nil, err
+// heldBefore is what e's rules ask about the records below seq, where state is
+// the one before e.
+func heldBefore(ctx context.Context, r records, state *did.RegistryState, e *did.RegistryEntry, seq int64) (did.Held, error) {
+	var held did.Held
+	var err error
+	if held.Head, err = r.headBelow(ctx, seq); err != nil {
+		return did.Held{}, err
 	}
-	held := did.Held{Head: head}
-	if e.Entry.Kind == did.KindReceiptKey && e.Entry.Key != nil && e.Entry.LastSeq != nil {
+	if e.Kind == did.KindReceiptKey && e.Key != nil && e.LastSeq != nil {
 		// A key that is not in force is refused whatever it signed.
-		if keyN, ok := state.ReceiptKeyN(*e.Entry.Key, seq); ok {
+		if keyN, ok := state.ReceiptKeyN(*e.Key, seq); ok {
 			if held.SignedByKey, err = r.signedBelow(ctx, seq, keyN); err != nil {
-				return nil, err
+				return did.Held{}, err
 			}
 		}
+	}
+	return held, nil
+}
+
+// next is the state after e, stored at seq with createdAt at.
+func next(ctx context.Context, r records, state *did.RegistryState, e *did.SignedEntry, seq int64, at time.Time) (*did.RegistryState, error) {
+	held, err := heldBefore(ctx, r, state, &e.Entry, seq)
+	if err != nil {
+		return nil, err
 	}
 	return state.Next(e, seq, at, held)
 }
 
 // fold rebuilds the state from the entries a store holds, all of them in order.
 // It judges each as it was judged when it was stored, root signatures included.
+//
+// An entry that fails now passed then, for a process with other root keys or
+// another network, or somebody wrote to the database. Either way it is no verdict
+// on the record that a caller is about to store, so the error has the reason's
+// text but not its sentinel: a mirror stops for good at a record that has one.
 func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*folded, error) {
 	state, err := did.NewRegistryState(o.Network, o.RootPins)
 	if err != nil {
@@ -259,8 +274,13 @@ func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*
 	}
 	for i := range entries {
 		e := &entries[i]
-		if state, err = next(ctx, r, state, &e.Entry, e.Seq, e.CreatedAt); err != nil {
-			return nil, fmt.Errorf("stored registry entry %d, at seq %d: %w", e.Entry.Entry.N, e.Seq, err)
+		held, err := heldBefore(ctx, r, state, &e.Entry.Entry, e.Seq)
+		if err != nil {
+			return nil, err
+		}
+		if state, err = state.Next(&e.Entry, e.Seq, e.CreatedAt, held); err != nil {
+			return nil, fmt.Errorf("stored registry entry %d, at seq %d, does not fit this process's root keys and network (%v): "+
+				"either those are wrong or the store is", e.Entry.Entry.N, e.Seq, err)
 		}
 	}
 	return &folded{receipt: lastReceipt(entries), state: state, gate: o.checkGate(state)}, nil
@@ -280,8 +300,13 @@ type folded struct {
 }
 
 // checkGate returns ErrWriteGate unless state has every entry that o requires,
-// the very one, and has come to the end of every pinned window.
+// the very one, and has come to the end of every pinned window. An empty list
+// opens nothing: no log takes a record before entry 1, so a process without it was
+// set up wrong, and would not notice that the store lost an entry.
 func (o *Options) checkGate(state *did.RegistryState) error {
+	if len(o.Required) == 0 {
+		return fmt.Errorf("%w: this process lists none (REGISTRY_ENTRIES_FILE)", ErrWriteGate)
+	}
 	for i := range o.Required {
 		e := &o.Required[i].Entry
 		switch h, ok := state.HashAt(e.N); {
@@ -299,11 +324,11 @@ func (o *Options) checkGate(state *did.RegistryState) error {
 
 // writeReady is Store.WriteReady for a store at f.
 func (o *Options) writeReady(f *folded) error {
-	if f.gate != nil {
-		return f.gate
-	}
 	if o.ReceiptKey == nil {
 		return errNoReceiptKey
+	}
+	if f.gate != nil {
+		return f.gate
 	}
 	// A key is valid at every seq that is still to come, or at none: an entry
 	// retires it at a seq below its own.

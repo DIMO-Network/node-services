@@ -9,15 +9,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMain names a network and root keys for every test that is not about them:
-// LoadConfig needs both.
-func TestMain(m *testing.M) {
-	for name, value := range map[string]string{"REGISTRY_NETWORK": "prod", "REGISTRY_ROOT_KEYS": rootKeysJSON(1)} {
+// TestMain names a network, root keys and a list of entries for every test that
+// is not about them: LoadConfig needs all three.
+func TestMain(m *testing.M) { os.Exit(run(m)) }
+
+func run(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "config")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	entries := filepath.Join(dir, "entries.json")
+	if err := os.WriteFile(entries, []byte("[]"), 0o600); err != nil {
+		panic(err)
+	}
+	for name, value := range map[string]string{"REGISTRY_NETWORK": "prod", "REGISTRY_ROOT_KEYS": rootKeysJSON(1), "REGISTRY_ENTRIES_FILE": entries} {
 		if err := os.Setenv(name, value); err != nil {
 			panic(err)
 		}
 	}
-	os.Exit(m.Run())
+	return m.Run()
 }
 
 // A process without a network would check no genesis against the right one, so

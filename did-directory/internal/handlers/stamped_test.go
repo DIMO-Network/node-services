@@ -105,6 +105,27 @@ func TestSubmit_SunsetInForce(t *testing.T) {
 	fx.Verify(t, exported(t, f))
 }
 
+// A name with a NUL character is signed like any other, and is stored and served
+// as it was signed, whichever store it is.
+func TestSubmit_NULInAString(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		f := newFixtureWith(t, st, 0)
+		k := newAppKey(t)
+		op := person(k.did)
+		op.AlsoKnownAs = []string{"at://a\x00b", "\x00"}
+		d, err := did.DeriveFromGenesis(k.sign(t, op))
+		require.NoError(t, err)
+		status, body := f.postOp("/"+d, op)
+		require.Equal(t, http.StatusOK, status, string(body))
+		lines := exported(t, f)
+		fx.Verify(t, lines)
+		assert.Equal(t, op.AlsoKnownAs, lines[1].Op.Operation.AlsoKnownAs)
+		cid, err := did.ComputeCID(&lines[1].Op.Operation)
+		require.NoError(t, err)
+		assert.Equal(t, lines[1].Op.CID, cid)
+	})
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)

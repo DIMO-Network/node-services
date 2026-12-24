@@ -86,7 +86,8 @@ func TestFreezeWaitsForTheWriteUnderWay(t *testing.T) {
 }
 
 // A registry writes only while its store holds every entry of its chart and has
-// reached the end of every pinned window. Until then the pod is not ready.
+// reached the end of every pinned window. Until then the pod is not ready, and
+// neither is one whose chart lists nothing.
 func TestWriteGate(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
 		ctx := context.Background()
@@ -118,9 +119,10 @@ func TestWriteGate(t *testing.T) {
 		pinned := open(func(o *store.Options) {
 			o.RootPins = []did.RootPin{{Key: o.RootPins[0].Key, FromN: 1, ToN: 2, HashAtToN: sunset.Entry.Hash()}, o.RootPins[1]}
 		})
-		none := open(func(*store.Options) {})
-		gate(none, false)
-		for _, s := range []store.Store{listed, wrong, pinned} {
+		gate(open(func(*store.Options) {}), false)
+		none := open(func(o *store.Options) { o.Required = nil })
+		assert.ErrorContains(t, none.WriteReady(ctx), "REGISTRY_ENTRIES_FILE")
+		for _, s := range []store.Store{listed, wrong, pinned, none} {
 			gate(s, true)
 		}
 
@@ -129,6 +131,7 @@ func TestWriteGate(t *testing.T) {
 		gate(listed, false)
 		gate(pinned, false)
 		gate(wrong, true)
+		gate(none, true)
 		_, err := listed.AppendAfter(ctx, genesis(2))
 		assert.ErrorIs(t, err, did.ErrClassicalAfterSunset, "with the entry in force")
 		fx.Verify(t, wholeLog(t, st))

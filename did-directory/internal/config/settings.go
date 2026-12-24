@@ -40,9 +40,10 @@ type Settings struct {
 	RegistryRootKeys     string `yaml:"REGISTRY_ROOT_KEYS"`
 	RegistryRootKeysFile string `yaml:"REGISTRY_ROOT_KEYS_FILE"`
 	// RegistryEntriesFile holds the JSON list of the signed registry entries that
-	// the deployment lists (did.DecodeSignedEntries). A registry accepts writes
-	// only while its store holds every one of them. It applies none itself,
-	// except to an in-memory store.
+	// the deployment lists (did.DecodeSignedEntries). A registry requires it, and
+	// accepts writes only while its store holds every one of them, and there is
+	// one. It applies none itself, except to an in-memory store. A mirror gets
+	// them from the registry.
 	RegistryEntriesFile string `yaml:"REGISTRY_ENTRIES_FILE"`
 	// ReceiptKeySeedFile holds the 32-byte ML-DSA-65 seed of the registry's
 	// receipt key, in hex. It is for a registry outside AWS and for local runs:
@@ -267,6 +268,9 @@ func (s *Settings) loadRegistry() error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
+	if s.RegistryEntriesFile == "" && s.UpstreamURL == "" {
+		return errors.New("REGISTRY_ENTRIES_FILE is required on a registry: the signed entries that its store must hold before it takes a write")
+	}
 	if s.RegistryEntriesFile != "" {
 		data, err := os.ReadFile(s.RegistryEntriesFile)
 		if err == nil {

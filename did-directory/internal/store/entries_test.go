@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"crypto/mldsa"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +32,16 @@ func retireReceipt(fx *storetest.Fixture, lastSeq int64) did.SignedEntry {
 // recovery replaces every receipt key by Receipt2.
 func recovery(fx *storetest.Fixture, lastSeq int64, signedAt time.Time) did.SignedEntry {
 	return fx.Sign(did.KindReceiptRecovery, value(signedAt), storetest.Ptr(fx.Receipt2.DIDKey()), &lastSeq)
+}
+
+// newRoot is a root key that no fixture pins.
+func newRoot(t *testing.T) didkey.Signer {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	root, err := didkey.NewMLDSASigner(key)
+	require.NoError(t, err)
+	return root
 }
 
 // on2 is a second process on st's records, whose receipt key is Receipt2.
@@ -148,7 +161,7 @@ func TestFirstEntryNeedsItsOwnKey(t *testing.T) {
 			_, err := st.ApplyEntry(context.Background(), fx.First, false)
 			assert.ErrorIs(t, err, store.ErrReceiptKeyNotInForce)
 			_, err = st.AppendAfter(context.Background(), genesis(1))
-			assert.ErrorIs(t, err, store.ErrReceiptKeyNotInForce)
+			assert.ErrorIs(t, err, store.ErrWriteGate)
 			assert.Empty(t, wholeLog(t, st))
 			entries, err := st.Entries(context.Background())
 			require.NoError(t, err)
@@ -421,6 +434,41 @@ func TestStoreThatDoesNotFitItsOptions(t *testing.T) {
 		fx.Postgres(t)
 		_, err := store.NewPostgresStore(context.Background(), fx.DSN,
 			with(fx.Options(), func(o *store.Options) { o.Network = "const1" }), zerolog.Nop())
-		assert.ErrorIs(t, err, did.ErrRegistryEntry)
+		assert.ErrorContains(t, err, "entry 1")
+	})
+}
+
+// Two mirrors share a store, and only one has the pins of a new root. The entry
+// that the root signed is stored, and says nothing about the next record that
+// the other one brings: that one must not take it for a verdict and stop.
+func TestStoredEntryThatDoesNotFitIsNoVerdict(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		oldPins := fx.Reopen(t, st, fx.MirrorOptions())
+		newRoot := newRoot(t)
+		newPins := fx.Reopen(t, st, with(fx.MirrorOptions(), func(o *store.Options) {
+			o.RootPins = append(slices.Clone(o.RootPins), did.RootPin{Key: newRoot.DIDKey(), FromN: 2})
+		}))
+		at := storeNow(t, st).Add(time.Second)
+		sunset := value(at.Add(time.Hour))
+		require.NoError(t, newPins.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 2, fx.Sign(did.KindSunset, sunset, nil, nil, newRoot), at)))
+
+		op := genesis(1)
+		next := fx.Sign(did.KindSunset, nil, nil, nil)
+		_, registry := oldPins.Registry(ctx)
+		for name, err := range map[string]error{
+			"an operation": oldPins.Replicate(ctx, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2),
+			"an entry":     oldPins.ReplicateEntry(ctx, sealedEntry(t, fx.Receipt, 3, next, at.Add(time.Second))),
+			"Registry":     registry,
+			"WriteReady":   oldPins.WriteReady(ctx),
+		} {
+			require.Error(t, err, name)
+			for _, verdict := range []error{did.ErrRegistryEntry, did.ErrSunsetChange, did.ErrCreatedAtOrder, did.ErrReceipt} {
+				assert.NotErrorIs(t, err, verdict, name)
+			}
+			assert.ErrorContains(t, err, "stored registry entry 2", name)
+			assert.ErrorContains(t, err, "root keys", name)
+		}
+		require.NoError(t, newPins.Replicate(ctx, sealed(t, fx.Receipt, 3, op, at.Add(time.Second), sunset), op, 2))
 	})
 }

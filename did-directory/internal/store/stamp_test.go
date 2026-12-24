@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -186,7 +188,7 @@ func TestReceiptVerifies(t *testing.T) {
 		sunset := value(time.Now().Add(time.Hour))
 		apply(t, st, fx.Sign(did.KindSunset, sunset, nil, nil))
 		op := request("did:dimo:a", "", "a1", signedBy(didkey.AlgMLDSA65, did.Operation{RotationKeys: []string{fx.Receipt2.DIDKey()},
-			AlsoKnownAs: []string{"at://<é>\u2028"}, Services: map[string]did.Service{"b": {Type: "t"}, "a": {}}}))
+			AlsoKnownAs: []string{"at://<é>\u2028", "a NUL \x00 is a character like any other"}, Services: map[string]did.Service{"b": {Type: "t"}, "a": {}}}))
 		after := write(t, st, op)
 		require.Equal(t, sunset, after.PQSunset)
 
@@ -258,6 +260,174 @@ func TestNoReceiptWithoutCommit(t *testing.T) {
 		write(t, st, genesis(1)) // the locks are free
 		fx.Verify(t, wholeLog(t, st))
 	})
+}
+
+// The four ways to store a record, each as a function of the store that writes it.
+// st holds entry 1 and nothing else.
+func recordWrites(t *testing.T, fx *storetest.Fixture, st store.Store) map[string]func(context.Context, store.Store) (stored bool, err error) {
+	t.Helper()
+	fork := *fx
+	entry := fork.Sign(did.KindSunset, value(time.Now().Add(time.Hour)), nil, nil)
+	op, at := genesis(1), storeNow(t, st).Add(time.Millisecond)
+	line, entryLine := sealed(t, fx.Receipt, 9, op, at, nil), sealedEntry(t, fx.Receipt, 9, entry, at)
+	return map[string]func(context.Context, store.Store) (bool, error){
+		"AppendAfter": func(ctx context.Context, st store.Store) (bool, error) {
+			rec, err := st.AppendAfter(ctx, op)
+			return rec != nil, err
+		},
+		"ApplyEntry": func(ctx context.Context, st store.Store) (bool, error) {
+			rec, err := st.ApplyEntry(ctx, entry, false)
+			return rec != nil, err
+		},
+		"Replicate": func(ctx context.Context, st store.Store) (bool, error) {
+			err := st.Replicate(ctx, line, op, 1)
+			return err == nil, err
+		},
+		"ReplicateEntry": func(ctx context.Context, st store.Store) (bool, error) {
+			err := st.ReplicateEntry(ctx, entryLine)
+			return err == nil, err
+		},
+	}
+}
+
+// The database refuses the commit itself, after every statement went well. The
+// write must not say that it stored the record, nor give its receipt out.
+func TestFailedCommitIsNoRecord(t *testing.T) {
+	ctx := context.Background()
+	const refuse = `
+		CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused at commit'; END $$;
+		CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse();
+		CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON registry_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse();
+		CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON registry_freeze DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`
+	for _, name := range []string{"AppendAfter", "ApplyEntry", "Replicate", "ReplicateEntry"} {
+		t.Run(name, func(t *testing.T) {
+			fx := storetest.New(t)
+			st := fx.Postgres(t)
+			write := recordWrites(t, fx, st)[name]
+			conn := connect(t, fx)
+			_, err := conn.Exec(ctx, refuse)
+			require.NoError(t, err)
+			stored, err := write(ctx, st)
+			assert.ErrorContains(t, err, "refused at commit")
+			assert.False(t, stored)
+			assert.Len(t, wholeLog(t, st), 1)
+
+			_, err = conn.Exec(ctx, `DROP FUNCTION refuse CASCADE`)
+			require.NoError(t, err)
+			stored, err = write(ctx, st)
+			require.NoError(t, err, "the same write, once the database takes it")
+			assert.True(t, stored)
+			fx.Verify(t, wholeLog(t, st))
+		})
+	}
+	t.Run("SetFreeze", func(t *testing.T) {
+		fx := storetest.New(t)
+		st := fx.Postgres(t)
+		_, err := connect(t, fx).Exec(ctx, refuse)
+		require.NoError(t, err)
+		assert.ErrorContains(t, st.SetFreeze(ctx, &store.Freeze{At: time.Now(), Reason: "r"}), "refused at commit")
+		f, err := st.Freeze(ctx)
+		require.NoError(t, err)
+		assert.Nil(t, f)
+	})
+}
+
+// A process stops in the middle of a write, as one does that is cut off from the
+// network, with the locks that every other writer and the freeze wait for. The
+// database takes them back. The write is lost, and its process can go on.
+func TestStalledWriterLosesItsLocks(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"AppendAfter", "ApplyEntry", "Replicate", "ReplicateEntry"} {
+		t.Run(name, func(t *testing.T) {
+			fx := storetest.New(t)
+			st := fx.Postgres(t)
+			write := recordWrites(t, fx, st)[name]
+			held, released := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(released) })
+			var once sync.Once
+			stall := func() { once.Do(func() { close(held); <-released }) }
+			stalled := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
+				if strings.HasPrefix(name, "Replicate") {
+					// It signs nothing. It reads its clock under the lock.
+					o.Now = func() time.Time { stall(); return time.Now() }
+					return
+				}
+				o.ReceiptKey = signerFunc{fx.Receipt, func(ctx context.Context, domain string, msg []byte) (string, error) {
+					stall()
+					return fx.Receipt.SignDomain(ctx, domain, msg)
+				}}
+			}))
+			t.Cleanup(release) // before the store is closed, which waits for the write
+			stalled.(*store.PostgresStore).SetIdleTimeout(200 * time.Millisecond)
+			lost := make(chan error, 1)
+			go func() {
+				stored, err := write(ctx, stalled)
+				assert.False(t, stored)
+				lost <- err
+			}()
+			<-held
+
+			// The others wait for no longer than that.
+			patience, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			rec, err := st.AppendAfter(patience, genesis(2))
+			require.NoError(t, err)
+			require.NoError(t, fx.Reopen(t, st, fx.Options()).SetFreeze(patience, &store.Freeze{At: time.Now(), Reason: "on call"}))
+
+			release()
+			require.Error(t, <-lost)
+			assert.Equal(t, rec.Seq, headSeq(t, st), "nothing of the stalled write is stored")
+			assert.Len(t, wholeLog(t, st), 2)
+			_, err = stalled.AppendAfter(ctx, request("did:dimo:a", "", "a1", locked(fx)))
+			require.NoError(t, err, "its process writes again")
+			fx.Verify(t, wholeLog(t, st))
+		})
+	}
+}
+
+// A log that runs ahead of the clock stops the mirrors once it is five minutes
+// ahead, so it is reported from the first second on.
+func TestRunningAheadIsLogged(t *testing.T) {
+	ctx := context.Background()
+	fx := storetest.New(t)
+	st := fx.Postgres(t)
+	var logged bytes.Buffer
+	loud, err := store.NewPostgresStore(ctx, fx.DSN, fx.Options(), zerolog.New(&logged))
+	require.NoError(t, err)
+	defer func() { _ = loud.Close() }()
+	ahead := func(seq int64, by time.Duration) time.Time {
+		t.Helper()
+		last := storeNow(t, st).Add(by).Truncate(time.Microsecond)
+		op := genesis(int(seq))
+		require.NoError(t, st.Replicate(ctx, sealed(t, fx.Receipt, seq, op, last, nil), op, 1))
+		return last
+	}
+
+	write(t, loud, genesis(1))
+	ahead(10, 900*time.Millisecond)
+	write(t, loud, genesis(2))
+	assert.Empty(t, logged.String(), "a small step back is no matter")
+
+	last := ahead(20, time.Hour)
+	for _, stamp := range []func() int64{
+		func() int64 { return write(t, loud, genesis(3)).Seq },
+		func() int64 { return apply(t, loud, fx.Sign(did.KindSunset, value(last.Add(time.Hour)), nil, nil)).Seq },
+	} {
+		logged.Reset()
+		seq := stamp()
+		last = last.Add(time.Microsecond)
+		var line struct {
+			Level, CreatedAt, Clock string
+			Seq                     int64
+		}
+		require.NoError(t, json.Unmarshal(logged.Bytes(), &line), "one line: %s", logged.String())
+		assert.Equal(t, "error", line.Level)
+		assert.Equal(t, seq, line.Seq)
+		assert.Equal(t, did.FormatCreatedAt(last), line.CreatedAt)
+		clock, err := did.ParseCreatedAt(line.Clock)
+		require.NoError(t, err)
+		assert.WithinDuration(t, last.Add(-time.Hour), clock, time.Minute)
+	}
 }
 
 // A receipt that no mirror could verify is not stored, whatever the signer says

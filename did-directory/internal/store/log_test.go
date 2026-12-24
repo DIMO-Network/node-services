@@ -33,7 +33,7 @@ func TestLogSize(t *testing.T) {
 
 		head, want := "", int64(0)
 		for i := range 3 {
-			// JSONB would store the last one shorter than it is encoded.
+			// The last one is longer in its encoding than it reads.
 			op := signedBy(didkey.AlgES256, did.Operation{AlsoKnownAs: []string{fmt.Sprintf("at://%d", i), "<é>"}})
 			raw, err := json.Marshal(op)
 			require.NoError(t, err)

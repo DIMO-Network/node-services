@@ -71,9 +71,10 @@ func signer(tb testing.TB, params mldsa.Parameters, seed byte) didkey.Signer {
 // Ptr returns a pointer to v, for the fields of an entry.
 func Ptr[T any](v T) *T { return &v }
 
-// Options are those of a registry's process that signs with Receipt.
+// Options are those of a registry's process that signs with Receipt. It lists
+// entry 1, which every store made here holds, so its write gate is open.
 func (f *Fixture) Options() store.Options {
-	return store.Options{Network: did.NetworkProd, RootPins: f.Pins, ReceiptKey: f.Receipt}
+	return store.Options{Network: did.NetworkProd, RootPins: f.Pins, ReceiptKey: f.Receipt, Required: []did.SignedEntry{f.First}}
 }
 
 // MirrorOptions are those of a mirror's process, which has no receipt key.

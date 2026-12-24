@@ -22,6 +22,8 @@ type PostgresStore struct {
 	log  zerolog.Logger
 	// cached is the last state folded. See folded for when it still holds.
 	cached atomic.Pointer[folded]
+	// idleTimeout is the constant, but in this package's tests.
+	idleTimeout time.Duration
 	// lastAcquire is pool.Stat().AcquireCount() at the previous Busy probe.
 	lastAcquire atomic.Int64
 }
@@ -39,6 +41,8 @@ func NewPostgresStore(ctx context.Context, connStr string, opts Options, log zer
 		pool: pool,
 		opts: opts,
 		log:  log.With().Str("component", "postgres_store").Logger(),
+
+		idleTimeout: idleTimeout,
 	}
 	if err := s.open(ctx); err != nil {
 		pool.Close()
@@ -63,6 +67,9 @@ func (s *PostgresStore) open(ctx context.Context) error {
 // schema is the tables of an empty database. registry_entries takes its seqs
 // from the sequence of operations, so the two make one order.
 //
+// operation is the JSON of the operation, byte for byte as op_bytes counts it. It
+// is no JSONB, which refuses the NUL character that a signed string may hold.
+//
 // receipt_key_n is the number of the entry that authorized the key of the row's
 // receipt. It answers up to which seq a key has signed.
 const schema = `
@@ -70,7 +77,7 @@ const schema = `
 		seq           BIGSERIAL PRIMARY KEY,
 		did           TEXT NOT NULL,
 		cid           TEXT NOT NULL,
-		operation     JSONB NOT NULL,
+		operation     TEXT NOT NULL,
 		created_at    TIMESTAMPTZ NOT NULL,
 		op_bytes      INT NOT NULL,
 		pq_sunset     TEXT,
@@ -96,16 +103,17 @@ const schema = `
 	);
 `
 
-// addReceipts gives a table from before receipts the columns of schema. It
+// upgradeEmpty gives a table from before receipts the columns of schema. It
 // works on an empty one only: no row has a value for them, nor could be given
 // one, as nobody but the registry of the time could have signed its receipt.
-const addReceipts = `
+const upgradeEmpty = `
 	ALTER TABLE operations
 		ADD COLUMN IF NOT EXISTS op_bytes INT NOT NULL,
 		ADD COLUMN IF NOT EXISTS pq_sunset TEXT,
 		ADD COLUMN IF NOT EXISTS receipt TEXT NOT NULL,
 		ADD COLUMN IF NOT EXISTS receipt_key_n BIGINT NOT NULL,
-		ALTER COLUMN created_at DROP DEFAULT;
+		ALTER COLUMN created_at DROP DEFAULT,
+		ALTER COLUMN operation TYPE TEXT USING operation::text;
 `
 
 // errOldStore is what the operator of a database from before receipts reads.
@@ -116,9 +124,9 @@ var errOldStore = errors.New("the operations table holds records of the format b
 // ensureSchema makes the tables, all or none of them. The lock is for processes
 // that start at once on an empty database.
 func (s *PostgresStore) ensureSchema(ctx context.Context) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := lock(ctx, tx, "did-directory:schema"); err != nil {
@@ -134,12 +142,12 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	}
 	if old {
 		var pg *pgconn.PgError
-		_, err := tx.Exec(ctx, addReceipts)
+		_, err := tx.Exec(ctx, upgradeEmpty)
 		if errors.As(err, &pg) && pg.Code == "23502" { // not_null_violation: there are rows
 			return errOldStore
 		}
 		if err != nil {
-			return fmt.Errorf("add the receipt columns: %w", err)
+			return fmt.Errorf("upgrade the empty operations table: %w", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, schema); err != nil {
@@ -165,14 +173,33 @@ func lock(ctx context.Context, tx pgx.Tx, name string) error {
 	return nil
 }
 
-// begin starts a write. READ COMMITTED is asked for by name, whatever the
-// database's default is: each statement then sees all that was committed before
-// it. In a stricter mode every statement would see the database as it was before
-// the transaction waited for its locks, and would miss the record it waited for.
+// idleTimeout is how long the database waits, within a write, for this process's
+// next statement before it ends the session and rolls the write back. A write
+// holds the lock that every other writer and SetFreeze wait for. If its process
+// stops, or is cut off from the network, the database would otherwise keep the
+// lock until it finds the connection dead, which can take hours. A write that
+// goes well is never idle for more than a few milliseconds. Waiting for a lock is
+// not being idle.
+const idleTimeout = 5 * time.Second
+
+// begin starts a transaction that takes locks: any write, and the making of the
+// tables.
+//
+// READ COMMITTED is asked for by name, whatever the database's default is: each
+// statement then sees all that was committed before it. In a stricter mode every
+// statement would see the database as it was before the transaction waited for its
+// locks, and would miss the record it waited for.
+//
+// The timeout is set before the first lock and for this transaction alone, since
+// behind a pooler the session goes to somebody else after it.
 func (s *PostgresStore) begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
+	}
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL idle_in_transaction_session_timeout = %d`, s.idleTimeout.Milliseconds())); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("limit the idle time: %w", err)
 	}
 	return tx, nil
 }
@@ -284,7 +311,7 @@ func insertOperation(ctx context.Context, tx pgx.Tx, r *OperationRecord, keyN in
 	if _, err := tx.Exec(ctx, `INSERT INTO operations
 			(seq, did, cid, operation, created_at, op_bytes, pq_sunset, receipt, receipt_key_n)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		r.Seq, r.DID, r.CID, opJSON, r.CreatedAt, len(opJSON), r.PQSunset, r.Receipt, keyN); err != nil {
+		r.Seq, r.DID, r.CID, string(opJSON), r.CreatedAt, len(opJSON), r.PQSunset, r.Receipt, keyN); err != nil {
 		return fmt.Errorf("insert operation: %w", err)
 	}
 	return nil
@@ -348,6 +375,7 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, req AppendRequest) (*Op
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
+	s.reportAhead(m, seq, at)
 	return rec, nil
 }
 
@@ -401,7 +429,20 @@ func (s *PostgresStore) ApplyEntry(ctx context.Context, e did.SignedEntry, after
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
+	s.reportAhead(m, seq, at)
 	return rec, nil
+}
+
+// reportAhead logs a stamp that is further ahead of the database's clock than
+// two clocks may be apart. Both clocks were fast once, and the log keeps that
+// time until they catch up with it. From five minutes on, mirrors wait. It is
+// called after the commit, so what it reports is stored, and no lock is held.
+func (s *PostgresStore) reportAhead(m *moment, seq int64, at time.Time) {
+	if at.Sub(m.clock) <= maxClockGap {
+		return
+	}
+	s.log.Error().Int64("seq", seq).Str("createdAt", did.FormatCreatedAt(at)).Str("clock", did.FormatCreatedAt(m.clock)).
+		Msg("The log runs ahead of the database's clock: a record was stamped with a time that has not come yet")
 }
 
 // Replicate takes AppendAfter's locks in the same order, so two mirror replicas

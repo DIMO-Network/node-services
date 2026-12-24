@@ -65,9 +65,10 @@ type Options struct {
 	// on a mirror, whose AppendAfter and ApplyEntry then fail.
 	ReceiptKey didkey.Signer
 	// Required is the write gate: the entries this process's configuration
-	// lists. Until the store holds each of them, AppendAfter takes nothing. After
-	// a restore that lost the sunset, this keeps classical signatures out until
-	// the sunset is applied again.
+	// lists. Until the store holds each of them, AppendAfter takes nothing, and
+	// it never does if there are none. After a restore that lost the sunset, this
+	// keeps classical signatures out until the sunset is applied again. A mirror
+	// needs none.
 	Required []did.SignedEntry
 	// Now is this process's clock, which the store's own is compared with. nil
 	// is time.Now.

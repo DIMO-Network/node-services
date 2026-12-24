@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -635,6 +636,46 @@ func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
 	require.ErrorAs(t, err, &h)
 	assert.Equal(t, int64(1), h.Seq)
 	assert.Contains(t, h.Reason, did.ErrRegistryEntry.Error()+": it is for the network")
+}
+
+// Two mirrors share a store. One was started before the pins of a new root were
+// shipped, and the other has stored an entry that the root signed. What the old
+// one lacks is a pin. It must not halt over the record it happens to hold next:
+// it goes on trying, and falls behind, until it is started with the pins.
+func TestMirrorWithOldPinsDoesNotHalt(t *testing.T) {
+	ctx := context.Background()
+	rootKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	root, err := didkey.NewMLDSASigner(rootKey)
+	require.NoError(t, err)
+	fx := storetest.New(t)
+	newPins := append(slices.Clone(fx.Pins), did.RootPin{Key: root.DIDKey(), FromN: 2})
+	central, err := fx.Memory(t).Reopen(store.Options{Network: did.NetworkProd, RootPins: newPins, ReceiptKey: fx.Receipt, Required: []did.SignedEntry{fx.First}})
+	require.NoError(t, err)
+	c := newCentralOn(t, central)
+	_, err = central.ApplyEntry(ctx, fx.Sign(did.KindSunset, ptr("2100-01-01T00:00:00Z"), nil, nil, root), false)
+	require.NoError(t, err)
+	gen, d := personGenesis(t, newKey(t))
+	c.submit(d, gen)
+
+	shared := mirrorStore(t)
+	old := newMirror(t, c.srv.URL, shared)
+	opts := fx.MirrorOptions()
+	opts.RootPins = newPins
+	withPins, err := shared.Reopen(opts)
+	require.NoError(t, err)
+	current := newMirror(t, c.srv.URL, withPins)
+	current.sync()
+	assert.Equal(t, int64(3), current.m.Applied())
+
+	for range 2 {
+		_, err = old.m.SyncPage(ctx)
+		require.ErrorContains(t, err, "stored registry entry 2")
+		assert.Nil(t, old.m.Halted())
+	}
+	restarted := newMirror(t, c.srv.URL, withPins)
+	restarted.sync()
+	assert.Equal(t, int64(3), restarted.m.Applied())
 }
 
 // Seqs may skip (the central registry's sequence has gaps), and a restarted

@@ -8,8 +8,9 @@ REGISTRY_NETWORK: "local"
 # {"key": "did:key:z...", "fromN": 1}, here or in a file.
 REGISTRY_ROOT_KEYS: ""
 REGISTRY_ROOT_KEYS_FILE: ""
-# The signed registry entries of this deployment, a JSON list. A registry accepts
-# writes only while its store holds all of them.
+# Required, but on a mirror: the signed registry entries of this deployment, a
+# JSON list. A registry accepts writes only while its store holds all of them, and
+# none under an empty list.
 REGISTRY_ENTRIES_FILE: ""
 # The registry's receipt key: a file with a 32-byte seed in hex. Refused on "prod"
 # and on a mirror.
