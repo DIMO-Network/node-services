@@ -129,11 +129,6 @@ func TestCheckPQ(t *testing.T) {
 		{SignerReveal, OpTypeRevokeSince, "K car", ErrRevealBeforeSunset, nil},
 		{SignerReveal, OpTypeMove, "L car", ErrRevealBeforeSunset, nil},
 		{SignerReveal, "tombstone", "T", ErrRevealBeforeSunset, nil},
-
-		// A caller that lost the class is held to the strictest one.
-		{"", "update", "L", nil, ErrClassicalAfterSunset},
-		{"", "genesis", "K", nil, nil},
-		{"x", "tombstone", "T", nil, ErrClassicalAfterSunset},
 	} {
 		name := string(c.signer) + " " + c.kind + " " + c.state
 		o := op(c.kind, c.state)
@@ -141,6 +136,38 @@ func TestCheckPQ(t *testing.T) {
 		assert.Equal(t, c.preSunset, CheckPQ(o, c.signer, sunset.Add(-time.Microsecond), &sunset), "%s, S - 1 µs", name)
 		assert.Equal(t, c.onward, CheckPQ(o, c.signer, sunset, &sunset), "%s, S", name)
 		assert.Equal(t, c.onward, CheckPQ(o, c.signer, sunset.Add(time.Hour), &sunset), "%s, S + 1 h", name)
+	}
+
+	// An operation that carries a reveal is held to rule 3 whatever class its
+	// caller says. The class travels to the store apart from the operation, and
+	// a wrong one must not open a commitment early.
+	reveals := map[string]func(*Operation){
+		"pqReveal":      func(o *Operation) { o.PQReveal = &PQReveal{Key: pq, Salt: testSalt(0)} },
+		"controlReveal": func(o *Operation) { o.ControlReveal = &ControlReveal{Controller: "did:dimo:avis"} },
+	}
+	for name, reveal := range reveals {
+		for _, kind := range []string{"update", OpTypeTransfer, "tombstone"} {
+			o := op(kind, "L car")
+			reveal(o)
+			for signer, onward := range map[SignerClass]error{
+				SignerClassical: ErrClassicalAfterSunset, SignerPQ: nil, SignerReveal: nil,
+			} {
+				msg := name + " as " + string(signer) + " on " + kind
+				assert.Equal(t, ErrRevealBeforeSunset, CheckPQ(o, signer, sunset, nil), "%s, no sunset", msg)
+				assert.Equal(t, ErrRevealBeforeSunset, CheckPQ(o, signer, sunset.Add(-time.Microsecond), &sunset), "%s, S - 1 µs", msg)
+				assert.Equal(t, onward, CheckPQ(o, signer, sunset, &sunset), "%s, S", msg)
+			}
+		}
+	}
+
+	// A class that is none of the three is the caller's mistake, at any time:
+	// even on an operation that every real class may sign.
+	for _, signer := range []SignerClass{"", "x", "C"} {
+		for _, o := range []*Operation{op("update", "L"), op("genesis", "K"), op("tombstone", "T")} {
+			assert.ErrorContains(t, CheckPQ(o, signer, sunset, nil), "signer class", "%q, no sunset", signer)
+			assert.ErrorContains(t, CheckPQ(o, signer, sunset.Add(-time.Microsecond), &sunset), "signer class", "%q, S - 1 µs", signer)
+			assert.ErrorContains(t, CheckPQ(o, signer, sunset, &sunset), "signer class", "%q, S", signer)
+		}
 	}
 }
 
@@ -315,6 +342,10 @@ func TestAuthorizedKeys(t *testing.T) {
 	var unread *HeadError
 	require.ErrorAs(t, err, &unread)
 	assert.ErrorIs(t, err, down)
+	// The field is for code. The text is logged beside the car's DID, and who
+	// controls a car is not public.
+	assert.Equal(t, f.controller, unread.DID)
+	assert.NotContains(t, err.Error(), f.controller)
 	_, _, err = AuthorizedKeys(context.Background(), brokenHeads{down}, f.car, f.controlReveal(func(r *ControlReveal) { r.Era = 1 }))
 	assert.ErrorIs(t, err, ErrRevealMismatch)
 	assert.False(t, errors.As(err, &unread))

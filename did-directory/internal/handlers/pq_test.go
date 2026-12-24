@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
+	"github.com/gofiber/fiber/v2"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,7 +70,7 @@ func (l *ledger) accept(d string, op *did.Operation, at time.Time, sunset *time.
 }
 
 // refuse checks that both entry points reject op as want, with a 400 whose text
-// is short and repeats no salt.
+// is short and repeats neither a salt nor the controller a reveal names.
 func (l *ledger) refuse(d string, op *did.Operation, at time.Time, sunset *time.Time, want error, msg ...any) {
 	l.t.Helper()
 	acc, err := l.check(d, op, at, sunset)
@@ -81,6 +84,9 @@ func (l *ledger) refuse(d string, op *did.Operation, at time.Time, sunset *time.
 	assert.Less(l.t, len(text), 200, msg...)
 	for _, salt := range l.salts {
 		assert.NotContains(l.t, text, salt, msg...)
+	}
+	if r := op.ControlReveal; r != nil {
+		assert.NotContains(l.t, text, r.Controller, msg...)
 	}
 }
 
@@ -531,6 +537,78 @@ func TestControllerHeadOutageIsNoRejection(t *testing.T) {
 	assert.ErrorIs(t, err, down)
 	_, ok := IsRejection(err)
 	assert.False(t, ok, "%v", err)
+
+	// Who controls a car is private until a reveal of it is stored. This one
+	// was not, so neither the answer nor the log line names the controller.
+	var logged bytes.Buffer
+	f := &fixture{t: t, app: fiber.New(fiber.Config{DisableStartupMessage: true})}
+	f.app.Post("/:did", NewSubmitHandler(downStore{w.st, w.ctrl, down}, did.NetworkProd, 0, zerolog.New(&logged)).Handle)
+	status, body := f.postOp("/"+w.dids["car K"], op)
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.NotContains(t, string(body), w.ctrl)
+	assert.Contains(t, logged.String(), w.dids["car K"])
+	assert.Contains(t, logged.String(), down.Error())
+	assert.NotContains(t, logged.String(), w.ctrl)
+	assert.NotContains(t, logged.String(), w.controlSalt)
+}
+
+// takeCar is the transfer by which key takes the locked car for itself, on the
+// authority of the car's controller.
+func (w *world) takeCar(car, carHead, ctrl, ctrlHead, salt string, key appKey) *did.Operation {
+	w.t.Helper()
+	commitment, _ := w.commitControl("did:dimo:abcdefghijklmnopqrstuvwx", 1)
+	op := after(carState(commitment, key.did), did.OpTypeTransfer, carHead)
+	op.ControlReveal = &did.ControlReveal{Controller: ctrl, ControllerHead: ctrlHead, Salt: salt}
+	return key.sign(w.t, op)
+}
+
+// A known property, not a defect: a locked car is only as strong as its
+// controller DID (spec §2, §14 D1). Whoever holds the controller's classical key
+// before the sunset can lock the controller to a post-quantum key of its own,
+// and from the sunset on that key acts for the controller's cars, locked ones
+// included. The same path is how a car whose own post-quantum key is lost is
+// recovered, which is why it stays. The answer is to lock the controller first:
+// TestLockedControllerProtectsItsLockedCar.
+func TestLockedCarIsOnlyAsStrongAsItsController(t *testing.T) {
+	for _, state := range []string{"C", "K"} {
+		t.Run("controller "+state, func(t *testing.T) {
+			w := newWorld(t)
+			ctrl, stolen, attacker := w.dids["person "+state], w.wallet, newPQKey(t)
+			commitment, salt := w.commitControl(ctrl, 0)
+			car, carHead := w.create(w.carPQ.sign(t, carState(commitment, w.carPQ.did)))
+
+			// Before the sunset the stolen key does nothing to the car itself.
+			w.refuse(car, stolen.sign(t, after(carState(commitment, stolen.did), did.OpTypeCreate, carHead)), preAt, &sunsetAt, did.ErrClassicalOnLocked)
+			// It locks the controller to the attacker's key, which must wait.
+			ctrlHead := w.accept(ctrl, stolen.sign(t, after(person(attacker.did), did.OpTypeCreate, w.heads["person "+state])), preAt, &sunsetAt)
+			take := w.takeCar(car, carHead, ctrl, ctrlHead, salt, attacker)
+			w.refuse(car, take, preAt, &sunsetAt, did.ErrRevealBeforeSunset)
+
+			// At the sunset the car is the attacker's.
+			carHead = w.accept(car, take, sunsetAt, &sunsetAt)
+			back := after(carState(*take.ControlCommitment, w.carPQ.did), did.OpTypeCreate, carHead)
+			w.refuse(car, w.carPQ.sign(t, back), sunsetAt, &sunsetAt, did.ErrBadSignature, "the owner's key is gone")
+		})
+	}
+}
+
+// The same attacker, with the classical key of a controller that is locked
+// already, gets nowhere: not to the controller, and so not to its car.
+func TestLockedControllerProtectsItsLockedCar(t *testing.T) {
+	w := newWorld(t)
+	ctrl, stolen, owner, attacker := w.dids["person C"], w.wallet, newPQKey(t), newPQKey(t)
+	commitment, salt := w.commitControl(ctrl, 0)
+	car, carHead := w.create(w.carPQ.sign(t, carState(commitment, w.carPQ.did)))
+	ctrlHead := w.accept(ctrl, stolen.sign(t, after(person(owner.did), did.OpTypeCreate, w.heads["person C"])), preAt, &sunsetAt)
+
+	capture := stolen.sign(t, after(person(attacker.did), did.OpTypeCreate, ctrlHead))
+	w.refuse(ctrl, capture, preAt, &sunsetAt, did.ErrClassicalOnLocked, "before the sunset")
+	w.refuse(ctrl, capture, sunsetAt, &sunsetAt, did.ErrClassicalOnLocked, "after it")
+	w.refuse(car, w.takeCar(car, carHead, ctrl, ctrlHead, salt, attacker), sunsetAt, &sunsetAt, did.ErrBadSignature)
+
+	// The controller's own key can act for the car, whose key may be lost.
+	_, err := w.check(car, w.takeCar(car, carHead, ctrl, ctrlHead, salt, owner), sunsetAt, &sunsetAt)
+	assert.NoError(t, err)
 }
 
 // A seller cannot leave one of its keys on the car it sells, whatever the class

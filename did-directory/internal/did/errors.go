@@ -76,8 +76,10 @@ var (
 	ErrRevealBeforeSunset = errors.New("a commitment opens only after the sunset")
 	// ErrClassicalAfterSunset means a classical signature after the sunset.
 	ErrClassicalAfterSunset = errors.New("classical signatures ended at the sunset")
-	// ErrNoPQPath means an operation after the sunset would leave a state that
-	// no key could ever change.
+	// ErrNoPQPath means an operation after the sunset would leave state C, which
+	// no key could ever change. It does not cover a car set back to classical
+	// keys whose controller has no post-quantum key or commitment: nothing can
+	// change that car either, but its controller is hidden from the registry.
 	ErrNoPQPath = errors.New("the DID would have no post-quantum key or commitment after the sunset")
 	// ErrTransferKeepsKeys means a transfer leaves the seller a rotation key.
 	ErrTransferKeepsKeys = errors.New("a transfer must replace every rotation key")

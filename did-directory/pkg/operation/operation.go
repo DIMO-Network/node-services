@@ -87,9 +87,10 @@ var (
 )
 
 // Sign signs an operation with a key that may change the DID: one of its
-// rotation keys. Alg is set to the key's, whatever u says, and is part of what
-// is signed. A nil AlsoKnownAs goes out as [], since the SDK's verified reads
-// refuse null. u is not changed.
+// rotation keys, or when u carries a reveal the key it names, which is the
+// PQReveal's own or one of the controller's rotation keys. Alg is set to the
+// key's, whatever u says, and is part of what is signed. A nil AlsoKnownAs goes
+// out as [], since the SDK's verified reads refuse null. u is not changed.
 func Sign(ctx context.Context, s didkey.Signer, u *Unsigned) (*Operation, error) {
 	op := u.Signed(s.Algorithm(), "")
 	if op.AlsoKnownAs == nil {

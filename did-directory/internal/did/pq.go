@@ -25,10 +25,19 @@ const (
 	StateClassical State = "C"
 	// StateCommitted is a DID with classical rotation keys and a commitment
 	// that takes over after the sunset: pqCommits, or a car's
-	// controlCommitment, which its controller opens.
+	// controlCommitment, which its controller opens. For a car that is only a
+	// way out while its controller is live and can sign with a post-quantum
+	// key, which the car's own log does not show.
 	StateCommitted State = "K"
 	// StateLocked is a DID with post-quantum rotation keys. A classical
 	// signature never changes it, before or after the sunset.
+	//
+	// A locked car is still only as strong as its controller DID. After the
+	// sunset the controller's post-quantum keys act for it through a
+	// controlReveal, which is also how a car whose own post-quantum key is lost
+	// is recovered. So whoever takes a C or K controller with its classical key
+	// before the sunset, and locks it to a key of its own, has the controller's
+	// locked cars after it. Lock the controller first.
 	StateLocked State = "L"
 	// StateTombstone is a deactivated DID.
 	StateTombstone State = "T"
@@ -67,12 +76,15 @@ type HeadReader interface {
 
 // HeadError means a HeadReader failed, so nothing is known about the operation:
 // it is neither accepted nor refused, and the check is worth repeating.
+//
+// DID is not in the error's text: it is a car's controller, which is private,
+// and the text is logged beside the car.
 type HeadError struct {
 	DID string
 	Err error
 }
 
-func (e *HeadError) Error() string { return fmt.Sprintf("read the head of %s: %v", e.DID, e.Err) }
+func (e *HeadError) Error() string { return fmt.Sprintf("read the controller's head: %v", e.Err) }
 func (e *HeadError) Unwrap() error { return e.Err }
 
 // AuthorizedKeys returns the keys that may sign op, the successor of head, and
@@ -187,23 +199,36 @@ func isClassicalAlg(alg string) bool {
 // Before the sunset a commitment does not open (ErrRevealBeforeSunset), so a
 // stolen recovery key reaches nothing, and any authorized signer may set any
 // state. After it a classical signature counts for nothing
-// (ErrClassicalAfterSunset), and no operation may leave a state that no key
-// could ever change (ErrNoPQPath). The exception is a genesis with a
-// commitment: only the commitment's holder can change that DID, so its
-// classical signature gives nobody any power, and a car can still be made.
+// (ErrClassicalAfterSunset). The exception is a genesis with a commitment: only
+// the commitment's holder can change that DID, so its classical signature gives
+// nobody any power, and a car can still be made.
+//
+// After it no operation may leave state C either (ErrNoPQPath), which no key
+// could ever change. That catches every dead end the operation itself shows,
+// and no other. A car set back to classical keys is K, and if its controller is
+// C, or gone, nothing can change that car again. The registry can't tell: the
+// controller is hidden in the commitment. The client must check before it
+// signs.
+//
+// An operation that carries a reveal is held to the reveal's rule whatever
+// signer says. A class that is none of the three is the caller's mistake: an
+// error, and no verdict on op.
 //
 // It reads only its arguments, so a verifier can repeat it from the log alone.
 func CheckPQ(op *Operation, signer SignerClass, at time.Time, sunset *time.Time) error {
-	state := StateOf(op)
+	switch signer {
+	case SignerClassical, SignerPQ, SignerReveal:
+	default:
+		return fmt.Errorf("unknown signer class %q", signer)
+	}
 	if sunset == nil || at.Before(*sunset) {
-		if signer == SignerReveal {
+		if signer == SignerReveal || op.PQReveal != nil || op.ControlReveal != nil {
 			return ErrRevealBeforeSunset
 		}
 		return nil
 	}
-	// Anything that is not a post-quantum class counts as classical, an unset
-	// one included.
-	if signer != SignerPQ && signer != SignerReveal && !(op.IsGenesis() && state == StateCommitted) {
+	state := StateOf(op)
+	if signer == SignerClassical && !(op.IsGenesis() && state == StateCommitted) {
 		return ErrClassicalAfterSunset
 	}
 	if state == StateClassical {
