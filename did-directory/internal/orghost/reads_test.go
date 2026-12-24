@@ -450,8 +450,8 @@ func TestAuthorize_TheOneThatGivesMost(t *testing.T) {
 			assert.Equal(t, "org", key, "as much as the former controller's, and before it")
 			assert.Equal(t, []string{location}, lacks)
 			key, lacks = gives("app", true, read, location)
-			assert.Equal(t, "old", key)
-			assert.Empty(t, lacks)
+			assert.Equal(t, "org", key, "what the seller gave more is of their own time only")
+			assert.Equal(t, []string{location}, lacks)
 			key, _ = gives("app", true, unlock, write)
 			assert.Equal(t, "org", key)
 			// The seller had the car, and has a role with who has it now.

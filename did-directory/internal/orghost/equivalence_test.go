@@ -53,8 +53,8 @@ func (e *everything) Exclusives(context.Context, string, time.Time) ([]delegatio
 	return e.claims, nil
 }
 
-// authorize answers as Server.authorize does: the first root or grant that covers all
-// that is asked, or else the first of those that cover the most.
+// authorize answers as Server.authorize does: the first root or grant that gives all that
+// is asked for now, or else the first of those that give the most.
 func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	ev := &delegation.Evaluator{Resolver: e}
 	if req.URI != "" {
@@ -66,7 +66,7 @@ func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at tim
 	}
 	slices.Sort(acting)
 	best, err := ev.AuthorizeController(ctx, req.Caller, acting, req.Vehicle, req.Abilities, at)
-	if !req.AnyGrant || err == nil && len(best.Lacks(req.Abilities)) == 0 {
+	if !req.AnyGrant || err == nil && len(best.LacksAt(req.Abilities, at)) == 0 {
 		return best, err
 	}
 	found := map[error]error{}
@@ -92,7 +92,7 @@ func (e *everything) authorize(ctx context.Context, req AuthorizeRequest, at tim
 		})
 		for _, g := range its {
 			cov, err := ev.Authorize(ctx, g.URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)
-			if err == nil && len(cov.Lacks(req.Abilities)) < len(best.Lacks(req.Abilities)) {
+			if err == nil && cov.More(best, req.Abilities, at) {
 				best = cov
 			}
 			note(err)
@@ -216,7 +216,7 @@ func TestAuthorize_AsWithEverybodysRecords(t *testing.T) {
 						if req.URI != "" || cov == nil || most == nil {
 							return false
 						}
-						if s.resolver.most == 0 && len(cov.Lacks(req.Abilities)) != len(most.Lacks(req.Abilities)) {
+						if s.resolver.most == 0 && most.More(cov, req.Abilities, at) {
 							return false // nothing was left out, so there is no reason for less
 						}
 						alone := said(reference().by(t.Context(), cov.Chain[0], req, at))

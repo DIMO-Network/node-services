@@ -20,7 +20,8 @@ func ControlURI(org, vehicle string) string {
 // The parties caller may act for are itself and the orgs in acting; in an org
 // it acts through a live role covering the vehicle with every ability asked
 // for, as a member exercising a grant to the org does (useRole). The first of
-// them that gives all of abilities answers, or else the one that gives the most.
+// them that gives all of abilities for at answers, or else the one that gives the most
+// (More): a former controller with a role at the one now gets what the role gives.
 //
 // The controller reads every era it held, its opening proving each one, as a
 // root with afterTransfer retainHistory would: a seller keeps the history of
@@ -57,9 +58,10 @@ func (e *Evaluator) AuthorizeController(ctx context.Context, caller string, acti
 		cov, err := e.controllerCoverage(ctx, org, vehicle, abilities, at)
 		switch {
 		case err == nil:
-			if lacks := len(cov.Lacks(asked)); lacks == 0 {
+			if len(cov.LacksAt(asked, at)) == 0 {
 				return cov, nil
-			} else if best == nil || lacks < len(best.Lacks(asked)) {
+			}
+			if cov.More(best, asked, at) {
 				best = cov
 			}
 		case errors.Is(err, ErrNotCovered):

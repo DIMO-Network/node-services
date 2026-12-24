@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -236,16 +237,34 @@ func (c *Coverage) Empty() bool {
 	return len(c.Live) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(c.Historical)), func(s Set) bool { return !s.IsEmpty() })
 }
 
-// Lacks returns those of abilities that c doesn't give, each once. Of two coverages the
-// one that lacks fewer covers more. c may be nil.
+// Lacks returns those of abilities that c doesn't give, for any time, each once. c may
+// be nil.
 func (c *Coverage) Lacks(abilities []string) []string {
+	return c.lacks(abilities, func(s Set) bool { return !s.IsEmpty() })
+}
+
+// LacksAt returns those of abilities that c doesn't give for at: they aren't live, and
+// data of that time can't be read with them. c may be nil.
+func (c *Coverage) LacksAt(abilities []string, at time.Time) []string {
+	return c.lacks(abilities, func(s Set) bool { return s.Contains(at) })
+}
+
+func (c *Coverage) lacks(abilities []string, gives func(Set) bool) []string {
 	var lacks []string
 	for _, a := range abilities {
-		if (c == nil || !slices.Contains(c.Live, a) && c.Historical[a].IsEmpty()) && !slices.Contains(lacks, a) {
+		if (c == nil || !slices.Contains(c.Live, a) && !gives(c.Historical[a])) && !slices.Contains(lacks, a) {
 			lacks = append(lacks, a)
 		}
 	}
 	return lacks
+}
+
+// More is whether c gives more of abilities than other, which may be nil. What they give
+// for at counts first, and then what they give for any time: somebody who may read a
+// vehicle now isn't answered with a time that is over.
+func (c *Coverage) More(other *Coverage, abilities []string, at time.Time) bool {
+	return cmp.Or(cmp.Compare(len(other.LacksAt(abilities, at)), len(c.LacksAt(abilities, at))),
+		cmp.Compare(len(other.Lacks(abilities)), len(c.Lacks(abilities)))) > 0
 }
 
 // anyClient disables client allowlist checks for caller-less evaluation.

@@ -382,8 +382,8 @@ func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time)
 // controls it (spec §7, the implicit root). The orgs it may act for are those
 // that gave it a role on this host; the evaluator checks each role.
 //
-// The controller now comes first. What a former one wrote is read only when that
-// doesn't cover all, so nobody whom it lets waits for it.
+// The controller now comes first. What a former one wrote is read only when that gives
+// nothing for now, so nobody whom it lets waits for it.
 func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
 	if err != nil {
@@ -393,11 +393,11 @@ func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluat
 	if err != nil {
 		return nil, err
 	}
-	no := refusal{asked: (*delegation.Coverage)(nil).Lacks(req.Abilities)}
+	no := refusal{at: at, asked: (*delegation.Coverage)(nil).Lacks(req.Abilities)}
 	if cov, err := no.part(ctx, func() (*delegation.Coverage, error) { return s.asController(ctx, ev, req, live, at) }); cov != nil || err != nil {
 		return cov, err
 	}
-	if historical(state, req) && no.wantsHistory() {
+	if historical(state, req) && no.wantsPast() {
 		if cov, err := s.asFormer(ctx, ev, req, former, at, &no); cov != nil || err != nil {
 			return cov, err
 		}
@@ -405,25 +405,31 @@ func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluat
 	return no.answer(req.Vehicle)
 }
 
-// refusal collects why nothing covered all of asked so far.
+// refusal collects why nothing covered all of asked for at so far.
 type refusal struct {
+	at    time.Time
 	asked []string
-	// best covers some of asked: the most that was found, and the first with that many.
+	// past is that former controllers are looked at, who give nothing for at.
+	past bool
+	// best is what gives the most that was found (Coverage.More), and the first of equals.
 	best          *delegation.Coverage
 	hold, deleted error
 	// cut is that not everything could be looked at.
 	cut bool
 }
 
-// or is cov, err when cov covers all that was asked, or the search has to end. An err
+// or is cov, err when nothing can give more than cov, or the search has to end. An err
 // that says no is noted, and so is a cov with less, and both are nil then.
 func (r *refusal) or(cov *delegation.Coverage, err error) (*delegation.Coverage, error) {
 	switch {
 	case err == nil:
-		if cov == nil || len(cov.Lacks(r.asked)) == 0 {
+		if cov == nil {
+			return nil, nil
+		}
+		if len(cov.LacksAt(r.asked, r.at)) == 0 || r.past && len(cov.Lacks(r.asked)) == 0 {
 			return cov, nil
 		}
-		if r.gains(cov.Lacks(r.asked)) {
+		if cov.More(r.best, r.asked, r.at) {
 			r.best = cov
 		}
 	case errors.Is(err, ErrResolve):
@@ -436,14 +442,22 @@ func (r *refusal) or(cov *delegation.Coverage, err error) (*delegation.Coverage,
 	return nil, nil
 }
 
-// gains is whether what lacks only these of asked is more than was found so far.
-func (r *refusal) gains(lacks []string) bool {
-	return r.best == nil || len(lacks) < len(r.best.Lacks(r.asked))
+// wantsPast is whether former controllers could give more than was found so far. They
+// give nothing but history of their own time, so only when nothing was found for now.
+func (r *refusal) wantsPast() bool {
+	r.past = len(r.best.LacksAt(r.asked, r.at)) == len(r.asked)
+	return r.past && r.gains(liveOf(r.asked))
 }
 
-// wantsHistory is whether history could be more than was found so far, which is all
-// that former controllers can give.
-func (r *refusal) wantsHistory() bool { return r.gains(liveOf(r.asked)) }
+// gains is whether what lacks only these of asked could be more than was found so far:
+// more for now, as long as that is looked for.
+func (r *refusal) gains(lacks []string) bool {
+	found := r.best.LacksAt(r.asked, r.at)
+	if r.past {
+		found = r.best.Lacks(r.asked)
+	}
+	return r.best == nil || len(lacks) < len(found)
+}
 
 // wants is whether the grant g could be more than was found so far, by the abilities in
 // it. So a caller with many grants doesn't have each of them judged for less.
@@ -575,8 +589,9 @@ func assignee(st store.Stored) string {
 
 // authorizeAny answers an AnyGrant request: the root of the controller now first,
 // then every delegation to the caller, or to an org it acts for, that a chain from
-// it leads to, and then the same for former controllers, until one covers all that was
-// asked. When none does, the answer is the one that covers the most. Several aren't
+// it leads to, until one gives all that was asked for now. When none does, the answer is
+// the one that gives the most for now, and only when none gives anything for now the one
+// that gives the most history, former controllers' grants included. Several aren't
 // joined, as a coverage has one chain, which says who gave it.
 func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, at time.Time) (*delegation.Coverage, error) {
 	state, err := ev.Resolver.ControlState(ctx, req.Vehicle)
@@ -587,7 +602,7 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	if err != nil {
 		return nil, err
 	}
-	no := refusal{asked: (*delegation.Coverage)(nil).Lacks(req.Abilities)}
+	no := refusal{at: at, asked: (*delegation.Coverage)(nil).Lacks(req.Abilities)}
 	if cov, err := no.part(ctx, func() (*delegation.Coverage, error) { return s.asController(ctx, ev, req, live, at) }); cov != nil || err != nil {
 		return cov, err
 	}
@@ -641,7 +656,7 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	}
 	// What former controllers wrote is looked at only now: whoever the controller now
 	// lets doesn't wait for it, however much it is.
-	if historical(state, req) && no.wantsHistory() {
+	if historical(state, req) && no.wantsPast() {
 		if cov, err := under(former); cov != nil || err != nil {
 			return cov, err
 		}
