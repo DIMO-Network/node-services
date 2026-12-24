@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/shared/pkg/db"
 	"github.com/stretchr/testify/require"
@@ -36,12 +37,12 @@ func DockerAvailable() bool {
 }
 
 // SkipIfNoDocker skips the test when neither DOCKER_HOST nor a known local
-// Docker socket is reachable. Lets unit-style runs (CI without Docker, dev
-// laptops without Docker Desktop running) avoid testcontainers panics.
+// Docker socket is reachable, so that a laptop without Docker running avoids
+// testcontainers panics. In CI the test fails instead.
 func SkipIfNoDocker(t *testing.T) {
 	t.Helper()
 	if !DockerAvailable() {
-		t.Skip("docker not available; set DOCKER_HOST or start Docker to run this test")
+		testenv.Missing(t, "docker is not available (set DOCKER_HOST or start Docker)")
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 // V9 — three independent materializers drain the same paginated fat snapshot; exactly-once
 // base rows AND an exact rollup recompute over them.
 func TestVerify09_PG_ThreeConcurrentPaginated(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()
@@ -79,6 +80,7 @@ func TestVerify09_PG_ThreeConcurrentPaginated(t *testing.T) {
 // the idempotent windows + cursor-coupled final commit still yield exactly-once base rows
 // (and so an exact rollup recompute).
 func TestVerify10_PG_CrashOneWriterMidSpan(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()

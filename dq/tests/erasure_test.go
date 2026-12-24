@@ -132,6 +132,7 @@ func TestMaterializer_NoErasureTable(t *testing.T) {
 // din may create meta.din_erasures after dq attached; the postgres extension
 // caches its table list, so the table must be read by name.
 func TestDuckLakePostgres_ErasureTableCreatedAfterAttach(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()

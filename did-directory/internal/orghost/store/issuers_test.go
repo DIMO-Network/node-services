@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -19,7 +19,7 @@ import (
 func issuerStores(t *testing.T) map[string]IssuerStore {
 	t.Helper()
 	out := map[string]IssuerStore{"memory": NewMemoryStore()}
-	if url := os.Getenv(TestDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, TestDatabaseURLEnv); url != "" {
 		pg, err := NewPostgresStore(context.Background(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })
@@ -207,10 +207,7 @@ func TestIssuerStore_ReturnsCopies(t *testing.T) {
 // A database from before the registry gets the table on the first start and
 // keeps it on the next.
 func TestPostgres_IssuerRegistrationsMigrate(t *testing.T) {
-	dbURL := os.Getenv(TestDatabaseURLEnv)
-	if dbURL == "" {
-		t.Skip("no " + TestDatabaseURLEnv)
-	}
+	dbURL := testenv.Need(t, TestDatabaseURLEnv)
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, dbURL)
 	require.NoError(t, err)

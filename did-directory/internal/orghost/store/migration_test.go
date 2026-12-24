@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -19,10 +19,7 @@ import (
 // NOT NULL and no signing_key_ref. Starting the store must migrate it in
 // place: the old rows still load, and a KMS row (no sealed key) can be written.
 func TestPostgres_MigratesAPreKMSOrgsTable(t *testing.T) {
-	dbURL := os.Getenv(TestDatabaseURLEnv)
-	if dbURL == "" {
-		t.Skip("no " + TestDatabaseURLEnv)
-	}
+	dbURL := testenv.Need(t, TestDatabaseURLEnv)
 	ctx := context.Background()
 	admin, err := pgxpool.New(ctx, dbURL)
 	require.NoError(t, err)

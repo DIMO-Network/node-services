@@ -100,4 +100,4 @@ In prod the topics keep 72 hours (dis, `charts/dis`), in dev 2. A node that is d
 
 ## Tests
 
-`go test -race ./relay/...` needs no containers. `relay/e2e`, a module of its own, connects a vehicle against this repository's real services, step-ca and din's lake, and starts the program itself. Tests of the database run only with `TEST_DATABASE_URL` set to a Postgres server on which they may create databases.
+`go test -race ./relay/...` needs no containers. `relay/e2e`, a module of its own, connects a vehicle against this repository's real services, step-ca and din's lake, and starts the program itself. Tests of the database run only with `TEST_DATABASE_URL` set to a Postgres server on which they may create databases. In CI they fail without it.

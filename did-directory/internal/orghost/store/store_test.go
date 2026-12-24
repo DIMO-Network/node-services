@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 func stores(t *testing.T) map[string]Store {
 	t.Helper()
 	out := map[string]Store{"memory": NewMemoryStore()}
-	if url := os.Getenv(TestDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, TestDatabaseURLEnv); url != "" {
 		pg, err := NewPostgresStore(context.Background(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })
@@ -883,10 +883,8 @@ func TestStore_HasLocalOrgs(t *testing.T) {
 }
 
 func TestStore_HasLocalOrgsPostgres(t *testing.T) {
-	s, ok := stores(t)["postgres"]
-	if !ok {
-		t.Skip("no " + TestDatabaseURLEnv)
-	}
+	testenv.Need(t, TestDatabaseURLEnv)
+	s := stores(t)["postgres"]
 	newOrg(t, s)
 	has, err := s.HasLocalOrgs(context.Background())
 	require.NoError(t, err)

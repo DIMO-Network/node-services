@@ -3,13 +3,13 @@ package orghost
 import (
 	"context"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -161,10 +161,7 @@ func TestMyDelegations(t *testing.T) {
 // A stranger writes a dealer 35,000 grants of somebody else's car. Asked about one
 // party's only, the host doesn't read them.
 func TestMyDelegations_OnePartyOfMany(t *testing.T) {
-	url := os.Getenv(store.TestDatabaseURLEnv)
-	if url == "" {
-		t.Skip("no " + store.TestDatabaseURLEnv)
-	}
+	url := testenv.Need(t, store.TestDatabaseURLEnv)
 	st, err := store.NewPostgresStore(t.Context(), url, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })

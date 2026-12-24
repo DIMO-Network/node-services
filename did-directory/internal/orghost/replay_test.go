@@ -11,12 +11,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
@@ -38,7 +38,7 @@ func credFor(t *testing.T, iss *issuer, did, path string) Credentials {
 // another body.
 func TestReplay_RefusedOnAnotherReplica(t *testing.T) {
 	shared := map[string]store.ProofStore{"memory": store.NewMemoryProofs(0)}
-	if url := os.Getenv(store.TestDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, store.TestDatabaseURLEnv); url != "" {
 		pg, err := store.NewPostgresStore(t.Context(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })

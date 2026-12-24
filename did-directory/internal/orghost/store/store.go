@@ -41,8 +41,8 @@ func openedCommitment(org string, record []byte) string {
 }
 
 // TestDatabaseURLEnv names the Postgres database the org host's tests run
-// against. Without it the Postgres cases are skipped and only the memory store
-// runs.
+// against. Without it, which CI refuses, the Postgres cases are skipped and only
+// the memory store runs.
 const TestDatabaseURLEnv = "ORG_HOST_TEST_DATABASE_URL"
 
 var (

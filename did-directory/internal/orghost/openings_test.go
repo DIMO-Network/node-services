@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -22,10 +22,7 @@ import (
 // it count all the same, from the first question on: for the controller now and
 // for the one before.
 func TestAuthorize_OpeningsWithoutACommitment(t *testing.T) {
-	url := os.Getenv(store.TestDatabaseURLEnv)
-	if url == "" {
-		t.Skip("no " + store.TestDatabaseURLEnv)
-	}
+	url := testenv.Need(t, store.TestDatabaseURLEnv)
 	st, err := store.NewPostgresStore(t.Context(), url, zerolog.Nop())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })

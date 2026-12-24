@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
@@ -25,10 +25,7 @@ import (
 // schemaOfItsOwn is a database URL whose schema is new and dropped after.
 func schemaOfItsOwn(t *testing.T) (dbURL string, admin *pgxpool.Pool) {
 	t.Helper()
-	base := os.Getenv(TestDatabaseURLEnv)
-	if base == "" {
-		t.Skip("no " + TestDatabaseURLEnv)
-	}
+	base := testenv.Need(t, TestDatabaseURLEnv)
 	schema := fmt.Sprintf("orghost_upgrade_%d", time.Now().UnixNano())
 	u, err := url.Parse(base)
 	require.NoError(t, err)

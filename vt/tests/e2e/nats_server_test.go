@@ -14,8 +14,7 @@ type mockNATSServer struct {
 }
 
 // setupMockNATSServer launches a JetStream-enabled NATS broker in a container
-// and returns its client URL. Skips the test cleanly when Docker is not
-// available so unit-style runs stay green.
+// and returns its client URL.
 func setupMockNATSServer(t *testing.T) *mockNATSServer {
 	t.Helper()
 	tests.SkipIfNoDocker(t)

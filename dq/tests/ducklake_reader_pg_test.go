@@ -22,6 +22,7 @@ import (
 // reader sees exactly one row at every moment, and neither the row's newest
 // reading nor the number of decoded readings ever goes back.
 func TestDuckLakePostgres_ReadDuringMaterialize(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := t.Context()
 	dataPath := t.TempDir()

@@ -3,24 +3,24 @@ package store
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // testDatabaseURLEnv names a Postgres database the store tests also run
-// against when it is set; without it they run on the memory store only.
+// against; without it, which CI refuses, they run on the memory store only.
 const testDatabaseURLEnv = "DID_DIRECTORY_TEST_DATABASE_URL"
 
 func testStores(t *testing.T) map[string]Store {
 	t.Helper()
 	out := map[string]Store{"memory": NewMemoryStore()}
-	if url := os.Getenv(testDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, testDatabaseURLEnv); url != "" {
 		pg, err := NewPostgresStore(context.Background(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })

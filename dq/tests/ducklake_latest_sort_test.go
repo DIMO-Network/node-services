@@ -128,6 +128,7 @@ func TestDuckLake_LatestTablesSortMigration(t *testing.T) {
 // mints no schema change, the stamp reads back, and the catalog stays at the
 // pinned format version throughout.
 func TestDuckLakePostgres_LatestSortAndLayoutStamp(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()

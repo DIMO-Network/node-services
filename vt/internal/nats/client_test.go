@@ -2,26 +2,26 @@ package nats_test
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
 
-// testNATSURL returns a URL from NATS_TEST_URL or skips the test.
-// Run locally with: NATS_TEST_URL=nats://localhost:4222 go test ./internal/nats/...
+// testNATSURL starts a JetStream server in this process and returns its URL.
 func testNATSURL(t *testing.T) string {
 	t.Helper()
-	u := os.Getenv("NATS_TEST_URL")
-	if u == "" {
-		t.Skip("NATS_TEST_URL not set")
-	}
-	return u
+	srv, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true})
+	require.NoError(t, err)
+	srv.Start()
+	t.Cleanup(func() { srv.Shutdown(); srv.WaitForShutdown() })
+	require.True(t, srv.ReadyForConnections(10*time.Second))
+	return srv.ClientURL()
 }
 
 func testSettings(url, prefix string) config.NATSSettings {

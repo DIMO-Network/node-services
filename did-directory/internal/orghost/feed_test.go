@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/orgfeed"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -152,7 +152,7 @@ func TestPublisherPublishesEveryCommit(t *testing.T) {
 // same database would take this test's.
 func ownStores(t *testing.T) map[string]store.Store {
 	t.Helper()
-	dbURL := os.Getenv(store.TestDatabaseURLEnv)
+	dbURL := testenv.Want(t, store.TestDatabaseURLEnv)
 	if dbURL == "" {
 		return stores(t)
 	}

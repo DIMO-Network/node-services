@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -22,10 +22,7 @@ import (
 // doesn't exist, or a list without what couldn't be read.
 func TestDatabaseTakesTooLong(t *testing.T) {
 	ownStores(t) // makes the tables, and sets the environment to where they are
-	dbURL := os.Getenv(store.TestDatabaseURLEnv)
-	if dbURL == "" {
-		t.Skip("no " + store.TestDatabaseURLEnv)
-	}
+	dbURL := testenv.Need(t, store.TestDatabaseURLEnv)
 	admin, err := pgxpool.New(t.Context(), dbURL)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)

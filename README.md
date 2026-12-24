@@ -19,9 +19,14 @@ from `dq/`.
 
 ```bash
 go build ./...
-go test ./...            # suites that need Postgres, S3 or MinIO skip without their env vars
+TEST_DATABASE_URL=postgres://… go test ./...   # tests without what they need are skipped
 golangci-lint run ./...
 ```
+
+Some tests need a Postgres server on which they may create databases (`TEST_DATABASE_URL`;
+`ORG_HOST_TEST_DATABASE_URL` and `DID_DIRECTORY_TEST_DATABASE_URL` for did-directory), Docker (vt)
+or the `minio` program. Without it they are skipped. In CI a test that lacks the first two fails,
+so none is left out unseen: look settings up with `internal/testenv`.
 
 There is one `go.mod`, at the root, so every service builds against the same version of every
 dependency, and a change that spans services is one commit. din and dq share a lake, and with one

@@ -17,7 +17,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +31,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -233,7 +233,7 @@ func (d *fakeDirectory) set(did string, st *control.State) {
 func stores(t *testing.T) map[string]store.Store {
 	t.Helper()
 	out := map[string]store.Store{"memory": store.NewMemoryStore()}
-	if url := os.Getenv(store.TestDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, store.TestDatabaseURLEnv); url != "" {
 		pg, err := store.NewPostgresStore(t.Context(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })

@@ -41,6 +41,7 @@ func newPGLakeService(t *testing.T, dsn, dataPath string) *duck.Service {
 }
 
 func TestDuckLakePostgres_ConcurrentMaterializers(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()
@@ -101,6 +102,7 @@ func TestDuckLakePostgres_ConcurrentMaterializers(t *testing.T) {
 // cursor-coupled final commit are the #1c invariant, exercised across connections that a
 // single-process file catalog cannot reproduce.
 func TestDuckLakePostgres_ConcurrentPaginatedFatSnapshot(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	ctx := context.Background()
 	dataPath := t.TempDir()
@@ -177,6 +179,7 @@ func TestDuckLakePostgres_ConcurrentPaginatedFatSnapshot(t *testing.T) {
 // postgres extension (din_erasures read by name, dq_erasures written in its
 // own meta transaction, never in a lake one).
 func TestDuckLakePostgres_Erase(t *testing.T) {
+	t.Parallel()
 	dsn := pgtest.URL(t)
 	dataPath := t.TempDir()
 	svc := newPGLakeService(t, dsn, dataPath)
