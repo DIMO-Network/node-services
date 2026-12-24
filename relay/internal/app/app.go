@@ -136,7 +136,8 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 			BaseURL: s.BaseURL, Issuer: s.DauthIssuer, Keys: dauthKeys,
 			SessionIssuer: s.SessionIssuer, SessionKeys: sessionKeys, SessionClient: s.SessionClient, UseProof: store.UseProof,
 		},
-		RelayDID: s.RelayDID, Nodes: list, Store: store, Reload: set.Reload, Owners: a.identity.Owners, Given: grants.Given,
+		RelayDID: s.RelayDID, Nodes: list, Store: store, Reload: set.Reload, Given: grants.Given,
+		Owner:   func(ctx context.Context, token uint64) (string, error) { return a.identity.OwnerNow(ctx, store, token) },
 		Address: a.directory.Address, Origins: s.Origins, Log: log,
 	}).Handler()
 	a.Ops = a.ops(collector)

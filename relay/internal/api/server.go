@@ -36,8 +36,8 @@ type Server struct {
 	Store    *links.Store
 	// Reload makes this pod go by a write at once.
 	Reload func(ctx context.Context) error
-	// Owners is who owns each token now (checks.Identity.Owners).
-	Owners func(ctx context.Context, tokens []uint64) (map[uint64]string, error)
+	// Owner is who owns the vehicle now, "" for nobody (checks.Identity.OwnerNow).
+	Owner func(ctx context.Context, token uint64) (string, error)
 	// Given is whether controller controls vehicle and granted it to this relay
 	// (checks.Grants.Given).
 	Given func(ctx context.Context, controller, vehicle string) (bool, error)
@@ -220,12 +220,12 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "unknown-node", "no such node, or this link is no longer valid")
 		return
 	}
-	owners, err := s.Owners(ctx, []uint64{token})
+	owner, err := s.Owner(ctx, token)
 	if err != nil {
 		s.unavailable(w, r, "read the owner", err)
 		return
 	}
-	if owners[token] == "" || owners[token] != c.Wallet {
+	if owner == "" || owner != c.Wallet {
 		fail(w, http.StatusForbidden, "not-owner", "the vehicle belongs to another wallet")
 		return
 	}

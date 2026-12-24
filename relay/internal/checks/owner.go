@@ -126,20 +126,60 @@ func first(path []any) any {
 	return path[0]
 }
 
+// doubtful is whether n of asked is more than happens to vehicles at once.
+func doubtful(n, asked int) bool { return n >= 10 && 2*n > asked }
+
+// OwnerNow is token's owner, "" for none. While identity-api reads the chain again
+// it may name a former one. So it is asked about connected vehicles too, as many
+// as fit in the request, and when it doesn't know most of them that is an error.
+// Another owner of them says nothing here: it may be a fleet that moved to another
+// wallet and is connecting again.
+func (i *Identity) OwnerNow(ctx context.Context, s *links.Store, token uint64) (string, error) {
+	linked, err := s.Checked(ctx)
+	if err != nil {
+		return "", err
+	}
+	tokens := []uint64{token}
+	for _, l := range linked {
+		if len(tokens) == ownersAtOnce {
+			break
+		}
+		if l.TokenID != token {
+			tokens = append(tokens, l.TokenID)
+		}
+	}
+	owners, err := i.Owners(ctx, tokens)
+	if err != nil {
+		return "", err
+	}
+	missing := 0
+	for _, t := range tokens[1:] {
+		if owners[t] == "" {
+			missing++
+		}
+	}
+	if doubtful(missing, len(tokens)-1) {
+		return "", fmt.Errorf("identity-api knows nothing of %d of %d connected vehicles", missing, len(tokens)-1)
+	}
+	return owners[token], nil
+}
+
 // OwnerPass asks for the owner of every linked vehicle and stops those that
 // belong to somebody else now, or to nobody. A request that fails marks nothing,
 // and the pass goes on; only a pass without one counts as complete.
 //
-// Vehicles are burned one by one. When identity-api says that over half of those it
-// answered for don't exist, and ten or more, it lost them, as when it reads the
-// chain again from the start. That stops none, and is no complete pass either.
+// Vehicles are sold and burned one by one. When identity-api says that over half of
+// those it answered for don't exist or belong to somebody else, and ten or more
+// (doubtful), it is behind, as when it reads the chain again from the start and
+// comes by every former owner. That stops none, and is no complete pass either.
 func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 	linked, err := s.Checked(ctx)
 	if err != nil {
 		return err
 	}
 	var failed error
-	var missing []links.Link
+	var changed []links.Link
+	missing := 0
 	asked := len(linked)
 	for len(linked) > 0 {
 		some := linked[:min(ownersAtOnce, len(linked))]
@@ -159,21 +199,20 @@ func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 		}
 		for _, l := range some {
 			if owners[l.TokenID] == "" {
-				missing = append(missing, l)
-			} else if owners[l.TokenID] != l.Owner {
-				if err := s.StopOwner(ctx, l); err != nil {
-					return err
-				}
+				missing++
+			}
+			if owners[l.TokenID] != l.Owner {
+				changed = append(changed, l)
 			}
 		}
 		if err := s.OwnersSeen(ctx, tokens); err != nil {
 			return err
 		}
 	}
-	if len(missing) >= 10 && 2*len(missing) > asked {
-		return fmt.Errorf("owner pass: identity-api knows nothing of %d of %d vehicles; none is stopped", len(missing), asked)
+	if doubtful(len(changed), asked) {
+		return fmt.Errorf("owner pass: of %d vehicles identity-api knows nothing of %d and another owner of %d; none is stopped", asked, missing, len(changed)-missing)
 	}
-	for _, l := range missing {
+	for _, l := range changed {
 		if err := s.StopOwner(ctx, l); err != nil {
 			return err
 		}

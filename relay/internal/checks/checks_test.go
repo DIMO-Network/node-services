@@ -125,9 +125,9 @@ func TestOwnerPass_IdentityLostThem(t *testing.T) {
 	}
 	before, _, err := s.Checks(t.Context())
 	require.NoError(t, err)
-	require.ErrorContains(t, OwnerPass(t.Context(), s, i), "nothing of 11 of 21")
+	require.ErrorContains(t, OwnerPass(t.Context(), s, i), "of 21 vehicles identity-api knows nothing of 11 and another owner of 1;")
 	got := states(t, s)
-	assert.Equal(t, "stopped owner-changed", got[1], "this one it does know")
+	assert.Equal(t, "linked", got[1], "nor the one it names another owner of")
 	assert.Equal(t, "linked", got[21])
 	c, _, err := s.Checks(t.Context())
 	require.NoError(t, err)
@@ -160,7 +160,7 @@ func TestOwnerPass_IdentityLostThemAndFails(t *testing.T) {
 		w.Identity.Config.Handler.ServeHTTP(rw, r)
 	}))
 	defer srv.Close()
-	require.ErrorContains(t, OwnerPass(t.Context(), s, &Identity{URL: srv.URL, HTTP: http.DefaultClient}), "nothing of 95 of 100")
+	require.ErrorContains(t, OwnerPass(t.Context(), s, &Identity{URL: srv.URL, HTTP: http.DefaultClient}), "of 100 vehicles identity-api knows nothing of 95 ")
 	require.Equal(t, 2, asked)
 	for token, st := range states(t, s) {
 		assert.Equal(t, "linked", st, token)
@@ -265,4 +265,67 @@ func TestGiven(t *testing.T) {
 	defer cancel()
 	_, err = g.Given(ctx, me, car)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// identity-api reads the chain again from the start: at first it knows few of the
+// vehicles, and those with a former owner, and later all of them with one. That
+// stops nobody's connection for good.
+func TestOwnerPass_IdentityReadsAgain(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	const all = 100
+	for n := uint64(1); n <= all; n++ {
+		connect(t, s, n, wallet(1))
+	}
+	known := func(to uint64, owner string) {
+		for n := uint64(1); n <= to; n++ {
+			w.SetOwner(n, owner)
+		}
+	}
+	linked := func() (n int) {
+		for _, st := range states(t, s) {
+			if st == "linked" {
+				n++
+			}
+		}
+		return n
+	}
+	for _, to := range []uint64{20, 45, 60, all} {
+		known(to, wallet(2))
+		assert.Error(t, OwnerPass(t.Context(), s, i), to)
+		assert.Equal(t, all, linked(), to)
+	}
+	known(all, wallet(1))
+	w.SetOwner(3, wallet(2))
+	require.NoError(t, OwnerPass(t.Context(), s, i))
+	assert.Equal(t, all-1, linked(), "this one was sold")
+}
+
+// Who sold a car connects it again while identity-api still names them.
+func TestOwnerNow(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	i := &Identity{URL: w.Identity.URL, HTTP: http.DefaultClient}
+	owner := func(token uint64) (string, error) { return i.OwnerNow(t.Context(), s, token) }
+	w.SetOwner(500, wallet(1))
+	got, err := owner(500)
+	require.NoError(t, err)
+	assert.Equal(t, wallet(1), got, "nothing is connected yet")
+	got, err = owner(501)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	for n := uint64(1); n <= 150; n++ {
+		connect(t, s, n, wallet(1))
+	}
+	_, err = owner(500)
+	require.ErrorContains(t, err, "knows nothing of 99 of 99")
+	for n := uint64(1); n <= 150; n++ {
+		w.SetOwner(n, wallet(2))
+	}
+	got, err = owner(500)
+	require.NoError(t, err, "a fleet's new wallet connects them again")
+	assert.Equal(t, wallet(1), got)
+	got, err = owner(7)
+	require.NoError(t, err)
+	assert.Equal(t, wallet(2), got)
 }

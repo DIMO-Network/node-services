@@ -43,10 +43,14 @@ One pod at a time, holding a lock in Postgres, does these for all:
 |---|---|---|
 | The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
 | Every linked vehicle's document | 1 h | whatever the feed missed |
-| The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned. When it knows nothing of over half of them (10 or more), it lost them: none is stopped, and the check counts as failed |
+| The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned. When it knows nothing of over half of them, or names another owner (10 or more together), it is behind, as while it reads the chain again: none is stopped, and the check counts as failed |
 | node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted. Not when the list is empty, or has an entry for it that makes no sense |
 
 If no owner pass, or no address check, has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours.
+
+**While identity-api is behind it may name a former owner.** `PUT` asks it about up to 99 connected vehicles as well, and answers 503 when it doesn't know most of them. That sees the first part of reading the chain again. What it doesn't see: a relay with fewer than 10 vehicles, and the later part, when every vehicle is known but some with a former owner. Then somebody who sold a car can connect it with a DID of their own, until identity-api has caught up and the next check of the owners is done.
+
+**When over half of the vehicles really change hands at once,** such as a fleet's that moves to another wallet, that check fails too, and all sending stops after an hour. It ends when enough of them are connected again with the new wallet, or disconnected.
 
 ## What happens to an event
 

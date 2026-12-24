@@ -90,7 +90,9 @@ func newRig(t *testing.T) *rig {
 	r.Server = &Server{
 		Auth:     &Auth{BaseURL: baseURL, Issuer: dauthIss, Keys: keys, SessionIssuer: dexIss, SessionKeys: keys, SessionClient: "node-relay", UseProof: store.UseProof},
 		RelayDID: did("relay"), Nodes: list, Store: store, Reload: set.Reload, Origins: []string{origin}, WritesPerMinute: 1000, Log: log,
-		Owners:  (&checks.Identity{URL: w.Identity.URL, HTTP: hc}).Owners,
+		Owner: func(ctx context.Context, token uint64) (string, error) {
+			return (&checks.Identity{URL: w.Identity.URL, HTTP: hc}).OwnerNow(ctx, store, token)
+		},
 		Given:   (&checks.Grants{OrgHost: w.OrgHost.URL, HTTP: hc, Token: func(context.Context) (string, error) { return "tok", nil }, Key: relayKey}).Given,
 		Address: (&links.Directory{URL: w.Directory.URL, HTTP: hc, Store: store, Log: log}).Address,
 	}
