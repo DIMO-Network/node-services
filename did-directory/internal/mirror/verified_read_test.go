@@ -287,9 +287,8 @@ func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
 
 		f.answers(nil)
 		f.serve(start)
-		require.ErrorContains(t, page(mi), "was reset")
-		assert.False(t, mi.m.Stale())
-		assert.Equal(t, "unknown", mi.sunset(), "halted, at a registry that was reset")
+		require.ErrorContains(t, page(mi), "that it has shown")
+		assert.Equal(t, "unknown", mi.sunset(), "at a registry that was reset")
 	})
 
 	t.Run("before its pins", func(t *testing.T) {

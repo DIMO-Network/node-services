@@ -624,9 +624,11 @@ func TestAClientsReplaysAreRateLimited(t *testing.T) {
 		plain()
 		assert.Equal(t, http.StatusNotFound, b.readAs("192.0.2.2", unknown(20), "").status, "another client")
 
-		time.Sleep(100 * time.Millisecond)
-		assert.Equal(t, http.StatusNotFound, b.read(unknown(20), "").status)
-		b.tooMany(b.read(unknown(21), ""))
+		time.Sleep(time.Second)
+		for i := range 10 {
+			assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status, "read %d", i)
+		}
+		b.tooMany(b.read(unknown(10), ""))
 		time.Sleep(time.Minute)
 		for i := range 20 {
 			assert.Equal(t, http.StatusNotFound, b.read(unknown(i), "").status, "read %d", i)

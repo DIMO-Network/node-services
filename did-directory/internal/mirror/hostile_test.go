@@ -364,25 +364,38 @@ func TestMirrorThatTookAForgedRecordHaltsOnTheRetire(t *testing.T) {
 	log.Entry(fx.Sign(did.KindReceiptKey, nil, ptr(fx.Receipt2.DIDKey()), nil))
 	person(t, log) // the forgery, with the old key
 	log.Key = fx.Receipt2
+	person(t, log)
 	log.Entry(fx.Sign(did.KindReceiptKey, nil, ptr(fx.Receipt.DIDKey()), ptr(int64(3))))
 	person(t, log)
 
-	f := newFeed(t, log.Lines[:4])
+	f := newFeed(t, log.Lines[:5])
 	mi := newMirror(t, f.srv.URL, nil)
 	mi.sync()
-	assert.Equal(t, int64(4), mi.m.Applied(), "nothing shows yet")
 	registry := slices.Delete(slices.Clone(log.Lines), 3, 4) // seqs may skip
+	f.serve(registry[:4])
+	mi.sync()
+	assert.Equal(t, int64(5), mi.m.Applied(), "nothing shows yet")
 	f.serve(registry)
 	_, err := mi.m.SyncPage(context.Background())
 	var h *mirror.Halt
 	require.ErrorAs(t, err, &h)
-	assert.Equal(t, int64(5), h.Seq)
+	assert.Equal(t, int64(6), h.Seq)
 	assert.Contains(t, h.Reason, did.ErrRegistryEntry.Error())
-	assert.Equal(t, int64(4), mi.m.Applied())
+	assert.Equal(t, int64(5), mi.m.Applied())
 
 	again := newMirror(t, f.srv.URL, nil)
 	again.sync()
-	assert.Equal(t, int64(6), again.m.Applied())
+	assert.Equal(t, int64(7), again.m.Applied())
+
+	// If the forgery is the last record that a mirror holds, the registry has none
+	// there. The mirror does not get to the entry, nor is it fresh any more.
+	f = newFeed(t, log.Lines[:4])
+	mi = newMirror(t, f.srv.URL, nil)
+	mi.sync()
+	f.serve(registry)
+	_, err = mi.page()
+	require.ErrorContains(t, err, "no record at seq 4")
+	assert.Equal(t, int64(4), mi.head())
 }
 
 // ---------------------------------------------------------------- pauses
@@ -583,9 +596,10 @@ func TestTwoReplicasSharingAStore(t *testing.T) {
 		a.sync()
 		assert.Equal(t, int64(4), a.m.Applied())
 
+		honest := slices.Clip(log.Lines)
 		refused := func(r *mirrored, f *feed, bad did.Line, want error) {
 			t.Helper()
-			f.serve([]did.Line{bad})
+			f.serve([]did.Line{honest[3], bad})
 			_, err := r.m.SyncPage(ctx)
 			var h *mirror.Halt
 			require.ErrorAs(t, err, &h)
@@ -594,7 +608,6 @@ func TestTwoReplicasSharingAStore(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(4), seq, "nothing is stored")
 		}
-		honest := slices.Clip(log.Lines)
 		next := log.Person(k, k.did, &two)
 
 		// b is sent a record from before the entry, but after the last one b saw.
@@ -606,9 +619,8 @@ func TestTwoReplicasSharingAStore(t *testing.T) {
 		hiding.PQSunset = nil
 		refused(c, fc, storetest.Seal(t, fx.Receipt, did.Line{Op: &hiding}), did.ErrReceipt)
 
-		// A replica whose stream lacks the entry goes on all the same: the store
-		// has it.
-		d := newMirror(t, newFeed(t, []did.Line{{Op: &next}}).srv.URL, open())
+		// A replica needs nothing from before the store's last record.
+		d := newMirror(t, newFeed(t, []did.Line{honest[3], {Op: &next}}).srv.URL, open())
 		d.sync()
 		assert.Equal(t, int64(5), d.m.Applied())
 
@@ -629,7 +641,7 @@ func TestTwoReplicasSharingAStore(t *testing.T) {
 		// But it did show that much now.
 		fa.serve(honest)
 		_, err = a.m.SyncPage(ctx)
-		require.ErrorContains(t, err, "was reset")
+		require.ErrorContains(t, err, "below the 5 that it has shown")
 	})
 }
 
@@ -688,7 +700,7 @@ func TestLosingAReplicaRaceIsNoHalt(t *testing.T) {
 		assert.Equal(t, int64(8), loser.m.Applied())
 		f.serve(h.Lines)
 		loser.sync()
-		assert.Equal(t, []string{"8"}, f.afters)
+		assert.Equal(t, []string{"7"}, f.afters)
 		assert.False(t, loser.m.Stale())
 	})
 }

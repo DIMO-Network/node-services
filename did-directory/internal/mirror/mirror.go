@@ -15,7 +15,9 @@
 // pinned root key's window. Otherwise it refuses every read (503). It never passes
 // on what the upstream says, because nobody would have checked it. It is the store
 // that counts, not what the process remembers: one that lost its last commits, by a
-// failover or a restore, is behind, and the mirror goes on from where it ends.
+// failover or a restore, is behind, and the mirror goes on from where it ends. Each
+// poll asks for the store's last record again. If the upstream has another one
+// there, it lost records and wrote past them, and the mirror halts.
 //
 // A fresh mirror answers from its own store, but for two kinds of read. One is of
 // a DID it does not hold, which may have been made moments ago (read-your-writes).
@@ -134,7 +136,7 @@ type Status struct {
 	UpstreamSeq int64 `json:"upstreamSeq"`
 	// LagMs is how long ago the mirror last confirmed it held everything the
 	// upstream held; nil before the first time, and once the store has lost
-	// records.
+	// records or the upstream shows less than before.
 	LagMs    *int64 `json:"lagMs"`
 	MaxLagMs int64  `json:"maxLagMs"`
 	// Stale is true when that is longer than MaxLag. Reads are refused then.
@@ -152,6 +154,8 @@ type exportLine struct {
 	DID string `json:"did"`
 	CID string `json:"cid"`
 }
+
+const noSeq = "the export line carries no seq: the upstream predates mirroring"
 
 // Mirror replicates the central registry into a store.
 type Mirror struct {
@@ -176,9 +180,12 @@ type Mirror struct {
 
 	// The rest is Run's own.
 	noted error // what the log last said of notServing
-	// shown is up to where the store and the upstream were seen to hold the same.
-	// What another replica stored beyond that came from an upstream of its own.
+	// shown is the highest seq at which the upstream was seen to have the record
+	// that the store has. What another replica stored beyond that came from an
+	// upstream of its own. less is since when the upstream's head is below it,
+	// zero if it is not.
 	shown int64
+	less  time.Time
 }
 
 // confirmation is a moment at which the store held everything the upstream held.
@@ -313,23 +320,29 @@ func (m *Mirror) logRetry(err error, backoff time.Duration) {
 // where that one left off: the rest of the page is out of date.
 var errResume = errors.New("resume from the store")
 
-// SyncPage pulls one page of the upstream's export after the last seq of the
-// store and applies it in order. caughtUp is true when the store then holds
-// everything the upstream held when it answered. A *Halt error means that a
-// record failed verification and the mirror has stopped for good. Any other
-// error is worth retrying after a while: did.ErrCreatedAtFuture once the clock has
-// moved on. Without one the next page can follow at once.
+// SyncPage pulls one page of the upstream's export and applies it in order. The page
+// begins with the last record of the store, asked for again: an upstream that lost
+// its last records and wrote others since has a head that says nothing of it, and
+// what the store holds is then no part of its log. What comes after that record is
+// applied only if the upstream has the same one there.
+//
+// caughtUp is true when the store then holds everything the upstream held when it
+// answered. A *Halt error means that a record failed verification, or that the
+// upstream's log is not the one in the store, and the mirror has stopped for good.
+// Any other error is worth retrying after a while: did.ErrCreatedAtFuture once the
+// clock has moved on. Without one the next page can follow at once.
 func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if h := m.halt.Load(); h != nil {
 		return false, h
 	}
 	sent := m.opts.Now()
-	after, err := m.resume(ctx)
+	last, err := m.resume(ctx)
 	if err != nil {
 		return false, err
 	}
 
-	resp, err := m.poll(ctx, fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, after, m.opts.PageSize))
+	// One more than a page: the first line is not new.
+	resp, err := m.poll(ctx, fmt.Sprintf("%s/export?after=%d&limit=%d", m.opts.Upstream, max(last-1, 0), m.opts.PageSize+1))
 	if err != nil {
 		return false, fmt.Errorf("fetch export: %w", err)
 	}
@@ -344,7 +357,8 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	}
 
 	// The upstream's head, read before the page. An upstream that predates
-	// it sends none, and then only an empty page shows the mirror caught up.
+	// it sends none, and then only a page without anything new shows the mirror
+	// caught up.
 	head := int64(-1)
 	if v := resp.Header.Get(SeqHeader); v != "" {
 		head, err = strconv.ParseInt(v, 10, 64)
@@ -353,15 +367,12 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		}
 		m.upstreamSeq.Store(head)
 		if head < m.shown {
-			// The upstream holds less than the store has from it: it was reset
-			// or replaced. Nothing it serves now can chain on what the mirror
-			// holds.
-			return false, m.stop(&exportLine{Seq: head}, fmt.Sprintf(
-				"the upstream's head seq %d is below the %d this mirror applied from it: the upstream was reset or is another registry; reset this mirror's store to follow it", head, m.shown))
+			return false, m.showsLess(head)
 		}
-		if head < after {
+		m.less = time.Time{}
+		if head < last {
 			// It is behind the upstream of another replica.
-			return false, fmt.Errorf("the upstream's head seq %d is below the store's %d", head, after)
+			return false, fmt.Errorf("the upstream's head seq %d is below the store's %d", head, last)
 		}
 	}
 
@@ -371,10 +382,17 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
 	sc.Split(wholeLines)
-	n := 0
+	n, compared := 0, last == 0
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
+			continue
+		}
+		if !compared {
+			if err := m.compare(ctx, last, line); err != nil {
+				return false, err
+			}
+			compared = true
 			continue
 		}
 		if err := m.apply(ctx, line); errors.Is(err, errResume) {
@@ -387,6 +405,9 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if err := sc.Err(); err != nil {
 		return false, fmt.Errorf("read export: %w", err)
 	}
+	if !compared {
+		return false, errNoRecord(last)
+	}
 
 	applied := m.applied.Load()
 	if head < 0 {
@@ -396,7 +417,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	switch {
 	case applied < head && n == 0:
 		// To ask again at once would be to ask as fast as it can answer.
-		return false, fmt.Errorf("the upstream holds records up to seq %d and sent nothing after seq %d", head, after)
+		return false, fmt.Errorf("the upstream holds records up to seq %d and sent nothing after seq %d", head, last)
 	case applied < head, head < 0 && n != 0:
 		return false, nil
 	}
@@ -415,9 +436,68 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	if end < applied {
 		return false, fmt.Errorf("the store ends at seq %d, and seq %d was applied", end, applied)
 	}
-	m.shown = applied
 	m.confirmed.Store(&confirmation{at: sent, registry: registry})
 	return true, nil
+}
+
+// showsLess is what a poll comes to that shows a head below what the upstream had
+// shown. An upstream that was reset or replaced does that, and so do, for a moment,
+// two mirrors behind one address whose database failed over. Neither vouches for
+// what this mirror holds, so it refuses reads until the upstream shows as much again.
+// If that takes longer than a mirror may be stale, the upstream was reset: nothing it
+// serves can follow what the mirror holds.
+func (m *Mirror) showsLess(head int64) error {
+	m.confirmed.Store(nil)
+	now := m.opts.Now()
+	if m.less.IsZero() {
+		m.less = now
+	}
+	if now.Sub(m.less) < m.opts.MaxLag {
+		return fmt.Errorf("the upstream's head seq %d is below the %d that it has shown", head, m.shown)
+	}
+	return m.stop(&exportLine{Seq: head}, fmt.Sprintf(
+		"the upstream's head seq %d has been below the %d this mirror applied from it for %s: the upstream was reset or is another registry; reset this mirror's store to follow it",
+		head, m.shown, now.Sub(m.less)))
+}
+
+func errNoRecord(last int64) error {
+	return fmt.Errorf("the upstream shows no record at seq %d, the last one of this mirror's store", last)
+}
+
+// compare checks that raw, the first line of a page, is the record at seq last, where
+// the store ends. The registry writes a record in one way only, so the texts are
+// compared, receipt and all.
+func (m *Mirror) compare(ctx context.Context, last int64, raw []byte) error {
+	var rec exportLine
+	switch err := json.Unmarshal(raw, &rec); {
+	case err != nil:
+		return m.stop(&rec, fmt.Sprintf("the line after seq %d does not decode: %v", last-1, err))
+	case rec.Seq == 0:
+		return m.stop(&rec, noSeq)
+	case rec.Seq > last:
+		return errNoRecord(last)
+	case rec.Seq < last:
+		return m.stop(&rec, fmt.Sprintf("seq %d is not above %d, after which it was asked for", rec.Seq, last-1))
+	}
+	stored, err := m.st.Export(ctx, last-1, 1)
+	if err != nil {
+		return fmt.Errorf("read the last record: %w", err)
+	}
+	if len(stored) != 1 || stored[0].Seq() != last {
+		return fmt.Errorf("the store has no record at seq %d any more", last)
+	}
+	text, err := json.Marshal(stored[0])
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(raw, text) {
+		// What the store holds there is in no log any more.
+		m.confirmed.Store(nil)
+		return m.stop(&rec, fmt.Sprintf(
+			"the upstream has another record at seq %d than this mirror's store: its log was rewritten after the mirror copied it; reset this mirror's store to follow it", last))
+	}
+	m.shown = last
+	return nil
 }
 
 // quiet is how long the mirror waits for a byte of a poll's answer. A connection
@@ -524,7 +604,7 @@ func (m *Mirror) apply(ctx context.Context, raw []byte) error {
 		return m.stop(&rec, fmt.Sprintf("the line after seq %d does not decode: %v", after, err))
 	}
 	if rec.Seq == 0 {
-		return m.stop(&rec, "the export line carries no seq: the upstream predates mirroring")
+		return m.stop(&rec, noSeq)
 	}
 	if rec.Seq <= after {
 		return m.stop(&rec, fmt.Sprintf("seq %d is not above the last applied seq %d", rec.Seq, after))
@@ -578,8 +658,8 @@ func (m *Mirror) Halted() *Halt { return m.halt.Load() }
 func (m *Mirror) Applied() int64 { return m.applied.Load() }
 
 // Lag is how long ago the mirror last confirmed it held everything the
-// upstream held; ok is false before the first time, and once the store has lost
-// records.
+// upstream held; ok is false before the first time, and while that is no longer
+// known to be true: the store has lost records, or the upstream shows less.
 func (m *Mirror) Lag() (lag time.Duration, ok bool) {
 	last := m.confirmed.Load()
 	if last == nil {

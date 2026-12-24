@@ -17,12 +17,14 @@ type ExportHandler struct {
 	pageSize int
 }
 
-// NewExportHandler creates a new ExportHandler.
+// NewExportHandler creates a new ExportHandler. A page has two lines at least: a
+// mirror asks for its last record again each time, so that one line would bring it
+// nothing new.
 func NewExportHandler(s store.Store, pageSize int, log zerolog.Logger) *ExportHandler {
 	return &ExportHandler{
 		store:    s,
 		log:      log.With().Str("handler", "export").Logger(),
-		pageSize: pageSize,
+		pageSize: max(2, pageSize),
 	}
 }
 

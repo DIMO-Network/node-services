@@ -135,8 +135,6 @@ func (l *lossyMirror) refusesAll() {
 	assert.Nil(l.t, l.m.Halted())
 }
 
-func (l *lossyMirror) page() (bool, error) { return l.m.SyncPage(context.Background()) }
-
 // A store that lost its last records is behind, whatever the mirror remembers of
 // them. The next poll starts from what is there and fetches them again.
 func TestStoreThatLostRecordsIsFilledAgain(t *testing.T) {
@@ -173,7 +171,7 @@ func TestStoreRestoredWithItsUpstream(t *testing.T) {
 
 		l.feed.serve(l.log.Lines[:3])
 		_, err := l.page()
-		require.ErrorContains(t, err, "was reset")
+		require.ErrorContains(t, err, "below the 4 that it has shown")
 	})
 }
 
@@ -188,7 +186,7 @@ func TestResetWhileCatchingUp(t *testing.T) {
 	require.False(t, caughtUp)
 	f.serve(h.Lines[:2])
 	_, err = mi.m.SyncPage(context.Background())
-	require.ErrorContains(t, err, "was reset")
+	require.ErrorContains(t, err, "below the 3 that it has shown")
 }
 
 // Until they are fetched the mirror is not fresh, even if it was a second ago.

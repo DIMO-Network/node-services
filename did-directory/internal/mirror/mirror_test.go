@@ -129,7 +129,7 @@ func newMirrorWith(t *testing.T, st store.Store, opts mirror.Options, log zerolo
 		st = mirrorStore(t)
 	}
 	clk := newClock()
-	opts.Network, opts.PageSize = did.NetworkProd, 100
+	opts.Network = did.NetworkProd
 	if opts.PollInterval == 0 {
 		opts.PollInterval = 10 * time.Millisecond
 	}
@@ -620,7 +620,7 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 	f.serve(lines)
 	again := newMirror(t, f.srv.URL, st)
 	again.sync()
-	assert.Equal(t, "45", f.afters[0], "resumed after the last applied seq")
+	assert.Equal(t, "44", f.afters[0], "resumed with the last applied seq")
 	assert.Equal(t, int64(66), again.m.Applied())
 	// The audit log has the feed's seqs and receipts.
 	want, err := json.Marshal([]*did.OpLine{lines[7].Op, lines[8].Op})
@@ -655,10 +655,11 @@ func TestMirrorHaltsWhenTheUpstreamWasReset(t *testing.T) {
 	gen, d := personGenesis(t, newKey(t))
 	fresh.submit(d, gen)
 	moved := newMirror(t, fresh.srv.URL, mi.st)
-	_, err := moved.m.SyncPage(context.Background())
-	var h *mirror.Halt
-	require.ErrorAs(t, err, &h)
-	assert.Contains(t, h.Reason, "reset")
+	_, err := moved.page()
+	require.ErrorContains(t, err, "below the 9 that it has shown")
+	assert.Nil(t, moved.m.Halted())
+	moved.clock.add(5 * time.Second)
+	moved.halts(2, "was reset")
 }
 
 // The mirror holds a transfer to the clock skew of the time the central
