@@ -32,8 +32,7 @@ func (m *MetricListener) HandleEventPayload(ctx context.Context, payload []byte)
 			errs = errors.Join(errs, err)
 		}
 	}
-	scope.finish(m.enqueued, errs)
-	return errs
+	return scope.finish(m.enqueued, errs)
 }
 
 func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event, scope *messageScope) error {

@@ -222,7 +222,7 @@ func fanoutSamples(t *testing.T, m *MetricListener, disp *scriptedDispatcher, me
 			json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, scope.forSample(i)))
 		attempts[i] = disp.attempted()
 	}
-	scope.finish(m.enqueued, errs)
+	_ = scope.finish(m.enqueued, errs)
 	return attempts
 }
 

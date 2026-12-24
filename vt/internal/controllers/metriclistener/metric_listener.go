@@ -99,14 +99,14 @@ func NewMetricsListener(wc WebhookCache,
 // nak's it with the long backpressure delay. historyReferenced flags whether
 // the signal_history baseline write has any reader on this metric (see
 // ownersWithPrevious).
-func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *models.Trigger, metricData []byte, payload *cloudevent.CloudEvent[webhook.WebhookPayload], historyReferenced bool, stillAllowed func(context.Context) (bool, error)) error {
+func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *models.Trigger, metricData []byte, payload *cloudevent.CloudEvent[webhook.WebhookPayload], historyReferenced bool, stillAllowed func(context.Context) (bool, error)) (called bool, err error) {
 	if !m.ShouldAttemptWebhook(trigger) {
-		return nil
+		return false, nil
 	}
 	if m.dispatcher == nil {
 		// Test mode: no dispatcher wired. Silently swallow so tests that
 		// exercise only the eval path don't have to thread a mock through.
-		return nil
+		return false, nil
 	}
 	if err := m.dispatcher.Enqueue(ctx, webhookdispatcher.Job{
 		Trigger:           trigger,
@@ -119,9 +119,9 @@ func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *mo
 			return m.recheck(ctx, trigger, payload.Data.AssetDID, stillAllowed)
 		},
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 // recheck returns the webhook as it is now for a call that had to wait, or nil if

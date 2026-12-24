@@ -38,8 +38,7 @@ func (m *MetricListener) HandleSignalPayload(ctx context.Context, payload []byte
 			errs = errors.Join(errs, err)
 		}
 	}
-	scope.finish(m.enqueued, errs)
-	return errs
+	return scope.finish(m.enqueued, errs)
 }
 
 // inferSignalValueType returns the value type for payload/CEL when the signal is not in the schema.
