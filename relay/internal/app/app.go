@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"golang.org/x/time/rate"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
@@ -145,10 +146,14 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 }
 
 // jwks reads a key set now, without failing when it can't, and again every hour
-// and when a token names a key it doesn't hold.
+// and when a token names a key it doesn't hold. The latter happens at most every 30
+// seconds for all tokens together; keyfunc's own five minutes would refuse everyone for
+// as long, when the set couldn't be read or an unknown key was asked for just before the
+// service changed its key.
 func jwks(ctx context.Context, url string, log *slog.Logger) (jwt.Keyfunc, error) {
 	k, err := keyfunc.NewDefaultOverrideCtx(ctx, []string{url}, keyfunc.Override{
-		HTTPTimeout: 10 * time.Second,
+		HTTPTimeout:       10 * time.Second,
+		RefreshUnknownKID: rate.NewLimiter(rate.Every(30*time.Second), 1),
 		RefreshErrorHandlerFunc: func(u string) func(context.Context, error) {
 			return func(_ context.Context, err error) {
 				log.Warn("refreshing sign-in keys", "url", u, "err", clean.Error(err))
