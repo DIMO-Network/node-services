@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -82,8 +83,11 @@ type AuditPublisher interface {
 // FailureRepo lets the dispatcher drive the circuit breaker. Reset on
 // success, increment on delivery failure; no other DB writes happen here.
 type FailureRepo interface {
-	ResetTriggerFailureCount(ctx context.Context, trigger *models.Trigger) error
-	IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, failureReason error, maxFailureCount int) error
+	// ResetTriggerFailureCounts is told of every webhook with a delivery that
+	// succeeded, and has to look which of them have failures.
+	ResetTriggerFailureCounts(ctx context.Context, triggers []*models.Trigger) error
+	// began is when the delivery did.
+	IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, began time.Time, failureReason error, maxFailureCount int) error
 }
 
 // Job is the unit of work flowing through the dispatcher.
@@ -270,6 +274,12 @@ func asHostLimiter(l rateLimiter) *hostLimiter {
 		return hl
 	}
 	return nil
+}
+
+// GateKey is a webhook's key in the live failure gate, until its owner changes it: it
+// starts anew then.
+func GateKey(t *models.Trigger) string {
+	return t.ID + " " + strconv.FormatInt(t.UpdatedAt.UnixMicro(), 10)
 }
 
 // WithTriggerBreaker wires the shared live per-trigger failure gate (finding
@@ -496,7 +506,7 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	// failure with the usual bookkeeping.
 	body, err := json.Marshal(j.Payload)
 	if err != nil {
-		d.onFailure(ctx, j, fmt.Errorf("failed to marshal webhook payload: %w", err))
+		d.onFailure(ctx, j, start, fmt.Errorf("failed to marshal webhook payload: %w", err))
 		deliveryTotal.WithLabelValues("error").Inc()
 		deliveryLatency.WithLabelValues("error").Observe(time.Since(start).Seconds())
 		return
@@ -581,7 +591,7 @@ retryLoop:
 		deliveryLatency.WithLabelValues("rate_limited").Observe(time.Since(start).Seconds())
 		return
 	}
-	d.onFailure(ctx, j, lastErr)
+	d.onFailure(ctx, j, start, lastErr)
 	deliveryTotal.WithLabelValues("error").Inc()
 	deliveryLatency.WithLabelValues("error").Observe(time.Since(start).Seconds())
 }
@@ -607,14 +617,14 @@ func (d *Dispatcher) onRateLimited(j Job, err error) {
 func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	// Close the live trigger gate: a good delivery clears the fast-path
 	// failure state so the trigger is eligible to be enqueued again at once.
-	wasFailing := d.triggerBreaker.RecordSuccess(j.Trigger.ID)
-	// The failures since the last cache refresh aren't in j.Trigger. Left in the
-	// database they would add up over many good deliveries, and switch off a
-	// webhook whose endpoint works.
-	if (wasFailing || j.Trigger.FailureCount > 0) && d.repo != nil {
+	d.triggerBreaker.RecordSuccess(GateKey(j.Trigger))
+	// Every one is recorded: only the database knows of the failures that another
+	// replica saw. Left there they would add up over many good deliveries, and
+	// switch off a webhook whose endpoint works.
+	if d.repo != nil {
 		if d.coalescer != nil {
 			d.coalescer.RecordSuccess(j.Trigger)
-		} else if err := d.repo.ResetTriggerFailureCount(ctx, j.Trigger); err != nil {
+		} else if err := d.repo.ResetTriggerFailureCounts(ctx, []*models.Trigger{j.Trigger}); err != nil {
 			d.log.Error().Err(err).Str("triggerId", j.Trigger.ID).Msg("failed to reset failure count")
 		}
 	}
@@ -639,7 +649,7 @@ func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	d.publishAudit(j, body)
 }
 
-func (d *Dispatcher) onFailure(ctx context.Context, j Job, err error) {
+func (d *Dispatcher) onFailure(ctx context.Context, j Job, began time.Time, err error) {
 	d.log.Warn().Err(err).Str("triggerId", j.Trigger.ID).Msg("webhook delivery failed")
 	richError, isWebhookFailure := richerrors.AsRichError(err)
 	isWebhookFailure = isWebhookFailure && richError.Code == webhooksender.WebhookFailureCode
@@ -648,7 +658,7 @@ func (d *Dispatcher) onFailure(ctx context.Context, j Job, err error) {
 		// stops enqueueing a dead target within the breaker cooldown, not the
 		// ~5-min cache refresh. Done before the repo nil-check so the gate
 		// works even in sync-mode / tests without a FailureRepo.
-		d.triggerBreaker.RecordFailure(j.Trigger.ID)
+		d.triggerBreaker.RecordFailure(GateKey(j.Trigger))
 	}
 	if d.repo == nil {
 		return
@@ -658,10 +668,10 @@ func (d *Dispatcher) onFailure(ctx context.Context, j Job, err error) {
 		// doesn't fan one UPDATE per worker per delivery at Postgres.
 		// Without it (tests, sync mode), call the repo directly.
 		if d.coalescer != nil {
-			d.coalescer.Record(j.Trigger, err)
+			d.coalescer.Record(j.Trigger, began, err)
 			return
 		}
-		if failErr := d.repo.IncrementTriggerFailureCount(ctx, j.Trigger, err, d.cfg.MaxFailureCount); failErr != nil {
+		if failErr := d.repo.IncrementTriggerFailureCount(ctx, j.Trigger, began, err, d.cfg.MaxFailureCount); failErr != nil {
 			d.log.Error().Err(failErr).Str("triggerId", j.Trigger.ID).Msg("failed to handle webhook failure")
 		}
 	}

@@ -55,8 +55,8 @@ func (e *endpoints) SendWebhookBody(_ context.Context, t *models.Trigger, _ []by
 	return err
 }
 
-func (e *endpoints) ResetTriggerFailureCount(context.Context, *models.Trigger) error { return nil }
-func (e *endpoints) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ error, _ int) error {
+func (e *endpoints) ResetTriggerFailureCounts(context.Context, []*models.Trigger) error { return nil }
+func (e *endpoints) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ time.Time, _ error, _ int) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.failed[t.ID]++

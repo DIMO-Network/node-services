@@ -287,6 +287,7 @@ func (r *Repository) UpdateTrigger(ctx context.Context, triggerID, owner string,
 		err := r.updateTriggerIn(ctx, tx, triggerID, owner, func(row *models.Trigger) bool {
 			before := row.Condition
 			change(row)
+			row.UpdatedAt = time.Now().UTC()
 			if row.Condition != before {
 				tooMuch = r.roomForCondition(ctx, tx, owner, before, row.Condition)
 			}
@@ -317,7 +318,8 @@ func (r *Repository) roomForCondition(ctx context.Context, tx *sql.Tx, owner, be
 	return nil
 }
 
-// updateTrigger writes the row if change says that it changed it.
+// updateTrigger writes the row if change says that it changed it. It leaves UpdatedAt,
+// which is when the owner last did.
 func (r *Repository) updateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger) bool) error {
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -349,8 +351,8 @@ func (r *Repository) updateTriggerIn(ctx context.Context, tx *sql.Tx, triggerID,
 	if !change(trigger) {
 		return nil
 	}
-	trigger.UpdatedAt = time.Now().UTC()
-	if _, err := trigger.Update(ctx, tx, boil.Blacklist(models.TriggerColumns.ID,
+	// SkipTimestamps: Update sets UpdatedAt itself otherwise.
+	if _, err := trigger.Update(boil.SkipTimestamps(ctx), tx, boil.Blacklist(models.TriggerColumns.ID,
 		models.TriggerColumns.OwnerDid,
 		models.TriggerColumns.Service,
 		models.TriggerColumns.CreatedAt,

@@ -73,17 +73,17 @@ func TestDispatcher_TriggerGateTripsOnFailures(t *testing.T) {
 	}, sender, nil, nil, nil, zerolog.Nop()).WithTriggerBreaker(gate)
 
 	job := sampleJob() // trigger ID "t-1"
-	require.False(t, gate.Tripped("t-1"))
+	require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)))
 
 	for i := 0; i < 3; i++ {
 		require.NoError(t, d.Enqueue(t.Context(), job))
 	}
-	require.True(t, gate.Tripped("t-1"), "trigger gate must trip after threshold failures")
+	require.True(t, gate.Tripped(GateKey(sampleJob().Trigger)), "trigger gate must trip after threshold failures")
 
 	// A successful delivery closes the gate again.
 	sender.err = nil
 	require.NoError(t, d.Enqueue(t.Context(), job))
-	require.False(t, gate.Tripped("t-1"), "a success must close the trigger gate")
+	require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)), "a success must close the trigger gate")
 }
 
 // Calls that an open breaker keeps back were never sent, so they are no failed
@@ -108,12 +108,12 @@ func TestDispatcher_OnlySentCallsCountAsFailed(t *testing.T) {
 		}
 		require.EqualValues(t, 2+i, sender.calls.Load())
 		require.Equal(t, 2+i, repo.failed["t-1"])
-		require.False(t, gate.Tripped("t-1"))
+		require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)))
 		now = now.Add(time.Minute)
 	}
 	require.NoError(t, d.Enqueue(t.Context(), sampleJob()))
 	require.Equal(t, 5, repo.failed["t-1"])
-	require.True(t, gate.Tripped("t-1"))
+	require.True(t, gate.Tripped(GateKey(sampleJob().Trigger)))
 }
 
 // TestDispatcher_HostBreakerIgnoresStatusFailures proves finding #4a: an HTTP-status
@@ -152,8 +152,8 @@ func (s pathSender) SendWebhookBody(_ context.Context, t *models.Trigger, _ []by
 
 type failureRepo struct{ failed map[string]int }
 
-func (r *failureRepo) ResetTriggerFailureCount(context.Context, *models.Trigger) error { return nil }
-func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ error, _ int) error {
+func (r *failureRepo) ResetTriggerFailureCounts(context.Context, []*models.Trigger) error { return nil }
+func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ time.Time, _ error, _ int) error {
 	r.failed[t.ID]++
 	return nil
 }

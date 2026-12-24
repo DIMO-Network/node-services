@@ -19,7 +19,7 @@ const DefaultBreakerCooldown = 30 * time.Second
 // Breaker is a bounded, concurrency-safe keyed circuit breaker shared by the
 // two finding-#3 fault-isolation mechanisms:
 //
-//   - #3(d) live failure gate, keyed by trigger ID: the dispatcher records
+//   - #3(d) live failure gate, keyed by GateKey: the dispatcher records
 //     delivery failures/successes, and the listener's ShouldAttemptWebhook
 //     consults Tripped() so a dead target stops being enqueued within
 //     `cooldown`, instead of waiting for the ~5-min webhook-cache refresh to
@@ -156,18 +156,16 @@ func (b *Breaker) RecordFailure(key string) {
 	}
 }
 
-// RecordSuccess closes key and reports whether it had failures. Deleting the
+// RecordSuccess closes key. Deleting the
 // entry (rather than zeroing it) keeps the map bounded to keys that are
 // currently failing.
-func (b *Breaker) RecordSuccess(key string) (wasFailing bool) {
+func (b *Breaker) RecordSuccess(key string) {
 	if b == nil {
-		return false
+		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	_, wasFailing = b.entries[key]
 	delete(b.entries, key)
-	return wasFailing
 }
 
 // evictLocked keeps the map under maxKeys before inserting a new entry. It

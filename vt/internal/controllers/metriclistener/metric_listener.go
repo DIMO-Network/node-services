@@ -37,14 +37,14 @@ type WebhookDispatcher interface {
 	Enqueue(ctx context.Context, j webhookdispatcher.Job) error
 }
 
-// TriggerGate is the live, in-memory failure gate keyed by trigger ID (finding
-// #3d). The dispatcher writes delivery failures to Postgres, which the cached
+// TriggerGate is the live, in-memory failure gate keyed by
+// webhookdispatcher.GateKey (finding #3d). The dispatcher writes delivery failures to Postgres, which the cached
 // webhook struct only reflects after the ~5-min refresh; this gate is updated
 // by the dispatcher in real time so ShouldAttemptWebhook stops enqueueing a
 // dead target within seconds. nil disables the live gate (falls back to the
 // cached failure count alone).
 type TriggerGate interface {
-	Tripped(triggerID string) bool
+	Tripped(key string) bool
 }
 
 // MetricListener parses inbound CloudEvent payloads, runs each matching
@@ -210,7 +210,7 @@ func (m *MetricListener) ShouldAttemptWebhook(trigger *models.Trigger) bool {
 	if trigger.FailureCount >= m.maxFailureCount {
 		return false
 	}
-	if m.triggerGate != nil && m.triggerGate.Tripped(trigger.ID) {
+	if m.triggerGate != nil && m.triggerGate.Tripped(webhookdispatcher.GateKey(trigger)) {
 		return false
 	}
 	return true

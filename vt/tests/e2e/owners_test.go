@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ type node struct {
 	endpoint *httptest.Server
 	hang     chan struct{} // calls to a path with "hang" stay open until it is closed
 	release  func()        // closes it
+	refuses  atomic.Bool   // every call is answered 400
 	mu       sync.Mutex
 	calls    map[string][]time.Time // by path
 	last     map[string]sentCall    // the last of them
@@ -101,6 +103,9 @@ func startNode(t *testing.T, change ...func(*config.Settings)) *node {
 		n.mu.Unlock()
 		if strings.Contains(r.URL.Path, "hang") {
 			<-n.hang
+		}
+		if n.refuses.Load() {
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	n.release = sync.OnceFunc(func() { close(n.hang) })

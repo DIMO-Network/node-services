@@ -71,16 +71,14 @@ func TestDispatcher_NoPlaceStartsNoCooldown(t *testing.T) {
 	require.EqualValues(t, 2, d.sender.(*fakeSender).calls.Load())
 }
 
-// Failures that only the database knows of, from before a restart, are forgotten
-// after a good call too.
+// Failures that only the database knows of, from before a restart or of another
+// replica, are forgotten after a good call too.
 func TestDispatcher_ASuccessClearsFailuresFromBefore(t *testing.T) {
 	t.Parallel()
 	repo := &fakeFailureRepo{}
 	d := New(Config{MaxFailureCount: 5, FailureFlushInterval: -1}, &fakeSender{}, nil, nil, repo, zerolog.Nop()).WithTriggerBreaker(NewBreaker(5, time.Minute, 10))
-	for failures, resets := range []int{0, 1} {
-		j := sampleJob()
-		j.Trigger = &models.Trigger{ID: "t", FailureCount: failures}
-		require.NoError(t, d.Enqueue(t.Context(), j))
-		require.Equal(t, resets, repo.resets)
-	}
+	j := sampleJob()
+	j.Trigger = &models.Trigger{ID: "t"}
+	require.NoError(t, d.Enqueue(t.Context(), j))
+	require.Equal(t, 1, repo.resets)
 }

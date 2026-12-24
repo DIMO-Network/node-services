@@ -2,10 +2,12 @@ package metriclistener
 
 import (
 	"testing"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhookdispatcher"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,7 +22,7 @@ func TestShouldAttemptWebhook_LiveGate(t *testing.T) {
 	t.Parallel()
 
 	settings := &config.Settings{MaxWebhookFailureCount: 5}
-	gate := fakeGate{tripped: map[string]bool{"tripped": true}}
+	gate := fakeGate{tripped: map[string]bool{webhookdispatcher.GateKey(&models.Trigger{ID: "tripped"}): true}}
 	m := NewMetricsListener(nil, nil, nil, gate, settings)
 
 	t.Run("enabled healthy trigger is attempted", func(t *testing.T) {
@@ -31,6 +33,11 @@ func TestShouldAttemptWebhook_LiveGate(t *testing.T) {
 	t.Run("tripped in live gate is blocked despite zero cached failures", func(t *testing.T) {
 		trig := &models.Trigger{ID: "tripped", Status: triggersrepo.StatusEnabled, FailureCount: 0}
 		require.False(t, m.ShouldAttemptWebhook(trig))
+	})
+
+	t.Run("changed by its owner since is attempted", func(t *testing.T) {
+		trig := &models.Trigger{ID: "tripped", Status: triggersrepo.StatusEnabled, UpdatedAt: time.Now()}
+		require.True(t, m.ShouldAttemptWebhook(trig))
 	})
 
 	t.Run("disabled trigger is blocked", func(t *testing.T) {

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/aarondl/sqlboiler/v4/queries/qm"
 	"github.com/rs/zerolog"
 )
 
@@ -34,16 +36,45 @@ func (r *Repository) ResetTriggerFailureCount(ctx context.Context, trigger *mode
 	return nil
 }
 
+// ResetTriggerFailureCounts resets those of the triggers that have failures or were
+// switched off for them. That is few of them, and only looking takes no lock.
+func (r *Repository) ResetTriggerFailureCounts(ctx context.Context, triggers []*models.Trigger) error {
+	ids := make([]string, len(triggers))
+	for i, t := range triggers {
+		ids[i] = t.ID
+	}
+	rows, err := models.Triggers(
+		qm.Select(models.TriggerColumns.ID),
+		models.TriggerWhere.ID.IN(ids),
+		qm.Expr(models.TriggerWhere.FailureCount.GT(0), qm.Or2(models.TriggerWhere.Status.EQ(StatusFailed))),
+	).All(ctx, r.db)
+	if err != nil {
+		return fmt.Errorf("failed to look for failure counts: %w", err)
+	}
+	var errs error
+	for _, row := range rows {
+		for _, t := range triggers {
+			if t.ID == row.ID {
+				errs = errors.Join(errs, r.ResetTriggerFailureCount(ctx, t))
+			}
+		}
+	}
+	return errs
+}
+
 // IncrementTriggerFailureCount bumps the per-trigger failure counter and
 // flips the trigger to StatusFailed when it hits maxFailureCount. Only an
 // enabled one: the status of any other is its owner's word, or failed already.
 // The circuit-breaker check on the listener / dispatcher side reads Status +
 // FailureCount; once failed, the trigger is dropped from the cache on the
 // next refresh.
-func (r *Repository) IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, failureReason error, maxFailureCount int) error {
+//
+// A delivery that began before the owner last changed the webhook isn't counted: it
+// says nothing about what is there now.
+func (r *Repository) IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, began time.Time, failureReason error, maxFailureCount int) error {
 	failed := false
 	err := r.updateTrigger(ctx, trigger.ID, trigger.OwnerDid, func(row *models.Trigger) bool {
-		if row.TargetURI != trigger.TargetURI || row.Status != StatusEnabled {
+		if row.TargetURI != trigger.TargetURI || row.Status != StatusEnabled || began.Before(row.UpdatedAt) {
 			return false
 		}
 		row.FailureCount++
