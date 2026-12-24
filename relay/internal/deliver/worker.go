@@ -94,6 +94,12 @@ type Worker struct {
 	said *rate.Limiter
 	// hand is what each partition was when the records in hand were read.
 	hand map[partition]*position
+	// told is when Kafka was last asked to commit, and sent is set when the node
+	// answered for events since then.
+	told time.Time
+	sent bool
+	// commitEvery is how long a commit waits when nothing was sent.
+	commitEvery time.Duration
 
 	mu      sync.Mutex
 	parts   map[partition]*position // the partitions this member owns
@@ -114,7 +120,10 @@ type position struct {
 	// done is where the group would go on if nothing waited, -1 before that is
 	// known, and committed what Kafka was last told.
 	done, committed int64
-	epoch           int32
+	// due is how far the partition is finished, up to the first event that still
+	// waits: what the next commit tells Kafka.
+	due   int64
+	epoch int32
 	// again is up to where goBack has the partition read a second time.
 	again int64
 	// gone is set when the topic had already lost records the group never read.
@@ -159,7 +168,11 @@ func (w *Worker) KafkaOpts(since time.Time, topics ...string) []kgo.Opt {
 			client.Store(c) // always before AdjustFetchOffsetsFn is called
 			w.assigned(m)
 		}),
-		kgo.OnPartitionsRevoked(func(_ context.Context, _ *kgo.Client, m map[string][]int32) { w.lost(m) }),
+		// Also when the client is closed.
+		kgo.OnPartitionsRevoked(func(ctx context.Context, c *kgo.Client, m map[string][]int32) {
+			w.commitLast(ctx, c, m)
+			w.lost(m)
+		}),
 		kgo.OnPartitionsLost(func(_ context.Context, _ *kgo.Client, m map[string][]int32) { w.lost(m) }),
 	}
 }
@@ -241,7 +254,7 @@ func (w *Worker) goesOn(p partition, at int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if pos := w.parts[p]; pos != nil {
-		pos.done, pos.committed = at, at
+		pos.done, pos.committed, pos.due = at, at, at
 	}
 }
 
@@ -253,7 +266,7 @@ func (w *Worker) assigned(m map[string][]int32) {
 	}
 	for t, ps := range m {
 		for _, p := range ps {
-			w.parts[partition{t, p}] = &position{next: -1, done: -1, committed: -1, epoch: -1}
+			w.parts[partition{t, p}] = &position{next: -1, done: -1, committed: -1, due: -1, epoch: -1}
 		}
 	}
 }
@@ -273,6 +286,9 @@ func (w *Worker) lost(m map[string][]int32) {
 func (w *Worker) Run(ctx context.Context) error {
 	defer w.setOldest(nil)
 	metrics.Started()
+	if w.commitEvery == 0 {
+		w.commitEvery = time.Second
+	}
 	w.pace, w.said = rate.NewLimiter(paceEvents, paceBurst), rate.NewLimiter(rate.Every(12*time.Second), 5)
 	for {
 		if err := w.Routes.Wait(ctx); err != nil {
@@ -313,8 +329,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
-// poll waits for records, but not past the time something else is due: a start
-// to commit, or a waiting car's next try.
+// poll waits for records, but not past the time something else is due: a commit,
+// or a waiting car's next try.
 func (w *Worker) poll(ctx context.Context) (kgo.Fetches, error) {
 	until := time.Duration(-1)
 	if len(w.wait.cars) > 0 {
@@ -324,6 +340,9 @@ func (w *Worker) poll(ctx context.Context) (kgo.Fetches, error) {
 	for _, p := range w.parts {
 		if p.committed < 0 && (until < 0 || until > startPoll) {
 			until = startPoll
+		}
+		if wait := max(0, w.commitEvery-time.Since(w.told)); p.due > p.committed && (until < 0 || until > wait) {
+			until = wait
 		}
 	}
 	if len(w.parts) == 0 && (until < 0 || until > startPoll) {
@@ -354,9 +373,13 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// commit tells Kafka how far each partition is finished: up to the first event
-// that still waits.
+// commit tells Kafka how far each partition is finished: at once after something
+// was sent, and else at most once every commitEvery. Most records are other nodes',
+// and every node's group passes over them. A pod that is killed before it told Kafka
+// of those costs nothing: the next one passes over them again.
 func (w *Worker) commit(ctx context.Context) error {
+	now := w.sent || time.Since(w.told) >= w.commitEvery
+	w.sent = false
 	offsets := map[string]map[int32]kgo.EpochOffset{}
 	w.mu.Lock()
 	for id, p := range w.parts {
@@ -364,18 +387,14 @@ func (w *Worker) commit(ctx context.Context) error {
 		if first, ok := w.firstWaiting(id); ok {
 			at = min(at, first)
 		}
-		if at < 0 || at <= p.committed {
-			continue
-		}
-		if offsets[id.topic] == nil {
-			offsets[id.topic] = map[int32]kgo.EpochOffset{}
-		}
-		offsets[id.topic][id.id] = kgo.EpochOffset{Epoch: p.epoch, Offset: at}
+		p.due = at
+		p.owes(id, offsets)
 	}
 	w.mu.Unlock()
-	if len(offsets) == 0 {
+	if len(offsets) == 0 || !now {
 		return nil
 	}
+	w.told = time.Now()
 	var failed error
 	w.Kafka.CommitOffsetsSync(ctx, offsets, func(_ *kgo.Client, _ *kmsg.OffsetCommitRequest, resp *kmsg.OffsetCommitResponse, err error) {
 		if err != nil {
@@ -405,6 +424,41 @@ func (w *Worker) commit(ctx context.Context) error {
 	}
 	return nil
 }
+
+// owes adds to offsets what Kafka wasn't told yet of the partition.
+func (p *position) owes(id partition, offsets map[string]map[int32]kgo.EpochOffset) {
+	if p.due < 0 || p.due <= p.committed {
+		return
+	}
+	if offsets[id.topic] == nil {
+		offsets[id.topic] = map[int32]kgo.EpochOffset{}
+	}
+	offsets[id.topic][id.id] = kgo.EpochOffset{Epoch: p.epoch, Offset: p.due}
+}
+
+// commitLast tells Kafka how far the partitions in m are finished before another
+// member goes on with them. When it can't, that one passes over some records again.
+func (w *Worker) commitLast(ctx context.Context, c *kgo.Client, m map[string][]int32) {
+	offsets := map[string]map[int32]kgo.EpochOffset{}
+	w.mu.Lock()
+	for t, ps := range m {
+		for _, id := range ps {
+			if p := w.parts[partition{t, id}]; p != nil {
+				p.owes(partition{t, id}, offsets)
+			}
+		}
+	}
+	w.mu.Unlock()
+	if len(offsets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, lastCommit)
+	defer cancel()
+	c.CommitOffsetsSync(ctx, offsets, nil)
+}
+
+// lastCommit bounds commitLast, so that Kafka can't hold up a pod that stops.
+const lastCommit = 3 * time.Second
 
 // count keeps each partition's position and counts the records Kafka deleted
 // before this group read them. Records from before every route are no loss: a
@@ -658,6 +712,7 @@ func (w *Worker) post(ctx context.Context, events []Event) ([]ingest.Refused, er
 		refused, err = din.Post(ctx, events)
 		metrics.PostSeconds.WithLabelValues(w.NodeID).Observe(time.Since(start).Seconds())
 		if err == nil {
+			w.sent = true
 			w.setRefuses(false)
 			return refused, nil
 		}
@@ -825,8 +880,8 @@ func (w *Worker) LagRecords() int64 {
 	for _, p := range w.parts {
 		if p.next >= 0 {
 			from := p.next
-			if p.committed >= 0 {
-				from = p.committed
+			if p.due >= 0 {
+				from = p.due // Kafka may hear of it a little later
 			}
 			n += max(0, p.high-from)
 		}

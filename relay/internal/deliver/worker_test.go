@@ -303,7 +303,7 @@ func newBed(t *testing.T) *bed { t.Helper(); return newBedOf(t, 2) }
 
 func newBedOf(t *testing.T, partitions int32) *bed {
 	t.Helper()
-	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(partitions, signalsTopic, eventsTopic))
+	c, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(partitions, signalsTopic, eventsTopic), kfake.GroupMinSessionTimeout(time.Second))
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 	p, err := kgo.NewClient(kgo.SeedBrokers(c.ListenAddrs()...))
@@ -349,8 +349,13 @@ func (b *bed) worker(node string, url string) *Worker {
 // run runs w until the returned stop, which waits for it.
 func (b *bed) run(w *Worker) (stop func()) {
 	b.t.Helper()
+	return b.runOn(w, signalsTopic, eventsTopic)
+}
+
+func (b *bed) runOn(w *Worker, topics ...string) (stop func()) {
+	b.t.Helper()
 	since, _ := b.routes.Earliest(w.NodeID)
-	c, err := kgo.NewClient(append(w.KafkaOpts(since, signalsTopic, eventsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...), kgo.FetchMaxWait(50*time.Millisecond))...)
+	c, err := kgo.NewClient(append(w.KafkaOpts(since, topics...), kgo.SeedBrokers(b.kafka.ListenAddrs()...), kgo.FetchMaxWait(50*time.Millisecond))...)
 	require.NoError(b.t, err)
 	w.Kafka = c
 	ctx, cancel := context.WithCancel(context.Background())
@@ -507,13 +512,7 @@ func TestWorker_CommitsOnlyAfter200(t *testing.T) {
 	w := b.worker("a", n.URL)
 	delivered, killed := make(chan struct{}), make(chan struct{})
 	w.Delivered = func(string) { delivered <- struct{}{}; <-killed } // after the 200, before the commit
-	since, _ := b.routes.Earliest("a")
-	c, err := kgo.NewClient(append(w.KafkaOpts(since, signalsTopic), kgo.SeedBrokers(b.kafka.ListenAddrs()...))...)
-	require.NoError(t, err)
-	w.Kafka = c
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	kill := b.runToKill(w)
 	b.produce(1, 1, time.Now())
 	select {
 	case <-delivered:
@@ -521,10 +520,7 @@ func TestWorker_CommitsOnlyAfter200(t *testing.T) {
 		t.Fatal("nothing delivered")
 	}
 	assert.Zero(t, committed(b, "a"))
-	cancel()
-	close(killed)
-	<-done //nolint:errcheck // Run returns the cancellation
-	c.Close()
+	kill(func() { close(killed) })
 	assert.Zero(t, committed(b, "a"))
 
 	b.run(b.worker("a", n.URL))
