@@ -559,7 +559,7 @@ func TestWorker_OutageThatBeginsWithSome(t *testing.T) {
 	for m := range 5 {
 		each(time.Duration(m) * time.Minute)
 	}
-	require.Eventually(t, func() bool { alone, _ := w.Waiting(); return alone == 10 }, 5*time.Second, time.Millisecond, "for now it looks like theirs")
+	require.Eventually(t, func() bool { alone, _ := w.Waiting(); return alone[metrics.WhyUnavailable] == 10 }, 5*time.Second, time.Millisecond, "for now it looks like theirs")
 	n.judges(judgeCars(ingest.CodeUnavailable, cars...))
 	for at := 30 * time.Minute; at <= 7*time.Hour; at += 30 * time.Minute {
 		each(at)
@@ -711,18 +711,18 @@ func TestWorker_SaysWhoWaits(t *testing.T) {
 	within(t, 5*time.Second, []string{car(1) + "/0"}, n)
 	require.Eventually(t, func() bool { return w.OldestUnsent().IsZero() }, 5*time.Second, time.Millisecond)
 	vehicles, events := w.Waiting()
-	assert.Equal(t, 0, vehicles, "not yet")
+	assert.Empty(t, vehicles, "not yet")
 	assert.Equal(t, 1, events)
 	ahead.Store(int64(proof))
 	b.many(b.reading(1, 1, time.Now()))
-	require.Eventually(t, func() bool { vehicles, _ := w.Waiting(); return vehicles == 1 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { vehicles, _ := w.Waiting(); return vehicles[metrics.WhyUnavailable] == 1 }, 5*time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return strings.Contains(logged.String(), "vehicle="+car(2)+" why=unavailable") }, 5*time.Second, time.Millisecond)
 	before := n.requests()
 	require.Eventually(t, func() bool { return n.requests() > before+5 }, 5*time.Second, time.Millisecond)
 	assert.Equal(t, 1, strings.Count(logged.String(), "node_takes_others=true"), "once")
 	assert.NotContains(t, logged.String(), "vehicle="+car(1))
 	n.judges(nil)
-	require.Eventually(t, func() bool { v, e := w.Waiting(); return v == 0 && e == 0 }, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { v, e := w.Waiting(); return len(v) == 0 && e == 0 }, 5*time.Second, time.Millisecond)
 
 	// Nobody's are taken: that is said too, and counted as the node's.
 	n.judges(judgeCars("new", 1, 2))
@@ -733,8 +733,12 @@ func TestWorker_SaysWhoWaits(t *testing.T) {
 	require.Eventually(t, func() bool { return strings.Contains(logged.String(), "vehicle="+car(1)+" why=new") }, 5*time.Second, time.Millisecond)
 	assert.Equal(t, 1, strings.Count(logged.String(), "vehicle="+car(1)))
 	vehicles, _ = w.Waiting()
-	assert.Zero(t, vehicles)
+	assert.Empty(t, vehicles)
 	assert.False(t, w.OldestUnsent().IsZero())
+	ahead.Store(int64(3 * proof))
+	n.judges(judgeCars("new", 1))
+	b.many(b.reading(2, 1, time.Now()))
+	require.Eventually(t, func() bool { vehicles, _ := w.Waiting(); return vehicles[metrics.WhyOther] == 1 && len(vehicles) == 1 }, 5*time.Second, time.Millisecond, "the node chooses its words, and they make no labels")
 }
 
 type lockedBuffer struct {

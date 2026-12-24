@@ -3,6 +3,7 @@
 package metrics
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +21,23 @@ const (
 	TooEarly  = "before_connection"
 	Unchecked = "unchecked"
 )
+
+// Why a node doesn't take a vehicle's events, in din's words. A node can say
+// anything, so whatever else it says is WhyOther.
+const (
+	WhyUnavailable = "unavailable"
+	WhyOther       = "other"
+)
+
+var whys = []string{WhyUnavailable, "time-ahead", "malformed", "source", "signature", WhyOther}
+
+// Why is the label for what a node said.
+func Why(code string) string {
+	if slices.Contains(whys, code) {
+		return code
+	}
+	return WhyOther
+}
 
 var (
 	// Events counts events by how they ended.
@@ -40,6 +58,9 @@ var (
 	// Linked counts what the limit of one node counts.
 	Linked = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_linked_vehicles",
 		Help: "Vehicles connected to a node, whether they send or not. MAX_VEHICLES_PER_NODE is the most that it may have."}, []string{"node"})
+	// Unlisted names the nodes of the node-unlisted links, for an alert each.
+	Unlisted = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_unlisted_vehicles",
+		Help: "Vehicles connected to a node that is not on node-control's list. A node that is on it has no series."}, []string{"node"})
 )
 
 var started sync.Once
@@ -53,8 +74,8 @@ type Source interface {
 	// taken by now; zero when there is none.
 	OldestUnsent() time.Time
 	// Waiting is how many vehicles' events the node doesn't take though it takes
-	// others', and how many events wait in memory in all.
-	Waiting() (vehicles, events int)
+	// others', by Why, and how many events wait in memory in all.
+	Waiting() (vehicles map[string]int, events int)
 	// LagRecords is how many records the group has not finished.
 	LagRecords() int64
 	// CertificateNotAfter is zero before the first certificate.
@@ -80,7 +101,7 @@ type Collector struct {
 
 var (
 	oldestDesc   = prometheus.NewDesc("node_relay_oldest_unsent_seconds", "Age of the oldest record this pod holds for the node; 0 when there is none. What waits for its vehicle only, while the node takes others', does not count.", []string{"node"}, nil)
-	vehiclesDesc = prometheus.NewDesc("node_relay_waiting_vehicles", "Vehicles whose events the node refuses for now though it takes others'.", []string{"node"}, nil)
+	vehiclesDesc = prometheus.NewDesc("node_relay_waiting_vehicles", "Vehicles whose events the node refuses for now though it takes others', by what it says.", []string{"node", "why"}, nil)
 	eventsDesc   = prometheus.NewDesc("node_relay_waiting_events", "Events this pod holds that the node refused for now, and those behind them.", []string{"node"}, nil)
 	lagDesc      = prometheus.NewDesc("node_relay_lag_records", "Records the node's group has not finished, over this pod's partitions, as of its last fetch.", []string{"node"}, nil)
 	certDesc     = prometheus.NewDesc("node_relay_certificate_not_after_seconds", "When the relay's certificate for the node expires, as a Unix time.", []string{"node"}, nil)
@@ -128,7 +149,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		gauge(oldestDesc, oldest, node)
 		vehicles, events := s.Waiting()
-		gauge(vehiclesDesc, float64(vehicles), node)
+		for _, why := range whys {
+			gauge(vehiclesDesc, float64(vehicles[why]), node, why)
+		}
 		gauge(eventsDesc, float64(events), node)
 		gauge(lagDesc, float64(s.LagRecords()), node)
 		if t := s.CertificateNotAfter(); !t.IsZero() {

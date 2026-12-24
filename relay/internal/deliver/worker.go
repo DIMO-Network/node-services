@@ -105,8 +105,8 @@ type Worker struct {
 	parts   map[partition]*position // the partitions this member owns
 	oldest  time.Time
 	refuses bool
-	alone   int // cars that wait though the node takes others'
-	waiting int // events in memory for that
+	alone   map[string]int // cars that wait though the node takes others', by metrics.Why
+	waiting int            // events in memory for that
 }
 
 type partition struct {
@@ -835,10 +835,10 @@ func (w *Worker) setOldest(recs []*kgo.Record) {
 			t = r.Timestamp
 		}
 	}
-	alone := 0
+	alone := map[string]int{}
 	for _, q := range w.wait.cars {
 		if q.alone() {
-			alone++
+			alone[metrics.Why(string(q.code))]++
 		}
 		// What waits is behind only while the node takes nobody else's: then it may
 		// be the node, or what it asks, that is down.
@@ -865,7 +865,7 @@ func (w *Worker) OldestUnsent() time.Time {
 }
 
 // Waiting implements metrics.Source.
-func (w *Worker) Waiting() (vehicles, events int) {
+func (w *Worker) Waiting() (vehicles map[string]int, events int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.alone, w.waiting

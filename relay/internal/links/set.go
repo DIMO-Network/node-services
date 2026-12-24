@@ -71,6 +71,7 @@ func (s *Set) Reload(ctx context.Context) error {
 	}
 	byToken, byNode := make(map[uint64]Link, len(all)), map[string][]Link{}
 	states := map[string]int{"sending": 0, "waiting-address": 0, "elsewhere": 0, "stopped": 0, unlisted: 0}
+	off := map[string]bool{} // the nodes that are not on the list
 	for _, l := range all {
 		byToken[l.TokenID] = l
 		if l.State == Linked {
@@ -79,7 +80,7 @@ func (s *Set) Reload(ctx context.Context) error {
 		node, known := s.Nodes.Get(l.NodeID)
 		state, _ := Shown(l, node, known)
 		if l.State == Linked && !known {
-			state = unlisted
+			state, off[l.NodeID] = unlisted, true
 		}
 		states[state]++
 	}
@@ -100,10 +101,16 @@ func (s *Set) Reload(ctx context.Context) error {
 	for node := range before {
 		if len(byNode[node]) == 0 {
 			metrics.Linked.DeleteLabelValues(node)
+			metrics.Unlisted.DeleteLabelValues(node)
 		}
 	}
 	for node, linked := range byNode {
 		metrics.Linked.WithLabelValues(node).Set(float64(len(linked)))
+		if off[node] {
+			metrics.Unlisted.WithLabelValues(node).Set(float64(len(linked)))
+		} else {
+			metrics.Unlisted.DeleteLabelValues(node)
+		}
 	}
 	return nil
 }
