@@ -52,8 +52,8 @@ const (
 	caTestdata = repo + "/did-directory/pkg/relaycert/stepcatest/testdata"
 )
 
-// bin holds this repository's binaries, built once.
-var bin string
+// bin holds this repository's binaries, built once, and extensions what DuckDB loads.
+var bin, extensions string
 
 func TestMain(m *testing.M) {
 	os.Exit(func() int {
@@ -84,6 +84,18 @@ func TestMain(m *testing.M) {
 		if out, err := build.CombinedOutput(); err != nil {
 			log.Printf("build: %v\n%s", err, out)
 			return 1
+		}
+		// Before the tests, as an image's build does it: the programs run behind a
+		// proxy that is their internet, and has no DuckDB to download from.
+		extensions = filepath.Join(dir, "extensions")
+		for _, args := range [][]string{{filepath.Join(bin, "din"), "install-duckdb-extensions", extensions},
+			{"go", "run", "-C", repo, "./dq/internal/service/duck/installext", "-dir", extensions}} {
+			install := exec.Command(args[0], args[1:]...)
+			install.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=1")
+			if out, err := install.CombinedOutput(); err != nil {
+				log.Printf("%v: %v\n%s", args, err, out)
+				return 1
+			}
 		}
 		// The relay template is a file under STEPPATH, as in the pod.
 		tpl, err := os.ReadFile(filepath.Join(caTestdata, "x509_relay.tpl"))
@@ -156,7 +168,7 @@ func start(t *testing.T, name string, args []string, env ...string) (*exec.Cmd, 
 	} else {
 		cmd = exec.Command(filepath.Join(bin, name), args...)
 		cmd.Dir = t.TempDir() // no settings file or .env
-		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, env...)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "DUCKDB_EXTENSION_DIR=" + extensions}, env...)
 	}
 	out := &output{}
 	cmd.Stdout, cmd.Stderr = out, out

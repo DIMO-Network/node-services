@@ -54,7 +54,9 @@ type sentCall struct {
 func startNode(t *testing.T, change ...func(*config.Settings)) *node {
 	t.Helper()
 	tc := GetTestServices(t)
-	server, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true})
+	// JetStreamMaxStore: the streams' limits are for a node's volume, and by default the
+	// server lets them have no more than this machine's free disk.
+	server, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), JetStreamMaxStore: 1 << 40, NoLog: true, NoSigs: true})
 	require.NoError(t, err)
 	server.Start()
 	require.True(t, server.ReadyForConnections(10*time.Second))
