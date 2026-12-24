@@ -49,7 +49,7 @@ func TestReadRateLimit(t *testing.T) {
 		resp := do(t, app, http.MethodGet, "/"+testDID, "")
 		require.NotEqual(t, fiber.StatusTooManyRequests, resp.StatusCode)
 	}
-	for _, path := range []string{"/" + testDID, "/" + testDID + "/data", "/" + testDID + "/control", "/" + testDID + "/log/audit", "/export"} {
+	for _, path := range []string{"/" + testDID, "/" + testDID + "/data", "/" + testDID + "/control", "/" + testDID + "/log/audit", "/export", "/registry/entries"} {
 		resp := do(t, app, http.MethodGet, path, "")
 		require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode, path)
 		assert.Equal(t, "1000", resp.Header.Get("Retry-After"), path)

@@ -35,16 +35,22 @@ func newFixture(t *testing.T) *fixture {
 // default when zero).
 func newFixtureWith(t *testing.T, st store.Store, maxOps int) *fixture {
 	t.Helper()
+	return newFixtureOn(t, fiber.New(fiber.Config{DisableStartupMessage: true}), st, maxOps)
+}
+
+// newFixtureOn is newFixtureWith on an app with settings of its own.
+func newFixtureOn(t *testing.T, app *fiber.App, st store.Store, maxOps int) *fixture {
+	t.Helper()
 
 	log := zerolog.Nop()
-	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/export", NewExportHandler(st, 100, log).Handle)
 	app.Post("/:did", NewSubmitHandler(st, did.NetworkProd, maxOps, log).Handle)
-	resolve := NewResolveHandler(st, log)
-	app.Get("/:did", resolve.HandleResolve)
-	app.Get("/:did/data", resolve.HandleData)
-	app.Get("/:did/control", resolve.HandleControl)
-	app.Get("/:did/log/audit", NewAuditHandler(st, log).Handle)
+	app.Get("/registry/entries", NewEntriesHandler(log).Handle(st))
+	resolve := NewResolveHandler(log)
+	app.Get("/:did", resolve.HandleResolve(st))
+	app.Get("/:did/data", resolve.HandleData(st))
+	app.Get("/:did/control", resolve.HandleControl(st))
+	app.Get("/:did/log/audit", NewAuditHandler(log).Handle(st))
 
 	return &fixture{t: t, st: st, app: app}
 }

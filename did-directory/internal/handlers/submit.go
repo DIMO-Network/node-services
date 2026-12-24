@@ -74,7 +74,7 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 		if errors.As(err, &refused) {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": refused.Error()})
 		}
-		if reason := cannotWrite(err); reason != nil {
+		if reason := CannotWrite(err); reason != nil {
 			h.log.Error().Err(err).Str("did", didParam).Msg("The registry cannot write: operation answered 503")
 			c.Set(fiber.HeaderRetryAfter, retryAfterSeconds)
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": reason.Error()})
@@ -119,10 +119,10 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 // Each reason for that waits for an operator or a rollout.
 const retryAfterSeconds = "5"
 
-// cannotWrite returns the reason in err for which the registry takes no write
-// now, or this kind of write, and nil if err is something else. The answer shows
+// CannotWrite returns the reason in err for which the registry takes no write
+// now, or this kind of write, and nil if err is something else. An answer shows
 // the reason alone: what err adds to it is for the log.
-func cannotWrite(err error) error {
+func CannotWrite(err error) error {
 	for _, reason := range []error{store.ErrWriteGate, store.ErrClassicalFrozen, store.ErrClockSkew, store.ErrReceiptKeyNotInForce} {
 		if errors.Is(err, reason) {
 			return reason

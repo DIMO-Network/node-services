@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
@@ -66,56 +64,14 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
-	// Readiness: includes the store. Logs only on a state change.
-	var ready atomic.Bool
-	ready.Store(true)
-	app.Get("/health", func(c *fiber.Ctx) error {
-		ctx, cancel := context.WithTimeout(c.UserContext(), 2*time.Second)
-		defer cancel()
-		// A saturated pool proves the database is reachable; pinging would
-		// queue behind the load and fail readiness for the wrong reason.
-		busy := false
-		if b, ok := st.(interface{ Busy() bool }); ok {
-			busy = b.Busy()
-		}
-		if !busy {
-			if err := st.Ping(ctx); err != nil {
-				if ready.Swap(false) {
-					log.Warn().Err(err).Msg("health check: store unreachable, not ready")
-				}
-				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-					"error": "store unavailable",
-				})
-			}
-		}
-		if !ready.Swap(true) {
-			if busy {
-				log.Info().Msg("health check: pool busy, ready")
-			} else {
-				log.Info().Msg("health check: store reachable, ready")
-			}
-		}
-		// A client that builds a genesis for this registry reads the network
-		// here.
-		out := fiber.Map{"status": "ok", "network": cfg.RegistryNetwork}
-		if o.mirror != nil {
-			out["mode"] = "mirror"
-			out["mirror"] = o.mirror.Status()
-		}
-		// The head seq is informational: a writer compares it with the seq
-		// its submit returned. A saturated pool skips it, as it skips Ping.
-		if !busy {
-			if seq, err := st.HeadSeq(ctx); err == nil {
-				out["seq"] = seq
-			}
-		}
-		return c.JSON(out)
-	})
+	// Readiness: includes the store and, on a registry, whether it may write.
+	app.Get("/health", newHealth(st, cfg.RegistryNetwork, o.mirror, log).handle)
 
 	// Initialize handlers.
 	submitHandler := handlers.NewSubmitHandler(st, cfg.RegistryNetwork, cfg.MaxOperationsPerDID, log)
-	resolveHandler := handlers.NewResolveHandler(st, log)
-	auditHandler := handlers.NewAuditHandler(st, log)
+	resolveHandler := handlers.NewResolveHandler(log)
+	auditHandler := handlers.NewAuditHandler(log)
+	entriesHandler := handlers.NewEntriesHandler(log)
 	exportHandler := handlers.NewExportHandler(st, cfg.ExportPageSize, log)
 
 	// A mirror's reads go through it; the central registry's are served as is.
@@ -134,13 +90,14 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	// Export endpoint (must be before /:did to avoid capture). A mirror
 	// exports what it holds, so mirrors can chain.
 	app.Get("/export", readLimit, exportHandler.Handle)
+	app.Get("/registry/entries", readLimit, read(entriesHandler.Handle(st)))
 
 	// DID operations.
 	app.Post("/:did", writeLimit, submit)
-	app.Get("/:did", readLimit, read(resolveHandler.HandleResolve))
-	app.Get("/:did/data", readLimit, read(resolveHandler.HandleData))
-	app.Get("/:did/control", readLimit, read(resolveHandler.HandleControl))
-	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle))
+	app.Get("/:did", readLimit, read(resolveHandler.HandleResolve(st)))
+	app.Get("/:did/data", readLimit, read(resolveHandler.HandleData(st)))
+	app.Get("/:did/control", readLimit, read(resolveHandler.HandleControl(st)))
+	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle(st)))
 
 	return app
 }

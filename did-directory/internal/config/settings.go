@@ -68,15 +68,15 @@ type Settings struct {
 	// upstream, and is refused (503) when the upstream does not answer.
 	MirrorMaxLag time.Duration `yaml:"MIRROR_MAX_LAG"`
 
-	// RateLimitRPS and RateLimitBurst limit the read routes (GET /export and
-	// the GET /:did routes) per client address: RateLimitRPS requests a
-	// second with bursts of RateLimitBurst. WriteRateLimitRPS and
-	// WriteRateLimitBurst do the same for POST /:did, on buckets of their
-	// own. Empty takes the default (reads 100 a second, bursts of 200;
-	// writes 10 a second, bursts of 20); "0" requests a second turns that
-	// limit off. Strings, so a malformed value fails LoadConfig instead of
-	// reading as "off". Over a limit is 429 with Retry-After. The limits are
-	// per pod.
+	// RateLimitRPS and RateLimitBurst limit the read routes (GET /export,
+	// GET /registry/entries and the GET /:did routes) per client address:
+	// RateLimitRPS requests a second with bursts of RateLimitBurst.
+	// WriteRateLimitRPS and WriteRateLimitBurst do the same for POST /:did,
+	// on buckets of their own. Empty takes the default (reads 100 a second,
+	// bursts of 200; writes 10 a second, bursts of 20); "0" requests a second
+	// turns that limit off. Strings, so a malformed value fails LoadConfig
+	// instead of reading as "off". Over a limit is 429 with Retry-After. The
+	// limits are per pod.
 	RateLimitRPS        string `yaml:"RATE_LIMIT_RPS"`
 	RateLimitBurst      string `yaml:"RATE_LIMIT_BURST"`
 	WriteRateLimitRPS   string `yaml:"WRITE_RATE_LIMIT_RPS"`

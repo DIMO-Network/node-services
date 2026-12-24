@@ -293,6 +293,11 @@ func TestMirrorServesTheCentralRegistrysReads(t *testing.T) {
 		assert.Equal(t, want.body, got.body, "/export?after=%s", after)
 		assert.Equal(t, want.header.Get(mirror.SeqHeader), got.header.Get(mirror.SeqHeader))
 	}
+	want, got := c.get("/registry/entries"), mi.get("/registry/entries")
+	assert.Equal(t, http.StatusOK, got.status)
+	assert.Equal(t, want.body, got.body)
+	assert.Empty(t, got.header.Get(mirror.SourceHeader))
+	assert.Equal(t, "9", got.header.Get(mirror.SeqHeader))
 }
 
 // A second mirror can follow the first.
@@ -703,8 +708,11 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 	again.sync()
 	assert.Equal(t, "45", f.afters[0], "resumed after the last applied seq")
 	assert.Equal(t, int64(66), again.m.Applied())
-	want, got := c.get("/"+dids[2]+"/log/audit"), again.get("/"+dids[2]+"/log/audit")
-	assert.Equal(t, want.body, got.body)
+	// The audit log has the feed's seqs and receipts.
+	want, err := json.Marshal([]*did.OpLine{lines[7].Op, lines[8].Op})
+	require.NoError(t, err)
+	assert.Equal(t, dids[2], lines[7].Op.DID)
+	assert.Equal(t, string(want), again.get("/"+dids[2]+"/log/audit").body)
 }
 
 // resealed is l as the registry would have written it at seq.

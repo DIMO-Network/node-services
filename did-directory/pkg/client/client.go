@@ -25,6 +25,10 @@ var ErrNotFound = errors.New("DID not found")
 // (tombstoned) and will not come back.
 var ErrGone = errors.New("DID deactivated")
 
+// ErrSunsetUnknown is returned by Sunset when the directory does not know the
+// sunset, or does not say. It is not the same as none being set.
+var ErrSunsetUnknown = errors.New("the directory does not know the sunset")
+
 // StatusError is returned for a non-2xx response that has no more specific
 // error. Callers use errors.As to branch on 4xx (their request) versus 5xx
 // (retry).
@@ -236,7 +240,48 @@ func (c *Client) Control(ctx context.Context, didStr string) (*control.State, er
 	return &state, nil
 }
 
-// AuditLog fetches the full operation log for a DID.
+// DIDData is the state of a DID, as its latest operation has it.
+type DIDData struct {
+	DID                 string                 `json:"did"`
+	CID                 string                 `json:"cid"`
+	RotationKeys        []string               `json:"rotationKeys"`
+	VerificationMethods map[string]string      `json:"verificationMethods"`
+	AlsoKnownAs         []string               `json:"alsoKnownAs"`
+	Services            map[string]did.Service `json:"services"`
+	ControlCommitment   *string                `json:"controlCommitment"`
+	PQCommits           []string               `json:"pqCommits"` // empty when there are none
+	Alg                 string                 `json:"alg"`       // what the latest operation is signed with
+	Eras                []control.Era          `json:"eras"`
+	CreatedAt           string                 `json:"createdAt"` // when the registry accepted that operation
+}
+
+// Data fetches the state of a DID. It is for reading back what an update set, so
+// it asks past a mirror's copy, as ResolveLatest does.
+func (c *Client) Data(ctx context.Context, didStr string) (*DIDData, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/"+didStr+"/data", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+
+	status, respBody, err := c.do(req, nil)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	if status != http.StatusOK {
+		return nil, statusErr(status, respBody, didStr)
+	}
+
+	var data DIDData
+	if err := json.Unmarshal(respBody, &data); err != nil {
+		return nil, fmt.Errorf("decode DID data: %w", err)
+	}
+	return &data, nil
+}
+
+// AuditLog fetches the full operation log for a DID. Each item is the
+// operation's line of GET /export: its seq, did, cid, operation, createdAt,
+// pqSunset and receipt.
 func (c *Client) AuditLog(ctx context.Context, didStr string) ([]json.RawMessage, error) {
 	url := c.baseURL + "/" + didStr + "/log/audit"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -304,10 +349,12 @@ func (c *Client) Health(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("do request: %w", err)
 	}
-	_ = resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("unhealthy (status %d)", resp.StatusCode)
+		// The body says why, such as a write gate that is closed.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("unhealthy (status %d): %s", resp.StatusCode, body)
 	}
 
 	return nil
@@ -316,20 +363,62 @@ func (c *Client) Health(ctx context.Context) error {
 // Network returns the name of the network the directory serves, "prod" or
 // another. A genesis for any other than prod carries it.
 func (c *Client) Network(ctx context.Context) (string, error) {
-	body, err := c.RawGet(ctx, c.baseURL+"/health")
+	h, err := c.health(ctx)
 	if err != nil {
 		return "", err
 	}
-	var health struct {
-		Network string `json:"network"`
-	}
-	if err := json.Unmarshal(body, &health); err != nil {
-		return "", fmt.Errorf("decode health: %w", err)
-	}
-	if health.Network == "" {
+	if h.Network == "" {
 		return "", errors.New("the directory does not name its network")
 	}
-	return health.Network, nil
+	return h.Network, nil
+}
+
+// Sunset returns the time from which on the registry takes no classical
+// signature, nil if none is set, and ErrSunsetUnknown if the directory cannot
+// tell.
+func (c *Client) Sunset(ctx context.Context) (*time.Time, error) {
+	h, err := c.health(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if h.PQSunset == nil {
+		return nil, ErrSunsetUnknown
+	}
+	var value *string
+	if err := json.Unmarshal(h.PQSunset, &value); err != nil {
+		return nil, fmt.Errorf("decode the sunset: %w", err)
+	}
+	if value == nil {
+		return nil, nil //nolint:nilnil // no sunset is not an error
+	}
+	if *value == "unknown" {
+		return nil, ErrSunsetUnknown
+	}
+	t, err := time.Parse("2006-01-02T15:04:05Z", *value)
+	if err != nil {
+		return nil, fmt.Errorf("decode the sunset: %w", err)
+	}
+	return &t, nil
+}
+
+// healthReport is what a client reads of GET /health.
+type healthReport struct {
+	Network string `json:"network"`
+	// PQSunset is nil when the report has none, and the JSON null when it says
+	// that there is none.
+	PQSunset json.RawMessage `json:"pqSunset"`
+}
+
+func (c *Client) health(ctx context.Context) (*healthReport, error) {
+	body, err := c.RawGet(ctx, c.baseURL+"/health")
+	if err != nil {
+		return nil, err
+	}
+	var h healthReport
+	if err := json.Unmarshal(body, &h); err != nil {
+		return nil, fmt.Errorf("decode health: %w", err)
+	}
+	return &h, nil
 }
 
 // BaseURL returns the client's base URL.

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 
@@ -67,20 +68,22 @@ func (h *ExportHandler) Handle(c *fiber.Ctx) error {
 		})
 	}
 
-	// Return as JSON Lines (application/jsonl).
-	c.Set("Content-Type", "application/jsonl")
-	c.Set(SeqHeader, strconv.FormatInt(head, 10))
-
+	// A line is written as encoding/json gives it, since a verifier takes no
+	// other text (did.DecodeLine). One that cannot be written fails the whole
+	// request: a reader could not see the gap that leaving it out would make.
+	var body bytes.Buffer
 	for _, l := range lines {
 		line, err := json.Marshal(l)
 		if err != nil {
-			h.log.Error().Err(err).Int64("seq", l.Seq()).Msg("Failed to marshal export record")
-			continue
+			h.log.Error().Err(err).Int64("after", after).Int64("seq", l.Seq()).Msg("Failed to marshal export record")
+			return internalError(c)
 		}
-
-		_, _ = c.Write(line)
-		_, _ = c.Write([]byte("\n"))
+		body.Write(line)
+		body.WriteByte('\n')
 	}
 
-	return nil
+	// Return as JSON Lines (application/jsonl).
+	c.Set(fiber.HeaderContentType, "application/jsonl")
+	c.Set(SeqHeader, strconv.FormatInt(head, 10))
+	return c.Send(body.Bytes())
 }
