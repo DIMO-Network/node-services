@@ -93,7 +93,8 @@ type Settings struct {
 	AllNodesRateLimitRPS int `yaml:"ALL_NODES_RATE_LIMIT_RPS"`
 	// AuthorizeConcurrency is how many questions to POST /authorize each replica
 	// answers at once for one asker, which is a registered node, or one caller of
-	// ISSUER_DIDS. The others wait up to 2 s. It can't be turned off.
+	// ISSUER_DIDS. The others wait up to 2 s, and costly ones for a turn of their own.
+	// It can't be turned off.
 	AuthorizeConcurrency int `yaml:"AUTHORIZE_CONCURRENCY"`
 	// OpsAddress is where Prometheus metrics are served, host:port on a port
 	// other than Port; empty serves none.

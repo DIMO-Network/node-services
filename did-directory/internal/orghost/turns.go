@@ -1,14 +1,26 @@
 package orghost
 
 import (
+	"context"
 	"sync"
 	"time"
 )
 
 // DefaultAuthorizeConcurrency is how many questions of one asker POST /authorize
-// answers at once. With two, one node's costly questions held up everybody else's
-// under half a CPU; with one they hardly did.
-const DefaultAuthorizeConcurrency = 1
+// answers at once, while they are ordinary ones.
+const DefaultAuthorizeConcurrency = 4
+
+// A question that reads more than this is a costly one, and an asker has one turn for
+// those. The costliest of the ordinary ones that a test has makes 82 statements and reads
+// 132 KiB: by a member with ten roles, in the third org of a chain that members wrote, for
+// a vehicle with bookings to come.
+const (
+	ordinaryStatements = 200
+	ordinaryBytes      = 512 << 10
+)
+
+// questionTime is how long an answer may take, waiting included. vt waits as long.
+const questionTime = 5 * time.Second
 
 const (
 	// turnWait is how long a question waits for others of its asker.
@@ -18,7 +30,7 @@ const (
 	maxTurns = 10_000
 )
 
-// turns has each asker's questions answered one or a few at a time. What a question costs
+// turns has each asker's questions answered a few at a time. What a question costs
 // depends on what is written about the vehicle, and a rate counts questions only: so
 // one asker with costly ones waits for itself, and not everybody for it.
 type turns struct {
@@ -48,8 +60,9 @@ func newTurns(each int, wait time.Duration) *turns {
 	return &turns{each: each, wait: wait, most: maxTurns, askers: map[string]*asker{}}
 }
 
-// take waits for who's turn, and is not ok when none came in time. done ends it.
-func (t *turns) take(who string) (done func(), ok bool) {
+// take waits for who's turn, and is not ok when none came in time, or before ctx ended.
+// done ends it.
+func (t *turns) take(ctx context.Context, who string) (done func(), ok bool) {
 	a := t.come(who)
 	if a == nil {
 		return nil, false
@@ -66,9 +79,10 @@ func (t *turns) take(who string) (done func(), ok bool) {
 	case a.turn <- struct{}{}:
 		return done, true
 	case <-timer.C:
-		t.leave(who, a)
-		return nil, false
+	case <-ctx.Done():
 	}
+	t.leave(who, a)
+	return nil, false
 }
 
 func (t *turns) come(who string) *asker {

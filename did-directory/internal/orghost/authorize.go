@@ -249,22 +249,37 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	if node == "" {
 		who = fmt.Sprint(caller(c), " for ", req.Caller, " ", req.Background)
 	}
-	done, ok := s.turns.take(who)
-	switch {
-	case ok:
-		defer done()
-	case node != "":
-		if s.nodeLimits.logged.AllowN("turns "+node, s.repo.now(), 1) {
-			log.Warn().Msg("registered node has more questions than are answered at once")
+	ctx, cancel := context.WithTimeout(c.Context(), s.questionTime)
+	defer cancel()
+	// take is a turn of the asker's until the question is answered.
+	var taken []func()
+	defer func() {
+		for _, done := range taken {
+			done()
 		}
-		return s.busy(c, store.ErrBusy)
-	default:
+	}()
+	take := func(of *turns) error {
+		done, ok := of.take(ctx, who)
+		switch {
+		case ok:
+			taken = append(taken, done)
+			return nil
+		case node != "":
+			if s.nodeLimits.logged.AllowN("turns "+node, s.repo.now(), 1) {
+				log.Warn().Msg("registered node has more questions than are answered at once")
+			}
+			return resolveErr(store.ErrBusy)
+		}
 		// busy would stop the issuer's questions for others as well.
-		return s.refuse(c, log, req.URI, fmt.Errorf("%w: more questions about one caller than are answered at once", ErrResolve))
+		return fmt.Errorf("%w: more questions about one caller than are answered at once", ErrResolve)
 	}
+	if err := take(s.turns); err != nil {
+		return s.refuse(c, log, req.URI, err)
+	}
+	store.SetPace(ctx, &store.Pace{Statements: ordinaryStatements, Bytes: ordinaryBytes, Turn: func() error { return take(s.costly) }})
 
 	at := s.repo.now()
-	cov, witness, err := s.answer(c.Context(), req, at)
+	cov, witness, err := s.answer(ctx, req, at)
 	if err != nil {
 		if node != "" {
 			log = log.With().Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Logger()
@@ -333,6 +348,9 @@ func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time)
 	}
 	if err != nil && witness.cut != nil {
 		err = witness.cut
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w: %w to read in the time for one question", ErrResolve, store.ErrTooMany)
 	}
 	return cov, witness, err
 }

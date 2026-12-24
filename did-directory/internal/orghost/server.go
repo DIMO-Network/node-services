@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -67,6 +68,8 @@ type Server struct {
 	staticIssuer string
 	nodeLimits   *nodeLimits
 	turns        *turns
+	costly       *turns // for questions past ordinaryStatements or ordinaryBytes
+	questionTime time.Duration
 	memory       memories
 	pageSize     int
 	log          zerolog.Logger
@@ -141,6 +144,8 @@ type Options struct {
 	memories *memories
 	// turnWait is how long a question waits for others, for tests; zero is the usual.
 	turnWait time.Duration
+	// questionTime is how long a question may take, for tests; zero is the usual.
+	questionTime time.Duration
 }
 
 // maxBodyBytes caps a request body. A record may have maxRecordBytes, and the
@@ -179,7 +184,8 @@ func New(o Options) *fiber.App {
 		reserved: set(slices.Concat(o.IssuerAdmins, o.Admins, o.FeedReaders)), staticIssuer: o.StaticIssuer,
 		nodeLimits: newNodeLimits(o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond),
 		turns:      newTurns(o.AuthorizeConcurrency, o.turnWait),
-		pageSize:   o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
+		costly:     newTurns(1, o.turnWait), questionTime: cmp.Or(o.questionTime, questionTime),
+		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
 	app := fiber.New(fiber.Config{

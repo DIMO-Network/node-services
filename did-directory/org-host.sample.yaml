@@ -124,9 +124,9 @@ NODE_RATE_LIMIT_BURST: 140
 ALL_NODES_RATE_LIMIT_RPS: 100
 # How many questions to POST /authorize each replica answers at once for one
 # asker: a registered node, or one caller that an ISSUER_DIDS service asks for.
-# The others wait up to 2 seconds. It can't be turned off. With the database 1 ms
-# away one gives a node about 25 answers a second (docs/README.md, Capacity).
-AUTHORIZE_CONCURRENCY: 1
+# The others wait up to 2 seconds. Costly questions have one turn of their own
+# (docs/README.md, Capacity). It can't be turned off.
+AUTHORIZE_CONCURRENCY: 4
 # Where Prometheus metrics are served (/metrics), such as 0.0.0.0:9090, on a
 # port other than PORT: they are never on the public one. Empty serves none.
 OPS_ADDRESS: ""

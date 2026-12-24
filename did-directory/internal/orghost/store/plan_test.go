@@ -73,10 +73,10 @@ func TestPostgres_LookupsGoOneWay(t *testing.T) {
 	require.NoError(t, err)
 	last := &asked{}
 	cfg.ConnConfig.Tracer = last
-	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	conns, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	require.NoError(t, err)
-	defer pool.Close()
-	traced := &PostgresStore{pool: pool, log: zerolog.Nop()}
+	defer conns.Close()
+	traced := &PostgresStore{pool: pool{conns}, log: zerolog.Nop()}
 	at := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	for name, c := range map[string]struct {
 		found int

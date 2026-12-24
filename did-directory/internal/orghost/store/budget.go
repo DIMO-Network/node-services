@@ -30,6 +30,7 @@ type Budget struct {
 
 	held, large, pages int
 	caller             string
+	pace               *Pace
 }
 
 // Memory is how much requests may hold together of what they read, in bytes. What a
@@ -102,6 +103,46 @@ func SetMemory(ctx context.Context, m *Memory) {
 	}
 }
 
+// Pace is for a request that must not hold up others by how much it reads, which it only
+// finds out as it goes. Once it has made Statements statements, or read Bytes, it waits
+// for its Turn before the next one. Parts of the request, and what it reads Aside, count
+// together, and what they give back to the Budget counts all the same.
+type Pace struct {
+	Statements, Bytes int
+	// Turn is called once. Its error is that of every read from then on.
+	Turn func() error
+
+	statements, bytes int
+	asked             bool
+	err               error
+}
+
+// Made is what the request has read so far.
+func (p *Pace) Made() (statements, bytes int) { return p.statements, p.bytes }
+
+// SetPace has the request of ctx keep to p. It has a budget.
+func SetPace(ctx context.Context, p *Pace) {
+	if b, _ := ctx.Value(budgetKey{}).(*Budget); b != nil {
+		b.pace = p
+	}
+}
+
+// step comes before each statement.
+func step(ctx context.Context) error {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	if b == nil || b.pace == nil {
+		return nil
+	}
+	p := b.pace
+	if !p.asked && (p.statements >= p.Statements || p.bytes >= p.Bytes) {
+		p.asked, p.err = true, p.Turn()
+	}
+	if p.err == nil {
+		p.statements++
+	}
+	return p.err
+}
+
 // Share leaves the request the n-th part of what it may still read, until done, which
 // returns what is left of the other parts and of this one. So who may have written
 // what one part is spent on takes nothing from the others.
@@ -138,7 +179,7 @@ func Aside(ctx context.Context) (aside context.Context, done func()) {
 	if b == nil {
 		return ctx, func() {}
 	}
-	a := &Budget{Bytes: b.Bytes, Histories: b.Histories, Memory: b.Memory, caller: b.caller}
+	a := &Budget{Bytes: b.Bytes, Histories: b.Histories, Memory: b.Memory, caller: b.caller, pace: b.pace}
 	return WithBudget(ctx, a), func() { _ = a.Close() }
 }
 
@@ -185,6 +226,12 @@ func spend(ctx context.Context, record int) error {
 		return nil
 	}
 	record += recordOverhead
+	if b.pace != nil {
+		b.pace.bytes += record
+		if err := ctx.Err(); err != nil { // the time for it is over
+			return err
+		}
+	}
 	if b.Bytes -= record; b.Bytes < 0 {
 		return fmt.Errorf("%w: they are too large together", ErrTooMany)
 	}

@@ -18,20 +18,20 @@ import (
 
 func TestTurns(t *testing.T) {
 	ts := newTurns(2, 50*time.Millisecond)
-	first, ok := ts.take("a")
+	first, ok := ts.take(t.Context(), "a")
 	require.True(t, ok)
-	second, ok := ts.take("a")
+	second, ok := ts.take(t.Context(), "a")
 	require.True(t, ok)
-	other, ok := ts.take("b")
+	other, ok := ts.take(t.Context(), "b")
 	require.True(t, ok, "another asker doesn't wait")
 	began := time.Now()
-	_, ok = ts.take("a")
+	_, ok = ts.take(t.Context(), "a")
 	assert.False(t, ok)
 	assert.GreaterOrEqual(t, time.Since(began), ts.wait)
 
 	ts.wait = time.Minute
 	got := make(chan func())
-	go func() { done, _ := ts.take("a"); got <- done }()
+	go func() { done, _ := ts.take(t.Context(), "a"); got <- done }()
 	first()
 	third := <-got
 	second()
@@ -45,7 +45,7 @@ func TestTurns(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 200 {
 		wg.Go(func() {
-			done, ok := ts.take("a")
+			done, ok := ts.take(t.Context(), "a")
 			if !ok {
 				return
 			}
@@ -66,10 +66,10 @@ func TestTurns(t *testing.T) {
 	// However many ask, so many are kept.
 	ts.most = 3
 	for _, who := range []string{"a", "b", "c"} {
-		_, ok := ts.take(who)
+		_, ok := ts.take(t.Context(), who)
 		require.True(t, ok)
 	}
-	_, ok = ts.take("d")
+	_, ok = ts.take(t.Context(), "d")
 	assert.False(t, ok)
 	assert.Len(t, ts.askers, 3)
 	assert.Equal(t, DefaultAuthorizeConcurrency, newTurns(0, 0).each)
@@ -153,7 +153,9 @@ func TestAuthorize_AFewAtOnceForEachAsker(t *testing.T) {
 func TestAuthorize_BackgroundHasItsOwnTurn(t *testing.T) {
 	var buf lockedBuffer
 	ctl := &slowControl{slow: "did:dimo:slow", asked: make(chan struct{}), may: make(chan struct{})}
-	h := newLimitedHost(t, &buf, func(o *Options) { ctl.ControlSource, o.Control, o.turnWait = o.Control, ctl, 50*time.Millisecond })
+	h := newLimitedHost(t, &buf, func(o *Options) {
+		ctl.ControlSource, o.Control, o.turnWait, o.AuthorizeConcurrency = o.Control, ctl, 50*time.Millisecond, 1
+	})
 	ask := func(vehicle string, background bool) int {
 		status, _ := h.raw(http.MethodPost, "/authorize", h.static(), fmt.Sprintf(`{"caller":%q,"vehicle":%q,"abilities":["telemetry:read"],"background":%t}`, renter, vehicle, background))
 		return status

@@ -16,7 +16,7 @@ import (
 
 // PostgresStore implements Store using PostgreSQL.
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool pool
 	log  zerolog.Logger
 	// lastAcquire is pool.Stat().AcquireCount() at the previous Busy probe.
 	lastAcquire atomic.Int64
@@ -24,6 +24,29 @@ type PostgresStore struct {
 	stop   context.CancelFunc
 	filled chan struct{}
 }
+
+// pool has every statement of a request go through step before it takes a connection,
+// so that a request which has to wait there keeps none from the others.
+type pool struct{ *pgxpool.Pool }
+
+func (p pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := step(ctx); err != nil {
+		return nil, err
+	}
+	return p.Pool.Query(ctx, sql, args...)
+}
+
+func (p pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := step(ctx); err != nil {
+		return noRow{err}
+	}
+	return p.Pool.QueryRow(ctx, sql, args...)
+}
+
+// noRow is the answer to a statement that wasn't made.
+type noRow struct{ err error }
+
+func (r noRow) Scan(...any) error { return r.err }
 
 // statementTimeout is how long a statement for a request may take, unless the
 // connection string sets a statement_timeout. The database goes on with one whose
@@ -54,14 +77,14 @@ func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (
 			return err
 		}
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	conns, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool new: %w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	if err := conns.Ping(ctx); err != nil {
 		return nil, fmt.Errorf("pgxpool ping: %w", err)
 	}
-	s := &PostgresStore{pool: pool, log: log.With().Str("component", "orghost_postgres_store").Logger()}
+	s := &PostgresStore{pool: pool{conns}, log: log.With().Str("component", "orghost_postgres_store").Logger()}
 	if err := s.ensureSchema(ctx); err != nil {
 		return nil, fmt.Errorf("ensure schema: %w", err)
 	}
