@@ -805,7 +805,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "signingSecret": {
-                    "description": "SigningSecret is the per-trigger HMAC-SHA256 key used to sign outbound\nwebhook bodies. Returned ONCE at registration time - store it on the\nreceiver side and verify the X-DIMO-Signature header on every webhook.\nThe server does not surface this value again; rotation is delete +\nrecreate.",
+                    "description": "SigningSecret is the per-trigger HMAC-SHA256 key used to sign outbound\nwebhook bodies. Returned ONCE at registration time - store it on the\nreceiver side and verify the X-DIMO-Signature header on every webhook.\nThe server does not surface this value again; POST\n/v1/webhooks/{webhookId}/rotate-secret makes a new one.",
                     "type": "string"
                 }
             }

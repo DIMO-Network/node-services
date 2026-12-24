@@ -49,8 +49,8 @@ type RegisterWebhookResponse struct {
 	// SigningSecret is the per-trigger HMAC-SHA256 key used to sign outbound
 	// webhook bodies. Returned ONCE at registration time - store it on the
 	// receiver side and verify the X-DIMO-Signature header on every webhook.
-	// The server does not surface this value again; rotation is delete +
-	// recreate.
+	// The server does not surface this value again; POST
+	// /v1/webhooks/{webhookId}/rotate-secret makes a new one.
 	SigningSecret string `json:"signingSecret"`
 	// SignatureAlgorithm describes how to verify the signature header:
 	// X-DIMO-Signature = hex(HMAC-SHA256(SigningSecret, X-DIMO-Timestamp + "." + body))

@@ -109,11 +109,19 @@ Verify with `/health` and `triggers-state dump` / `triggers-dlq list`.
 
 ### Webhook deliveries silently failing
 
-1. Check `vt_nats_consume_total{outcome="dlq"}` rate.
-2. `triggers-dlq list` to see what's poisoned, `triggers-dlq get <seq>` for
-   one record.
-3. If failures are receiver-side and resolved, `triggers-dlq replay --all`.
-4. If failures look like our parsing, log into a pod and inspect the body.
+1. Is the webhook on? After `MAX_WEBHOOK_FAILURE_COUNT` failed deliveries in a
+   row it is `failed` and stays off until its owner sends
+   `PUT /v1/webhooks/{webhookId}` with `{"status":"enabled"}` (README, "When
+   Deliveries Fail"): `SELECT id, status, failure_count FROM triggers`. The log
+   says `webhook delivery failed` with the reason, then `webhook disabled due to
+   excessive failures`.
+2. Calls that a receiver refused are gone: they aren't in the dead-letter
+   stream, and nothing sends them again.
+3. The dead-letter stream has readings that vt couldn't evaluate, such as while
+   the org host didn't answer. Check `vt_nats_consume_total{outcome="dlq"}`,
+   then `triggers-dlq list`, and `triggers-dlq get <seq>` for one record.
+4. If the cause is mended, `triggers-dlq replay --all`. If it looks like our
+   parsing, log into a pod and inspect the body.
 
 ### CAS conflict counter rising
 

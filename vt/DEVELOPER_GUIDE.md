@@ -668,7 +668,7 @@ The failure handling logic implements a circuit breaker pattern:
 3. ✅ Is the webhook in the cache? Check cache refresh logs
 
    - Look for "failed to populate webhook cache" errors
-   - Cache refreshes every 1 minute automatically
+   - Cache refreshes a few seconds after an API change, and every 5 minutes
 
 4. ✅ Does the CEL condition evaluate to true? Test in logs
 
@@ -712,9 +712,9 @@ The failure handling logic implements a circuit breaker pattern:
 
 **Fix:**
 
-1. Update webhook URL: `PUT /v1/webhooks/{webhookId}`
-2. Failure count auto-resets to 0 on successful delivery
-3. Status changes back to `enabled` on success
+1. Mend the endpoint, or give a new one: `PUT /v1/webhooks/{webhookId}` with `targetURL` and `verificationToken`
+2. Switch it on again: `PUT /v1/webhooks/{webhookId}` with `{"status": "enabled"}`. This resets the failure count too
+3. For up to 5 minutes after it became `failed`, until the cache is read again, a delivery that succeeds does it as well. After that nothing is delivered any more
 
 **Code References:**
 

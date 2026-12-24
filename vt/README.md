@@ -119,7 +119,7 @@ To register a webhook, make a POST request to `/v1/webhooks` with the following 
 - `metricName`: The signal/event name to monitor (e.g., `"vss.speed"`, `"behavior.harshBraking"`)
 - `condition`: A CEL expression that determines when the webhook fires
 - `coolDownPeriod`: Minimum seconds between successive webhook calls
-- `targetURL`: HTTPS endpoint that will receive webhook notifications. It must be reachable on the public internet: URLs whose host is, or resolves to, a loopback, private (RFC 1918), carrier-grade NAT, link-local (including `169.254.169.254`), unique-local IPv6 or other reserved address are rejected with `400`, as are URLs with credentials (`user:pass@`). The same rule is enforced on every delivery at connect time, so a hostname later re-pointed at an internal address fails delivery. Deliveries follow at most 3 redirects and never from `https` to `http`.
+- `targetURL`: HTTPS endpoint that will receive webhook notifications. It must be reachable on the public internet: URLs whose host is, or resolves to, a loopback, private (RFC 1918), carrier-grade NAT, link-local (including `169.254.169.254`), unique-local IPv6 or other reserved address are rejected with `400`, as are URLs with credentials (`user:pass@`). The same rule is enforced on every delivery at connect time, so a hostname later re-pointed at an internal address fails delivery. Redirects are not followed, neither at registration nor on delivery: register the final URL.
 - `verificationToken`: Token your endpoint must return during verification
 
 #### Optional Fields
@@ -286,7 +286,7 @@ Before accepting a webhook registration, the API verifies your endpoint:
 
 ### Updating a Webhook
 
-`PUT /v1/webhooks/{webhookId}` changes only the fields you send (`condition`, `coolDownPeriod`, `targetURL`, `status`, `description`, `displayName`). A webhook can only be read, updated, deleted or (un)subscribed by its owner; anyone else gets `404`.
+`PUT /v1/webhooks/{webhookId}` changes only the fields you send (`condition`, `coolDownPeriod`, `targetURL`, `status`, `description`, `displayName`), and vt goes by them a few seconds later. A webhook can only be read, updated, deleted or (un)subscribed by its owner; anyone else gets `404`.
 
 Changing `targetURL` requires `verificationToken`. The new URL must pass the same URL rules and the same verification as registration before the change is saved; if it does not, the request fails with `400` and the webhook keeps its current URL. Sending the current `targetURL` unchanged, or not sending it, needs no token.
 
@@ -296,6 +296,50 @@ Changing `targetURL` requires `verificationToken`. The new URL must pass the sam
   "verificationToken": "your-verification-token"
 }
 ```
+
+### When Deliveries Fail
+
+A delivery succeeds when your endpoint answers with a 2xx status within 20 seconds. Otherwise:
+
+| The endpoint | What vt does |
+|---|---|
+| answers 5xx, 408 or 425, or can't be reached, or takes too long | tries twice more within a second, then counts one failed delivery |
+| answers another 4xx, or a redirect | counts one failed delivery |
+| answers 429 | drops the call, and doesn't count it |
+
+**A call that failed is not sent again later.** The next reading that meets the condition makes a new one.
+
+**After several failed deliveries in a row the webhook is switched off:** its `status` becomes `failed`. How many is `MAX_WEBHOOK_FAILURE_COUNT`, 5 on a node that nodectl deployed, and 1 if it isn't set. For up to 5 minutes vt still tries a reading now and then, and one that gets through switches the webhook on again. After that nothing is sent until its owner does it:
+
+```json
+PUT /v1/webhooks/{webhookId}
+{"status": "enabled"}
+```
+
+What the vehicles sent while it was off is not delivered afterwards: read it from the node's query service. **vt tells nobody that a webhook is off.** `GET /v1/webhooks` shows the `status` and `failureCount` of each of yours, so an app that depends on its webhooks asks for them regularly. A `PUT` without `status` changes what it names, but leaves a webhook that is off as it is.
+
+### Checking the Signature
+
+The answer to a registration has a `signingSecret`, and is the only one that shows it. vt signs every delivery with it:
+
+- `X-DIMO-Timestamp`: when it was sent, in Unix seconds
+- `X-DIMO-Signature`: HMAC-SHA256 in hex, over the timestamp, a `.` and the body as it came. The key is the text of the secret as it is, not the bytes that its hex digits stand for.
+- `X-DIMO-Signature-Version`: `v1`
+
+```python
+import hashlib, hmac, time
+
+def is_from_vt(secret, headers, body):  # body: the bytes as they came, before any JSON parsing
+    sent = headers.get("X-DIMO-Timestamp", "")
+    want = hmac.new(secret.encode(), sent.encode() + b"." + body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(want.encode(), headers.get("X-DIMO-Signature", "").encode()):
+        return False
+    return abs(time.time() - int(sent)) < 300  # an old call that somebody sends again
+```
+
+Refuse a call that doesn't pass, and one without these headers. The request that verifies your endpoint at registration isn't signed, since you have no secret yet.
+
+`POST /v1/webhooks/{webhookId}/rotate-secret` makes a new secret and answers with it. Calls may be signed with the old one for a few seconds more, so accept both for a minute.
 
 ### Webhook Payload
 
