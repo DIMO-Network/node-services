@@ -163,6 +163,22 @@ func built(t *testing.T, w *worldtest.World, opts ...Option) *App {
 	return a
 }
 
+// A pod is ready once it has read the links, and while its database answers.
+func TestReady(t *testing.T) {
+	w := worldtest.New(t)
+	a := built(t, w)
+	ready := func() int {
+		rec := httptest.NewRecorder()
+		a.Ops.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		return rec.Code
+	}
+	assert.Equal(t, http.StatusServiceUnavailable, ready())
+	require.NoError(t, a.set.Reload(t.Context()))
+	assert.Equal(t, http.StatusOK, ready())
+	a.store.Close()
+	assert.Equal(t, http.StatusServiceUnavailable, ready())
+}
+
 // What New gives a delivery and the leader is what the README says.
 func TestNew_ProductionsLimits(t *testing.T) {
 	a := built(t, worldtest.New(t))

@@ -65,6 +65,7 @@ type fakeNode struct {
 	got      []string
 	hits     atomic.Int32
 	din      atomic.Value // the name din is published under
+	cae      atomic.Value // and its CA
 	dins     map[string]int
 }
 
@@ -117,6 +118,7 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 	t.Helper()
 	n := &fakeNode{host: host, dins: map[string]int{}}
 	n.din.Store("din")
+	n.cae.Store("cae")
 	n.newRoot(t)
 
 	mux := http.NewServeMux()
@@ -124,7 +126,7 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 		_ = json.NewEncoder(w).Encode(map[string]any{"services": []map[string]string{
 			{"name": "Din", "url": "https://" + n.din.Load().(string) + "." + host, "rootCertificate": n.lists("din")},
 			{"name": "Auth", "url": "https://dauth." + host + "/signin"},
-			{"name": "CAE", "url": "https://cae." + host, "rootCertificate": n.lists("cae")},
+			{"name": "CAE", "url": "https://" + n.cae.Load().(string) + "." + host, "rootCertificate": n.lists("cae")},
 		}})
 	})
 	mux.HandleFunc("POST dauth."+host+"/signin/challenge", func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +145,7 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 	mux.HandleFunc("POST dauth."+host+"/signin/token", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "tok", "expires_in": 600})
 	})
-	mux.HandleFunc("POST cae."+host+"/1.0/sign", func(w http.ResponseWriter, r *http.Request) {
+	sign := func(w http.ResponseWriter, r *http.Request) {
 		n.enrols.Add(1)
 		var req struct{ CSR string }
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -159,7 +161,9 @@ func newFakeNode(t *testing.T, host string) *fakeNode {
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		}, id.ca, csr.PublicKey, id.key)
 		_ = json.NewEncoder(w).Encode(map[string]any{"certChain": []string{string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf}))}})
-	})
+	}
+	mux.HandleFunc("POST cae."+host+"/1.0/sign", sign)
+	mux.HandleFunc("POST cae2."+host+"/1.0/sign", sign)
 	takes := func(w http.ResponseWriter, r *http.Request) {
 		if len(r.TLS.PeerCertificates) == 0 || r.TLS.PeerCertificates[0].URIs[0].String() != relayDID {
 			http.Error(w, "client certificate required", http.StatusUnauthorized)
@@ -468,6 +472,21 @@ func TestManager_NewAddress(t *testing.T) {
 		defer a.mu.Unlock()
 		return a.dins["din2"] > 0
 	}, 10*time.Second, 20*time.Millisecond)
+}
+
+// The node's CA moved to another address. The next certificate comes from there, and
+// not only after the relay's next start.
+func TestManager_NewCAAddress(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	r := newRig(t, a)
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	require.Eventually(t, func() bool { return a.enrols.Load() == 1 }, 10*time.Second, 10*time.Millisecond)
+	a.cae.Store("cae2")
+	require.Eventually(t, func() bool { _, asked := a.hellos.Load("cae2"); return asked && a.enrols.Load() == 2 }, 10*time.Second, 10*time.Millisecond)
+	r.produce(t)
+	delivers(t, a, 1)
 }
 
 // The same node under a new hostname is another place: everything starts again
