@@ -100,6 +100,9 @@ type Config struct {
 	// GCSEndpoint points httpfs at a GCS-compatible endpoint other than
 	// storage.googleapis.com (tests and emulators only).
 	GCSEndpoint string `yaml:"-"`
+	// S3RefreshInterval is how often the S3 secret is written again when no keys are
+	// set; zero means defaultS3RefreshInterval. Tests shorten it.
+	S3RefreshInterval time.Duration `yaml:"-"`
 	// GCSRefreshInterval is how often the token is checked; zero means
 	// gcsauth.DefaultInterval.
 	GCSRefreshInterval time.Duration `yaml:"-"`
