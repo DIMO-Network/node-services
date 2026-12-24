@@ -300,6 +300,9 @@ type Change struct {
 	DID string
 	// Address is what the DID's document publishes now, "" for none.
 	Address string
+	// Moved is whether it published another one in between, so that the address
+	// counts from now also when it is the one from before.
+	Moved bool
 	// Deleted is a tombstone.
 	Deleted bool
 }
@@ -309,6 +312,7 @@ type Change struct {
 func (s *Store) Apply(ctx context.Context, changes []Change, seq int64) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var dids, addresses []string
+		var moved []bool
 		for _, c := range changes {
 			if c.Deleted {
 				if _, err := tx.Exec(ctx, stopDeleted, c.DID, VehicleDeleted); err != nil {
@@ -316,10 +320,10 @@ func (s *Store) Apply(ctx context.Context, changes []Change, seq int64) error {
 				}
 				continue
 			}
-			dids, addresses = append(dids, c.DID), append(addresses, c.Address)
+			dids, addresses, moved = append(dids, c.DID), append(addresses, c.Address), append(moved, c.Moved)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE links SET address = c.address, address_at = now(), version = version + 1, updated_at = now()
-			FROM unnest($1::text[], $2::text[]) AS c (did, address) WHERE links.vehicle_did = c.did AND links.address <> c.address`, dids, addresses); err != nil {
+			FROM unnest($1::text[], $2::text[], $3::bool[]) AS c (did, address, moved) WHERE links.vehicle_did = c.did AND (links.address <> c.address OR c.moved)`, dids, addresses, moved); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE checks SET feed_seq = $1`, seq)

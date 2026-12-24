@@ -143,7 +143,8 @@ func (d *Directory) Follow(ctx context.Context) error {
 			}
 			return d.Sweep(ctx)
 		}
-		// Only the last state of each DID in the page counts.
+		// The last state of each DID in the page counts, and whether there was another
+		// address before it.
 		last := map[string]int{}
 		var changes []Change
 		for _, l := range lines {
@@ -152,7 +153,9 @@ func (d *Directory) Follow(ctx context.Context) error {
 			}
 			cur = l.Seq
 			if i, ok := last[l.DID]; ok {
-				changes[i] = l.change()
+				c := l.change()
+				c.Moved = changes[i].Moved || changes[i].Address != c.Address
+				changes[i] = c
 				continue
 			}
 			last[l.DID] = len(changes)

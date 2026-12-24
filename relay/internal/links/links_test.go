@@ -578,6 +578,30 @@ func TestFeed(t *testing.T) {
 	}
 	assert.Equal(t, acme, follow().Address)
 
+	// Taken away and put back between two looks: what was recorded meanwhile was not
+	// for this node, so it counts from now. Also over the edge of a page.
+	for _, others := range []int{0, 1} {
+		for range others {
+			w.PublishAddress(did("nobody"), acme)
+		}
+		was := now()
+		w.PublishAddress(l.VehicleDID, "")
+		w.PublishAddress(l.VehicleDID, acme)
+		back := follow()
+		assert.Equal(t, acme, back.Address)
+		assert.True(t, back.Since().After(was.Since()))
+	}
+	d.PageSize = 3
+	was := now()
+	for _, a := range []string{"", acme, acme} {
+		w.PublishAddress(l.VehicleDID, a)
+	}
+	assert.True(t, follow().Since().After(was.Since()), "and something else in the document changed after that")
+	was = now()
+	w.PublishAddress(l.VehicleDID, acme)
+	w.PublishAddress(l.VehicleDID, acme)
+	assert.Equal(t, was.Since(), follow().Since(), "only something else changed")
+
 	w.Transfer(l.VehicleDID)
 	assert.Empty(t, follow().Address)
 	w.PublishAddress(l.VehicleDID, acme)
