@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
@@ -20,9 +21,15 @@ import (
 // ErrAlreadySubscribed is why a vehicle was not subscribed again.
 var ErrAlreadySubscribed = errors.New("already subscribed")
 
-// subscribeAtOnce is how many vehicles one transaction subscribes: the owner's
-// other requests wait for it.
-const subscribeAtOnce = 1000
+const (
+	// subscribeAtOnce is how many vehicles one transaction subscribes.
+	subscribeAtOnce = 1000
+	// After this many of them a long list lets the owner's other requests through.
+	// They try for the lock at least every 150 ms, and between two transactions it is
+	// free for less than one.
+	transactionsInARow = 5
+	pauseForOthers     = 200 * time.Millisecond
+)
 
 // SubscribeVehicles subscribes the vehicles to a webhook of the owner's, and
 // returns why not for those that it didn't: ErrAlreadySubscribed, or an
@@ -46,7 +53,16 @@ func (r *Repository) SubscribeVehicles(ctx context.Context, owner, triggerID str
 		}
 	}
 	failed := map[string]error{}
+	written := 0
 	for some := range slices.Chunk(assetDIDs, subscribeAtOnce) {
+		if written++; written > transactionsInARow {
+			written = 1
+			select {
+			case <-time.After(pauseForOthers):
+			case <-ctx.Done():
+				return failed, ctx.Err()
+			}
+		}
 		var refused map[string]error
 		err := r.underOwnerLock(ctx, owner, func(tx *sql.Tx) (err error) {
 			refused, err = subscribe(ctx, tx, owner, triggerID, some, max)

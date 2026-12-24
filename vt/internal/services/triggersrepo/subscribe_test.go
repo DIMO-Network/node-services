@@ -158,4 +158,12 @@ func TestSubscribeVehicles(t *testing.T) {
 	var rich richerrors.Error
 	require.ErrorAs(t, err, &rich, "somebody else's webhook")
 	require.Equal(t, http.StatusNotFound, rich.Code)
+
+	failed, err = repo.SubscribeVehicles(ctx, hook.OwnerDid, hook.ID, []string{"did:dimo:twice", "did:dimo:twice"}, 0)
+	require.NoError(t, err)
+	require.Empty(t, failed)
+	require.NoError(t, repo.DeleteTrigger(ctx, hook.ID, hook.OwnerDid))
+	_, err = repo.SubscribeVehicles(ctx, hook.OwnerDid, hook.ID, []string{"did:dimo:x"}, 0)
+	require.ErrorAs(t, err, &rich, "a deleted webhook")
+	require.Equal(t, http.StatusNotFound, rich.Code)
 }
