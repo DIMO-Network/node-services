@@ -316,8 +316,7 @@ func (s *Store) Lead(ctx context.Context, f func(ctx context.Context)) (bool, er
 	}
 	// The lock is the session's: closing the connection is what frees it.
 	defer func() { _ = conn.Hijack().Close(context.WithoutCancel(ctx)) }()
-	var got bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('node_relay_leader'))`).Scan(&got); err != nil || !got {
+	if got, err := lock(ctx, conn.Conn()); err != nil || !got {
 		return false, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -328,7 +327,7 @@ func (s *Store) Lead(ctx context.Context, f func(ctx context.Context)) (bool, er
 		select {
 		case <-done:
 			return true, nil
-		case <-time.After(5 * time.Second):
+		case <-time.After(leadPing):
 			ping, stop := context.WithTimeout(ctx, 5*time.Second)
 			err := conn.Ping(ping)
 			stop()
@@ -339,4 +338,21 @@ func (s *Store) Lead(ctx context.Context, f func(ctx context.Context)) (bool, er
 			}
 		}
 	}
+}
+
+// leadPing is how often a leader makes sure that it still has the lock. Tests
+// shorten it.
+var leadPing = 5 * time.Second
+
+// lock tries to take the leader lock for conn's session. When a pod's machine is gone
+// without a word, the server ends the session, and with it the lock, only once TCP
+// keepalive finds out: by default after two hours, and the relay stops sending after
+// one without checks. So this session asks for a minute. Any user may set that for its
+// own sessions.
+func lock(ctx context.Context, conn *pgx.Conn) (got bool, err error) {
+	if _, err := conn.Exec(ctx, `SELECT set_config('tcp_keepalives_idle', '30', false), set_config('tcp_keepalives_interval', '10', false), set_config('tcp_keepalives_count', '3', false)`); err != nil {
+		return false, err
+	}
+	err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('node_relay_leader'))`).Scan(&got)
+	return got, err
 }

@@ -226,6 +226,23 @@ func TestStore_GrantRefusedForADayStops(t *testing.T) {
 	assert.NotNil(t, got.LastSentAt)
 }
 
+// Whoever connects again has a grant again, so the refusals from before don't count:
+// the next one starts a new day.
+func TestStore_ConnectForgetsRefusals(t *testing.T) {
+	s := newStore(t)
+	l := connect(t, s, link(1, "a"))
+	refuse := func() State {
+		require.NoError(t, s.GrantRefused(t.Context(), "a", l.VehicleDID, 0))
+		got, _ := get(t, s, 1)
+		return got.State
+	}
+	require.Equal(t, Linked, refuse())
+	time.Sleep(2 * time.Millisecond)
+	require.Equal(t, Stopped, refuse())
+	connect(t, s, link(1, "a"))
+	assert.Equal(t, Linked, refuse(), "the first refusal of the new connection")
+}
+
 func TestStore_Proofs(t *testing.T) {
 	url := pgtest.URL(t)
 	a, b := open(t, url, Limits{1, 1}), open(t, url, Limits{1, 1}) // two pods
@@ -257,6 +274,57 @@ func TestStore_OneLeader(t *testing.T) {
 		led, err := b.Lead(t.Context(), func(context.Context) {})
 		return err == nil && led
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// A leader whose connection is gone holds no lock any more: its jobs end, and the
+// other pod takes over.
+func TestStore_LeaderLosesTheLock(t *testing.T) {
+	old := leadPing
+	leadPing = 20 * time.Millisecond
+	t.Cleanup(func() { leadPing = old })
+	url := pgtest.URL(t)
+	a, b := open(t, url, Limits{1, 1}), open(t, url, Limits{1, 1})
+	in, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := a.Lead(t.Context(), func(ctx context.Context) { close(in); <-ctx.Done() })
+		done <- err
+	}()
+	<-in
+	_, err := b.pool.Exec(t.Context(), `SELECT pg_terminate_backend(pid) FROM pg_locks
+		WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+	require.NoError(t, err)
+	select {
+	case err := <-done:
+		assert.ErrorContains(t, err, "leader lock lost")
+	case <-time.After(5 * time.Second):
+		t.Fatal("its jobs go on without the lock")
+	}
+	led, err := b.Lead(t.Context(), func(context.Context) {})
+	require.NoError(t, err)
+	assert.True(t, led)
+}
+
+// The server is to notice soon that a leader's machine is gone. It is told for this
+// one session, which any user may do.
+func TestLock_NoticesALostMachine(t *testing.T) {
+	s := open(t, pgtest.URL(t), Limits{1, 1})
+	conn, err := s.pool.Acquire(t.Context())
+	require.NoError(t, err)
+	defer conn.Release()
+	got, err := lock(t.Context(), conn.Conn())
+	require.NoError(t, err)
+	require.True(t, got)
+	var after time.Duration
+	for setting, times := range map[string]int{"tcp_keepalives_idle": 1, "tcp_keepalives_interval": 3} {
+		var seconds int
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT setting::int FROM pg_settings WHERE name = $1 AND context = 'user'`, setting).Scan(&seconds))
+		require.Positive(t, seconds)
+		after += time.Duration(seconds*times) * time.Second
+	}
+	var count int
+	require.NoError(t, conn.QueryRow(t.Context(), `SELECT setting::int FROM pg_settings WHERE name = 'tcp_keepalives_count'`).Scan(&count))
+	assert.Equal(t, 3, count)
+	assert.LessOrEqual(t, after, MaxCheckAge/10)
 }
 
 func TestStore_Purge(t *testing.T) {
