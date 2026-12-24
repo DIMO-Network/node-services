@@ -10,7 +10,11 @@
 // destination, and per-pod connection pools stay warm independent of
 // which replica evaluated which fire.
 //
-// Backpressure: when the queue is full, Enqueue returns ErrQueueFull. The
+// The pool and the queue are shared by owner (fairQueue), so a slow receiver
+// holds up the webhooks of its own owner only.
+//
+// Backpressure: when an owner has as many jobs waiting as it may, Enqueue
+// returns ErrQueueFull. The
 // caller (the JetStream handler) returns that error, the message is naked,
 // and JetStream redelivers per its BackOff ladder. Consume_total{outcome=nak}
 // climbs visibly, and once MaxDeliver is exhausted the message lands in the
@@ -40,11 +44,14 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// ErrQueueFull is returned by Enqueue when no worker slot is available. The
+// ErrQueueFull is returned by Enqueue when the webhook's owner has as many jobs
+// waiting as it may. The
 // caller (a JetStream handler) should propagate this so the message is naked
-// and redelivered. We wrap nats.ErrBackpressure so the PullLoop treats it
-// as load-shed (long nak delay, no DLQ chain) rather than poison.
-var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrBackpressure)
+// and redelivered. We wrap nats.ErrUpstream so the PullLoop treats it
+// as load-shed (long nak delay) rather than poison, and the messages that wait
+// for one owner's slow receiver can't fill the consumer and stop delivery for
+// the rest.
+var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrUpstream)
 
 // errHostCircuitOpen is the failure recorded when the receiver's circuit breaker
 // short-circuits a send (finding #3e). It carries WebhookFailureCode so
@@ -123,10 +130,12 @@ const (
 
 // Config tunes pool size and queue depth.
 type Config struct {
-	// Workers is the number of goroutines pulling from the queue. 0 means
+	// Workers is how many jobs of one owner run at once. A third more goroutines
+	// are for the other owners (fairQueue). 0 means
 	// synchronous mode: Enqueue does the work on the caller's goroutine.
 	Workers int
-	// QueueSize is the channel buffer. Set comfortably above Workers - if
+	// QueueSize is how many jobs of one owner may wait, with a third more for the
+	// other owners. Set comfortably above Workers - if
 	// it's the same size, brief bursts immediately backpressure.
 	QueueSize int
 	// MaxFailureCount drives the circuit breaker; mirrors the listener's.
@@ -195,10 +204,8 @@ type Dispatcher struct {
 	hostBreaker    *Breaker
 	triggerBreaker *Breaker
 
-	queue chan Job
+	queue *fairQueue
 	wg    sync.WaitGroup
-	stop  chan struct{}
-	once  sync.Once
 }
 
 // WithClusterLimiter swaps the per-pod token bucket for a cluster-shared one
@@ -293,8 +300,7 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		limiter:     lim,
 		hostBreaker: hostBreaker,
 		log:         log,
-		queue:       make(chan Job, cfg.QueueSize),
-		stop:        make(chan struct{}),
+		queue:       newFairQueue(cfg.QueueSize, cfg.Workers),
 	}
 	flush := cfg.FailureFlushInterval
 	if flush == 0 {
@@ -333,12 +339,12 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		// explicitly via Close() after the workers have finished.
 		go d.coalescer.Run(context.Background())
 	}
-	for i := 0; i < d.cfg.Workers; i++ {
+	for i := range withRoom(d.cfg.Workers) {
 		d.wg.Add(1)
 		go d.worker(ctx, i)
 	}
 	<-ctx.Done()
-	d.once.Do(func() { close(d.stop) })
+	d.queue.close()
 	d.wg.Wait()
 	if d.coalescer != nil {
 		d.coalescer.Close()
@@ -347,55 +353,38 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 }
 
 // Enqueue submits a job. In synchronous mode the job runs inline. In async
-// mode the job is queued; ErrQueueFull is returned when no slot is
-// available so the caller can nak the JetStream message.
+// mode the job is queued; ErrQueueFull is returned when its owner has no slot
+// left so the caller can nak the JetStream message.
 func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 	if d.cfg.Workers <= 0 {
 		d.process(ctx, j)
 		return nil
 	}
-	select {
-	case d.queue <- j:
-		queueDepth.Set(float64(len(d.queue)))
-		return nil
-	default:
+	if !d.queue.put(j) {
 		queueFull.Inc()
 		return ErrQueueFull
 	}
+	queueDepth.Set(float64(d.queue.len()))
+	return nil
 }
 
 func (d *Dispatcher) worker(ctx context.Context, id int) {
 	defer d.wg.Done()
 	log := d.log.With().Int("worker", id).Logger()
 	log.Info().Msg("dispatcher worker started")
+	// After ctx is cancelled the queue still hands out what is buffered, so
+	// acked-but-unsent webhooks are delivered. Pull loops have stopped by then, so
+	// no new jobs arrive. process() detaches the parent context, so deliveries
+	// complete on their own JobTimeout.
 	for {
-		select {
-		case <-d.stop:
-			// Graceful shutdown: drain every job already buffered before
-			// exiting so acked-but-unsent webhooks are still delivered. Pull
-			// loops have stopped by the time stop fires, so no new jobs
-			// arrive. process() detaches the parent context, so deliveries
-			// complete on their own JobTimeout even though ctx is cancelled.
-			for {
-				select {
-				case j, ok := <-d.queue:
-					if !ok {
-						return
-					}
-					queueDepth.Set(float64(len(d.queue)))
-					d.process(ctx, j)
-				default:
-					log.Info().Msg("dispatcher worker stopping")
-					return
-				}
-			}
-		case j, ok := <-d.queue:
-			if !ok {
-				return
-			}
-			queueDepth.Set(float64(len(d.queue)))
-			d.process(ctx, j)
+		j, ok := d.queue.take()
+		if !ok {
+			log.Info().Msg("dispatcher worker stopping")
+			return
 		}
+		queueDepth.Set(float64(d.queue.len()))
+		d.process(ctx, j)
+		d.queue.done(j.Trigger.OwnerDid)
 	}
 }
 
@@ -632,9 +621,9 @@ func detach(parent context.Context) context.Context {
 
 // QueueDepth returns the current queue depth. Useful for tests.
 func (d *Dispatcher) QueueDepth() int {
-	return len(d.queue)
+	return d.queue.len()
 }
 
 func (d *Dispatcher) String() string {
-	return fmt.Sprintf("Dispatcher(workers=%d queueDepth=%d/%d)", d.cfg.Workers, len(d.queue), cap(d.queue))
+	return fmt.Sprintf("Dispatcher(workers=%d queueDepth=%d/%d)", d.cfg.Workers, d.queue.len(), d.cfg.QueueSize)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/DIMO-Network/cloudevent"
@@ -13,6 +14,7 @@ import (
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggerevaluator"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhookcache"
+	"github.com/DIMO-Network/node-services/vt/internal/services/webhookdispatcher"
 	"github.com/google/cel-go/cel"
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
@@ -103,13 +105,20 @@ func fanoutAndFire[E any](
 		}
 		group.Go(func() error {
 			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced)
+			if errors.Is(err, webhookdispatcher.ErrQueueFull) && !oneOwner(webhooks) {
+				// Its owner's receiver doesn't keep up. Delivering the message again
+				// could send the other owners theirs twice, so this call is dropped.
+				webhookdispatcher.CountOverShare()
+				err = nil
+			}
 			if err == nil {
 				if hasMeta {
 					scope.marks.add(enqueueKey{stream: meta.Stream, seq: meta.StreamSeq, sample: scope.sample, triggerID: wh.Trigger.ID})
 				}
 				return nil
 			}
-			// Backpressure (the dispatch queue is full) MUST propagate: it wraps
+			// Backpressure (the dispatch queue is full, and nobody else's webhook
+			// watches this; or the org host gave no answer) MUST propagate: it wraps
 			// nats.ErrBackpressure so the PullLoop NAKs + redelivers instead of ACKing,
 			// which would silently drop the fire (scale review #3). But it must NOT
 			// propagate through the errgroup mid-fanout — that cancels groupCtx and
@@ -138,6 +147,11 @@ func fanoutAndFire[E any](
 		scope.finish(m.enqueued, bpErr)
 	}
 	return bpErr
+}
+
+// oneOwner reports whether all of webhooks are one owner's.
+func oneOwner(webhooks []*webhookcache.Webhook) bool {
+	return !slices.ContainsFunc(webhooks, func(wh *webhookcache.Webhook) bool { return wh.Trigger.OwnerDid != webhooks[0].Trigger.OwnerDid })
 }
 
 // messageScope carries one inbound stream message's enqueue marks across its

@@ -21,7 +21,7 @@ var (
 		Namespace: "vt",
 		Subsystem: "dispatcher",
 		Name:      "queue_full_total",
-		Help:      "Number of Enqueue rejections due to a full queue. Each rejection naks the inbound JetStream message.",
+		Help:      "Number of Enqueue rejections because the webhook's owner had as many jobs waiting as it may. Each rejection naks the inbound JetStream message.",
 	})
 
 	deliveryTotal = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -30,6 +30,13 @@ var (
 		Name:      "delivery_total",
 		Help:      "Webhook delivery outcomes from the dispatcher path (ok|error).",
 	}, []string{"outcome"})
+
+	overShareTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: "vt",
+		Subsystem: "dispatcher",
+		Name:      "over_share_dropped_total",
+		Help:      "Webhook calls dropped because their owner had as many waiting as it may, for a reading that other owners' webhooks watch too. Not a delivery failure.",
+	})
 
 	deliveryLatency = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: "vt",
@@ -64,3 +71,6 @@ var (
 		Help:      "Number of webhook fires dropped because the receiver responded 429. A receiver-requested shed: not a delivery failure, not counted toward trigger auto-disable.",
 	})
 )
+
+// CountOverShare counts a call that the listener dropped after ErrQueueFull.
+func CountOverShare() { overShareTotal.Inc() }

@@ -309,6 +309,8 @@ A delivery succeeds when your endpoint answers with a 2xx status within 20 secon
 
 **A call that failed is not sent again later.** The next reading that meets the condition makes a new one.
 
+**An endpoint should answer fast, and do its work afterwards.** Each owner can have 32 calls under way and 4,096 more waiting, in each vt replica (`NATS_DISPATCHER_WORKERS`, `NATS_DISPATCHER_QUEUE_SIZE`), so a slow endpoint holds up the webhooks of its own owner and nobody else's. For a reading over that, vt makes no call at first. If other owners' webhooks watch the same signal or event of the vehicle, the call is dropped, and `vt_dispatcher_over_share_dropped_total` counts it. If not, the reading is delivered to vt again later, as when the org host can't be reached. Neither counts as a failed delivery.
+
 **After several failed deliveries in a row the webhook is switched off:** its `status` becomes `failed`. How many is `MAX_WEBHOOK_FAILURE_COUNT`, 5 on a node that nodectl deployed, and 1 if it isn't set. For up to 5 minutes vt still tries a reading now and then, and one that gets through switches the webhook on again. After that nothing is sent until its owner does it:
 
 ```json
