@@ -66,6 +66,14 @@ const (
 	RefusalGrant     = "grant"
 )
 
+// NoticeHeader is on a 200 whose events din took although their sender should
+// change something.
+const NoticeHeader = "X-Dimo-Notice"
+
+// NoticeTimeCut says that an event's time was finer than din stores
+// (ingest.StoredTime), so its signature can't be verified from the stored event.
+const NoticeTimeCut = "time-cut"
+
 // certSourceHandler extracts the relay DID from the verified client
 // certificate (see certSource) and injects it into the request context. A
 // certificate without one is refused with 403, and so is a DID that is not in

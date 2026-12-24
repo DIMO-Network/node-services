@@ -54,6 +54,22 @@ func TestConnection_DIDSourceIsAdmitted(t *testing.T) {
 	}
 }
 
+// An event with a finer time than din stores is taken, and its sender hears that
+// the signature won't hold over what is stored.
+func TestConnection_SaysThatATimeIsCut(t *testing.T) {
+	for d, want := range map[time.Duration]string{0: "", time.Millisecond: "", time.Millisecond + time.Microsecond: server.NoticeTimeCut} {
+		whole, ev := statusEvent("a"), statusEvent("b")
+		whole.Time = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		ev.Time = whole.Time.Add(d)
+		pub := &fakePublisher{}
+		h := &Handlers{Admitter: &fakeAdmitter{events: []cloudevent.RawEvent{whole, ev}}, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
+		rec := doSource(h, "did:dimo:flespi")
+		if got := rec.Header().Get(server.NoticeHeader); rec.Code != http.StatusOK || len(pub.lastBatch) != 2 || got != want {
+			t.Errorf("%s: status %d, %d published, notice %q, want %q", d, rec.Code, len(pub.lastBatch), got, want)
+		}
+	}
+}
+
 func TestConnection_DIDSourceErrors(t *testing.T) {
 	for _, tc := range []struct {
 		admitter Admitter

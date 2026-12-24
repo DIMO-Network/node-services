@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,6 +272,9 @@ func (h *Handlers) Connection() http.Handler {
 			return
 		}
 		server.CountAdmit(server.OutcomeOK)
+		if slices.ContainsFunc(events, func(e cloudevent.RawEvent) bool { return !ingest.StoredTime(e.Time).Equal(e.Time) }) {
+			w.Header().Set(server.NoticeHeader, server.NoticeTimeCut)
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 }

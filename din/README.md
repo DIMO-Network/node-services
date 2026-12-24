@@ -100,6 +100,8 @@ Every 400 and 403 carries `X-Dimo-Refusal`, saying what was refused, and an answ
 - `event`: malformed, or a time outside the window.
 - `grant:<code>`: the org host's answer for that vehicle, such as `grant:not_covered`. Only this one is about one vehicle's permission.
 
+**Sign times to the millisecond.** din stores `time` in UTC, cut to the millisecond, and the signature covers it to the nanosecond. An event with a finer time is taken as before, but nobody can verify its signature from the stored event. The 200 then carries `X-Dimo-Notice: time-cut`, and the sender should cut the time before it signs.
+
 **Which events.** A relay that sends `Accept: application/vnd.dimo.refusals+json` gets, under the same status and headers, a JSON body in place of the text (`internal/ingest`):
 
 ```json
