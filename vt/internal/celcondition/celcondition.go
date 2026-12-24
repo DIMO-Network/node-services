@@ -204,6 +204,7 @@ func EvaluateEventCondition(prg cel.Program, event *vss.Event, previousEvent *vs
 
 	out, _, err := prg.Eval(vars)
 	if err != nil {
+		noteOverCost(triggersrepo.ServiceEvent, err)
 		return false, fmt.Errorf("failed to evaluate CEL condition: %w", err)
 	}
 	return out.Type() == celtypes.BoolType && out.Value() == true, nil
@@ -352,6 +353,7 @@ func EvaluateSignalCondition(prg cel.Program, signal, previousSignal *vss.Signal
 
 	out, _, err := prg.Eval(vars)
 	if err != nil {
+		noteOverCost(triggersrepo.ServiceSignal, err)
 		return false, fmt.Errorf("failed to evaluate CEL condition: %w", err)
 	}
 	return out.Type() == celtypes.BoolType && out.Value() == true, nil
