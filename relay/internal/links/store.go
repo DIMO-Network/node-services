@@ -61,12 +61,12 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping is whether the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, created_at, last_sent_at`
+const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, connected_at, created_at, last_sent_at`
 
 func scan(row pgx.CollectableRow) (Link, error) {
 	var l Link
 	var tok int64
-	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.CreatedAt, &l.LastSentAt)
+	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.ConnectedAt, &l.CreatedAt, &l.LastSentAt)
 	l.TokenID = uint64(tok)
 	return l, err
 }
@@ -136,7 +136,7 @@ func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err 
 				created_at = CASE WHEN l.controller_did = EXCLUDED.controller_did THEN l.created_at ELSE now() END,
 				vehicle_did = EXCLUDED.vehicle_did, node_id = EXCLUDED.node_id, address = EXCLUDED.address, version = l.version + 1,
 				controller_did = EXCLUDED.controller_did, owner_address = EXCLUDED.owner_address, state = 'linked', reason = '',
-				refused_since = NULL, owner_checked = now(), updated_at = now()
+				connected_at = now(), refused_since = NULL, owner_checked = now(), updated_at = now()
 			RETURNING `+columns, int64(l.TokenID), l.VehicleDID, l.NodeID, l.Address, l.Controller, l.Owner)
 		if err != nil {
 			return err

@@ -1028,6 +1028,27 @@ func TestWorker_ReconnectEndsTheHold(t *testing.T) {
 	assert.Equal(t, []string{car(1) + "/2", car(1) + "/3"}, n.taken())
 }
 
+// The same when the relay had not written the refusal down yet, so that the choice
+// counts from where it did. What was recorded in between is late, and goes too.
+func TestWorker_ReconnectRightAfterARefusal(t *testing.T) {
+	b, n := newBed(t), newFakeNode(t)
+	b.route("a", 1)
+	n.judges(noGrant(1))
+	b.run(b.worker("a", n.URL))
+	between := time.Now()
+	b.many(b.reading(1, 1, time.Now()))
+	require.Eventually(t, func() bool { return committed(b, "a") == 1 }, 5*time.Second, time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	b.routes.connected("a", 1, time.Now())
+	before := n.requests()
+	b.many(b.reading(1, 2, between))
+	// The node goes on saying so from memory for some seconds.
+	require.Eventually(t, func() bool { return n.requests() > before+1 }, 5*time.Second, time.Millisecond)
+	n.judges(nil)
+	b.many(b.reading(1, 3, time.Now()))
+	eventually(t, []string{car(1) + "/2", car(1) + "/3"}, n)
+}
+
 // Only a car's first event can't be taken: the later ones don't overtake it.
 func TestWorker_WaitsInOrder(t *testing.T) {
 	b, n := newBedOf(t, 1), newFakeNode(t)

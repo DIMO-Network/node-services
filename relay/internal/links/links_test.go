@@ -115,6 +115,7 @@ func TestStore_Connect(t *testing.T) {
 	again := connect(t, s, link(1, "a"))
 	assert.Equal(t, first.Since(), again.Since())
 	assert.Equal(t, first.CreatedAt, again.CreatedAt)
+	assert.True(t, again.ConnectedAt.After(first.ConnectedAt), "a delivery that left the vehicle out looks again")
 
 	// The document names another address than at that time: what was recorded until
 	// now was for that one.
@@ -252,6 +253,20 @@ func TestStore_ConnectAfterARefusalStartsFromNow(t *testing.T) {
 	again := connect(t, s, link(1, "a"))
 	assert.True(t, again.Since().After(first.Since()))
 	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "the refusal is over")
+}
+
+// A database from before connected_at.
+func TestOpen_AddsConnectedAt(t *testing.T) {
+	url := pgtest.URL(t)
+	s := open(t, url, Limits{PerNode: 1, Total: 1})
+	l := connect(t, s, link(1, "a"))
+	_, err := s.pool.Exec(t.Context(), `ALTER TABLE links DROP COLUMN connected_at`)
+	require.NoError(t, err)
+	s = open(t, url, Limits{PerNode: 1, Total: 1})
+	got, ok := get(t, s, 1)
+	require.True(t, ok)
+	assert.Equal(t, l.Since(), got.Since())
+	assert.False(t, got.ConnectedAt.IsZero())
 }
 
 // When a vehicle last sent is about the node it sends to now.
@@ -398,6 +413,7 @@ func TestSet_Routes(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, one.VehicleDID, r.VehicleDID)
 	assert.Equal(t, one.Since(), r.Since)
+	assert.Equal(t, one.ConnectedAt, r.Connected)
 	for _, no := range []struct {
 		node  string
 		token uint64

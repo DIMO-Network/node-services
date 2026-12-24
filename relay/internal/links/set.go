@@ -158,7 +158,7 @@ func (s *Set) ByToken(node string, token uint64) (deliver.Route, bool) {
 	if !ok || !Sendable(l, info) {
 		return deliver.Route{}, false
 	}
-	return deliver.Route{VehicleDID: l.VehicleDID, Since: l.Since()}, true
+	return deliver.Route{VehicleDID: l.VehicleDID, Since: l.Since(), Connected: l.ConnectedAt}, true
 }
 
 // Earliest implements deliver.Routes.

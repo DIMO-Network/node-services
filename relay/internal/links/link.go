@@ -43,8 +43,10 @@ type Link struct {
 	State      State
 	Reason     string
 	LinkedAt   time.Time
-	CreatedAt  time.Time
-	LastSentAt *time.Time
+	// ConnectedAt is when it was last connected, also if that changed nothing.
+	ConnectedAt time.Time
+	CreatedAt   time.Time
+	LastSentAt  *time.Time
 }
 
 // Sendable says whether l's vehicle goes to node now. Everything that decides

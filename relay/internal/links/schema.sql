@@ -10,12 +10,14 @@ CREATE TABLE IF NOT EXISTS links (
   state          text NOT NULL CHECK (state IN ('linked','stopped')),
   reason         text NOT NULL DEFAULT '',   -- owner-changed | no-grant | node-gone | vehicle-deleted
   linked_at      timestamptz NOT NULL DEFAULT now(), -- when this choice of node was made; nothing older is sent
+  connected_at   timestamptz NOT NULL DEFAULT now(), -- when the vehicle was last connected, also to where it was: there was a grant then
   refused_since  timestamptz,                -- since when the node finds no grant; null while it takes events
   last_sent_at   timestamptz,
   owner_checked  timestamptz NOT NULL,       -- orders the next owner pass
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE links ADD COLUMN IF NOT EXISTS connected_at timestamptz NOT NULL DEFAULT now(); -- tables from before it
 CREATE INDEX IF NOT EXISTS links_node_idx ON links (node_id) WHERE state = 'linked';
 CREATE INDEX IF NOT EXISTS links_controller_idx ON links (controller_did);
 CREATE INDEX IF NOT EXISTS links_owner_idx ON links (owner_address);

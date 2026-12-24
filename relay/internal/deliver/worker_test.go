@@ -59,6 +59,15 @@ func (f *fakeRoutes) drop(node string, tok uint64) {
 	delete(f.routes[node], tok)
 }
 
+// connected is the controller connecting tok again, which changes nothing else.
+func (f *fakeRoutes) connected(node string, tok uint64, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := f.routes[node][tok]
+	r.Connected = at
+	f.routes[node][tok] = r
+}
+
 func (f *fakeRoutes) pause(v bool) { f.mu.Lock(); defer f.mu.Unlock(); f.paused = v }
 
 func (f *fakeRoutes) ByToken(node string, tok uint64) (Route, bool) {

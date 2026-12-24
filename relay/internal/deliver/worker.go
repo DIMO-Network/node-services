@@ -34,6 +34,17 @@ type Route struct {
 	// Since is when the controller's choice was complete. Nothing produced
 	// before it is ever sent, also not from a backlog.
 	Since time.Time
+	// Connected is when the controller last connected the vehicle, also if the
+	// choice was the same. They had a grant for that.
+	Connected time.Time
+}
+
+// renewed is the last time that a grant is as good as sure to have been there.
+func (r Route) renewed() time.Time {
+	if r.Connected.After(r.Since) {
+		return r.Connected
+	}
+	return r.Since
 }
 
 // Routes answers what is routed now. It is asked again at every send, so a
@@ -568,7 +579,7 @@ func (w *Worker) batch(recs []*kgo.Record) (batch []Event, used int, err error) 
 		}
 		if h, ok := w.held[rt.VehicleDID]; ok {
 			// Connecting again is a new choice, made with a grant.
-			if w.Now().Before(h.until) && !rt.Since.After(h.from) {
+			if w.Now().Before(h.until) && !rt.renewed().After(h.from) {
 				used++
 				metrics.Events.WithLabelValues(w.NodeID, metrics.NoGrant).Inc()
 				continue
@@ -777,7 +788,7 @@ const settling = 3 * ingest.RefusalMemory
 
 func (w *Worker) justConnected(e Event) bool {
 	rt, ok := w.Routes.ByToken(w.NodeID, e.token)
-	return ok && w.Now().Sub(rt.Since) < settling
+	return ok && w.Now().Sub(rt.renewed()) < settling
 }
 
 // hold leaves car out for GrantHold.

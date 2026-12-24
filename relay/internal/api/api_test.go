@@ -731,7 +731,7 @@ func TestPutVehicle_AddressChangesMeanwhile(t *testing.T) {
 	require.Equal(t, 200, status, got)
 	again, ok := r.set.ByToken("acme", 7)
 	require.True(t, ok)
-	assert.Equal(t, route, again)
+	assert.Equal(t, route.Since, again.Since)
 }
 
 func TestRefusesCompressedBodies(t *testing.T) {
