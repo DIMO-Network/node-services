@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ func TestSubmit_OneMegabyteBodyRefusedBeforeDecoding(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, len(body), 1_000_000)
 
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	start := time.Now()
 	_, _, err = postRaw(t, st, "/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", body)
 	assert.ErrorContains(t, err, errBodyTooLarge)
@@ -104,7 +105,7 @@ func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
 	body, err := json.Marshal(op)
 	require.NoError(t, err)
 
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	_, _, err = postRaw(t, st, "/"+id, body)
 	assert.ErrorContains(t, err, errBodyTooLarge)
 	assert.Zero(t, st.calls.Load())
@@ -134,11 +135,11 @@ func TestSubmit_BodyLimit(t *testing.T) {
 	require.NoError(t, err)
 
 	over := append(bytes.Repeat([]byte(" "), maxBodyBytes+1-len(raw)), raw...)
-	_, _, err = postRaw(t, store.NewMemoryStore(), "/"+id, over)
+	_, _, err = postRaw(t, storetest.Memory(t), "/"+id, over)
 	assert.ErrorContains(t, err, errBodyTooLarge)
 
 	at := append(bytes.Repeat([]byte(" "), maxBodyBytes-len(raw)), raw...)
-	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, at)
+	status, text, err := postRaw(t, storetest.Memory(t), "/"+id, at)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status, text)
 }
@@ -146,7 +147,7 @@ func TestSubmit_BodyLimit(t *testing.T) {
 // On the wire the refusal is a 413, sent from the headers alone: the server
 // does not wait for (or read) a body its Content-Length puts over the limit.
 func TestSubmit_OversizedBodyIs413OnTheWire(t *testing.T) {
-	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}, store.NewMemoryStore(), zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}, storetest.Memory(t), zerolog.Nop())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = app.Listener(ln) }()
@@ -172,7 +173,7 @@ func TestSubmit_OversizedBodyIs413OnTheWire(t *testing.T) {
 // R3-F2, the reviewer's probe through the server: MAX_OPERATIONS_PER_DID=3
 // took 11 operations. The cap set in config now holds.
 func TestServer_MaxOperationsPerDIDFromConfig(t *testing.T) {
-	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100, MaxOperationsPerDID: 3}, store.NewMemoryStore(), zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100, MaxOperationsPerDID: 3}, storetest.Memory(t), zerolog.Nop())
 	f := &flow{t: t, app: app}
 	key, dk := f.key()
 	gen := f.sign(key, &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk},
@@ -226,7 +227,7 @@ func TestSubmit_MaxOperationWithPaddingReachesValidator(t *testing.T) {
 	require.NoError(t, err)
 
 	body := append(bytes.Repeat([]byte(" "), did.MaxOperationBytes), raw...)
-	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, body)
+	status, text, err := postRaw(t, storetest.Memory(t), "/"+id, body)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status, text)
 }

@@ -9,7 +9,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
@@ -113,7 +113,7 @@ func TestSubmit_AppProfile(t *testing.T) {
 // (CheckReplay): an operation the registry accepted before the rules existed
 // must not halt a mirror. Everything else is the same on both paths.
 func TestValidator_AppProfile(t *testing.T) {
-	v := NewValidator(store.NewMemoryStore(), did.NetworkProd, 0)
+	v := NewValidator(storetest.Memory(t), did.NetworkProd, 0)
 	k := newAppKey(t)
 
 	op, d := k.genesis(t, appServices("Fleet Example", "https://fleet.example/cb"))
@@ -165,13 +165,13 @@ func TestValidator_AppProfile(t *testing.T) {
 // An update that a new submission refuses replays too, after a genesis that
 // carried no profile.
 func TestValidator_AppProfileUpdateReplays(t *testing.T) {
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	v := NewValidator(st, did.NetworkProd, 0)
 	k := newAppKey(t)
 	gen, d := k.genesis(t, map[string]did.Service{})
 	acc, err := v.CheckSubmission(context.Background(), d, gen, time.Now(), nil)
 	require.NoError(t, err)
-	_, err = st.AppendAfter(context.Background(), d, "", acc.CID, gen)
+	_, err = st.AppendAfter(context.Background(), acc.Request(d, gen))
 	require.NoError(t, err)
 
 	upd := k.sign(t, &did.Operation{

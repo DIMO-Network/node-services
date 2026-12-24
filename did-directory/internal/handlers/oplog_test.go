@@ -14,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
@@ -50,7 +51,7 @@ func plainUpdate(o *owned, alias ...string) *did.Operation {
 // directory took 11 (and, against Postgres, 101) operations. The cap now
 // holds: the update that would make a fourth is refused 422.
 func TestSubmit_OperationCapEnforced(t *testing.T) {
-	f := newFixtureWith(t, store.NewMemoryStore(), 3)
+	f := newFixtureWith(t, storetest.Memory(t), 3)
 	o := f.ownedDID()
 
 	for i := range 2 {
@@ -96,7 +97,7 @@ func fillLog(t *testing.T, st store.Store, o *owned, room int) {
 		op.AlsoKnownAs[0] = strings.Repeat("a", size-encodedLen(t, op))
 		used += encodedLen(t, op)
 		cid := "filler-" + strconv.Itoa(i)
-		require.NoError(t, errOf(st.AppendAfter(ctx, o.did, o.head, cid, op)))
+		require.NoError(t, errOf(st.AppendAfter(ctx, classical(o.did, o.head, cid, op))))
 		o.head = cid
 	}
 	require.Equal(t, did.MaxLogBytes-room, used)
@@ -174,7 +175,7 @@ func TestSubmit_OperationSizeCapped(t *testing.T) {
 // org DIDs, which dauth resolves at every sign-in) and for a tombstone. Only a
 // controlled DID's era history needs the log.
 func TestResolve_HeadOnlyPathsReadOneRow(t *testing.T) {
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	f := newFixtureWith(t, st, 0)
 	o := f.ownedDID()
 	status, body := o.submit(f, plainUpdate(o, "at://alice.dimo.zone"))
@@ -213,7 +214,7 @@ func TestResolve_HeadOnlyPathsReadOneRow(t *testing.T) {
 
 // A controlled DID still answers from its era history.
 func TestResolve_ControlledDIDReadsTheLog(t *testing.T) {
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	f := newFixtureWith(t, st, 0)
 	key, dk := optest.NewSigner(t)
 	salt, err := control.NewSalt()
@@ -248,7 +249,7 @@ func TestResolve_ControlledDIDReadsTheLog(t *testing.T) {
 // V2's probe: a junk update loaded the whole log before its signature was
 // checked. The head alone decides the tombstone, prev and signature checks.
 func TestSubmit_UnsignedUpdateReadsOnlyTheHead(t *testing.T) {
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	f := newFixtureWith(t, st, 0)
 	o := f.ownedDID()
 
@@ -304,7 +305,7 @@ func (s *racingStore) GetLog(ctx context.Context, d string) ([]store.OperationRe
 // writer rotates them (K1 to K2) between that check and the append, an
 // operation K1 signed against the old head must not land after the rotation.
 func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
-	st := &racingStore{Store: store.NewMemoryStore()}
+	st := &racingStore{Store: storetest.Memory(t)}
 	f := newFixtureWith(t, st, 0)
 	o := f.ownedDID() // K1 is the rotation key
 	genesis := o.head
@@ -316,7 +317,7 @@ func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
 	rotationCID, err := did.ComputeCID(rotation)
 	require.NoError(t, err)
 	st.inject = func() error {
-		return errOf(st.AppendAfter(context.Background(), o.did, genesis, rotationCID, rotation))
+		return errOf(st.AppendAfter(context.Background(), classical(o.did, genesis, rotationCID, rotation)))
 	}
 
 	// K1 signs it and its prev is the genesis: both pass against the head as
@@ -334,7 +335,7 @@ func TestSubmit_HeadMovedBetweenReadsIs409(t *testing.T) {
 // R3-F2 follow-up: a full log is refused from a count, without reading the
 // log, so a replayed signed update costs one row and a COUNT each time.
 func TestSubmit_FullLogRefusedWithoutReadingIt(t *testing.T) {
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	f := newFixtureWith(t, st, 2)
 	o := f.ownedDID()
 	status, body := o.submit(f, plainUpdate(o, "at://one"))

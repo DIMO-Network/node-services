@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +19,7 @@ import (
 // moved commitment. A mirror that did not know the type would halt on it.
 func TestMirrorReplaysMove(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	c := newCentralOn(t, st)
 
 	custody, buyer, buyerSecond := newKey(t), newKey(t), newKey(t)

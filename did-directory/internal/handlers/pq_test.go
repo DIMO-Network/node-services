@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
 	"github.com/gofiber/fiber/v2"
@@ -33,20 +35,44 @@ func newPQKey(t *testing.T) appKey {
 	return appKey{k, d}
 }
 
-// ledger is a store, and the validator whose two entry points every check here
-// goes through.
+// ledger is a store whose clock stands around the tests' sunset, and the
+// validator whose two entry points every check here goes through.
 type ledger struct {
 	t  *testing.T
+	fx *storetest.Fixture
 	st store.Store
 	v  *Validator
+	// late is whether the store has the sunset, and its clock is at it.
+	late *atomic.Bool
 	// salts are the ones the operations opened, which no rejection may repeat.
 	salts []string
 }
 
 func newLedger(t *testing.T) *ledger {
 	t.Helper()
-	st := store.NewMemoryStore()
-	return &ledger{t: t, st: st, v: NewValidator(st, did.NetworkProd, 0)}
+	l := &ledger{t: t, fx: storetest.New(t), late: &atomic.Bool{}}
+	opts := l.fx.Options()
+	opts.Now = func() time.Time {
+		if l.late.Load() {
+			return sunsetAt
+		}
+		// The records before the sunset follow each other by a microsecond, and
+		// none of them reaches it.
+		return sunsetAt.Add(-time.Minute)
+	}
+	st, err := store.NewMemoryStore(opts)
+	require.NoError(t, err)
+	_, err = st.ApplyEntry(context.Background(), l.fx.First, false)
+	require.NoError(t, err)
+	l.st, l.v = st, NewValidator(st, did.NetworkProd, 0)
+	return l
+}
+
+// fresh is l with a validator over the store itself.
+func (l *ledger) fresh() *ledger {
+	out := *l
+	out.v = NewValidator(l.st, did.NetworkProd, 0)
+	return &out
 }
 
 // check runs op through submission and replay, which must agree.
@@ -60,12 +86,22 @@ func (l *ledger) check(d string, op *did.Operation, at time.Time, sunset *time.T
 	return acc, onSubmission
 }
 
-// accept checks op, appends it and returns its CID.
+// accept checks op, appends it and returns its CID. The store judges it again,
+// before the sunset or at it, as at is. Once one operation was accepted at the
+// sunset, none can be before it.
 func (l *ledger) accept(d string, op *did.Operation, at time.Time, sunset *time.Time) string {
 	l.t.Helper()
 	acc, err := l.check(d, op, at, sunset)
 	require.NoError(l.t, err)
-	require.NoError(l.t, errOf(l.st.AppendAfter(context.Background(), d, acc.ExpectedHead, acc.CID, op)))
+	if late := !at.Before(sunsetAt); late && !l.late.Load() {
+		value := sunsetAt.Format(time.RFC3339)
+		_, err := l.st.ApplyEntry(context.Background(), l.fx.Sign(did.KindSunset, &value, nil, nil), false)
+		require.NoError(l.t, err)
+		l.late.Store(true)
+	} else {
+		require.Equal(l.t, late, l.late.Load(), "the store's time does not go back")
+	}
+	require.NoError(l.t, errOf(l.st.AppendAfter(context.Background(), acc.Request(d, op))))
 	return acc.CID
 }
 
@@ -334,7 +370,7 @@ func TestSubmissionAndReplayAgree(t *testing.T) {
 						var err error
 						d, err = did.DeriveFromGenesis(op)
 						require.NoError(t, err)
-						w.v = NewValidator(store.NewMemoryStore(), did.NetworkProd, 0)
+						w.v = NewValidator(storetest.Memory(t), did.NetworkProd, 0)
 					}
 					want := cell[i].refused
 					if want == nil && !strings.Contains(cell[i].states, state) {
@@ -413,7 +449,7 @@ var errLogRead = errors.New("the log was read")
 func (noLogStore) GetLog(context.Context, string) ([]store.OperationRecord, error) {
 	return nil, errLogRead
 }
-func (noLogStore) Count(context.Context, string) (int, error) { return 0, errLogRead }
+func (noLogStore) LogSize(context.Context, string) (int, int64, error) { return 0, 0, errLogRead }
 
 // An operation that breaks a post-quantum rule is refused from the head alone:
 // it never costs its sender's victim a read of the log.
@@ -429,9 +465,9 @@ func TestPQRuleFailureNeverReadsTheLog(t *testing.T) {
 		return after(op, did.OpTypeCreate, w.heads[name])
 	}
 	classicalController := newAppKey(t)
-	cc, ccHead := newLedgerOn(t, w.st).create(classicalController.sign(t, person(classicalController.did)))
+	cc, ccHead := w.fresh().create(classicalController.sign(t, person(classicalController.did)))
 	commitment, salt := w.commitControl(cc, 0)
-	car, carHead := newLedgerOn(t, w.st).create(w.custody.sign(t, carState(commitment, w.custody.did)))
+	car, carHead := w.fresh().create(w.custody.sign(t, carState(commitment, w.custody.did)))
 
 	revealed := func(name string, edit func(*did.Operation)) *did.Operation {
 		op := w.reveal(name, update(name))
@@ -476,12 +512,6 @@ func TestPQRuleFailureNeverReadsTheLog(t *testing.T) {
 	assert.False(t, ok)
 }
 
-// newLedgerOn is a ledger over a store that exists.
-func newLedgerOn(t *testing.T, st store.Store) *ledger {
-	t.Helper()
-	return &ledger{t: t, st: st, v: NewValidator(st, did.NetworkProd, 0)}
-}
-
 // A controlReveal names the controller operation whose keys sign it. Once the
 // controller has moved on, those keys may be gone, and it is refused.
 func TestStaleControllerHeadIsRefused(t *testing.T) {
@@ -517,11 +547,11 @@ type downStore struct {
 	err error
 }
 
-func (s downStore) GetLatest(ctx context.Context, d string) (*store.OperationRecord, error) {
+func (s downStore) Head(ctx context.Context, d string) (*did.Operation, string, bool, error) {
 	if d == s.did {
-		return nil, s.err
+		return nil, "", false, s.err
 	}
-	return s.Store.GetLatest(ctx, d)
+	return s.Store.Head(ctx, d)
 }
 
 // A store that does not answer about the controller is an outage: the registry
@@ -651,9 +681,9 @@ func TestMoveMayKeepItsKey(t *testing.T) {
 // Before the sunset a classical key may hand its DID, or its car, to a
 // post-quantum one. It signs nothing after that.
 func TestClassicalLock(t *testing.T) {
-	w := newWorld(t)
 	for _, name := range []string{"person C", "person K", "car K"} {
 		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
 			locked := func(key appKey) *did.Operation {
 				if name == "car K" {
 					return carState(w.controlCommitment, key.did)

@@ -1,0 +1,297 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+)
+
+// What a write decides, whichever store it is for. A store takes its locks and
+// reads a moment. For an operation it then calls admit, takes the next seq, and
+// calls seal; for an entry stamp, the next seq, next, and sealEntry. It stores
+// what they return in the same transaction, so nothing they were told can have
+// changed.
+//
+// A mirror stops for good at a record that should not have been let through. So
+// nothing here rests on what a caller read before it held the locks.
+
+// maxClockGap is how far the store's clock and this process's may be apart.
+// Past it one of them is wrong, and a time it stamped would stay in the log.
+const maxClockGap = time.Second
+
+// moment is the end of the log as a write finds it. It is read after the
+// seq-order lock is taken, and nothing else writes until that is released.
+type moment struct {
+	clock time.Time // the store's clock
+	pod   time.Time // this process's, read as soon as clock was there
+	head  int64     // the highest seq of any record, 0 if there is none
+	last  time.Time // the latest createdAt of any record, zero if there is none
+	state *did.RegistryState
+}
+
+// stamp returns the createdAt of the next record: the store's clock, or the
+// first microsecond after the last record if the clock is not past that.
+func (m *moment) stamp() (time.Time, error) {
+	at := m.clock.UTC().Truncate(time.Microsecond)
+	if gap := at.Sub(m.pod).Abs(); gap > maxClockGap {
+		return time.Time{}, fmt.Errorf("%w: by %s", ErrClockSkew, gap)
+	}
+	if next := m.last.UTC().Add(time.Microsecond); !m.last.IsZero() && at.Before(next) {
+		at = next
+	}
+	return at, nil
+}
+
+// after reads the createdAt of a replicated record, which must be later than
+// that of every record the store holds.
+func (m *moment) after(createdAt string) (time.Time, error) {
+	at, err := did.ParseCreatedAt(createdAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !m.last.IsZero() && !at.After(m.last) {
+		return time.Time{}, fmt.Errorf("%w: %s, after %s", did.ErrCreatedAtOrder, createdAt, did.FormatCreatedAt(m.last))
+	}
+	return at, nil
+}
+
+// replicated checks line, an operation of the central registry, as the next
+// record at m, and returns it and the number of the entry that authorized its
+// receipt key.
+//
+// What another process sharing the store can cause comes first. A record that
+// it has just stored here is also behind in time, and one that was checked
+// under the entry before last may have the wrong sunset, but neither is a fault
+// of the record, and a mirror stops for good at one that is.
+func (m *moment) replicated(line *did.OpLine, req *AppendRequest, entryN int64, controllerHead string) (*OperationRecord, int64, error) {
+	if line.Seq <= m.head {
+		return nil, 0, ErrSeqOrder
+	}
+	if n := m.state.N(); n != entryN {
+		return nil, 0, fmt.Errorf("%w: checked under entry %d, the store is at %d", ErrEntryMoved, entryN, n)
+	}
+	at, err := m.after(line.CreatedAt)
+	if err != nil {
+		return nil, 0, err
+	}
+	keyN, err := m.state.VerifyOperationReceipt(line)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := req.recheck(at, m.state.Sunset(), controllerHead); err != nil {
+		return nil, 0, err
+	}
+	return &OperationRecord{DID: line.DID, CID: line.CID, Operation: line.Operation, CreatedAt: at,
+		Seq: line.Seq, PQSunset: line.PQSunset, Receipt: line.Receipt}, keyN, nil
+}
+
+// replicatedEntry is replicated for a registry entry.
+func (m *moment) replicatedEntry(ctx context.Context, r records, line *did.EntryLine) (*EntryRecord, int64, error) {
+	if line.Seq <= m.head {
+		return nil, 0, ErrSeqOrder
+	}
+	at, err := m.after(line.CreatedAt)
+	if err != nil {
+		return nil, 0, err
+	}
+	rec := &EntryRecord{Seq: line.Seq, Entry: did.SignedEntry{Entry: line.Entry, Sigs: line.Sigs}, CreatedAt: at, Receipt: line.Receipt}
+	after, err := next(ctx, r, m.state, &rec.Entry, line.Seq, at)
+	if err != nil {
+		return nil, 0, err
+	}
+	keyN, err := did.VerifyEntryReceipt(m.state, after, line)
+	if err != nil {
+		return nil, 0, err
+	}
+	return rec, keyN, nil
+}
+
+// check refuses a request that contradicts its operation. The store acts on
+// what the request says, so a slip here would switch off a rule. It is the
+// caller's mistake and says nothing about the operation.
+func (r *AppendRequest) check() error {
+	if r.Op == nil || r.DID == "" || r.CID == "" {
+		return errors.New("append: no operation, DID or CID")
+	}
+	if err := r.Class.CheckAlg(r.Op.Alg); err != nil {
+		return fmt.Errorf("append: %w", err)
+	}
+	var controller, head string
+	if c := r.Op.ControlReveal; c != nil {
+		controller, head = c.Controller, c.ControllerHead
+	}
+	if r.Controller != controller || r.ControllerHead != head {
+		return errors.New("append: the controller is not the one the operation names")
+	}
+	return nil
+}
+
+// recheck runs the checks that depend on the time or on another DID again, for
+// an operation that is stored with createdAt at. controllerHead is the head of
+// req.Controller, "" if the store does not hold it.
+func (r *AppendRequest) recheck(at time.Time, sunset *time.Time, controllerHead string) error {
+	if err := did.CheckAtTime(r.Op, r.Class, r.HeadControlled, at, sunset); err != nil {
+		return &Refused{err}
+	}
+	if r.Controller != "" && r.ControllerHead != controllerHead {
+		return &Refused{did.ErrStaleControllerHead}
+	}
+	return nil
+}
+
+// admit decides whether the store takes req's operation at m, and returns the
+// createdAt it was judged at.
+func (o *Options) admit(req *AppendRequest, m *moment, controllerHead string) (time.Time, error) {
+	at, err := m.stamp()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return at, req.recheck(at, m.state.Sunset(), controllerHead)
+}
+
+// errNoReceiptKey is what a store without a key answers. A mirror has none, and
+// nothing that runs there writes.
+var errNoReceiptKey = fmt.Errorf("%w: this process has none", ErrReceiptKeyNotInForce)
+
+// seal makes the record of req's operation at seq and signs its receipt. keyN
+// is the number of the entry that authorized the receipt key.
+//
+// It then verifies the receipt as a mirror will. A signer that returned another
+// key's signature, or a corrupt one, would otherwise end every mirror here.
+func (o *Options) seal(ctx context.Context, req *AppendRequest, state *did.RegistryState, seq int64, at time.Time) (rec *OperationRecord, keyN int64, err error) {
+	if _, ok := state.ReceiptKeyN(o.ReceiptKey.DIDKey(), seq); !ok {
+		return nil, 0, fmt.Errorf("%w: seq %d", ErrReceiptKeyNotInForce, seq)
+	}
+	rec = &OperationRecord{DID: req.DID, CID: req.CID, Operation: *req.Op, CreatedAt: at, Seq: seq, PQSunset: state.SunsetValue()}
+	line := rec.Line()
+	msg, err := did.OperationReceiptMessage(line.Seq, line.DID, line.CID, line.Operation.Sig, line.CreatedAt, line.PQSunset)
+	if err != nil {
+		return nil, 0, err
+	}
+	if line.Receipt, err = o.ReceiptKey.SignDomain(ctx, didkey.DomainReceipt, msg); err != nil {
+		return nil, 0, fmt.Errorf("sign the receipt: %w", err)
+	}
+	if keyN, err = state.VerifyOperationReceipt(&line); err != nil {
+		return nil, 0, fmt.Errorf("the receipt just signed does not verify: %w", err)
+	}
+	rec.Receipt = line.Receipt
+	return rec, keyN, nil
+}
+
+// sealEntry is seal for a registry entry, where Next made after from before and
+// e. The entry's receipt is by a key in force before and after it, or by the
+// very key it authorizes if no other can sign (RegistryEntry.SelfReceipted).
+func (o *Options) sealEntry(ctx context.Context, e did.SignedEntry, before, after *did.RegistryState, seq int64, at time.Time) (rec *EntryRecord, keyN int64, err error) {
+	key := o.ReceiptKey.DIDKey()
+	// after knows no key as valid at seq that e adds or retires, so one it does
+	// know was in force before e too.
+	_, ok := after.ReceiptKeyN(key, seq)
+	if e.Entry.SelfReceipted() {
+		ok = key == *e.Entry.Key
+	}
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: entry %d at seq %d", ErrReceiptKeyNotInForce, e.Entry.N, seq)
+	}
+	rec = &EntryRecord{Seq: seq, Entry: e, CreatedAt: at}
+	line := rec.Line()
+	msg, err := did.EntryReceiptMessage(&line)
+	if err != nil {
+		return nil, 0, err
+	}
+	if line.Receipt, err = o.ReceiptKey.SignDomain(ctx, didkey.DomainReceipt, msg); err != nil {
+		return nil, 0, fmt.Errorf("sign the receipt of entry %d: %w", e.Entry.N, err)
+	}
+	if keyN, err = did.VerifyEntryReceipt(before, after, &line); err != nil {
+		return nil, 0, fmt.Errorf("the receipt just signed for entry %d does not verify: %w", e.Entry.N, err)
+	}
+	rec.Receipt = line.Receipt
+	return rec, keyN, nil
+}
+
+// records answers what an entry's rules ask about the records before it,
+// operations and entries alike.
+type records interface {
+	// headBelow is the highest seq below seq, 0 if there is none.
+	headBelow(ctx context.Context, seq int64) (int64, error)
+	// signedBelow is the highest one whose receipt is by the key that entry
+	// keyN authorized.
+	signedBelow(ctx context.Context, seq, keyN int64) (int64, error)
+}
+
+// next is the state after e, stored at seq with createdAt at.
+func next(ctx context.Context, r records, state *did.RegistryState, e *did.SignedEntry, seq int64, at time.Time) (*did.RegistryState, error) {
+	head, err := r.headBelow(ctx, seq)
+	if err != nil {
+		return nil, err
+	}
+	held := did.Held{Head: head}
+	if e.Entry.Kind == did.KindReceiptKey && e.Entry.Key != nil && e.Entry.LastSeq != nil {
+		// A key that is not in force is refused whatever it signed.
+		if keyN, ok := state.ReceiptKeyN(*e.Entry.Key, seq); ok {
+			if held.SignedByKey, err = r.signedBelow(ctx, seq, keyN); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return state.Next(e, seq, at, held)
+}
+
+// fold rebuilds the state from the entries a store holds, all of them in order.
+// It judges each as it was judged when it was stored, root signatures included.
+func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*did.RegistryState, error) {
+	state, err := did.NewRegistryState(o.Network, o.RootPins)
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		e := &entries[i]
+		if state, err = next(ctx, r, state, &e.Entry, e.Seq, e.CreatedAt); err != nil {
+			return nil, fmt.Errorf("stored registry entry %d, at seq %d: %w", e.Entry.Entry.N, e.Seq, err)
+		}
+	}
+	return state, nil
+}
+
+// folded is a state with the receipt of the last entry it was folded from, "" if
+// there was none.
+//
+// The receipt says whether the state is still that of a store: it covers the
+// entry, its seq and its time, and no two signatures are the same. An entry that
+// was stored again after a restore, at another seq, has the same hash but not
+// the same receipt. The entries before a given one never change.
+type folded struct {
+	receipt string
+	state   *did.RegistryState
+}
+
+func lastReceipt(entries []EntryRecord) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	return entries[len(entries)-1].Receipt
+}
+
+// headOf is Store.Head in terms of GetLatest.
+func headOf(rec *OperationRecord, err error) (*did.Operation, string, bool, error) {
+	if IsNotFound(err) {
+		return nil, "", false, nil
+	}
+	if err != nil {
+		return nil, "", false, err
+	}
+	return &rec.Operation, rec.CID, true, nil
+}
+
+// entrySeq is where an entry goes when the next seq is free. After a restore
+// that is behind the entry's lastSeq if need be (Store.ApplyEntry).
+func entrySeq(e *did.RegistryEntry, free int64, afterRestore bool) int64 {
+	if afterRestore && e.LastSeq != nil && *e.LastSeq >= free && *e.LastSeq < math.MaxInt64 {
+		return *e.LastSeq + 1
+	}
+	return free
+}

@@ -1,0 +1,501 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Two processes on one database write to shared DIDs and to DIDs of their own.
+// The whole log then has strictly rising times and receipts that verify, no
+// write failed but for a lost race, and none did on a DID that only one writes.
+func TestCreatedAtStrictlyIncreasesUnderConcurrentWriters(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		const writers, dids = 16, 20
+		replicas := []store.Store{st, fx.Reopen(t, st, fx.Options())}
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Go(func() {
+				replica := replicas[w%2]
+				own := ""
+				for _, i := range rand.Perm(dids) {
+					req := genesis(i)
+					req.CID = fmt.Sprintf("cid-%d-%d", w, i)
+					if _, err := replica.AppendAfter(ctx, req); err != nil {
+						assert.ErrorIs(t, err, store.ErrHeadChanged)
+					}
+					if i%4 == 0 {
+						_, err := replica.AppendAfter(ctx, request(fmt.Sprintf("did:dimo:own%d", w), own, req.CID, classical()))
+						assert.NoError(t, err, "nobody else writes this DID")
+						own = req.CID
+					}
+				}
+			})
+		}
+		wg.Wait()
+		lines := wholeLog(t, st)
+		assert.Len(t, lines, 1+dids+writers*dids/4, "one genesis for each shared DID")
+		fx.Verify(t, lines)
+	})
+}
+
+// A process whose clock and the store's are more than a second apart writes
+// nothing. A clock that is behind the last record, but not by so much, only
+// makes the next one follow it by a microsecond.
+func TestClockGuard(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		for _, off := range []time.Duration{2 * time.Second, -2 * time.Second} {
+			shifted := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
+				o.Now = func() time.Time { return time.Now().Add(off) }
+			}))
+			_, err := shifted.AppendAfter(ctx, genesis(1))
+			assert.ErrorIs(t, err, store.ErrClockSkew, "%s", off)
+			fork := *fx
+			_, err = shifted.ApplyEntry(ctx, fork.Sign(did.KindSunset, value(time.Now()), nil, nil), false)
+			assert.ErrorIs(t, err, store.ErrClockSkew, "%s", off)
+			assert.Equal(t, int64(1), headSeq(t, st), "nothing was stored")
+		}
+		near := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
+			o.Now = func() time.Time { return time.Now().Add(-500 * time.Millisecond) }
+		}))
+		first := write(t, near, genesis(1))
+		assert.WithinDuration(t, time.Now(), first.CreatedAt, 400*time.Millisecond, "the time is the store's")
+		assert.Equal(t, first.CreatedAt, first.CreatedAt.Truncate(time.Microsecond))
+
+		// The store's clock is half a second behind its last record.
+		last := storeNow(t, st).Add(500 * time.Millisecond).Truncate(time.Microsecond)
+		ahead := genesis(2)
+		require.NoError(t, st.Replicate(ctx, sealed(t, fx.Receipt, first.Seq+5, ahead, last, nil), ahead, 1))
+		assert.Equal(t, last.Add(time.Microsecond), write(t, st, genesis(3)).CreatedAt)
+		assert.Equal(t, last.Add(2*time.Microsecond), apply(t, st, fx.Sign(did.KindSunset, value(last.Add(time.Hour)), nil, nil)).CreatedAt)
+		fx.Verify(t, wholeLog(t, st))
+	})
+}
+
+// The memory store's clock steps back, which Postgres' cannot be made to do.
+func TestStoreClockStepsBack(t *testing.T) {
+	fx := storetest.New(t)
+	now := time.Now()
+	st, err := store.NewMemoryStore(with(fx.Options(), func(o *store.Options) { o.Now = func() time.Time { return now } }))
+	require.NoError(t, err)
+	apply(t, st, fx.First)
+	first := write(t, st, genesis(1))
+	now = now.Add(-500 * time.Millisecond)
+	assert.Equal(t, first.CreatedAt.Add(time.Microsecond), write(t, st, genesis(2)).CreatedAt)
+}
+
+// An operation passed its checks before the sunset, or before the controller
+// moved on, and is stored after: the store judges it at the time it stamps.
+func TestRecheckAtTheStampedTime(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		refused := func(req store.AppendRequest) error {
+			t.Helper()
+			before := headSeq(t, st)
+			rec, err := st.AppendAfter(ctx, req)
+			assert.Nil(t, rec)
+			var r *store.Refused
+			require.ErrorAs(t, err, &r)
+			assert.Equal(t, before, headSeq(t, st), "nothing was stored")
+			return err
+		}
+
+		// A transfer's time has drifted out of the skew.
+		now := storeNow(t, st)
+		write(t, st, request("did:dimo:car", "", "car1", signedBy(didkey.AlgES256, did.Operation{Type: did.OpTypeTransfer, EffectiveAt: value(now)})))
+		drifted := signedBy(didkey.AlgES256, did.Operation{Type: did.OpTypeTransfer, EffectiveAt: value(now.Add(-did.MaxClockSkew - 2*time.Second))})
+		assert.ErrorContains(t, refused(request("did:dimo:car", "car1", "car2", drifted)), "effectiveAt must be within")
+		// Whether a tombstone has a time to check, only the head tells.
+		end := request("did:dimo:car", "car1", "car2", signedBy(didkey.AlgES256, did.Operation{Type: did.OpTypeTombstone, EffectiveAt: drifted.EffectiveAt}))
+		end.HeadControlled = true
+		assert.ErrorContains(t, refused(end), "effectiveAt must be within")
+
+		// The commitments open, and classical keys end, at the sunset.
+		write(t, st, request("did:dimo:ctrl", "", "ctrl1", locked(fx)))
+		take := reveal(fx, "did:dimo:car", "car1", "car2", "did:dimo:ctrl", "ctrl1")
+		assert.ErrorIs(t, refused(take), did.ErrRevealBeforeSunset)
+		apply(t, st, fx.Sign(did.KindSunset, value(now.Add(-time.Hour)), nil, nil))
+		assert.ErrorIs(t, refused(genesis(1)), did.ErrClassicalAfterSunset)
+		classicalEnd := did.Operation{RotationKeys: []string{"did:key:classical"}}
+		assert.ErrorIs(t, refused(request("did:dimo:ctrl", "ctrl1", "ctrl2", signedBy(didkey.AlgMLDSA65, classicalEnd))), did.ErrNoPQPath)
+
+		// The controller moves on.
+		write(t, st, request("did:dimo:ctrl", "ctrl1", "ctrl2", locked(fx)))
+		assert.ErrorIs(t, refused(take), did.ErrStaleControllerHead)
+		assert.ErrorIs(t, refused(reveal(fx, "did:dimo:car", "car1", "car2", "did:dimo:nobody", "ctrl2")), did.ErrStaleControllerHead)
+		write(t, st, reveal(fx, "did:dimo:car", "car1", "car2", "did:dimo:ctrl", "ctrl2"))
+		fx.Verify(t, wholeLog(t, st))
+	})
+}
+
+// A request that contradicts its operation is the caller's mistake, not a
+// refusal of the operation: with the wrong class or without the controller, a
+// rule would not run.
+func TestRequestMustMatchItsOperation(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		apply(t, st, fx.Sign(did.KindSunset, value(time.Now().Add(-time.Hour)), nil, nil))
+		write(t, st, request("did:dimo:ctrl", "", "ctrl1", locked(fx)))
+		take := func() store.AppendRequest { return reveal(fx, "did:dimo:car", "", "car1", "did:dimo:ctrl", "ctrl0") }
+		for name, edit := range map[string]func(*store.AppendRequest){
+			"a classical signature as post-quantum": func(r *store.AppendRequest) { r.Op.Alg = didkey.AlgES256 },
+			"no class":                              func(r *store.AppendRequest) { r.Class = "" },
+			"no controller":                         func(r *store.AppendRequest) { r.Controller, r.ControllerHead = "", "" },
+			"another controller":                    func(r *store.AppendRequest) { r.Controller = "did:dimo:other" },
+			"another controller head":               func(r *store.AppendRequest) { r.ControllerHead = "ctrl1" },
+			"no DID":                                func(r *store.AppendRequest) { r.DID = "" },
+			"no CID":                                func(r *store.AppendRequest) { r.CID = "" },
+			"no operation":                          func(r *store.AppendRequest) { r.Op = nil },
+		} {
+			req := take()
+			edit(&req)
+			_, err := st.AppendAfter(context.Background(), req)
+			require.Error(t, err, name)
+			var r *store.Refused
+			assert.False(t, errors.As(err, &r), "%s: %v", name, err)
+		}
+		assert.Equal(t, int64(3), headSeq(t, st))
+	})
+}
+
+// What Export serves verifies against Registry and against the log alone, and
+// is what AppendAfter returned.
+func TestReceiptVerifies(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		ctx := context.Background()
+		before := write(t, st, genesis(1))
+		assert.Nil(t, before.PQSunset)
+		sunset := value(time.Now().Add(time.Hour))
+		apply(t, st, fx.Sign(did.KindSunset, sunset, nil, nil))
+		op := request("did:dimo:a", "", "a1", signedBy(didkey.AlgMLDSA65, did.Operation{RotationKeys: []string{fx.Receipt2.DIDKey()},
+			AlsoKnownAs: []string{"at://<é>\u2028"}, Services: map[string]did.Service{"b": {Type: "t"}, "a": {}}}))
+		after := write(t, st, op)
+		require.Equal(t, sunset, after.PQSunset)
+
+		lines := wholeLog(t, st)
+		require.Len(t, lines, 4)
+		state, err := st.Registry(ctx)
+		require.NoError(t, err)
+		_, err = state.VerifyOperationReceipt(lines[3].Op)
+		require.NoError(t, err)
+		assert.Equal(t, after.Line(), *lines[3].Op)
+		assert.Equal(t, before.Line(), *lines[1].Op)
+		_, keyNs := fx.Verify(t, lines)
+		assert.Equal(t, []int64{1, 1, 1, 1}, keyNs)
+
+		log, err := st.GetLog(ctx, "did:dimo:a")
+		require.NoError(t, err)
+		require.Len(t, log, 1)
+		assert.Equal(t, after, &log[0])
+		latest, err := st.GetLatest(ctx, "did:dimo:a")
+		require.NoError(t, err)
+		assert.Equal(t, after, latest)
+	})
+}
+
+// signerFunc runs something when it is asked to sign, or signs otherwise.
+type signerFunc struct {
+	didkey.Signer
+	sign func(ctx context.Context, domain string, msg []byte) (string, error)
+}
+
+func (s signerFunc) SignDomain(ctx context.Context, domain string, msg []byte) (string, error) {
+	return s.sign(ctx, domain, msg)
+}
+
+// A transaction that ends between the signature and the commit returns no
+// record, so its receipt vouches for nothing anybody has, and leaves nothing.
+func TestNoReceiptWithoutCommit(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		var end context.CancelFunc
+		signed := 0
+		dying := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
+			o.ReceiptKey = signerFunc{fx.Receipt, func(ctx context.Context, domain string, msg []byte) (string, error) {
+				defer end()
+				signed++
+				return fx.Receipt.SignDomain(ctx, domain, msg)
+			}}
+		}))
+		fork := *fx
+		entry := fork.Sign(did.KindSunset, value(time.Now()), nil, nil)
+		for name, write := range map[string]func(context.Context) (bool, error){
+			"an operation": func(ctx context.Context) (bool, error) {
+				rec, err := dying.AppendAfter(ctx, genesis(1))
+				return rec == nil, err
+			},
+			"an entry": func(ctx context.Context) (bool, error) {
+				rec, err := dying.ApplyEntry(ctx, entry, false)
+				return rec == nil, err
+			},
+		} {
+			ctx, cancel := context.WithCancel(context.Background())
+			end, signed = cancel, 0
+			none, err := write(ctx)
+			cancel()
+			assert.ErrorIs(t, err, context.Canceled, name)
+			assert.True(t, none, name)
+			assert.Equal(t, 1, signed, name)
+			assert.Len(t, wholeLog(t, st), 1, name)
+		}
+		write(t, st, genesis(1)) // the locks are free
+		fx.Verify(t, wholeLog(t, st))
+	})
+}
+
+// A receipt that no mirror could verify is not stored, whatever the signer says
+// its key is.
+func TestSignerThatSignsWithAnotherKeyWritesNothing(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		wrong := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
+			o.ReceiptKey = signerFunc{fx.Receipt, fx.Receipt2.SignDomain}
+		}))
+		_, err := wrong.AppendAfter(context.Background(), genesis(1))
+		assert.ErrorIs(t, err, did.ErrReceipt)
+		_, err = wrong.ApplyEntry(context.Background(), fx.Sign(did.KindSunset, value(time.Now()), nil, nil), false)
+		assert.ErrorIs(t, err, did.ErrReceipt)
+		assert.Equal(t, int64(1), headSeq(t, st))
+	})
+}
+
+// turn is a write by a process with the options given.
+type turn struct {
+	opts  store.Options
+	write func(st store.Store) error
+}
+
+// inTurn runs writes on Postgres that all wait for the seq-order lock at once,
+// in the order given. Each one but the first has then begun its transaction
+// before the one in front of it commits.
+func inTurn(t *testing.T, fx *storetest.Fixture, writes ...turn) []error {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, fx.DSN)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('did-directory:seq-order', 0))`)
+	require.NoError(t, err)
+
+	u, err := url.Parse(fx.DSN)
+	require.NoError(t, err)
+	q := u.Query()
+	app := q.Get("search_path") + "_queue"
+	q.Set("application_name", app)
+	// Each statement of a store's write must see what was committed while it
+	// waited, whatever the database's default is.
+	q.Set("default_transaction_isolation", "repeatable read")
+	u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20") // pgx reads a + as itself
+	queued := *fx
+	queued.DSN = u.String()
+
+	watch, err := pgx.Connect(ctx, fx.DSN)
+	require.NoError(t, err)
+	defer func() { _ = watch.Close(ctx) }()
+	errs := make([]error, len(writes))
+	var wg sync.WaitGroup
+	for i, w := range writes {
+		st := queued.Reopen(t, nil, w.opts)
+		wg.Go(func() { errs[i] = w.write(st) })
+		require.Eventually(t, func() bool {
+			var waiting int
+			require.NoError(t, watch.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'`, app).Scan(&waiting))
+			return waiting == i+1
+		}, 10*time.Second, 2*time.Millisecond, "write %d never waited for the lock", i)
+	}
+	require.NoError(t, tx.Commit(ctx))
+	wg.Wait()
+	return errs
+}
+
+// Two processes, one database: a write that waited for another judges the log
+// that the other left, not the one it saw when it began.
+func TestWriteSeesWhatItWaitedFor(t *testing.T) {
+	ctx := context.Background()
+	keys := storetest.New(t)
+	appending := func(req store.AppendRequest) turn {
+		return turn{keys.Options(), func(st store.Store) error { return errOf(st.AppendAfter(ctx, req)) }}
+	}
+	applying := func(e did.SignedEntry) turn {
+		return turn{keys.Options(), func(st store.Store) error { return errOf(st.ApplyEntry(ctx, e, false)) }}
+	}
+	start := func(t *testing.T) (*storetest.Fixture, store.Store) {
+		fx := storetest.New(t)
+		return fx, fx.Postgres(t)
+	}
+
+	t.Run("the time and the seq", func(t *testing.T) {
+		fx, st := start(t)
+		for _, err := range inTurn(t, fx, appending(genesis(1)), appending(genesis(2)), appending(genesis(3))) {
+			require.NoError(t, err)
+		}
+		lines := wholeLog(t, st)
+		require.Len(t, lines, 4)
+		fx.Verify(t, lines)
+	})
+	t.Run("the sunset", func(t *testing.T) {
+		fx, st := start(t)
+		errs := inTurn(t, fx, applying(fx.Sign(did.KindSunset, value(time.Now()), nil, nil)), appending(genesis(1)))
+		require.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], did.ErrClassicalAfterSunset)
+		assert.Equal(t, int64(2), headSeq(t, st))
+	})
+	t.Run("the controller's head", func(t *testing.T) {
+		fx, st := start(t)
+		apply(t, st, fx.Sign(did.KindSunset, value(time.Now()), nil, nil))
+		write(t, st, request("did:dimo:ctrl", "", "ctrl1", locked(fx)))
+		errs := inTurn(t, fx, appending(request("did:dimo:ctrl", "ctrl1", "ctrl2", locked(fx))),
+			appending(reveal(fx, "did:dimo:car", "", "car1", "did:dimo:ctrl", "ctrl1")))
+		require.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], did.ErrStaleControllerHead)
+	})
+	t.Run("what a retired key signed", func(t *testing.T) {
+		fx, st := start(t)
+		apply(t, st, addReceipt2(fx))
+		retire := applying(retireReceipt(fx, 2))
+		retire.opts.ReceiptKey = fx.Receipt2
+		errs := inTurn(t, fx, appending(genesis(1)), retire)
+		require.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], did.ErrRegistryEntry)
+	})
+	t.Run("the receipt keys", func(t *testing.T) {
+		fx, st := start(t)
+		apply(t, st, addReceipt2(fx))
+		retire := applying(retireReceipt(fx, 2))
+		retire.opts.ReceiptKey = fx.Receipt2
+		errs := inTurn(t, fx, retire, appending(genesis(1)))
+		require.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], store.ErrReceiptKeyNotInForce)
+	})
+	t.Run("a replicated record", func(t *testing.T) {
+		fx, st := start(t)
+		op, other := genesis(1), genesis(2)
+		at := storeNow(t, st).Add(time.Minute)
+		replicating := func(line did.OpLine, req store.AppendRequest) turn {
+			return turn{fx.MirrorOptions(), func(st store.Store) error { return st.Replicate(ctx, line, req, 1) }}
+		}
+		// Three replicas, the last two fed other streams than the first.
+		errs := inTurn(t, fx, replicating(sealed(t, fx.Receipt, 5, op, at, nil), op),
+			replicating(sealed(t, fx.Receipt, 5, other, at, nil), other),
+			replicating(sealed(t, fx.Receipt, 6, other, at, nil), other))
+		require.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], store.ErrSeqOrder)
+		assert.ErrorIs(t, errs[2], did.ErrCreatedAtOrder)
+	})
+}
+
+// A copied database can lose its place in the sequence. The next record goes
+// after the last one all the same, never into a gap below it.
+func TestSequenceBehindTheLog(t *testing.T) {
+	fx := storetest.New(t)
+	st := fx.Postgres(t)
+	op := genesis(1)
+	require.NoError(t, st.Replicate(context.Background(), sealed(t, fx.Receipt, 40, op, storeNow(t, st), nil), op, 1))
+	conn, err := pgx.Connect(context.Background(), fx.DSN)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	_, err = conn.Exec(context.Background(), `SELECT setval('operations_seq_seq', 7)`)
+	require.NoError(t, err)
+
+	assert.Equal(t, int64(41), write(t, st, genesis(2)).Seq)
+	assert.Equal(t, int64(42), write(t, st, genesis(3)).Seq)
+	fx.Verify(t, wholeLog(t, st))
+}
+
+// A database from before receipts is not opened: its records have none, and no
+// mirror would take them. It is left as it was. An empty one is brought up to
+// date.
+func TestOldStoreRefused(t *testing.T) {
+	ctx := context.Background()
+	open := func(t *testing.T, rows int) (*pgx.Conn, *storetest.Fixture, error) {
+		fx := storetest.New(t)
+		fx.DSN = storetest.Schema(t)
+		conn, err := pgx.Connect(ctx, fx.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close(ctx) })
+		_, err = conn.Exec(ctx, `CREATE TABLE operations (
+			seq BIGSERIAL PRIMARY KEY, did TEXT NOT NULL, cid TEXT NOT NULL, operation JSONB NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(did, cid));
+			CREATE INDEX idx_operations_did ON operations(did);
+			CREATE INDEX idx_operations_seq ON operations(seq)`)
+		require.NoError(t, err)
+		for i := range rows {
+			_, err = conn.Exec(ctx, `INSERT INTO operations (did, cid, operation) VALUES ('did:dimo:a', $1, '{"type":"plc_operation"}')`, fmt.Sprint(i))
+			require.NoError(t, err)
+		}
+		st, err := store.NewPostgresStore(ctx, fx.DSN, fx.Options(), zerolog.Nop())
+		if err == nil {
+			t.Cleanup(func() { _ = st.Close() })
+			apply(t, st, fx.First)
+			write(t, st, genesis(1))
+			fx.Verify(t, wholeLog(t, st))
+		}
+		return conn, fx, err
+	}
+
+	t.Run("with a record", func(t *testing.T) {
+		conn, _, err := open(t, 1)
+		require.Error(t, err)
+		for _, word := range []string{"format", "receipts", "Reset", "entry 1"} {
+			assert.Contains(t, err.Error(), word)
+		}
+		var rows, columns int
+		require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM operations WHERE cid = '0'`).Scan(&rows))
+		assert.Equal(t, 1, rows)
+		require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'operations' AND table_schema = current_schema()`).Scan(&columns))
+		assert.Equal(t, 5, columns, "the table is as it was")
+	})
+	t.Run("empty", func(t *testing.T) {
+		conn, fx, err := open(t, 0)
+		require.NoError(t, err)
+		// It is now the table that an empty database gets.
+		var upgraded, fresh string
+		const shape = `SELECT string_agg(concat_ws(' ', column_name, data_type, is_nullable, column_default), ', ' ORDER BY column_name)
+			FROM information_schema.columns WHERE table_name = 'operations' AND table_schema = current_schema()`
+		require.NoError(t, conn.QueryRow(ctx, shape).Scan(&upgraded))
+		other := storetest.New(t)
+		other.Postgres(t)
+		conn2, err := pgx.Connect(ctx, other.DSN)
+		require.NoError(t, err)
+		defer func() { _ = conn2.Close(ctx) }()
+		require.NoError(t, conn2.QueryRow(ctx, shape).Scan(&fresh))
+		assert.Equal(t, fresh, upgraded)
+		assert.NotContains(t, strings.ToLower(upgraded), "now()", "createdAt is never the database's to fill in")
+		fx.Reopen(t, nil, fx.Options()) // opens again
+	})
+}
+
+// Processes that start at once on an empty database all open.
+func TestConcurrentFirstStart(t *testing.T) {
+	fx := storetest.New(t)
+	fx.DSN = storetest.Schema(t)
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			st, err := store.NewPostgresStore(context.Background(), fx.DSN, fx.Options(), zerolog.Nop())
+			if assert.NoError(t, err) {
+				_ = st.Close()
+			}
+		})
+	}
+	wg.Wait()
+}

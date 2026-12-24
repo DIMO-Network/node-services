@@ -139,8 +139,8 @@ func TestResolve_UndecodableHeadIs422(t *testing.T) {
 	f := newFixture(t)
 	o := f.ownedDID()
 	bad := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{o.dk},
-		VerificationMethods: map[string]string{"signing": "did:key:zNotAKey"}, Prev: &o.head, Sig: "legacy"}
-	require.NoError(t, errOf(f.st.AppendAfter(context.Background(), o.did, o.head, "bafy-legacy", bad)))
+		VerificationMethods: map[string]string{"signing": "did:key:zNotAKey"}, Prev: &o.head, Alg: didkey.AlgES256, Sig: "AAAA"}
+	require.NoError(t, errOf(f.st.AppendAfter(context.Background(), classical(o.did, o.head, "bafy-legacy", bad))))
 
 	status, body := f.get("/" + o.did)
 	assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))

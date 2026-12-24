@@ -12,6 +12,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,7 @@ func hardMarker() map[string]did.Service {
 // which for a car sold with no marker (protected) is the sale.
 func TestMirrorReplaysHardTombstone(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	c := newCentralOn(t, st)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -97,7 +98,7 @@ func TestMirrorReplaysHardTombstone(t *testing.T) {
 // serves the car as it was.
 func TestMirrorHaltsOnAMalformedDeleteMarker(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	c := newCentralOn(t, st)
 	custody := newKey(t)
 	gen := sign(t, custody, &did.Operation{
@@ -123,7 +124,8 @@ func TestMirrorHaltsOnAMalformedDeleteMarker(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "the registry refuses it: %s", raw)
 	cid, err := did.ComputeCID(bad)
 	require.NoError(t, err)
-	_, err = st.AppendAfter(ctx, car, head, cid, bad)
+	_, err = st.AppendAfter(ctx, store.AppendRequest{DID: car, ExpectedHead: head, CID: cid, Op: bad,
+		Class: did.SignerClassical, HeadControlled: true})
 	require.NoError(t, err)
 
 	mi := newMirror(t, c.srv.URL, nil)
@@ -132,5 +134,5 @@ func TestMirrorHaltsOnAMalformedDeleteMarker(t *testing.T) {
 	require.ErrorAs(t, err, &h)
 	assert.Equal(t, car, h.DID)
 	assert.Contains(t, h.Reason, did.ErrTombstoneState.Error())
-	assert.Equal(t, int64(1), mi.m.Applied())
+	assert.Equal(t, int64(2), mi.m.Applied())
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 // ErrHeadChanged is returned by AppendAfter when another writer moved the DID's
@@ -17,61 +18,175 @@ func IsHeadChanged(err error) bool {
 	return errors.Is(err, ErrHeadChanged)
 }
 
-// ErrSeqOrder is returned by Replicate for a record whose seq is not above
-// every seq the store already holds.
+var errNotFound = errors.New("not found")
+
+// IsNotFound checks if an error is a not-found error.
+func IsNotFound(err error) bool {
+	return errors.Is(err, errNotFound)
+}
+
+// ErrSeqOrder is returned by Replicate and ReplicateEntry for a record whose
+// seq is not above every seq the store already holds.
 var ErrSeqOrder = errors.New("replicated seq is not above the store's head seq")
 
-// OperationRecord is a stored operation with metadata.
+// Why a store writes nothing now although the record may be fine. Nothing is
+// stored, and a later try can succeed.
+var (
+	ErrClockSkew            = did.ErrClockSkew
+	ErrReceiptKeyNotInForce = did.ErrReceiptKeyNotInForce
+)
+
+var (
+	// ErrEntryHeld is returned by ApplyEntry for an entry the store holds.
+	ErrEntryHeld = errors.New("the store already holds this registry entry")
+	// ErrEntryMoved is returned by Replicate when the store's last registry
+	// entry is not the one the caller checked the record against.
+	ErrEntryMoved = errors.New("another registry entry was stored since the record was checked")
+)
+
+// Refused means that an operation, valid when its caller checked it, breaks a
+// rule at the time it would have been stored with, or that the controller it
+// names has moved on. It is the operation's fault, not the store's. Err is the
+// did package's error.
+type Refused struct{ Err error }
+
+func (r *Refused) Error() string { return r.Err.Error() }
+func (r *Refused) Unwrap() error { return r.Err }
+
+// Options is what a store needs to judge and to sign what it stores.
+type Options struct {
+	// Network and RootPins are what the registry entries are held to
+	// (did.NewRegistryState).
+	Network  string
+	RootPins []did.RootPin
+	// ReceiptKey signs the receipt of each record this process stores. It is nil
+	// on a mirror, whose AppendAfter and ApplyEntry then fail.
+	ReceiptKey didkey.Signer
+	// Now is this process's clock, which the store's own is compared with. nil
+	// is time.Now.
+	Now func() time.Time
+}
+
+func (o *Options) now() time.Time {
+	if o.Now == nil {
+		return time.Now()
+	}
+	return o.Now()
+}
+
+// OperationRecord is a stored operation with what the registry said of it.
 type OperationRecord struct {
-	DID       string        `json:"did"`
-	CID       string        `json:"cid"`
-	Operation did.Operation `json:"operation"`
-	CreatedAt time.Time     `json:"createdAt"`
-	Seq       int64         `json:"seq"`
+	DID, CID  string
+	Operation did.Operation
+	CreatedAt time.Time // the time it was judged at: whole microseconds, UTC
+	Seq       int64
+	PQSunset  *string // the sunset in force at Seq, nil for none
+	Receipt   string
 }
 
-// ExportRecord is an operation record formatted for export: one line of
-// GET /export. Seq is the record's place in the registry's total order, the
-// cursor a reader passes back as ?after= to resume. CreatedAt is the time the
-// registry accepted the operation, in UTC at full precision, so that a mirror
-// stores and serves exactly the central registry's value.
-type ExportRecord struct {
-	Seq       int64         `json:"seq"`
-	DID       string        `json:"did"`
-	CID       string        `json:"cid"`
-	Operation did.Operation `json:"operation"`
-	CreatedAt string        `json:"createdAt"`
+// Line is the record as the registry serves it.
+func (r *OperationRecord) Line() did.OpLine {
+	return did.OpLine{Seq: r.Seq, DID: r.DID, CID: r.CID, Operation: r.Operation,
+		CreatedAt: did.FormatCreatedAt(r.CreatedAt), PQSunset: r.PQSunset, Receipt: r.Receipt}
 }
 
-// Store defines the interface for persisting DID operations.
+// EntryRecord is a stored registry entry.
+type EntryRecord struct {
+	Seq       int64
+	Entry     did.SignedEntry
+	CreatedAt time.Time // as an OperationRecord's
+	Receipt   string
+}
+
+// Line is the record as the registry serves it.
+func (r *EntryRecord) Line() did.EntryLine {
+	return did.EntryLine{Seq: r.Seq, Entry: r.Entry.Entry, Sigs: r.Entry.Sigs,
+		CreatedAt: did.FormatCreatedAt(r.CreatedAt), Receipt: r.Receipt}
+}
+
+// AppendRequest is an operation that passed every check, with what the store
+// needs to repeat those that can change until it is stored.
+type AppendRequest struct {
+	DID string
+	// ExpectedHead is the CID of the head the operation was checked against, ""
+	// for a genesis.
+	ExpectedHead string
+	CID          string
+	Op           *did.Operation
+	// Class is who signed Op.
+	Class did.SignerClass
+	// Controller and ControllerHead are those of Op's controlReveal, empty
+	// without one.
+	Controller, ControllerHead string
+	// HeadControlled is whether the head has a control commitment.
+	HeadControlled bool
+}
+
+// Store holds the registry's log: the operations of every DID and the registry
+// entries, in one order. Any number of processes may share one.
+//
+// Each record has a seq and a createdAt that is later than that of every record
+// before it, and was judged at that time under the entries before it. Seqs
+// become visible in the order they were assigned: once a reader sees seq n,
+// every record with a lower seq is visible too, so a reader that pages Export
+// never passes one that commits late. Seqs may skip.
 type Store interface {
-	// AppendAfter atomically adds an operation to a DID's log, but only if the
-	// log's head is still expectedHead. expectedHead is "" for a genesis
-	// operation, which requires the log to be empty. It returns ErrHeadChanged if
-	// another writer got there first.
+	// AppendAfter adds an operation to a DID's log, but only while the log's
+	// head is still req.ExpectedHead (ErrHeadChanged). Validation reads the
+	// head, checks the transition and then writes, so the check and the write
+	// have to be one step. Without it two concurrent dimo_transfer posts both
+	// pass `prev == head`, both append distinct CIDs, and the DID resolves to
+	// two rival eras.
 	//
-	// Validation reads the head, checks the transition and then writes, so the
-	// check and the write have to be one step. Without it two concurrent
-	// dimo_transfer posts both pass `prev == head`, both append distinct CIDs,
-	// and the DID resolves to two rival eras.
+	// In the same step it stamps the operation's createdAt, runs the checks
+	// that depend on it again (a *Refused), and signs its receipt. A record it
+	// returns is stored. ErrClockSkew and ErrReceiptKeyNotInForce mean this
+	// process cannot write now.
+	AppendAfter(ctx context.Context, req AppendRequest) (*OperationRecord, error)
+
+	// ApplyEntry adds a registry entry, judged at the time it is stamped with.
+	// It is ErrEntryHeld for one that the store holds, did.ErrRegistryEntry or
+	// did.ErrSunsetChange for one that breaks a rule, and otherwise fails as
+	// AppendAfter does.
 	//
-	// It returns the sequence number the operation was stored at. Sequence
-	// numbers become visible in the order they were assigned: once a reader
-	// sees seq n, every operation with a lower seq is visible too, so a mirror
-	// that pages GET /export by seq never passes one that commits late.
-	AppendAfter(ctx context.Context, did string, expectedHead string, cid string, op *did.Operation) (int64, error)
+	// After a restore, the lastSeq of an entry the store lost can lie past the
+	// end of what is left. afterRestore then stores the entry at the seq after
+	// its lastSeq. Without it such an entry is refused, as is one with a
+	// mistyped lastSeq.
+	ApplyEntry(ctx context.Context, e did.SignedEntry, afterRestore bool) (*EntryRecord, error)
+
+	// Replicate stores a record exactly as the central registry did, at its seq
+	// and createdAt and with its receipt, so that a mirror serves the same
+	// lines. The caller has checked the operation. req is what it found, and of
+	// it only what the line does not say is read. entryN is the last registry
+	// entry the line was checked under.
+	//
+	// ErrHeadChanged, ErrSeqOrder and ErrEntryMoved mean that another process
+	// wrote to this store since. Other than that the store repeats AppendAfter's
+	// checks at the line's createdAt (a *Refused), and checks the line's place:
+	// its receipt, against the entries the store holds, and that it is later
+	// than the record before (did.ErrCreatedAtOrder). Only a mirror calls it.
+	Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error
+
+	// ReplicateEntry is Replicate for a registry entry, which the store judges
+	// as ApplyEntry does.
+	ReplicateEntry(ctx context.Context, line did.EntryLine) error
+
+	// Registry returns what the entries of the store put in force.
+	Registry(ctx context.Context) (*did.RegistryState, error)
+
+	// Entries returns every registry entry, in order.
+	Entries(ctx context.Context) ([]EntryRecord, error)
 
 	// HeadSeq returns the highest sequence number the store holds, or 0 when
 	// it holds nothing.
 	HeadSeq(ctx context.Context) (int64, error)
 
-	// Replicate stores a record exactly as the central registry stored it, at
-	// its seq and createdAt, so that a mirror serves the same reads and the
-	// same export. Like AppendAfter it lands only while the DID's head is
-	// expectedHead (ErrHeadChanged otherwise), and only when rec.Seq is above
-	// every seq the store holds (ErrSeqOrder otherwise). Seqs may skip: the
-	// central registry's sequence has gaps. Only a mirror calls it.
-	Replicate(ctx context.Context, rec OperationRecord, expectedHead string) error
+	// Now is the store's clock, which createdAt is stamped from.
+	Now(ctx context.Context) (time.Time, error)
+
+	// Head is did.HeadReader: the latest operation of a DID.
+	Head(ctx context.Context, did string) (op *did.Operation, cid string, ok bool, err error)
 
 	// GetLatest retrieves the most recent operation for a DID.
 	GetLatest(ctx context.Context, did string) (*OperationRecord, error)
@@ -79,15 +194,18 @@ type Store interface {
 	// GetLog retrieves the full operation log for a DID, ordered by sequence.
 	GetLog(ctx context.Context, did string) ([]OperationRecord, error)
 
-	// Count returns how many operations a DID's log holds without reading
-	// them: 0 for a DID the store does not hold.
-	Count(ctx context.Context, did string) (int, error)
+	// LogSize returns how many operations a DID's log holds and the bytes of
+	// their stored encodings, without reading them: 0 for a DID the store does
+	// not hold.
+	LogSize(ctx context.Context, did string) (ops int, bytes int64, err error)
 
 	// Exists checks if a DID exists in the store.
 	Exists(ctx context.Context, did string) (bool, error)
 
-	// Export returns operations after the given sequence number, up to limit.
-	Export(ctx context.Context, afterSeq int64, limit int) ([]OperationRecord, error)
+	// Export returns the records after the given sequence number, operations
+	// and entries, in seq order and up to limit. They are of one moment: none
+	// is missing between two that are returned.
+	Export(ctx context.Context, afterSeq int64, limit int) ([]did.Line, error)
 
 	// Ping reports whether the store is reachable.
 	Ping(ctx context.Context) error
@@ -95,3 +213,9 @@ type Store interface {
 	// Close closes the store.
 	Close() error
 }
+
+var (
+	_ did.HeadReader = Store(nil)
+	_ Store          = (*PostgresStore)(nil)
+	_ Store          = (*MemoryStore)(nil)
+)

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,14 +159,14 @@ func TestSubmitDeleteMarker(t *testing.T) {
 // What a tombstone may carry is the format's rule, and holds on replay.
 func TestMarkerRulesOnReplay(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	v := NewValidator(st, did.NetworkProd, 0)
 
-	land := func(d string, op *did.Operation, prev string) string {
+	land := func(d string, op *did.Operation) string {
 		t.Helper()
 		acc, err := v.CheckReplay(ctx, d, op, time.Now(), nil)
 		require.NoError(t, err)
-		_, err = st.AppendAfter(ctx, d, prev, acc.CID, op)
+		_, err = st.AppendAfter(ctx, acc.Request(d, op))
 		require.NoError(t, err)
 		return acc.CID
 	}
@@ -178,7 +178,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 	rej, ok := IsRejection(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, http.StatusBadRequest, rej.Status)
-	land(gd, gen, "")
+	land(gd, gen)
 
 	// A tombstone's services are the exact marker or none, replayed or not.
 	for label, services := range map[string]map[string]did.Service{
@@ -190,7 +190,7 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			k := newAppKey(t)
 			op, d := carGenesis(t, k)
-			ts := tombstone(k, t, land(d, op, ""), services)
+			ts := tombstone(k, t, land(d, op), services)
 			for entry, check := range map[string]func(context.Context, string, *did.Operation, time.Time, *time.Time) (*Accepted, error){
 				"submission": v.CheckSubmission, "replay": v.CheckReplay,
 			} {
@@ -206,18 +206,18 @@ func TestMarkerRulesOnReplay(t *testing.T) {
 	t.Run("on a person's tombstone", func(t *testing.T) {
 		k := newAppKey(t)
 		op, d := k.genesis(t, map[string]did.Service{})
-		head := land(d, op, "")
+		head := land(d, op)
 		ts := tombstone(k, t, head, deleteMarker("hard"))
 		_, err := v.CheckSubmission(ctx, d, ts, time.Now(), nil)
 		_, ok := IsRejection(err)
 		require.True(t, ok, "%v", err)
-		land(d, ts, head)
+		land(d, ts)
 	})
 
 	t.Run("replay still holds every other check", func(t *testing.T) {
 		k := newAppKey(t)
 		op, d := carGenesis(t, k)
-		head := land(d, op, "")
+		head := land(d, op)
 		ts := tombstone(k, t, head, deleteMarker("hard"))
 		ts.EffectiveAt = strPtr(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)) // after signing
 		_, err := v.CheckReplay(ctx, d, ts, time.Now(), nil)

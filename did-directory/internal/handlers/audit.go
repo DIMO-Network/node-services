@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
@@ -54,7 +55,7 @@ func (h *AuditHandler) Handle(c *fiber.Ctx) error {
 			"did":       rec.DID,
 			"cid":       rec.CID,
 			"operation": rec.Operation,
-			"createdAt": rec.CreatedAt,
+			"createdAt": did.FormatCreatedAt(rec.CreatedAt),
 		})
 	}
 

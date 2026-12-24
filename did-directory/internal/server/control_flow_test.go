@@ -15,7 +15,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
@@ -31,7 +31,7 @@ type flow struct {
 
 func newFlow(t *testing.T) *flow {
 	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
-	return &flow{t: t, app: New(cfg, store.NewMemoryStore(), zerolog.Nop())}
+	return &flow{t: t, app: New(cfg, storetest.Memory(t), zerolog.Nop())}
 }
 
 func (f *flow) key() (didkey.Signer, string) {

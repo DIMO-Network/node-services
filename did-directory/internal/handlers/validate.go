@@ -64,6 +64,13 @@ type Accepted struct {
 	HeadControlled bool
 }
 
+// Request is what the store needs to append op, the accepted operation, to the
+// log of didStr.
+func (a *Accepted) Request(didStr string, op *did.Operation) store.AppendRequest {
+	return store.AppendRequest{DID: didStr, ExpectedHead: a.ExpectedHead, CID: a.CID, Op: op, Class: a.Class,
+		Controller: a.Controller, ControllerHead: a.ControllerHead, HeadControlled: a.HeadControlled}
+}
+
 // Rejection is an operation the directory refuses, with the status and body
 // POST /:did answers it with. Every rejection follows from the operation, the
 // time and sunset it is judged at, and the stored logs of its DID and of the
@@ -150,7 +157,7 @@ func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation,
 // genesis) at the time at. It reads at most one row, the head of the controller
 // a controlReveal names.
 func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at time.Time, sunset *time.Time) (did.SignerClass, error) {
-	auth, err := did.Authorize(ctx, headReader{v.store}, head, op)
+	auth, err := did.Authorize(ctx, v.store, head, op)
 	var unread *did.HeadError
 	if errors.As(err, &unread) {
 		return "", err
@@ -162,20 +169,6 @@ func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at t
 		return "", refuse("", err)
 	}
 	return auth.Class, nil
-}
-
-// headReader reads the heads of DIDs from a store.
-type headReader struct{ store store.Store }
-
-func (r headReader) Head(ctx context.Context, didStr string) (*did.Operation, string, bool, error) {
-	rec, err := r.store.GetLatest(ctx, didStr)
-	if store.IsNotFound(err) {
-		return nil, "", false, nil
-	}
-	if err != nil {
-		return nil, "", false, err
-	}
-	return &rec.Operation, rec.CID, true, nil
 }
 
 func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
@@ -260,20 +253,32 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, err
 	}
 
-	// MAX_OPERATIONS_PER_DID, on a count, so a full log is refused without
-	// being read. A tombstone is still accepted on a full log, so a DID can
-	// always be deactivated: it is terminal, so the log ends at most one past
-	// the cap. The count is exact for the append that follows, which lands
-	// only while head is still the head; an operation that joined since head
-	// was read only raises it, and that append fails anyway.
+	// MAX_OPERATIONS_PER_DID and the byte budget, on sums the store keeps, so a
+	// full log is refused without being read. A tombstone is still accepted on a
+	// full log, so a DID can always be deactivated: it is terminal, so the log
+	// ends at most one past the cap. The sums are exact for the append that
+	// follows, which lands only while head is still the head; an operation that
+	// joined since head was read only raises them, and that append fails anyway.
 	if !op.IsTombstone() {
-		n, err := v.store.Count(ctx, didStr)
+		n, size, err := v.store.LogSize(ctx, didStr)
 		if err != nil {
-			return nil, fmt.Errorf("count operations: %w", err)
+			return nil, fmt.Errorf("size the operation log: %w", err)
 		}
 		if n >= v.maxOps {
 			return nil, reject(fiber.StatusUnprocessableEntity,
 				fmt.Sprintf("operation log is full: a DID holds at most %d operations", v.maxOps))
+		}
+		// The byte budget is for new operations alone: a mirror follows what the
+		// registry stored.
+		if submission {
+			encoded, err := json.Marshal(op)
+			if err != nil {
+				return nil, fmt.Errorf("encode operation: %w", err)
+			}
+			if size+int64(len(encoded)) > did.MaxLogBytes {
+				return nil, reject(fiber.StatusUnprocessableEntity,
+					fmt.Sprintf("operation log is full: a DID's operations hold at most %d bytes", did.MaxLogBytes))
+			}
 		}
 	}
 
@@ -299,19 +304,6 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 	for i, r := range records {
 		ops[i] = r.Operation
 	}
-	// The log's byte budget, on a new operation alone: a mirror follows what
-	// the registry stored. As with the count, a tombstone is still accepted.
-	if submission && !op.IsTombstone() {
-		size, err := encodedSize(append(ops, *op))
-		if err != nil {
-			return nil, err
-		}
-		if size > did.MaxLogBytes {
-			return nil, reject(fiber.StatusUnprocessableEntity,
-				fmt.Sprintf("operation log is full: a DID's operations hold at most %d bytes", did.MaxLogBytes))
-		}
-	}
-
 	state := did.ResolveControlState(didStr, ops)
 
 	if err := did.ValidateTransition(&current.Operation, state, op, at); err != nil {
@@ -331,17 +323,4 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		acc.Controller, acc.ControllerHead = r.Controller, r.ControllerHead
 	}
 	return acc, nil
-}
-
-// encodedSize sums the stored encodings of ops.
-func encodedSize(ops []did.Operation) (int, error) {
-	n := 0
-	for i := range ops {
-		data, err := json.Marshal(&ops[i])
-		if err != nil {
-			return 0, fmt.Errorf("encode operation: %w", err)
-		}
-		n += len(data)
-	}
-	return n, nil
 }

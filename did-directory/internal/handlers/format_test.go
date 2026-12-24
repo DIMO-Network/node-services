@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,13 +48,13 @@ func TestSubmit_DecodesStrictly(t *testing.T) {
 // registry refuses, and with the same words.
 func TestFormatRulesHoldOnReplay(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	v := NewValidator(st, did.NetworkProd, 0)
 	k := newAppKey(t)
 	gen, d := k.genesis(t, map[string]did.Service{})
 	acc, err := v.CheckReplay(ctx, d, gen, now, nil)
 	require.NoError(t, err)
-	require.NoError(t, errOf(st.AppendAfter(ctx, d, "", acc.CID, gen)))
+	require.NoError(t, errOf(st.AppendAfter(ctx, acc.Request(d, gen))))
 
 	update := func(edit func(*did.Operation)) *did.Operation {
 		op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{k.did}, VerificationMethods: map[string]string{"signing": k.did},
@@ -105,11 +105,11 @@ func TestFormatRulesHoldOnReplay(t *testing.T) {
 
 	// The same const1 genesis is what a const1 registry accepts, once. Sent
 	// again, it is an operation on a DID that exists.
-	st = store.NewMemoryStore()
+	st = storetest.Memory(t)
 	v = NewValidator(st, "const1", 0)
 	acc, err = v.CheckSubmission(ctx, foreignDID, foreign, now, nil)
 	require.NoError(t, err)
-	require.NoError(t, errOf(st.AppendAfter(ctx, foreignDID, "", acc.CID, foreign)))
+	require.NoError(t, errOf(st.AppendAfter(ctx, acc.Request(foreignDID, foreign))))
 	_, err = v.CheckSubmission(ctx, foreignDID, foreign, now, nil)
 	rej, ok := IsRejection(err)
 	require.True(t, ok, "%v", err)

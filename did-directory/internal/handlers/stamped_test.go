@@ -1,0 +1,119 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/gofiber/fiber/v2"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// failingStore answers every append with err.
+type failingStore struct {
+	store.Store
+	err error
+}
+
+func (s failingStore) AppendAfter(context.Context, store.AppendRequest) (*store.OperationRecord, error) {
+	return nil, s.err
+}
+
+// What the store decides at the time it stamps becomes the answer: a 400 for the
+// operation's fault, a 503 that asks for another try for the registry's, with no
+// more than the reason, and an error in the log for whoever is on call.
+func TestSubmit_StoreRefusals(t *testing.T) {
+	for name, c := range map[string]struct {
+		err        error
+		status     int
+		text       string
+		retryAfter string
+	}{
+		"after the sunset":   {&store.Refused{Err: did.ErrClassicalAfterSunset}, http.StatusBadRequest, did.ErrClassicalAfterSunset.Error(), ""},
+		"the controller":     {&store.Refused{Err: did.ErrStaleControllerHead}, http.StatusBadRequest, did.ErrStaleControllerHead.Error(), ""},
+		"the skew":           {&store.Refused{Err: errors.New("effectiveAt must be within 5m0s of the directory clock")}, http.StatusBadRequest, "effectiveAt must be within 5m0s of the directory clock", ""},
+		"the clocks":         {fmt.Errorf("%w: by 3s", store.ErrClockSkew), http.StatusServiceUnavailable, did.ErrClockSkew.Error(), "5"},
+		"the receipt key":    {fmt.Errorf("%w: seq 7", store.ErrReceiptKeyNotInForce), http.StatusServiceUnavailable, did.ErrReceiptKeyNotInForce.Error(), "5"},
+		"a database failure": {errors.New("connection refused"), http.StatusInternalServerError, "failed to store operation", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			app := fiber.New(fiber.Config{DisableStartupMessage: true})
+			app.Post("/:did", NewSubmitHandler(failingStore{storetest.Memory(t), c.err}, did.NetworkProd, 0, zerolog.New(&logged)).Handle)
+			op, d := newAppKey(t).genesis(t, map[string]did.Service{})
+			resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/"+d, bytes.NewReader(mustJSON(t, op))), -1)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			var body bytes.Buffer
+			_, err = body.ReadFrom(resp.Body)
+			require.NoError(t, err)
+
+			assert.Equal(t, c.status, resp.StatusCode)
+			assert.JSONEq(t, string(mustJSON(t, map[string]string{"error": c.text})), body.String())
+			assert.Equal(t, c.retryAfter, resp.Header.Get("Retry-After"))
+			if c.status == http.StatusBadRequest {
+				assert.Empty(t, logged.String())
+			} else {
+				assert.Contains(t, logged.String(), `"level":"error"`)
+				assert.Contains(t, logged.String(), c.err.Error())
+				assert.Contains(t, logged.String(), d)
+			}
+		})
+	}
+}
+
+// The sunset that a submission is held to is the one in the store, from the
+// request after it was applied on.
+func TestSubmit_SunsetInForce(t *testing.T) {
+	fx := storetest.New(t)
+	f := newFixtureWith(t, fx.Memory(t), 0)
+	k, pq := newAppKey(t), newPQKey(t)
+	op, d := k.genesis(t, map[string]did.Service{})
+	status, body := f.postOp("/"+d, op)
+	require.Equal(t, http.StatusOK, status, string(body))
+	head := cidOf(t, body)
+
+	past := time.Now().UTC().Add(-time.Minute).Format("2006-01-02T15:04:05Z")
+	_, err := f.st.ApplyEntry(context.Background(), fx.Sign(did.KindSunset, &past, nil, nil), false)
+	require.NoError(t, err)
+	late := k.sign(t, after(person(pq.did), did.OpTypeCreate, head))
+	// It does not get as far as the store's locks, nor past them.
+	for _, st := range []store.Store{f.st, failingStore{f.st, errors.New("the store was asked to append")}} {
+		status, body = newFixtureWith(t, st, 0).postOp("/"+d, late)
+		assert.Equal(t, http.StatusBadRequest, status)
+		assert.JSONEq(t, `{"error":"`+did.ErrClassicalAfterSunset.Error()+`"}`, string(body))
+	}
+
+	locked := pq.sign(t, person(pq.did))
+	d, err = did.DeriveFromGenesis(locked)
+	require.NoError(t, err)
+	status, body = f.postOp("/"+d, locked)
+	assert.Equal(t, http.StatusOK, status, string(body))
+	fx.Verify(t, exported(t, f))
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return raw
+}
+
+// exported is the whole log as /export serves it.
+func exported(t *testing.T, f *fixture) []did.Line {
+	t.Helper()
+	status, body := f.get("/export")
+	require.Equal(t, http.StatusOK, status)
+	return decodeLines(t, body)
+}

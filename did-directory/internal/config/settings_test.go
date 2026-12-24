@@ -9,11 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestMain names a network for every test that is not about it: LoadConfig
-// needs one.
+// TestMain names a network and root keys for every test that is not about them:
+// LoadConfig needs both.
 func TestMain(m *testing.M) {
-	if err := os.Setenv("REGISTRY_NETWORK", "prod"); err != nil {
-		panic(err)
+	for name, value := range map[string]string{"REGISTRY_NETWORK": "prod", "REGISTRY_ROOT_KEYS": rootKeysJSON(1)} {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
 	}
 	os.Exit(m.Run())
 }

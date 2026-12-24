@@ -6,165 +6,443 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 )
 
-var errNotFound = errors.New("not found")
-
-// IsNotFound checks if an error is a not-found error.
-func IsNotFound(err error) bool {
-	return errors.Is(err, errNotFound)
-}
-
 // PostgresStore implements Store using PostgreSQL.
 type PostgresStore struct {
 	pool *pgxpool.Pool
+	opts Options
 	log  zerolog.Logger
+	// state is the last one folded. See folded for when it still holds.
+	state atomic.Pointer[folded]
 	// lastAcquire is pool.Stat().AcquireCount() at the previous Busy probe.
 	lastAcquire atomic.Int64
 }
 
-// NewPostgresStore creates a new PostgreSQL-backed store.
-func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (*PostgresStore, error) {
+// NewPostgresStore creates a new PostgreSQL-backed store. It fails when the
+// database holds records of the format before receipts, and when the registry
+// entries it holds don't fit opts.
+func NewPostgresStore(ctx context.Context, connStr string, opts Options, log zerolog.Logger) (*PostgresStore, error) {
 	pool, err := pgxpool.New(ctx, connStr)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool new: %w", err)
 	}
 
-	if err := pool.Ping(ctx); err != nil {
-		return nil, fmt.Errorf("pgxpool ping: %w", err)
-	}
-
 	s := &PostgresStore{
 		pool: pool,
+		opts: opts,
 		log:  log.With().Str("component", "postgres_store").Logger(),
 	}
-
-	if err := s.ensureSchema(ctx); err != nil {
-		return nil, fmt.Errorf("ensure schema: %w", err)
+	if err := s.open(ctx); err != nil {
+		pool.Close()
+		return nil, err
 	}
-
 	return s, nil
 }
 
+func (s *PostgresStore) open(ctx context.Context) error {
+	if err := s.pool.Ping(ctx); err != nil {
+		return fmt.Errorf("pgxpool ping: %w", err)
+	}
+	if err := s.ensureSchema(ctx); err != nil {
+		return fmt.Errorf("ensure schema: %w", err)
+	}
+	if _, err := s.Registry(ctx); err != nil {
+		return fmt.Errorf("read the registry entries: %w", err)
+	}
+	return nil
+}
+
+// schema is the tables of an empty database. registry_entries takes its seqs
+// from the sequence of operations, so the two make one order.
+//
+// receipt_key_n is the number of the entry that authorized the key of the row's
+// receipt. It answers up to which seq a key has signed.
+const schema = `
+	CREATE TABLE IF NOT EXISTS operations (
+		seq           BIGSERIAL PRIMARY KEY,
+		did           TEXT NOT NULL,
+		cid           TEXT NOT NULL,
+		operation     JSONB NOT NULL,
+		created_at    TIMESTAMPTZ NOT NULL,
+		op_bytes      INT NOT NULL,
+		pq_sunset     TEXT,
+		receipt       TEXT NOT NULL,
+		receipt_key_n BIGINT NOT NULL,
+		UNIQUE(did, cid)
+	);
+	CREATE INDEX IF NOT EXISTS idx_operations_did ON operations(did);
+	CREATE INDEX IF NOT EXISTS idx_operations_seq ON operations(seq);
+	CREATE INDEX IF NOT EXISTS idx_operations_receipt_key ON operations(receipt_key_n, seq);
+	CREATE TABLE IF NOT EXISTS registry_entries (
+		seq           BIGINT PRIMARY KEY,
+		n             BIGINT UNIQUE NOT NULL,
+		entry         TEXT NOT NULL,
+		created_at    TIMESTAMPTZ NOT NULL,
+		receipt       TEXT NOT NULL,
+		receipt_key_n BIGINT NOT NULL
+	);
+`
+
+// addReceipts gives a table from before receipts the columns of schema. It
+// works on an empty one only: no row has a value for them, nor could be given
+// one, as nobody but the registry of the time could have signed its receipt.
+const addReceipts = `
+	ALTER TABLE operations
+		ADD COLUMN IF NOT EXISTS op_bytes INT NOT NULL,
+		ADD COLUMN IF NOT EXISTS pq_sunset TEXT,
+		ADD COLUMN IF NOT EXISTS receipt TEXT NOT NULL,
+		ADD COLUMN IF NOT EXISTS receipt_key_n BIGINT NOT NULL,
+		ALTER COLUMN created_at DROP DEFAULT;
+`
+
+// errOldStore is what the operator of a database from before receipts reads.
+var errOldStore = errors.New("the operations table holds records of the format before receipts and registry entries. " +
+	"None of them is valid in this format, and none was changed. Reset the registry: give it an empty database and start " +
+	"its log with registry entry 1. A mirror's database is emptied too, and it replays the new log")
+
+// ensureSchema makes the tables, all or none of them. The lock is for processes
+// that start at once on an empty database.
 func (s *PostgresStore) ensureSchema(ctx context.Context) error {
-	query := `
-		CREATE TABLE IF NOT EXISTS operations (
-			seq         BIGSERIAL PRIMARY KEY,
-			did         TEXT NOT NULL,
-			cid         TEXT NOT NULL,
-			operation   JSONB NOT NULL,
-			created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			UNIQUE(did, cid)
-		);
-		CREATE INDEX IF NOT EXISTS idx_operations_did ON operations(did);
-		CREATE INDEX IF NOT EXISTS idx_operations_seq ON operations(seq);
-	`
-	_, err := s.pool.Exec(ctx, query)
-	return err
-}
-
-// seqOrderLock is the advisory lock every append takes for its insert and
-// commit. BIGSERIAL hands out numbers at insert, not at commit, so two
-// appends running at once could commit seq 11 before seq 10; a reader paging
-// /export by seq would then move its cursor past 10 for good. Holding one
-// lock from nextval to commit makes commit order equal seq order. It is taken
-// after the per-DID lock, never before, so the two cannot deadlock.
-const seqOrderLock = "did-directory:seq-order"
-
-func (s *PostgresStore) AppendAfter(ctx context.Context, didStr string, expectedHead string, cid string, op *did.Operation) (int64, error) {
-	opJSON, err := json.Marshal(op)
-	if err != nil {
-		return 0, fmt.Errorf("marshal operation: %w", err)
-	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Serialize writers for this DID. The conflict is between two rows that do
-	// not exist yet, so no row lock — and no UNIQUE(did,cid), since the rival
-	// operations carry different CIDs — can catch it.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, didStr); err != nil {
-		return 0, fmt.Errorf("lock did: %w", err)
-	}
-
-	var head string
-	err = tx.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, didStr).Scan(&head)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("query head: %w", err)
-	}
-	if head != expectedHead {
-		return 0, ErrHeadChanged
-	}
-
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, seqOrderLock); err != nil {
-		return 0, fmt.Errorf("lock seq order: %w", err)
-	}
-
-	var seq int64
-	if err := tx.QueryRow(ctx, `INSERT INTO operations (did, cid, operation) VALUES ($1, $2, $3) RETURNING seq`, didStr, cid, opJSON).Scan(&seq); err != nil {
-		return 0, fmt.Errorf("insert operation: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit: %w", err)
-	}
-	return seq, nil
-}
-
-func (s *PostgresStore) Replicate(ctx context.Context, rec OperationRecord, expectedHead string) error {
-	opJSON, err := json.Marshal(rec.Operation)
-	if err != nil {
-		return fmt.Errorf("marshal operation: %w", err)
-	}
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	// The same locks, in the same order, as AppendAfter: two mirror replicas
-	// sharing one database then cannot both land a record.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, rec.DID); err != nil {
-		return fmt.Errorf("lock did: %w", err)
+	if err := lock(ctx, tx, "did-directory:schema"); err != nil {
+		return err
 	}
-	var head string
-	err = tx.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, rec.DID).Scan(&head)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("query head: %w", err)
+	// An ALTER TABLE waits for every reader, even if it has nothing to add. So
+	// it is only for the table that needs it.
+	var old bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('operations') IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('operations') AND attname = 'receipt' AND NOT attisdropped)`,
+	).Scan(&old); err != nil {
+		return fmt.Errorf("look for an old table: %w", err)
+	}
+	if old {
+		var pg *pgconn.PgError
+		_, err := tx.Exec(ctx, addReceipts)
+		if errors.As(err, &pg) && pg.Code == "23502" { // not_null_violation: there are rows
+			return errOldStore
+		}
+		if err != nil {
+			return fmt.Errorf("add the receipt columns: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, schema); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// seqOrderLock is the advisory lock every write takes, from before it reads
+// the end of the log until its commit. The time, the entries in force and the
+// next seq that a record is judged and signed with are then still the right ones
+// when it becomes visible. A sequence alone hands out numbers at insert, not at
+// commit, so two appends running at once could commit seq 11 before seq 10; a
+// reader paging /export by seq would then move its cursor past 10 for good.
+//
+// It is taken after the per-DID lock, never before, so the two cannot deadlock.
+const seqOrderLock = "did-directory:seq-order"
+
+func lock(ctx context.Context, tx pgx.Tx, name string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, name); err != nil {
+		return fmt.Errorf("lock %s: %w", name, err)
+	}
+	return nil
+}
+
+// begin starts a write. READ COMMITTED is asked for by name, whatever the
+// database's default is: each statement then sees all that was committed before
+// it. In a stricter mode every statement would see the database as it was before
+// the transaction waited for its locks, and would miss the record it waited for.
+func (s *PostgresStore) begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("begin: %w", err)
+	}
+	return tx, nil
+}
+
+// lockLog takes the locks for a write to a DID's log, and checks that the log's
+// head is still expectedHead.
+func (s *PostgresStore) lockLog(ctx context.Context, tx pgx.Tx, didStr, expectedHead string) error {
+	// Serialize writers for this DID. The conflict is between two rows that do
+	// not exist yet, so no row lock — and no UNIQUE(did,cid), since the rival
+	// operations carry different CIDs — can catch it.
+	if err := lock(ctx, tx, didStr); err != nil {
+		return err
+	}
+	head, err := headCID(ctx, tx, didStr)
+	if err != nil {
+		return err
 	}
 	if head != expectedHead {
 		return ErrHeadChanged
 	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, seqOrderLock); err != nil {
-		return fmt.Errorf("lock seq order: %w", err)
-	}
-	var headSeq int64
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM operations`).Scan(&headSeq); err != nil {
-		return fmt.Errorf("query head seq: %w", err)
-	}
-	if rec.Seq <= headSeq {
-		return ErrSeqOrder
-	}
+	return lock(ctx, tx, seqOrderLock)
+}
 
-	if _, err := tx.Exec(ctx, `INSERT INTO operations (seq, did, cid, operation, created_at) VALUES ($1, $2, $3, $4, $5)`,
-		rec.Seq, rec.DID, rec.CID, opJSON, rec.CreatedAt); err != nil {
+// headCID is the CID of a DID's latest operation, "" if there is none.
+func headCID(ctx context.Context, q querier, didStr string) (string, error) {
+	var cid string
+	err := q.QueryRow(ctx, `SELECT cid FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, didStr).Scan(&cid)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("query head: %w", err)
+	}
+	return cid, nil
+}
+
+// moment reads the end of the log. The caller holds the seq-order lock.
+func (s *PostgresStore) moment(ctx context.Context, tx pgx.Tx) (*moment, error) {
+	var (
+		m       moment
+		last    *time.Time
+		receipt string
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT clock_timestamp(),
+			COALESCE(GREATEST((SELECT MAX(seq) FROM operations), (SELECT MAX(seq) FROM registry_entries)), 0),
+			GREATEST((SELECT created_at FROM operations ORDER BY seq DESC LIMIT 1),
+				(SELECT created_at FROM registry_entries ORDER BY seq DESC LIMIT 1)),
+			COALESCE((SELECT receipt FROM registry_entries ORDER BY n DESC LIMIT 1), '')`,
+	).Scan(&m.clock, &m.head, &last, &receipt)
+	m.pod = s.opts.now()
+	if err != nil {
+		return nil, fmt.Errorf("read the end of the log: %w", err)
+	}
+	if last != nil {
+		m.last = *last
+	}
+	if m.state, err = s.stateOf(ctx, tx, receipt); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// stateOf returns the state after the entry whose receipt is given, the last
+// one that q sees. It reads and folds the entries only if that is a new one.
+func (s *PostgresStore) stateOf(ctx context.Context, q querier, receipt string) (*did.RegistryState, error) {
+	if f := s.state.Load(); f != nil && f.receipt == receipt {
+		return f.state, nil
+	}
+	entries, err := readEntries(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	state, err := s.opts.fold(ctx, pgRecords{q}, entries)
+	if err != nil {
+		return nil, err
+	}
+	s.state.Store(&folded{receipt: lastReceipt(entries), state: state})
+	return state, nil
+}
+
+// nextSeq takes the next seq from the sequence. It must be above head, the
+// highest seq in use: a database that was copied without its sequences would
+// otherwise put a record in a gap below the end, where every reader has passed.
+func nextSeq(ctx context.Context, tx pgx.Tx, head int64) (int64, error) {
+	for {
+		var seq int64
+		if err := tx.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('operations', 'seq'))`).Scan(&seq); err != nil {
+			return 0, fmt.Errorf("take the next seq: %w", err)
+		}
+		if seq > head {
+			return seq, nil
+		}
+		if err := passSeq(ctx, tx, head); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// passSeq moves the sequence on, so that it next hands out a seq above seq. The
+// caller holds the seq-order lock, and seq is not below any in use. No rollback
+// takes this back, so the seq that a record asks for is passed only once the
+// record is accepted.
+func passSeq(ctx context.Context, tx pgx.Tx, seq int64) error {
+	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('operations', 'seq'), $1)`, seq); err != nil {
+		return fmt.Errorf("advance seq: %w", err)
+	}
+	return nil
+}
+
+func insertOperation(ctx context.Context, tx pgx.Tx, r *OperationRecord, keyN int64) error {
+	opJSON, err := json.Marshal(&r.Operation)
+	if err != nil {
+		return fmt.Errorf("marshal operation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO operations
+			(seq, did, cid, operation, created_at, op_bytes, pq_sunset, receipt, receipt_key_n)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		r.Seq, r.DID, r.CID, opJSON, r.CreatedAt, len(opJSON), r.PQSunset, r.Receipt, keyN); err != nil {
 		return fmt.Errorf("insert operation: %w", err)
 	}
-	// An explicit seq leaves the BIGSERIAL sequence behind. Move it up, so a
-	// mirror promoted to central registry numbers its next append above
-	// every seq it replicated. rec.Seq is above every row, so this is safe
-	// even where the sequence was further on.
-	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('operations', 'seq'), $1)`, rec.Seq); err != nil {
-		return fmt.Errorf("advance seq: %w", err)
+	return nil
+}
+
+func insertEntry(ctx context.Context, tx pgx.Tx, r *EntryRecord, keyN int64) error {
+	entry, err := json.Marshal(&r.Entry)
+	if err != nil {
+		return fmt.Errorf("marshal entry: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO registry_entries (seq, n, entry, created_at, receipt, receipt_key_n)
+			VALUES ($1, $2, $3, $4, $5, $6)`,
+		r.Seq, r.Entry.Entry.N, string(entry), r.CreatedAt, r.Receipt, keyN); err != nil {
+		return fmt.Errorf("insert entry: %w", err)
+	}
+	return nil
+}
+
+// AppendAfter's order is what makes its record one that every mirror takes.
+// Each step relies on the locks taken first and on what the steps before read.
+func (s *PostgresStore) AppendAfter(ctx context.Context, req AppendRequest) (*OperationRecord, error) {
+	if s.opts.ReceiptKey == nil {
+		return nil, errNoReceiptKey
+	}
+	if err := req.check(); err != nil {
+		return nil, err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.lockLog(ctx, tx, req.DID, req.ExpectedHead); err != nil {
+		return nil, err
+	}
+	m, err := s.moment(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	// Under the seq-order lock no other DID's head can move either.
+	controllerHead, err := s.controllerHead(ctx, tx, &req)
+	if err != nil {
+		return nil, err
+	}
+	at, err := s.opts.admit(&req, m, controllerHead)
+	if err != nil {
+		return nil, err
+	}
+	seq, err := nextSeq(ctx, tx, m.head)
+	if err != nil {
+		return nil, err
+	}
+	rec, keyN, err := s.opts.seal(ctx, &req, m.state, seq, at)
+	if err != nil {
+		return nil, err
+	}
+	if err := insertOperation(ctx, tx, rec, keyN); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return rec, nil
+}
+
+func (s *PostgresStore) controllerHead(ctx context.Context, tx pgx.Tx, req *AppendRequest) (string, error) {
+	if req.Controller == "" {
+		return "", nil
+	}
+	return headCID(ctx, tx, req.Controller)
+}
+
+func (s *PostgresStore) ApplyEntry(ctx context.Context, e did.SignedEntry, afterRestore bool) (*EntryRecord, error) {
+	if s.opts.ReceiptKey == nil {
+		return nil, errNoReceiptKey
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := lock(ctx, tx, seqOrderLock); err != nil {
+		return nil, err
+	}
+	m, err := s.moment(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if h, ok := m.state.HashAt(e.Entry.N); ok && h == e.Entry.Hash() {
+		return nil, ErrEntryHeld
+	}
+	at, err := m.stamp()
+	if err != nil {
+		return nil, err
+	}
+	free, err := nextSeq(ctx, tx, m.head)
+	if err != nil {
+		return nil, err
+	}
+	seq := entrySeq(&e.Entry, free, afterRestore)
+	after, err := next(ctx, pgRecords{tx}, m.state, &e, seq, at)
+	if err != nil {
+		return nil, err
+	}
+	rec, keyN, err := s.opts.sealEntry(ctx, e, m.state, after, seq, at)
+	if err != nil {
+		return nil, err
+	}
+	if seq != free {
+		if err := passSeq(ctx, tx, seq); err != nil {
+			return nil, err
+		}
+	}
+	if err := insertEntry(ctx, tx, rec, keyN); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return rec, nil
+}
+
+// Replicate takes AppendAfter's locks in the same order, so two mirror replicas
+// sharing one database cannot both land a record, whatever each was fed.
+func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req AppendRequest, entryN int64) error {
+	req.DID, req.CID, req.Op = line.DID, line.CID, &line.Operation
+	if err := req.check(); err != nil {
+		return err
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.lockLog(ctx, tx, req.DID, req.ExpectedHead); err != nil {
+		return err
+	}
+	m, err := s.moment(ctx, tx)
+	if err != nil {
+		return err
+	}
+	controllerHead, err := s.controllerHead(ctx, tx, &req)
+	if err != nil {
+		return err
+	}
+	rec, keyN, err := m.replicated(&line, &req, entryN, controllerHead)
+	if err != nil {
+		return err
+	}
+	if err := insertOperation(ctx, tx, rec, keyN); err != nil {
+		return err
+	}
+	// The explicit seq leaves the sequence behind. A mirror promoted to central
+	// registry numbers its next record above every one it replicated.
+	if err := passSeq(ctx, tx, rec.Seq); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
@@ -172,76 +450,193 @@ func (s *PostgresStore) Replicate(ctx context.Context, rec OperationRecord, expe
 	return nil
 }
 
-// HeadSeq reads the seq primary key's last entry.
+func (s *PostgresStore) ReplicateEntry(ctx context.Context, line did.EntryLine) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := lock(ctx, tx, seqOrderLock); err != nil {
+		return err
+	}
+	m, err := s.moment(ctx, tx)
+	if err != nil {
+		return err
+	}
+	rec, keyN, err := m.replicatedEntry(ctx, pgRecords{tx}, &line)
+	if err != nil {
+		return err
+	}
+	if err := insertEntry(ctx, tx, rec, keyN); err != nil {
+		return err
+	}
+	if err := passSeq(ctx, tx, rec.Seq); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// querier is a pool or a transaction.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// pgRecords are the records q sees.
+type pgRecords struct{ q querier }
+
+func (r pgRecords) headBelow(ctx context.Context, seq int64) (int64, error) {
+	return r.max(ctx, `SELECT COALESCE(GREATEST(
+		(SELECT MAX(seq) FROM operations WHERE seq < $1),
+		(SELECT MAX(seq) FROM registry_entries WHERE seq < $1)), 0)`, seq)
+}
+
+func (r pgRecords) signedBelow(ctx context.Context, seq, keyN int64) (int64, error) {
+	return r.max(ctx, `SELECT COALESCE(GREATEST(
+		(SELECT MAX(seq) FROM operations WHERE receipt_key_n = $2 AND seq < $1),
+		(SELECT MAX(seq) FROM registry_entries WHERE receipt_key_n = $2 AND seq < $1)), 0)`, seq, keyN)
+}
+
+func (r pgRecords) max(ctx context.Context, sql string, args ...any) (int64, error) {
+	var seq int64
+	if err := r.q.QueryRow(ctx, sql, args...).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("query the records before an entry: %w", err)
+	}
+	return seq, nil
+}
+
+func (s *PostgresStore) Registry(ctx context.Context) (*did.RegistryState, error) {
+	var receipt string
+	err := s.pool.QueryRow(ctx, `SELECT receipt FROM registry_entries ORDER BY n DESC LIMIT 1`).Scan(&receipt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("query the last registry entry: %w", err)
+	}
+	return s.stateOf(ctx, s.pool, receipt)
+}
+
+func (s *PostgresStore) Entries(ctx context.Context) ([]EntryRecord, error) {
+	return readEntries(ctx, s.pool)
+}
+
+func readEntries(ctx context.Context, q querier) ([]EntryRecord, error) {
+	rows, err := q.Query(ctx, `SELECT seq, entry, created_at, receipt FROM registry_entries ORDER BY n`)
+	if err != nil {
+		return nil, fmt.Errorf("query registry entries: %w", err)
+	}
+	defer rows.Close()
+
+	entries := []EntryRecord{}
+	for rows.Next() {
+		var (
+			rec   EntryRecord
+			entry string
+		)
+		if err := rows.Scan(&rec.Seq, &entry, &rec.CreatedAt, &rec.Receipt); err != nil {
+			return nil, fmt.Errorf("scan entry: %w", err)
+		}
+		if err := rec.read(entry); err != nil {
+			return nil, err
+		}
+		entries = append(entries, rec)
+	}
+	return entries, rows.Err()
+}
+
+// read sets what a row holds in another form than the record does.
+func (r *EntryRecord) read(entry string) error {
+	r.CreatedAt = r.CreatedAt.UTC()
+	if err := json.Unmarshal([]byte(entry), &r.Entry); err != nil {
+		return fmt.Errorf("unmarshal entry at seq %d: %w", r.Seq, err)
+	}
+	return nil
+}
+
+func (r *OperationRecord) read(operation []byte) error {
+	// The process's zone must not leak into what is served: a mirror
+	// serves the same instant, and it may run in another zone.
+	r.CreatedAt = r.CreatedAt.UTC()
+	if err := json.Unmarshal(operation, &r.Operation); err != nil {
+		return fmt.Errorf("unmarshal operation: %w", err)
+	}
+	return nil
+}
+
 func (s *PostgresStore) HeadSeq(ctx context.Context) (int64, error) {
 	var seq int64
-	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(MAX(seq), 0) FROM operations`).Scan(&seq); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT COALESCE(GREATEST(
+			(SELECT MAX(seq) FROM operations), (SELECT MAX(seq) FROM registry_entries)), 0)`).Scan(&seq); err != nil {
 		return 0, fmt.Errorf("query head seq: %w", err)
 	}
 	return seq, nil
 }
 
+func (s *PostgresStore) Now(ctx context.Context) (time.Time, error) {
+	var now time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("query the clock: %w", err)
+	}
+	return now.UTC(), nil
+}
+
+// opColumns are what scanOperation reads.
+const opColumns = `seq, did, cid, operation, created_at, pq_sunset, receipt`
+
+func scanOperation(row pgx.Row) (*OperationRecord, error) {
+	var (
+		rec    OperationRecord
+		opJSON []byte
+	)
+	if err := row.Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt, &rec.PQSunset, &rec.Receipt); err != nil {
+		return nil, fmt.Errorf("scan row: %w", err)
+	}
+	return &rec, rec.read(opJSON)
+}
+
 func (s *PostgresStore) GetLatest(ctx context.Context, didStr string) (*OperationRecord, error) {
-	query := `SELECT seq, did, cid, operation, created_at FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`
-
-	var rec OperationRecord
-	var opJSON []byte
-
-	err := s.pool.QueryRow(ctx, query, didStr).Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt)
+	rec, err := scanOperation(s.pool.QueryRow(ctx,
+		`SELECT `+opColumns+` FROM operations WHERE did = $1 ORDER BY seq DESC LIMIT 1`, didStr))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query latest: %w", err)
 	}
-	rec.CreatedAt = rec.CreatedAt.UTC()
+	return rec, nil
+}
 
-	if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
-		return nil, fmt.Errorf("unmarshal operation: %w", err)
-	}
-
-	return &rec, nil
+func (s *PostgresStore) Head(ctx context.Context, didStr string) (*did.Operation, string, bool, error) {
+	return headOf(s.GetLatest(ctx, didStr))
 }
 
 func (s *PostgresStore) GetLog(ctx context.Context, didStr string) ([]OperationRecord, error) {
-	query := `SELECT seq, did, cid, operation, created_at FROM operations WHERE did = $1 ORDER BY seq ASC`
-
-	rows, err := s.pool.Query(ctx, query, didStr)
+	rows, err := s.pool.Query(ctx, `SELECT `+opColumns+` FROM operations WHERE did = $1 ORDER BY seq ASC`, didStr)
 	if err != nil {
 		return nil, fmt.Errorf("query log: %w", err)
 	}
 	defer rows.Close()
 
-	var records []OperationRecord
+	records := []OperationRecord{}
 	for rows.Next() {
-		var rec OperationRecord
-		var opJSON []byte
-		if err := rows.Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scan row: %w", err)
+		rec, err := scanOperation(rows)
+		if err != nil {
+			return nil, err
 		}
-		// The process's zone must not leak into what is served: a mirror
-		// serves the same instant, and it may run in another zone.
-		rec.CreatedAt = rec.CreatedAt.UTC()
-		if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
-			return nil, fmt.Errorf("unmarshal operation: %w", err)
-		}
-		records = append(records, rec)
+		records = append(records, *rec)
 	}
-
-	if records == nil {
-		records = []OperationRecord{}
-	}
-
 	return records, rows.Err()
 }
 
-// Count runs on the did index; no operation is read or decoded.
-func (s *PostgresStore) Count(ctx context.Context, didStr string) (int, error) {
-	var n int64
-	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*) FROM operations WHERE did = $1`, didStr).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count operations: %w", err)
+// LogSize runs on the did index; no operation is decoded.
+func (s *PostgresStore) LogSize(ctx context.Context, didStr string) (int, int64, error) {
+	var ops, bytes int64
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(op_bytes), 0) FROM operations WHERE did = $1`, didStr).Scan(&ops, &bytes); err != nil {
+		return 0, 0, fmt.Errorf("size the log: %w", err)
 	}
-	return int(n), nil
+	return int(ops), bytes, nil
 }
 
 func (s *PostgresStore) Exists(ctx context.Context, didStr string) (bool, error) {
@@ -251,36 +646,50 @@ func (s *PostgresStore) Exists(ctx context.Context, didStr string) (bool, error)
 	return exists, err
 }
 
-func (s *PostgresStore) Export(ctx context.Context, afterSeq int64, limit int) ([]OperationRecord, error) {
-	query := `SELECT seq, did, cid, operation, created_at FROM operations WHERE seq > $1 ORDER BY seq ASC LIMIT $2`
-
-	rows, err := s.pool.Query(ctx, query, afterSeq, limit)
+// Export reads both tables in one statement, which sees one moment. Between two
+// statements an operation and then an entry could be stored, and a reader who
+// got the entry alone would pass the operation for good.
+func (s *PostgresStore) Export(ctx context.Context, afterSeq int64, limit int) ([]did.Line, error) {
+	rows, err := s.pool.Query(ctx, `
+		(SELECT `+opColumns+`, NULL::text AS entry FROM operations WHERE seq > $1 ORDER BY seq LIMIT $2)
+		UNION ALL
+		(SELECT seq, NULL, NULL, NULL, created_at, NULL, receipt, entry FROM registry_entries WHERE seq > $1 ORDER BY seq LIMIT $2)
+		ORDER BY seq LIMIT $2`, afterSeq, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query export: %w", err)
 	}
 	defer rows.Close()
 
-	var records []OperationRecord
+	lines := []did.Line{}
 	for rows.Next() {
-		var rec OperationRecord
-		var opJSON []byte
-		if err := rows.Scan(&rec.Seq, &rec.DID, &rec.CID, &opJSON, &rec.CreatedAt); err != nil {
+		var (
+			seq               int64
+			didStr, cid       *string
+			opJSON            []byte
+			createdAt         time.Time
+			receipt           string
+			sunset, entryJSON *string
+		)
+		if err := rows.Scan(&seq, &didStr, &cid, &opJSON, &createdAt, &sunset, &receipt, &entryJSON); err != nil {
 			return nil, fmt.Errorf("scan row: %w", err)
 		}
-		// The process's zone must not leak into what is served: a mirror
-		// serves the same instant, and it may run in another zone.
-		rec.CreatedAt = rec.CreatedAt.UTC()
-		if err := json.Unmarshal(opJSON, &rec.Operation); err != nil {
-			return nil, fmt.Errorf("unmarshal operation: %w", err)
+		if entryJSON != nil {
+			rec := EntryRecord{Seq: seq, CreatedAt: createdAt, Receipt: receipt}
+			if err := rec.read(*entryJSON); err != nil {
+				return nil, err
+			}
+			line := rec.Line()
+			lines = append(lines, did.Line{Entry: &line})
+			continue
 		}
-		records = append(records, rec)
+		rec := OperationRecord{Seq: seq, DID: *didStr, CID: *cid, CreatedAt: createdAt, PQSunset: sunset, Receipt: receipt}
+		if err := rec.read(opJSON); err != nil {
+			return nil, err
+		}
+		line := rec.Line()
+		lines = append(lines, did.Line{Op: &line})
 	}
-
-	if records == nil {
-		records = []OperationRecord{}
-	}
-
-	return records, rows.Err()
+	return lines, rows.Err()
 }
 
 // Busy reports whether the pool is saturated and still working: every

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/mldsa"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"gopkg.in/yaml.v3"
 )
@@ -29,6 +32,22 @@ type Settings struct {
 	// made for another network is refused, so a mirror with the wrong one
 	// halts on the first.
 	RegistryNetwork string `yaml:"REGISTRY_NETWORK"`
+
+	// RegistryRootKeys is the JSON list of the root keys that this process
+	// trusts to sign registry entries (did.ParseRootPins), and
+	// RegistryRootKeysFile a file that holds it. One of the two is required, on
+	// a mirror too: nothing that the registry serves can replace it.
+	RegistryRootKeys     string `yaml:"REGISTRY_ROOT_KEYS"`
+	RegistryRootKeysFile string `yaml:"REGISTRY_ROOT_KEYS_FILE"`
+	// ReceiptKeySeedFile holds the 32-byte ML-DSA-65 seed of the registry's
+	// receipt key, in hex. It is for a registry outside AWS and for local runs:
+	// prod refuses it, and so does a mirror, which signs no receipts.
+	ReceiptKeySeedFile string `yaml:"RECEIPT_KEY_SEED_FILE"`
+
+	// RootPins and ReceiptKey are the parsed forms LoadConfig fills in.
+	// ReceiptKey is nil without a seed.
+	RootPins   []did.RootPin `yaml:"-"`
+	ReceiptKey didkey.Signer `yaml:"-"`
 
 	// UpstreamURL, when set, runs the directory as a verified read-only
 	// mirror of the central registry at that URL: it pulls GET /export,
@@ -154,6 +173,9 @@ func LoadConfig(path string) (*Settings, error) {
 		name string
 		dst  *string
 	}{
+		{"REGISTRY_ROOT_KEYS", &s.RegistryRootKeys},
+		{"REGISTRY_ROOT_KEYS_FILE", &s.RegistryRootKeysFile},
+		{"RECEIPT_KEY_SEED_FILE", &s.ReceiptKeySeedFile},
 		{"RATE_LIMIT_RPS", &s.RateLimitRPS},
 		{"RATE_LIMIT_BURST", &s.RateLimitBurst},
 		{"WRITE_RATE_LIMIT_RPS", &s.WriteRateLimitRPS},
@@ -197,6 +219,10 @@ func LoadConfig(path string) (*Settings, error) {
 		return nil, fmt.Errorf("REGISTRY_NETWORK: %w", err)
 	}
 
+	if err := s.loadRegistryKeys(); err != nil {
+		return nil, err
+	}
+
 	if s.UpstreamURL != "" {
 		u, err := url.Parse(s.UpstreamURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -212,4 +238,57 @@ func LoadConfig(path string) (*Settings, error) {
 	}
 
 	return s, nil
+}
+
+// loadRegistryKeys fills in RootPins and ReceiptKey.
+func (s *Settings) loadRegistryKeys() error {
+	name, roots := "REGISTRY_ROOT_KEYS", []byte(s.RegistryRootKeys)
+	switch {
+	case s.RegistryRootKeys != "" && s.RegistryRootKeysFile != "":
+		return errors.New("REGISTRY_ROOT_KEYS and REGISTRY_ROOT_KEYS_FILE are both set: set one")
+	case s.RegistryRootKeysFile != "":
+		var err error
+		name = "REGISTRY_ROOT_KEYS_FILE"
+		if roots, err = os.ReadFile(s.RegistryRootKeysFile); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	case s.RegistryRootKeys == "":
+		return errors.New("REGISTRY_ROOT_KEYS or REGISTRY_ROOT_KEYS_FILE is required: the root keys that sign the registry's entries")
+	}
+	var err error
+	if s.RootPins, err = did.ParseRootPins(roots); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+
+	if s.ReceiptKeySeedFile == "" {
+		return nil
+	}
+	if s.UpstreamURL != "" {
+		return errors.New("RECEIPT_KEY_SEED_FILE is set on a mirror (UPSTREAM_URL): a mirror signs no receipts")
+	}
+	if s.RegistryNetwork == did.NetworkProd {
+		return errors.New("RECEIPT_KEY_SEED_FILE is refused on the network prod: its receipt key is never stored unwrapped")
+	}
+	if s.ReceiptKey, err = readReceiptKey(s.ReceiptKeySeedFile); err != nil {
+		return fmt.Errorf("RECEIPT_KEY_SEED_FILE: %w", err)
+	}
+	return nil
+}
+
+// readReceiptKey reads the seed in the file at path. Its errors do not repeat
+// what the file holds, nor the part that does not decode.
+func readReceiptKey(path string) (didkey.Signer, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	seed, err := hex.DecodeString(strings.TrimSpace(string(data)))
+	if err != nil || len(seed) != mldsa.PrivateKeySize {
+		return nil, fmt.Errorf("it must hold %d bytes in hex and nothing else", mldsa.PrivateKeySize)
+	}
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+	if err != nil {
+		return nil, errors.New("not an ML-DSA-65 seed")
+	}
+	return didkey.NewMLDSASigner(key)
 }

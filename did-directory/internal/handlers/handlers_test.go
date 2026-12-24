@@ -13,6 +13,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -27,7 +28,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	return newFixtureWith(t, store.NewMemoryStore(), 0)
+	return newFixtureWith(t, storetest.Memory(t), 0)
 }
 
 // newFixtureWith serves st, capping each DID's log at maxOps operations (the
@@ -156,6 +157,18 @@ func TestAudit(t *testing.T) {
 	assert.Contains(t, string(body), "DID not found")
 }
 
+// decodeLines decodes a page of the export as strictly as a mirror does.
+func decodeLines(t *testing.T, body []byte) []did.Line {
+	t.Helper()
+	var lines []did.Line
+	for l := range strings.Lines(string(body)) {
+		line, err := did.DecodeLine([]byte(l))
+		require.NoError(t, err)
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 func TestExport(t *testing.T) {
 	f := newFixture(t)
 	first, _ := f.newDID()
@@ -164,25 +177,22 @@ func TestExport(t *testing.T) {
 	status, body := f.get("/export")
 	require.Equal(t, http.StatusOK, status)
 
-	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	require.Len(t, lines, 2)
-	var rec store.ExportRecord
-	require.NoError(t, json.Unmarshal([]byte(lines[0]), &rec))
-	assert.Equal(t, first, rec.DID)
-	assert.NotEmpty(t, rec.CreatedAt)
+	lines := decodeLines(t, body)
+	require.Len(t, lines, 3)
+	require.NotNil(t, lines[0].Entry, "registry entry 1 is part of the log")
+	assert.Equal(t, first, lines[1].Op.DID)
 
 	// Cursor.
-	status, body = f.get("/export?after=1")
+	status, body = f.get("/export?after=2")
 	require.Equal(t, http.StatusOK, status)
-	lines = strings.Split(strings.TrimSpace(string(body)), "\n")
+	lines = decodeLines(t, body)
 	require.Len(t, lines, 1)
-	require.NoError(t, json.Unmarshal([]byte(lines[0]), &rec))
-	assert.Equal(t, second, rec.DID)
+	assert.Equal(t, second, lines[0].Op.DID)
 
 	// A limit past the page size falls back to the page size rather than failing.
 	status, body = f.get("/export?limit=100000")
 	assert.Equal(t, http.StatusOK, status)
-	assert.Len(t, strings.Split(strings.TrimSpace(string(body)), "\n"), 2)
+	assert.Len(t, decodeLines(t, body), 3)
 
 	status, body = f.get("/export?after=banana")
 	assert.Equal(t, http.StatusBadRequest, status)
@@ -265,7 +275,7 @@ func TestSubmit_DuplicateGenesisIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, log, 1)
 
-	err = errOf(f.st.AppendAfter(context.Background(), didStr, "", "second-genesis", &log[0].Operation))
+	err = errOf(f.st.AppendAfter(context.Background(), classical(didStr, "", "second-genesis", &log[0].Operation)))
 	assert.ErrorIs(t, err, store.ErrHeadChanged)
 
 	log, err = f.st.GetLog(context.Background(), didStr)
@@ -286,18 +296,15 @@ func TestExport_CarriesSeq(t *testing.T) {
 	resp, err := f.app.Test(httptest.NewRequest(http.MethodGet, "/export", nil), -1)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
-	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
+	assert.Equal(t, "3", resp.Header.Get(SeqHeader))
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
-	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	require.Len(t, lines, 2)
-	var recs [2]store.ExportRecord
+	lines := decodeLines(t, body)
+	require.Len(t, lines, 3)
 	for i, l := range lines {
-		require.NoError(t, json.Unmarshal([]byte(l), &recs[i]))
+		assert.Equal(t, int64(i+1), l.Seq())
 	}
-	assert.Equal(t, int64(1), recs[0].Seq)
-	assert.Equal(t, int64(2), recs[1].Seq)
 
 	status, raw := f.get("/" + first + "/log/audit")
 	require.Equal(t, http.StatusOK, status)
@@ -305,27 +312,32 @@ func TestExport_CarriesSeq(t *testing.T) {
 		CreatedAt string `json:"createdAt"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &audit))
-	assert.Equal(t, audit[0].CreatedAt, recs[0].CreatedAt)
+	assert.Equal(t, audit[0].CreatedAt, lines[1].Op.CreatedAt)
 
 	// An empty page still says where the head is.
-	resp, err = f.app.Test(httptest.NewRequest(http.MethodGet, "/export?after=2", nil), -1)
+	resp, err = f.app.Test(httptest.NewRequest(http.MethodGet, "/export?after=3", nil), -1)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
-	assert.Equal(t, "2", resp.Header.Get(SeqHeader))
+	assert.Equal(t, "3", resp.Header.Get(SeqHeader))
 }
 
-// A submit answers the seq its operation was stored at.
+// A submit answers the seq and the time its operation was stored at.
 func TestSubmit_ReturnsSeq(t *testing.T) {
 	f := newFixture(t)
 	o := f.ownedDID()
 	status, body := o.submit(f, plainUpdate(o, "at://seq"))
 	require.Equal(t, http.StatusOK, status, string(body))
 	var out struct {
-		DID string `json:"did"`
-		CID string `json:"cid"`
-		Seq int64  `json:"seq"`
+		DID       string `json:"did"`
+		CID       string `json:"cid"`
+		Seq       int64  `json:"seq"`
+		CreatedAt string `json:"createdAt"`
 	}
 	require.NoError(t, json.Unmarshal(body, &out))
 	assert.Equal(t, o.did, out.DID)
-	assert.Equal(t, int64(2), out.Seq, "the genesis was 1")
+	assert.Equal(t, int64(3), out.Seq, "registry entry 1 and the genesis came before")
+	rec, err := f.st.GetLatest(context.Background(), o.did)
+	require.NoError(t, err)
+	assert.Equal(t, out.CID, rec.CID)
+	assert.Equal(t, did.FormatCreatedAt(rec.CreatedAt), out.CreatedAt)
 }

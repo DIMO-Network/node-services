@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/server"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
@@ -39,7 +41,7 @@ type central struct {
 	srv *httptest.Server
 }
 
-func newCentral(t *testing.T) *central { return newCentralOn(t, store.NewMemoryStore()) }
+func newCentral(t *testing.T) *central { return newCentralOn(t, storetest.Memory(t)) }
 
 // newCentralOn serves a central registry over st, so a test can put in it
 // what an older registry accepted.
@@ -101,12 +103,20 @@ type mirrored struct {
 	clock *clock
 }
 
+// mirrorStore is the empty store of a mirror, which has no receipt key.
+func mirrorStore(t *testing.T) *store.MemoryStore {
+	t.Helper()
+	st, err := store.NewMemoryStore(storetest.New(t).MirrorOptions())
+	require.NoError(t, err)
+	return st
+}
+
 // newMirror mirrors upstream into st (a fresh memory store when nil), with
 // mirror.New's own HTTP client.
 func newMirror(t *testing.T, upstream string, st store.Store) *mirrored {
 	t.Helper()
 	if st == nil {
-		st = store.NewMemoryStore()
+		st = mirrorStore(t)
 	}
 	clk := newClock()
 	m := mirror.New(st, mirror.Options{
@@ -266,7 +276,7 @@ func TestMirrorServesTheCentralRegistrysReads(t *testing.T) {
 	mi := newMirror(t, c.srv.URL, nil)
 	mi.sync()
 
-	assert.Equal(t, int64(8), mi.m.Applied())
+	assert.Equal(t, int64(9), mi.m.Applied(), "registry entry 1 and eight operations")
 	assert.False(t, mi.m.Stale())
 	for _, d := range dids {
 		for _, route := range readRoutes {
@@ -274,7 +284,7 @@ func TestMirrorServesTheCentralRegistrysReads(t *testing.T) {
 			assert.Equal(t, want.status, got.status, "%s%s", d, route)
 			assert.Equal(t, want.body, got.body, "%s%s", d, route)
 			assert.Empty(t, got.header.Get(mirror.SourceHeader), "%s%s was served by the mirror itself", d, route)
-			assert.Equal(t, "8", got.header.Get(mirror.SeqHeader))
+			assert.Equal(t, "9", got.header.Get(mirror.SeqHeader))
 		}
 	}
 	for _, after := range []string{"0", "4", "7"} {
@@ -424,10 +434,10 @@ func TestMirrorsChainAReadThatAsksForTheLatest(t *testing.T) {
 // story2DID is any DID the mirror holds.
 func story2DID(t *testing.T, mi *mirrored) string {
 	t.Helper()
-	recs, err := mi.st.Export(context.Background(), 0, 1)
+	lines, err := mi.st.Export(context.Background(), 1, 1)
 	require.NoError(t, err)
-	require.NotEmpty(t, recs)
-	return recs[0].DID
+	require.NotEmpty(t, lines)
+	return lines[0].Op.DID
 }
 
 // Past the lag bound every read goes to the central registry, and is refused
@@ -470,7 +480,7 @@ func TestStaleMirrorReadsTheCentralRegistryOrRefuses(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(h.body), &health))
 	assert.Equal(t, "mirror", health.Mode)
 	assert.True(t, health.Mirror.Stale)
-	assert.Equal(t, int64(8), health.Mirror.Seq)
+	assert.Equal(t, int64(9), health.Mirror.Seq)
 	require.NotNil(t, health.Mirror.LagMs)
 	assert.Greater(t, *health.Mirror.LagMs, int64(5000))
 }
@@ -481,17 +491,17 @@ func TestStaleMirrorReadsTheCentralRegistryOrRefuses(t *testing.T) {
 // recording each request's cursor.
 type feed struct {
 	mu      sync.Mutex
-	lines   []store.ExportRecord
+	lines   []did.Line
 	head    int64
 	afters  []string
 	srv     *httptest.Server
 	limitTo int
 }
 
-func newFeed(t *testing.T, lines []store.ExportRecord) *feed {
+func newFeed(t *testing.T, lines []did.Line) *feed {
 	f := &feed{lines: lines, limitTo: 100}
 	for _, l := range lines {
-		f.head = max(f.head, l.Seq)
+		f.head = max(f.head, l.Seq())
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -507,7 +517,7 @@ func newFeed(t *testing.T, lines []store.ExportRecord) *feed {
 		w.Header().Set(mirror.SeqHeader, fmt.Sprint(f.head))
 		n := 0
 		for _, l := range f.lines {
-			if l.Seq > a && n < f.limitTo {
+			if l.Seq() > a && n < f.limitTo {
 				raw, _ := json.Marshal(l)
 				_, _ = w.Write(append(raw, '\n'))
 				n++
@@ -519,9 +529,9 @@ func newFeed(t *testing.T, lines []store.ExportRecord) *feed {
 }
 
 // exportOf reads a central registry's whole export.
-func exportOf(t *testing.T, c *central) []store.ExportRecord {
+func exportOf(t *testing.T, c *central) []did.Line {
 	t.Helper()
-	var out []store.ExportRecord
+	var out []did.Line
 	after := int64(0)
 	for {
 		r := c.get(fmt.Sprintf("/export?after=%d", after))
@@ -530,10 +540,10 @@ func exportOf(t *testing.T, c *central) []store.ExportRecord {
 			return out
 		}
 		for _, l := range lines {
-			var rec store.ExportRecord
-			require.NoError(t, json.Unmarshal([]byte(l), &rec))
-			out = append(out, rec)
-			after = rec.Seq
+			line, err := did.DecodeLine([]byte(l))
+			require.NoError(t, err)
+			out = append(out, line)
+			after = line.Seq()
 		}
 	}
 }
@@ -544,25 +554,31 @@ func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 	c := newCentral(t)
 	dids := story(t, c)
 	clean := exportOf(t, c)
-	require.Len(t, clean, 8)
+	require.Len(t, clean, 9)
 
-	for name, tamper := range map[string]func(r *store.ExportRecord){
-		"an unsigned change": func(r *store.ExportRecord) { r.Operation.AlsoKnownAs = []string{"at://mallory"} },
-		"a CID that is not the operation's": func(r *store.ExportRecord) {
+	for name, tamper := range map[string]func(r *did.OpLine){
+		"an unsigned change": func(r *did.OpLine) { r.Operation.AlsoKnownAs = []string{"at://mallory"} },
+		"a CID that is not the operation's": func(r *did.OpLine) {
 			r.CID = "bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"
 		},
-		"a re-signed rotation by a stranger": func(r *store.ExportRecord) {
+		"a re-signed rotation by a stranger": func(r *did.OpLine) {
 			stranger := newKey(t)
 			r.Operation = *personUpdate(t, stranger, stranger, *r.Operation.Prev, "at://alice")
 		},
-		"a seq that goes backwards": func(r *store.ExportRecord) { r.Seq = 1 },
+		"a seq that goes backwards": func(r *did.OpLine) { r.Seq = 1 },
+		"a receipt for another time": func(r *did.OpLine) {
+			at, err := did.ParseCreatedAt(r.CreatedAt)
+			require.NoError(t, err)
+			r.CreatedAt = did.FormatCreatedAt(at.Add(time.Microsecond))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lines := make([]store.ExportRecord, len(clean))
-			copy(lines, clean)
-			// Seq 3: the person's rotation from k1 to k2.
-			require.Equal(t, dids[0], lines[2].DID)
-			tamper(&lines[2])
+			lines := slices.Clone(clean)
+			// Seq 4: the person's rotation from k1 to k2.
+			rotation := *lines[3].Op
+			require.Equal(t, dids[0], rotation.DID)
+			tamper(&rotation)
+			lines[3].Op = &rotation
 			f := newFeed(t, lines)
 			mi := newMirror(t, f.srv.URL, nil)
 
@@ -570,7 +586,7 @@ func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 			var h *mirror.Halt
 			require.ErrorAs(t, err, &h)
 			assert.Equal(t, mi.m.Halted(), h)
-			assert.Equal(t, int64(2), mi.m.Applied(), "seqs 1 and 2 applied, nothing from 3 on")
+			assert.Equal(t, int64(3), mi.m.Applied(), "seqs 1 to 3 applied, nothing from 4 on")
 			_, err = mi.m.SyncPage(context.Background())
 			assert.ErrorAs(t, err, &h, "a halted mirror stays halted")
 
@@ -586,8 +602,8 @@ func TestMirrorHaltsOnAnOperationThatFailsVerification(t *testing.T) {
 }
 
 // A field this mirror does not know stops it: dropping the field would serve
-// something other than what the owner signed. So does a genesis made for
-// another network.
+// something other than what the owner signed. So does the first entry of another
+// network's registry.
 func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
 	c := newCentral(t)
 	story(t, c)
@@ -610,11 +626,15 @@ func TestMirrorHaltsOnAnUnknownFieldAndAnotherNetwork(t *testing.T) {
 	assert.Contains(t, h.Reason, "pqcommitments")
 	assert.Equal(t, int64(2), mi.m.Applied())
 
-	other := mirror.New(store.NewMemoryStore(), mirror.Options{Network: "const1", Upstream: c.srv.URL, MaxLag: time.Second}, zerolog.Nop())
+	opts := storetest.New(t).MirrorOptions()
+	opts.Network = "const1"
+	st, err := store.NewMemoryStore(opts)
+	require.NoError(t, err)
+	other := mirror.New(st, mirror.Options{Network: "const1", Upstream: c.srv.URL, MaxLag: time.Second}, zerolog.Nop())
 	_, err = other.SyncPage(context.Background())
 	require.ErrorAs(t, err, &h)
 	assert.Equal(t, int64(1), h.Seq)
-	assert.Contains(t, h.Reason, did.ErrNetwork.Error())
+	assert.Contains(t, h.Reason, did.ErrRegistryEntry.Error()+": it is for the network")
 }
 
 // Seqs may skip (the central registry's sequence has gaps), and a restarted
@@ -623,11 +643,11 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 	c := newCentral(t)
 	dids := story(t, c)
 	lines := exportOf(t, c)
-	for i := range lines {
-		lines[i].Seq = int64(10 + 7*i)
+	for i, l := range lines {
+		lines[i] = resealed(t, l, int64(10+7*i))
 	}
 	f := newFeed(t, lines[:6])
-	st := store.NewMemoryStore()
+	st := mirrorStore(t)
 	mi := newMirror(t, f.srv.URL, st)
 	mi.sync()
 	assert.Equal(t, int64(45), mi.m.Applied())
@@ -635,15 +655,37 @@ func TestMirrorFollowsGapsAndResumes(t *testing.T) {
 	// Restart on the same store, with the rest of the feed.
 	f.mu.Lock()
 	f.lines = lines
-	f.head = lines[len(lines)-1].Seq
+	f.head = lines[len(lines)-1].Seq()
 	f.afters = nil
 	f.mu.Unlock()
 	again := newMirror(t, f.srv.URL, st)
 	again.sync()
 	assert.Equal(t, "45", f.afters[0], "resumed after the last applied seq")
-	assert.Equal(t, int64(59), again.m.Applied())
+	assert.Equal(t, int64(66), again.m.Applied())
 	want, got := c.get("/"+dids[2]+"/log/audit"), again.get("/"+dids[2]+"/log/audit")
 	assert.Equal(t, want.body, got.body)
+}
+
+// resealed is l as the registry would have written it at seq.
+func resealed(t *testing.T, l did.Line, seq int64) did.Line {
+	t.Helper()
+	sign := func(msg []byte, err error) string {
+		t.Helper()
+		require.NoError(t, err)
+		receipt, err := storetest.New(t).Receipt.SignDomain(context.Background(), didkey.DomainReceipt, msg)
+		require.NoError(t, err)
+		return receipt
+	}
+	if l.Entry != nil {
+		e := *l.Entry
+		e.Seq = seq
+		e.Receipt = sign(did.EntryReceiptMessage(&e))
+		return did.Line{Entry: &e}
+	}
+	op := *l.Op
+	op.Seq = seq
+	op.Receipt = sign(did.OperationReceiptMessage(op.Seq, op.DID, op.CID, op.Operation.Sig, op.CreatedAt, op.PQSunset))
+	return did.Line{Op: &op}
 }
 
 // A reset upstream (const1 is rebuilt from scratch now and then) holds less
@@ -668,6 +710,17 @@ func TestMirrorHaltsWhenTheUpstreamWasReset(t *testing.T) {
 // The mirror holds a transfer to the clock skew of the time the central
 // registry accepted it, not of the time it replays it.
 func TestMirrorReplaysTimeBoundOperationsAtTheirAcceptanceTime(t *testing.T) {
+	// The central registry of three days ago.
+	then := time.Now().Add(-72 * time.Hour)
+	fx := storetest.New(t)
+	opts := fx.Options()
+	opts.Now = func() time.Time { return then }
+	st, err := store.NewMemoryStore(opts)
+	require.NoError(t, err)
+	_, err = st.ApplyEntry(context.Background(), fx.First, false)
+	require.NoError(t, err)
+	c := newCentralOn(t, st)
+
 	custody, buyer := newKey(t), newKey(t)
 	gen := sign(t, custody, &did.Operation{
 		Type: did.OpTypeCreate, RotationKeys: []string{custody.did},
@@ -676,27 +729,17 @@ func TestMirrorReplaysTimeBoundOperationsAtTheirAcceptanceTime(t *testing.T) {
 	})
 	car, err := did.DeriveFromGenesis(gen)
 	require.NoError(t, err)
-	genCID, err := did.ComputeCID(gen)
-	require.NoError(t, err)
-
-	// Accepted three days ago, effective then.
-	then := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
-	transfer := sign(t, custody, &did.Operation{
+	head := c.submit(car, gen)
+	c.submit(car, sign(t, custody, &did.Operation{
 		Type: did.OpTypeTransfer, RotationKeys: []string{buyer.did},
 		ControlCommitment: commitment(t, "did:dimo:buyer", 1),
-		EffectiveAt:       ptr(then.Format(time.RFC3339)), Prev: &genCID,
-	})
-	transferCID, err := did.ComputeCID(transfer)
-	require.NoError(t, err)
+		EffectiveAt:       ptr(then.UTC().Format(time.RFC3339)), Prev: &head,
+	}))
 
-	f := newFeed(t, []store.ExportRecord{
-		{Seq: 1, DID: car, CID: genCID, Operation: *gen, CreatedAt: then.Add(-time.Minute).Format(time.RFC3339Nano)},
-		{Seq: 2, DID: car, CID: transferCID, Operation: *transfer, CreatedAt: then.Add(time.Second).Format(time.RFC3339Nano)},
-	})
-	mi := newMirror(t, f.srv.URL, nil)
+	mi := newMirror(t, c.srv.URL, nil)
 	mi.sync()
 	assert.Nil(t, mi.m.Halted())
-	assert.Equal(t, int64(2), mi.m.Applied())
+	assert.Equal(t, int64(3), mi.m.Applied())
 }
 
 // An operation the central registry accepted before the app profile rules
@@ -705,7 +748,7 @@ func TestMirrorReplaysTimeBoundOperationsAtTheirAcceptanceTime(t *testing.T) {
 // for good. The registry still refuses the same operation as a submission.
 func TestMirrorReplaysAnOperationFromBeforeTheAppProfileRules(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	c := newCentralOn(t, st)
 	before := story(t, c)
 
@@ -737,7 +780,7 @@ func TestMirrorReplaysAnOperationFromBeforeTheAppProfileRules(t *testing.T) {
 		// What a registry from before the rules accepted and stored.
 		cid, err := did.ComputeCID(op)
 		require.NoError(t, err)
-		_, err = st.AppendAfter(ctx, d, "", cid, op)
+		_, err = st.AppendAfter(ctx, store.AppendRequest{DID: d, CID: cid, Op: op, Class: did.SignerClassical})
 		require.NoError(t, err)
 		preRule = append(preRule, d)
 	}
@@ -762,17 +805,16 @@ func TestMirrorReplaysAnOperationFromBeforeTheAppProfileRules(t *testing.T) {
 func TestRunFollowsTheCentralRegistry(t *testing.T) {
 	c := newCentral(t)
 	story(t, c)
-	st := store.NewMemoryStore()
-	m := mirror.New(st, mirror.Options{Network: did.NetworkProd, Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
+	m := mirror.New(mirrorStore(t), mirror.Options{Network: did.NetworkProd, Upstream: c.srv.URL, PollInterval: 10 * time.Millisecond, MaxLag: time.Second}, zerolog.Nop())
 	require.NoError(t, m.Init(context.Background()))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go m.Run(ctx)
 
-	require.Eventually(t, func() bool { return m.Applied() == 8 && !m.Stale() }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return m.Applied() == 9 && !m.Stale() }, 5*time.Second, 10*time.Millisecond)
 	gen, d := personGenesis(t, newKey(t))
 	c.submit(d, gen)
-	require.Eventually(t, func() bool { return m.Applied() == 9 }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return m.Applied() == 10 }, 5*time.Second, 10*time.Millisecond)
 }
 
 // A line much longer than the largest the registry can emit is read by the

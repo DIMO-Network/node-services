@@ -60,8 +60,9 @@ const (
 const (
 	// maxLineBytes bounds one export line: an operation is at most
 	// did.MaxOperationBytes, embedded as an object (not re-escaped), and the
-	// line wraps it in a few short fields. The 4x is generous margin.
-	maxLineBytes = 4*did.MaxOperationBytes + 4<<10
+	// line wraps it in its receipt and a few short fields. The 4x is generous
+	// margin.
+	maxLineBytes = 4*did.MaxOperationBytes + 16<<10
 	// maxForwardBytes bounds a read forwarded to the upstream. The largest is
 	// an audit log at MAX_OPERATIONS_PER_DID full-size operations.
 	maxForwardBytes = 128 << 20
@@ -120,14 +121,12 @@ type Status struct {
 	Halted *Halt `json:"halted,omitempty"`
 }
 
-// exportLine is a store.ExportRecord whose operation is not decoded yet: only
-// did.DecodeOperation may do that.
+// exportLine is what names a line of the export in a Halt. It is read without
+// checks: did.DecodeLine decodes the line itself. A registry entry has no DID.
 type exportLine struct {
-	Seq       int64           `json:"seq"`
-	DID       string          `json:"did"`
-	CID       string          `json:"cid"`
-	Operation json.RawMessage `json:"operation"`
-	CreatedAt string          `json:"createdAt"`
+	Seq int64  `json:"seq"`
+	DID string `json:"did"`
+	CID string `json:"cid"`
 }
 
 // Mirror replicates the central registry into a store.
@@ -276,7 +275,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return false, fmt.Errorf("decode the export line after seq %d: %w", m.applied.Load(), err)
 		}
-		if err := m.apply(ctx, &rec); err != nil {
+		if err := m.apply(ctx, &rec, line); err != nil {
 			return false, err
 		}
 		n++
@@ -298,8 +297,8 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 	return caughtUp, nil
 }
 
-// apply verifies one exported record and stores it.
-func (m *Mirror) apply(ctx context.Context, rec *exportLine) error {
+// apply verifies one exported record, raw, and stores it. rec names it.
+func (m *Mirror) apply(ctx context.Context, rec *exportLine, raw []byte) error {
 	after := m.applied.Load()
 	if rec.Seq == 0 {
 		return m.stop(rec, "the export line carries no seq: the upstream predates mirroring")
@@ -307,52 +306,79 @@ func (m *Mirror) apply(ctx context.Context, rec *exportLine) error {
 	if rec.Seq <= after {
 		return m.stop(rec, fmt.Sprintf("seq %d is not above the last applied seq %d", rec.Seq, after))
 	}
-	createdAt, err := time.Parse(time.RFC3339Nano, rec.CreatedAt)
-	if err != nil {
-		return m.stop(rec, fmt.Sprintf("createdAt %q is not an RFC 3339 time", rec.CreatedAt))
-	}
 
-	// The line is whole, so an operation that does not decode never will: it
-	// holds a field this mirror does not know, and applying the rest would
-	// serve something its owner did not sign.
-	op, err := did.DecodeOperation(rec.Operation)
+	// The line is whole, so one that does not decode never will: it holds a
+	// field this mirror does not know, and applying the rest would serve
+	// something that was not signed.
+	line, err := did.DecodeLine(raw)
 	if err != nil {
-		return m.stop(rec, fmt.Sprintf("the operation does not decode: %v", err))
+		return m.stop(rec, fmt.Sprintf("the line does not decode: %v", err))
 	}
+	if line.Entry != nil {
+		err = m.st.ReplicateEntry(ctx, *line.Entry)
+	} else {
+		err = m.applyOperation(ctx, rec, line.Op)
+	}
+	switch {
+	case err == nil:
+		m.applied.Store(rec.Seq)
+		return nil
+	case m.halt.Load() != nil:
+		return err
+	case errors.Is(err, store.ErrSeqOrder), errors.Is(err, store.ErrEntryMoved), store.IsHeadChanged(err):
+		// Another replica sharing this store applied it first: resume from
+		// what the store holds.
+		if seq, herr := m.st.HeadSeq(ctx); herr == nil {
+			m.applied.Store(seq)
+		}
+	case isRefusal(err):
+		return m.stop(rec, err.Error())
+	}
+	return fmt.Errorf("replicate seq %d: %w", rec.Seq, err)
+}
 
+// isRefusal reports whether err is the store's verdict on a record, which is the
+// same each time, and not a failure to store it.
+func isRefusal(err error) bool {
+	var refused *store.Refused
+	if errors.As(err, &refused) {
+		return true
+	}
+	for _, verdict := range []error{did.ErrReceipt, did.ErrReceiptRevoked, did.ErrCreatedAtOrder, did.ErrCreatedAtFormat,
+		did.ErrRegistryEntry, did.ErrSunsetChange} {
+		if errors.Is(err, verdict) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyOperation runs the registry's checks on an operation's line and stores it.
+func (m *Mirror) applyOperation(ctx context.Context, rec *exportLine, line *did.OpLine) error {
+	createdAt, err := did.ParseCreatedAt(line.CreatedAt)
+	if err != nil {
+		return m.stop(rec, err.Error())
+	}
+	registry, err := m.st.Registry(ctx)
+	if err != nil {
+		return err
+	}
 	// The checks stored history is held to, at the time the central registry
 	// accepted the operation: a transfer's effectiveAt was within the clock
 	// skew of then, not of now. The rules for new operations (the app
 	// profile) are not among them: an operation accepted before such a rule
-	// existed must not halt the mirror. The export carries no sunset yet, so
-	// none is in force.
-	acc, err := m.check.CheckReplay(ctx, rec.DID, op, createdAt, nil)
+	// existed must not halt the mirror.
+	acc, err := m.check.CheckReplay(ctx, line.DID, &line.Operation, createdAt, registry.Sunset())
 	if rej, ok := handlers.IsRejection(err); ok {
 		return m.stop(rec, fmt.Sprintf("the registry's checks refuse it (%d): %v", rej.Status, rej.Body["error"]))
 	}
 	if err != nil {
 		return fmt.Errorf("check seq %d: %w", rec.Seq, err)
 	}
-	if acc.CID != rec.CID {
-		return m.stop(rec, fmt.Sprintf("the operation's CID is %s, not the %s the upstream serves", acc.CID, rec.CID))
+	if acc.CID != line.CID {
+		return m.stop(rec, fmt.Sprintf("the operation's CID is %s, not the %s the upstream serves", acc.CID, line.CID))
 	}
-
-	err = m.st.Replicate(ctx, store.OperationRecord{
-		Seq: rec.Seq, DID: rec.DID, CID: rec.CID, Operation: *op, CreatedAt: createdAt,
-	}, acc.ExpectedHead)
-	if errors.Is(err, store.ErrSeqOrder) || store.IsHeadChanged(err) {
-		// Another replica sharing this store applied it first: resume from
-		// what the store holds.
-		if seq, herr := m.st.HeadSeq(ctx); herr == nil {
-			m.applied.Store(seq)
-		}
-		return fmt.Errorf("replicate seq %d: %w", rec.Seq, err)
-	}
-	if err != nil {
-		return fmt.Errorf("replicate seq %d: %w", rec.Seq, err)
-	}
-	m.applied.Store(rec.Seq)
-	return nil
+	return m.st.Replicate(ctx, *line, acc.Request(line.DID, &line.Operation), registry.N())
 }
 
 func (m *Mirror) stop(rec *exportLine, reason string) error {

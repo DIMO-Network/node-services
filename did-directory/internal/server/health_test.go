@@ -10,6 +10,8 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +26,7 @@ func (p pingStore) Ping(context.Context) error { return p.err }
 func TestHealthFailsWhenStoreDown(t *testing.T) {
 	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 
-	down := New(cfg, pingStore{Store: store.NewMemoryStore(), err: errors.New("db down")}, zerolog.Nop())
+	down := New(cfg, pingStore{Store: storetest.Memory(t), err: errors.New("db down")}, zerolog.Nop())
 	resp, err := down.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 503, resp.StatusCode)
@@ -34,7 +36,7 @@ func TestHealthFailsWhenStoreDown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
 
-	up := New(cfg, pingStore{Store: store.NewMemoryStore()}, zerolog.Nop())
+	up := New(cfg, pingStore{Store: storetest.Memory(t)}, zerolog.Nop())
 	resp, err = up.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
@@ -42,7 +44,7 @@ func TestHealthFailsWhenStoreDown(t *testing.T) {
 
 // A client that builds a genesis reads the network from /health.
 func TestHealthNamesTheNetwork(t *testing.T) {
-	app := New(&config.Settings{RegistryNetwork: "const1", ExportPageSize: 100}, store.NewMemoryStore(), zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: "const1", ExportPageSize: 100}, storetest.Memory(t), zerolog.Nop())
 	resp, err := app.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	var out map[string]any
@@ -63,13 +65,13 @@ func TestHealthReadyWhenPoolSaturated(t *testing.T) {
 	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 
 	// Every connection busy: a Ping would fail or queue, but busy proves the DB is up.
-	app := New(cfg, busyStore{Store: store.NewMemoryStore(), busy: true, err: errors.New("pool exhausted")}, zerolog.Nop())
+	app := New(cfg, busyStore{Store: storetest.Memory(t), busy: true, err: errors.New("pool exhausted")}, zerolog.Nop())
 	resp, err := app.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
 
 	// Not saturated: the ping decides.
-	app = New(cfg, busyStore{Store: store.NewMemoryStore(), err: errors.New("db down")}, zerolog.Nop())
+	app = New(cfg, busyStore{Store: storetest.Memory(t), err: errors.New("db down")}, zerolog.Nop())
 	resp, err = app.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 503, resp.StatusCode)
@@ -90,13 +92,13 @@ func (h hangStore) Ping(ctx context.Context) error {
 func TestHealthStuckSaturatedPoolFailsOnPing(t *testing.T) {
 	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
 	// Saturated with a flat AcquireCount: Busy is false, so Ping runs and times out.
-	app := New(cfg, hangStore{Store: store.NewMemoryStore()}, zerolog.Nop())
+	app := New(cfg, hangStore{Store: storetest.Memory(t)}, zerolog.Nop())
 	resp, err := app.Test(httptest.NewRequest("GET", "/health", nil), 5000)
 	require.NoError(t, err)
 	require.Equal(t, 503, resp.StatusCode)
 
 	// Saturated and cycling: ready without touching Ping.
-	app = New(cfg, hangStore{Store: store.NewMemoryStore(), busy: true}, zerolog.Nop())
+	app = New(cfg, hangStore{Store: storetest.Memory(t), busy: true}, zerolog.Nop())
 	resp, err = app.Test(httptest.NewRequest("GET", "/health", nil))
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
@@ -106,8 +108,9 @@ func TestHealthStuckSaturatedPoolFailsOnPing(t *testing.T) {
 // its submit returned.
 func TestHealthReportsHeadSeq(t *testing.T) {
 	cfg := &config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}
-	st := store.NewMemoryStore()
-	_, err := st.AppendAfter(context.Background(), "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", "", "cid", &did.Operation{Type: did.OpTypeCreate})
+	st := storetest.Memory(t)
+	_, err := st.AppendAfter(context.Background(), store.AppendRequest{DID: "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", CID: "cid",
+		Op: &did.Operation{Type: did.OpTypeCreate, Alg: didkey.AlgES256, Sig: "AAAA"}, Class: did.SignerClassical})
 	require.NoError(t, err)
 
 	resp, err := New(cfg, st, zerolog.Nop()).Test(httptest.NewRequest("GET", "/health", nil))
@@ -120,5 +123,5 @@ func TestHealthReportsHeadSeq(t *testing.T) {
 	}
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
 	require.Equal(t, "ok", out.Status)
-	require.Equal(t, int64(1), out.Seq)
+	require.Equal(t, int64(2), out.Seq, "after registry entry 1")
 }
