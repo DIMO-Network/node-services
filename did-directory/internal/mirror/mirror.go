@@ -156,6 +156,7 @@ type Mirror struct {
 	applied     atomic.Int64
 	upstreamSeq atomic.Int64
 	confirmed   atomic.Pointer[confirmation] // nil before the first
+	behind      atomic.Bool                  // the last answer had more than the mirror could take
 	pausedSince atomic.Pointer[time.Time]
 	halt        atomic.Pointer[Halt]
 	noted       error // what the log last said of notServing. Run's own.
@@ -310,6 +311,9 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		}
 	}
 
+	// However this page ends. While it is under way the last one counts: a few
+	// new records are no news to a mirror that polls.
+	defer func() { m.behind.Store(!caughtUp) }()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes)
 	sc.Split(wholeLines)
@@ -469,6 +473,16 @@ func (m *Mirror) notServing() error {
 	return nil
 }
 
+// Sunset returns the sunset in force, as its entry writes it, and nil if there is
+// none. ok is false when the mirror cannot tell, because there may be an entry
+// that it does not hold: while it refuses reads, is catching up or has halted.
+func (m *Mirror) Sunset() (value *string, ok bool) {
+	if m.notServing() != nil || m.behind.Load() || m.halt.Load() != nil {
+		return nil, false
+	}
+	return m.confirmed.Load().registry.SunsetValue(), true
+}
+
 func (m *Mirror) noteServing() {
 	reason := m.notServing()
 	if errors.Is(reason, m.noted) {
@@ -510,20 +524,13 @@ func (m *Mirror) Read(route func(st store.Store) fiber.Handler) fiber.Handler {
 		// Fiber reuses the request's memory, and other requests may wait for the
 		// lookup.
 		didStr, latest := strings.Clone(c.Params("did")), asksForLatest(c)
-		switch {
-		case didStr == "" && !latest:
-			return local(c)
-		case didStr != "" && !did.CanExist(didStr):
-			return local(c) // It is a 404 at the central registry too.
-		case !latest:
-			held, err := m.st.Exists(c.Context(), didStr)
-			if err != nil {
-				m.log.Error().Err(err).Str("path", c.Path()).Msg("Read refused: the store does not answer")
-				return unavailable(c, "this registry mirror cannot read its store")
+		mayBeNew := did.CanExist(didStr) // or it is a 404 at the central registry too
+		if !latest || didStr != "" && !mayBeNew {
+			err := local(c)
+			if err != nil || !mayBeNew || c.Response().StatusCode() != fiber.StatusNotFound {
+				return err
 			}
-			if held {
-				return local(c)
-			}
+			c.Status(fiber.StatusOK) // A route sets it only if it is another one.
 		}
 
 		st, err := m.lookup(didStr, latest)

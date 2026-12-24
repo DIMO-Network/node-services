@@ -465,6 +465,7 @@ func TestVerifiedCopyMergesTheLogs(t *testing.T) {
 	} {
 		st, err := copyOf(fx, log.Entries(), logs...)
 		assert.Error(t, err, name)
+		assert.NotErrorIs(t, err, replay.ErrOvertaken, name)
 		assert.Nil(t, st, name)
 	}
 	_, err := copyOf(fx, log.Entries()[:1], log.Of(car.DID), log.Of(controller))

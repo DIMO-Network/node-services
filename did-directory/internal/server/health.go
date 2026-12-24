@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"runtime/debug"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
@@ -29,12 +30,13 @@ const (
 var (
 	errStoreUnavailable = errors.New("store unavailable")
 	errNotRead          = errors.New("the registry's entries have not been read yet")
+	errPanicked         = errors.New("the health check failed")
 )
 
-// health answers GET /health: whether the process should be sent requests and,
-// on a registry, what is in force. It reads only the end of the log and takes no
-// lock, since kubelet, dauth and mirrors ask all the time, and a writer that is
-// stuck must not take the reads out of service with it.
+// health answers GET /health: whether the process should be sent requests and
+// what is in force. It reads only the end of the log and takes no lock, since
+// kubelet, dauth and mirrors ask all the time, and a writer that is stuck must not
+// take the reads out of service with it.
 type health struct {
 	st      store.Store
 	network string
@@ -69,13 +71,28 @@ type report struct {
 // has a time limit of its own and nothing of the request that began it, whose
 // caller may hang up while others wait.
 //
-// On a registry, pqSunset is a time, null for none, or "unknown". A report
-// without entryN or classicalFrozen means that they are not known either, and
-// not that there is no entry or no freeze.
+// pqSunset is a time, null for none, or "unknown". A mirror says "unknown" unless
+// it holds all that the registry holds (mirror.Mirror.Sunset). A registry's report
+// without entryN or classicalFrozen means that they are not known either, and not
+// that there is no entry or no freeze.
 func (h *health) handle(c *fiber.Ctx) error {
-	v, _, _ := h.probes.Do("", func() (any, error) { return h.probe(), nil })
+	v, _, _ := h.probes.Do("", func() (any, error) { return h.guarded(), nil })
 	r := v.(*report)
 	return c.Status(r.status).JSON(r.body)
+}
+
+// guarded is probe, but for a panic. singleflight would hand that to every waiting
+// request, and the server would answer with the stack.
+func (h *health) guarded() (r *report) {
+	defer func() {
+		if p := recover(); p != nil {
+			if h.changed(errPanicked.Error()) {
+				h.log.Error().Interface("panic", p).Bytes("stack", debug.Stack()).Msg("health check: panicked")
+			}
+			r = &report{fiber.StatusServiceUnavailable, fiber.Map{"error": errPanicked.Error()}}
+		}
+	}()
+	return h.probe()
 }
 
 func (h *health) probe() *report {
@@ -99,13 +116,16 @@ func (h *health) probe() *report {
 	if h.mirror != nil {
 		out["mode"] = "mirror"
 		out["mirror"] = h.mirror.Status()
+		out["pqSunset"] = sunsetUnknown
+		if sunset, ok := h.mirror.Sunset(); ok {
+			out["pqSunset"] = sunset
+		}
 		h.available("", nil)
 	} else {
 		err := h.addInForce(ctx, out)
 		against := againstWriting(err)
 		switch {
 		case err == nil:
-			h.gate = nil
 			h.available("", nil)
 		case against != nil:
 			h.gate = against
@@ -143,11 +163,13 @@ func againstWriting(err error) error {
 // addInForce adds what is in force on a registry to out: the sunset (null for
 // none), the number of the last entry, and whether classical signatures are
 // frozen. It fails, and adds nothing, when this process may not write
-// (againstWriting) or when one of these cannot be read.
+// (againstWriting) or when one of these cannot be read. The gate is known to be
+// open once WriteReady says so, whatever becomes of the reads after it.
 func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	if err := h.st.WriteReady(ctx); err != nil {
 		return err
 	}
+	h.gate = nil
 	registry, err := h.st.Registry(ctx)
 	if err != nil {
 		return err

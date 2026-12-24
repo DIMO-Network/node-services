@@ -234,7 +234,10 @@ func VerifiedCopy(ctx context.Context, opts store.Options, maxOps int, now func(
 	}
 	slices.SortStableFunc(lines, func(a, b did.Line) int { return cmp.Compare(a.Seq(), b.Seq()) })
 	a := New(st, opts.Network, maxOps, now)
-	for _, l := range lines {
+	for i, l := range lines {
+		if i > 0 && l.Seq() == lines[i-1].Seq() {
+			return nil, fmt.Errorf("there are two records at seq %d", l.Seq())
+		}
 		if err := a.Apply(ctx, l); err != nil {
 			return nil, err
 		}

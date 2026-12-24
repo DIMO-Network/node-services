@@ -3,6 +3,7 @@ package mirror_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/gofiber/fiber/v2/middleware/adaptor"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -181,6 +183,117 @@ func TestMirrorServesOnceItsPinsAreReached(t *testing.T) {
 	f.serve(log.Lines)
 	mi.sync()
 	assert.Equal(t, http.StatusOK, mi.get("/"+d).status)
+}
+
+// A sunset that dauth is told is null switches classical signatures on. So a
+// mirror says null, or a time, only while it holds everything the upstream holds,
+// and else that it does not know. dimocli and dauth read it with client.Sunset.
+func TestStaleMirrorReportsSunsetUnknown(t *testing.T) {
+	const value = "2100-01-01T00:00:00Z"
+	fx := storetest.New(t)
+	log := fx.Log(t, hourAgo())
+	person(t, log)
+	start := slices.Clone(log.Lines)
+	log.Entry(fx.Sign(did.KindSunset, ptr(value), nil, nil))
+	person(t, log)
+
+	sunset := func(mi *mirrored) string {
+		t.Helper()
+		srv := httptest.NewServer(adaptor.FiberApp(mi.app))
+		defer srv.Close()
+		got, err := client.New(srv.URL).Sunset(context.Background())
+		if errors.Is(err, client.ErrSunsetUnknown) {
+			return "unknown"
+		}
+		require.NoError(t, err)
+		if got == nil {
+			return "none"
+		}
+		return got.Format(time.RFC3339)
+	}
+	page := func(mi *mirrored) error {
+		_, err := mi.m.SyncPage(context.Background())
+		return err
+	}
+
+	f := newFeed(t, start)
+	mi := newMirror(t, f.srv.URL, nil)
+	assert.Equal(t, "unknown", sunset(mi), "before the first page")
+	mi.sync()
+	assert.Equal(t, "none", sunset(mi))
+	mi.clock.add(5*time.Second + time.Millisecond)
+	assert.Equal(t, "unknown", sunset(mi), "stale")
+	s := mi.status()
+	assert.True(t, s.Stale)
+	assert.Equal(t, ptr(int64(5001)), s.LagMs)
+	assert.Equal(t, int64(2), s.Seq)
+	f.serve(log.Lines)
+	mi.sync()
+	assert.Equal(t, value, sunset(mi))
+	mi.clock.add(time.Minute)
+	assert.Equal(t, "unknown", sunset(mi), "stale, with a sunset")
+
+	// Fresh, but it knows that there is more than it holds.
+	for name, tc := range map[string]struct {
+		text string // of the entry's line
+		want string // the error
+	}{
+		"a page cut short": {"", "unexpected EOF"},
+		"halted":           {"{}", "carries no seq"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFeed(t, start)
+			mi := newMirror(t, f.srv.URL, nil)
+			mi.sync()
+			f.serve(log.Lines)
+			f.answers(func(w http.ResponseWriter, _ *http.Request) bool {
+				w.Header().Set("Content-Type", "application/jsonl")
+				w.Header().Set(mirror.SeqHeader, "4")
+				if tc.text == "" {
+					_, _ = io.WriteString(w, `{"seq":3,`)
+				} else {
+					_, _ = io.WriteString(w, tc.text+"\n")
+				}
+				return true
+			})
+			require.ErrorContains(t, page(mi), tc.want)
+			assert.False(t, mi.m.Stale())
+			assert.Equal(t, "unknown", sunset(mi))
+		})
+	}
+
+	t.Run("catching up", func(t *testing.T) {
+		f := newFeed(t, start)
+		mi := newMirror(t, f.srv.URL, nil)
+		mi.sync()
+		f.serve(log.Lines[:3])
+		f.mu.Lock()
+		f.head = 4 // the page ends before it
+		f.mu.Unlock()
+		require.NoError(t, page(mi))
+		assert.Equal(t, int64(3), mi.m.Applied())
+		assert.False(t, mi.m.Stale())
+		assert.Equal(t, "unknown", sunset(mi))
+		f.serve(log.Lines)
+		mi.sync()
+		assert.Equal(t, value, sunset(mi))
+		f.answers(func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(502); return true })
+		require.Error(t, page(mi))
+		assert.Equal(t, value, sunset(mi), "an outage says nothing until the mirror is stale")
+
+		f.answers(nil)
+		f.serve(start)
+		require.ErrorContains(t, page(mi), "was reset")
+		assert.False(t, mi.m.Stale())
+		assert.Equal(t, "unknown", sunset(mi), "halted, at a registry that was reset")
+	})
+
+	t.Run("before its pins", func(t *testing.T) {
+		mi := newPinned(t, newFeed(t, log.Lines), pinnedTo(fx.Pins, 3, "x"))
+		mi.sync()
+		assert.False(t, mi.m.Stale())
+		assert.Equal(t, "unknown", sunset(mi))
+	})
 }
 
 // ---------------------------------------------------------------- unknown DIDs
@@ -458,6 +571,9 @@ func TestLatestReadIsVerified(t *testing.T) {
 	mi.refused("/"+p, "no-cache", unverified)
 	mi.refused("/registry/entries", "no-cache", unverified)
 	plain("")
+	_, err := mi.m.SyncPage(context.Background())
+	assert.Error(t, err)
+	assert.Nil(t, mi.m.Halted(), "an upstream that does not answer is no reason to halt")
 }
 
 // ---------------------------------------------------------------- against what the mirror holds
@@ -787,6 +903,13 @@ func (s *brokenStore) Exists(ctx context.Context, d string) (bool, error) {
 	return s.Store.Exists(ctx, d)
 }
 
+func (s *brokenStore) GetLatest(ctx context.Context, d string) (*store.OperationRecord, error) {
+	if s.on.Load() {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return s.Store.GetLatest(ctx, d)
+}
+
 func (s *brokenStore) Entries(ctx context.Context) ([]store.EntryRecord, error) {
 	if s.on.Load() {
 		panic("a mistake")
@@ -805,10 +928,14 @@ func TestUnreadableStoreIsNo404(t *testing.T) {
 	mi.sync()
 	d := person(t, log).DID
 	f.serve(log.Lines)
-	st.on.Store(true)
-	mi.refused("/"+d, "", "cannot read its store")
-	st.on.Store(false)
-	assert.Equal(t, http.StatusOK, mi.get("/"+d).status)
+	for _, route := range readRoutes {
+		st.on.Store(true)
+		assert.Equal(t, http.StatusInternalServerError, mi.get("/"+d+route).status, route)
+		assert.Empty(t, f.requests(), route)
+		st.on.Store(false)
+		assert.Equal(t, http.StatusOK, mi.get("/"+d+route).status, route)
+		f.requests()
+	}
 }
 
 // A panic is for the log, not for whoever asked. It takes no place from the reads

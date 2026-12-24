@@ -477,6 +477,7 @@ type pooledStore struct {
 	store.Store
 	saturated bool
 	pings     bool // Ping gets a connection, even if nothing else does
+	oneTurn   bool // WriteReady gets a connection, and nothing after it does
 	// free ends the wait for a connection. nil is no wait.
 	free  chan struct{}
 	reads atomic.Int64 // calls of WriteReady, the first read of a probe
@@ -507,6 +508,14 @@ func (s *pooledStore) Ping(ctx context.Context) error {
 		return nil
 	}
 	return s.wait(ctx)
+}
+
+func (s *pooledStore) Registry(ctx context.Context) (*did.RegistryState, error) {
+	if s.oneTurn {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.Store.Registry(ctx)
 }
 
 func (s *pooledStore) WriteReady(ctx context.Context) error {
@@ -613,6 +622,56 @@ func TestHealthOfABusyRegistry(t *testing.T) {
 		p.reportsUnknown()
 		p.reportsUnknown()
 	})
+}
+
+// The gate is open as soon as the store says so, even when the probe that asked
+// gets no turn for the rest of its reads.
+func TestHealthOpensTheGateAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := storetest.New(t)
+		st := fx.Memory(t)
+		second := fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil)
+		opts := fx.Options()
+		opts.Required = []did.SignedEntry{fx.First, second}
+		p := newProber(t, fx.Reopen(t, st, opts))
+		p.st.getsATurn()
+		p.refuses(store.ErrWriteGate.Error())
+		applyEntry(t, st, second)
+		p.st.oneTurn = true
+		p.reportsUnknown()
+		p.st.noTurn()
+		p.reportsUnknown()
+	})
+}
+
+// faultyStore panics, as a programming mistake makes it.
+type faultyStore struct {
+	store.Store
+	on bool
+}
+
+func (s *faultyStore) WriteReady(ctx context.Context) error {
+	if s.on {
+		panic("a mistake")
+	}
+	return s.Store.WriteReady(ctx)
+}
+
+// A probe that panics answers every request that shares it with a 503. The stack
+// is for the log and not for whoever probes, and it is there once.
+func TestHealthHidesAPanic(t *testing.T) {
+	st := &faultyStore{Store: storetest.Memory(t), on: true}
+	p := newProber(t, st)
+	for range 3 {
+		p.refuses("the health check failed")
+	}
+	assert.Equal(t, 1, strings.Count(p.logged.String(), "\n"), p.logged.String())
+	assert.Contains(t, p.logged.String(), `"level":"error"`)
+	assert.Contains(t, p.logged.String(), `"panic":"a mistake"`)
+	assert.Contains(t, p.logged.String(), "registry_test.go", "the stack")
+	st.on = false
+	status, got := p.probe(context.Background())
+	assert.Equal(t, http.StatusOK, status, got)
 }
 
 // A probe that found no database says nothing about the gate. The next one, which
@@ -777,15 +836,33 @@ func TestHealthNeverGuesses(t *testing.T) {
 }
 
 // A mirror has no receipt key and no list of entries, so a registry's reasons to
-// be out of service are none of its own. What its store holds may be behind, so
-// it does not pass that on as what is in force.
-func TestMirrorHealthClaimsNoSunset(t *testing.T) {
+// be out of service are none of its own. It passes on the sunset, at the same
+// place in the report, from the moment it holds everything the registry holds. It
+// cannot see a freeze.
+func TestMirrorHealthReportsSunset(t *testing.T) {
 	fx := storetest.New(t)
-	_, f := mirrorOf(t, fx, serve(t, fx.Memory(t)))
-	status, got := f.health()
-	assert.Equal(t, http.StatusOK, status)
-	assert.Equal(t, `"mirror"`, got["mode"])
-	for _, field := range []string{"pqSunset", "entryN", "classicalFrozen"} {
-		assert.NotContains(t, got, field)
+	st := fx.Memory(t)
+	m, f := mirrorOf(t, fx, serve(t, st))
+	reports := func(sunset string) {
+		t.Helper()
+		status, got := f.health()
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, `"mirror"`, got["mode"])
+		assert.Equal(t, sunset, got["pqSunset"])
+		for _, field := range []string{"entryN", "classicalFrozen"} {
+			assert.NotContains(t, got, field)
+		}
 	}
+	reports(`"unknown"`)
+	sync := func() {
+		t.Helper()
+		caughtUp, err := m.SyncPage(context.Background())
+		require.NoError(t, err)
+		require.True(t, caughtUp)
+	}
+	sync()
+	reports("null")
+	applyEntry(t, st, fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil))
+	sync()
+	reports(`"` + sunset2029 + `"`)
 }
