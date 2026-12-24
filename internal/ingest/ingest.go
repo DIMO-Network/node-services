@@ -31,6 +31,11 @@ const (
 	RefusalMemory = 10 * time.Second
 )
 
+// StoredTime is an event's time as din stores it: UTC, to the millisecond. A
+// signature covers the time down to the nanosecond, so one over a finer time can't
+// be verified by who reads the event later. Whoever signs cuts the time first.
+func StoredTime(t time.Time) time.Time { return t.UTC().Truncate(time.Millisecond) }
+
 // TimeCode is CodeTimeAhead or CodeTimeOld when an event timed at can't be
 // taken at now, and "" when it can.
 func TimeCode(at, now time.Time) Code { return TimeCodeWithin(at, now, MaxEventAge, TimeSkew) }

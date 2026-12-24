@@ -15,6 +15,8 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/DIMO-Network/node-services/internal/ingest"
 )
 
 // TestConnInit_AllPooledConnsAreUTC proves the connector's per-connection init
@@ -202,8 +204,8 @@ func TestWriter_RoundTrip(t *testing.T) {
 }
 
 // An event from a source keeps what a later reader needs to check it: the
-// exact data bytes the signatures cover, and the signatures and din's own
-// stamps in extras.
+// exact data bytes the signatures cover, the signatures and din's own stamps in
+// extras, and the time as ingest.StoredTime tells the source to sign it.
 func TestWriter_SourceEventKeepsSignedBytes(t *testing.T) {
 	t.Parallel()
 	l, _ := openTestLake(t)
@@ -213,7 +215,7 @@ func TestWriter_SourceEventKeepsSignedBytes(t *testing.T) {
 	defer w.Close() //nolint:errcheck
 
 	const data = `{"signals": [ {"name":"speed","value":42} ]}`
-	ev := testEvent("e-src", "dimo.status", "did:dimo:car1", time.Date(2026, 10, 27, 8, 59, 0, 0, time.UTC))
+	ev := testEvent("e-src", "dimo.status", "did:dimo:car1", time.Date(2026, 10, 27, 8, 59, 0, 1_234_567, time.UTC))
 	ev.Source = "did:dimo:flespi"
 	ev.Data = []byte(data)
 	ev.Extras = map[string]any{
@@ -225,8 +227,10 @@ func TestWriter_SourceEventKeepsSignedBytes(t *testing.T) {
 	require.NoError(t, w.WriteBundle(ctx, []cloudevent.StoredEvent{ev}))
 
 	var gotData, extras string
+	var at time.Time
 	require.NoError(t, l.DB().QueryRowContext(ctx,
-		`SELECT data, extras FROM lake.raw_events WHERE id = 'e-src'`).Scan(&gotData, &extras))
+		`SELECT data, extras, "time" FROM lake.raw_events WHERE id = 'e-src'`).Scan(&gotData, &extras, &at))
+	assert.Equal(t, ingest.StoredTime(ev.Time), at.UTC())
 	assert.Equal(t, data, gotData, "byte for byte, whitespace included")
 	assert.JSONEq(t, `{"sourcesignature":"eyJhbGciOiJFUzI1NiJ9..c2ln","producersignature":"eyJhbGciOiJFUzI1NiJ9..bWFj",
 		"arrivedat":"2026-10-27T09:00:00Z","grant":"at://did:dimo:owner/dimo.delegation/source"}`, extras)

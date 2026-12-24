@@ -102,6 +102,13 @@ func TestTranslate(t *testing.T) {
 	assert.Equal(t, DataVersion, h.DataVersion)
 	assert.JSONEq(t, `{"signals":[{"name":"speed","timestamp":"2026-12-01T10:00:00.005Z","value":1}]}`, string(data))
 
+	fine := hdr
+	fine.Time = fine.Time.Add(123_456).In(time.FixedZone("", 3600))
+	cut, data, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(fine, "speed"))
+	require.NoError(t, err)
+	assert.Equal(t, hdr.Time, cut.Time, "signed as din stores it: UTC, to the millisecond")
+	assert.Contains(t, string(data), `"2026-12-01T11:00:00.005123456+01:00"`, "a reading keeps its own time")
+
 	again, _, _, err := Translate(defs, testRelay, "did:dimo:car", time.Time{}, signals(hdr, "speed"))
 	require.NoError(t, err)
 	assert.Equal(t, h.ID, again.ID, "a resend has the same id")

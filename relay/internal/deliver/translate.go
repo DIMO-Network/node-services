@@ -16,6 +16,7 @@ import (
 	"github.com/DIMO-Network/model-garage/pkg/schema"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 )
 
 // Signer signs one event as the relay (provenance.Signer in production).
@@ -66,7 +67,8 @@ func Translate(defs map[string]*schema.SignalInfo, relayDID, vehicleDID string, 
 	}
 	h = provenance.Header{
 		ID: eventID(hdr), Source: relayDID, Producer: producerLabel(hdr.Producer), Subject: vehicleDID,
-		Time: hdr.Time.UTC(), DataVersion: DataVersion, DataContentType: "application/json",
+		// The signature is to hold over what the node stores.
+		Time: ingest.StoredTime(hdr.Time), DataVersion: DataVersion, DataContentType: "application/json",
 	}
 	if hdr.Time.IsZero() {
 		return h, nil, oldest, errors.New("the event has no time")

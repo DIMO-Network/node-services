@@ -20,6 +20,13 @@ func TestTimeCode(t *testing.T) {
 	assert.Equal(t, CodeTimeOld, TimeCode(time.Time{}, now))
 }
 
+func TestStoredTime(t *testing.T) {
+	at := time.Date(2026, 12, 23, 1, 0, 0, 1_999_999, time.FixedZone("CET", 3600))
+	want := time.Date(2026, 12, 23, 0, 0, 0, 1_000_000, time.UTC)
+	assert.Equal(t, want, StoredTime(at))
+	assert.Equal(t, want, StoredTime(want))
+}
+
 func TestMarshal_IsBounded(t *testing.T) {
 	refused := make([]Refused, MaxListed+1)
 	id := strings.Repeat("\x01", 5000) // six bytes each in JSON
