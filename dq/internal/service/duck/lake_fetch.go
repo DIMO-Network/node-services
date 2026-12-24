@@ -2,6 +2,7 @@ package duck
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -367,14 +368,47 @@ func (l *LakeEventService) GetLatestIndexAdvanced(ctx context.Context, opts *grp
 	}
 	f.TimestampAsc = false // always newest-first for "get latest"
 
-	evs, err := l.queryLakeRawCols(ctx, f, 1, rawEventIndexColumns, "fetchLatestIndex")
-	if err != nil {
-		return cloudevent.CloudEvent[eventrepo.ObjectInfo]{}, err
+	tries := []RawFilter{f}
+	if after := l.lastSeenBound(ctx, f); !after.IsZero() {
+		recent := f
+		recent.After = after
+		tries = []RawFilter{recent, f}
 	}
-	if len(evs) == 0 {
-		return cloudevent.CloudEvent[eventrepo.ObjectInfo]{}, ErrNotFound
+	for _, f := range tries {
+		evs, err := l.queryLakeRawCols(ctx, f, 1, rawEventIndexColumns, "fetchLatestIndex")
+		if err != nil {
+			return cloudevent.CloudEvent[eventrepo.ObjectInfo]{}, err
+		}
+		if len(evs) > 0 {
+			return toIndex(evs[0]), nil
+		}
 	}
-	return toIndex(evs[0]), nil
+	return cloudevent.CloudEvent[eventrepo.ObjectInfo]{}, ErrNotFound
+}
+
+// lastSeenBound returns a time to look for the newest event after, or zero for none:
+// just before the last event that lake.raw_types_latest knows for f's subjects and
+// types. Without one the search opens a file for each day that the lake has.
+//
+// The rollup may be behind, and f may have filters that it doesn't know. Neither can
+// give a wrong answer: an event found after the bound is newer than all before it. If
+// there is none (the last one was voided or erased since, or has another source) the
+// caller has to search without the bound.
+func (l *LakeEventService) lastSeenBound(ctx context.Context, f RawFilter) time.Time {
+	if (f.Subject == "" && len(f.Subjects) == 0) || len(f.IDs) > 0 || !l.rawTypesRollupAvailable(ctx) {
+		return time.Time{}
+	}
+	where, args := whereClauseQ(RawFilter{Subject: f.Subject, Subjects: f.Subjects, Types: f.Types, TypesNotIn: f.TypesNotIn}, "")
+	var last sql.NullTime
+	if err := l.svc.db.QueryRowContext(ctx, "SELECT max(last_seen) FROM "+lakeRawTypesLatest+" WHERE "+where, args...).Scan(&last); err != nil || !last.Valid {
+		return time.Time{} // if the lake is down, the search says so
+	}
+	// The whole second, which its redeliveries share: the search returns the first of them.
+	after := last.Time.Truncate(time.Second).Add(-time.Microsecond)
+	if after.Before(f.After) || (!f.Before.IsZero() && !after.Before(f.Before)) {
+		return time.Time{}
+	}
+	return after
 }
 
 // ListIndexes is the SearchOptions variant; it converts to AdvancedSearchOptions
