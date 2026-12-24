@@ -58,7 +58,9 @@ type Settings struct {
 	VehicleAddress string `env:"VEHICLE_NFT_ADDRESS"`
 
 	MaxPerNode int `env:"MAX_VEHICLES_PER_NODE" envDefault:"1000"`
-	MaxTotal   int `env:"MAX_VEHICLES" envDefault:"5000"`
+	// MaxTotal is what the org host's default limit for all nodes together carries.
+	// Raise the two together (did-directory/docs/README.md, "Capacity").
+	MaxTotal int `env:"MAX_VEHICLES" envDefault:"1500"`
 }
 
 // maxPerNode is what a node's din can check: each sending vehicle at the org

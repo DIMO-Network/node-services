@@ -54,9 +54,10 @@ env:
   CHAIN_ID: "80002"
   VEHICLE_NFT_ADDRESS: "0x45fbCD3ef7361d156e8b16F5538AE36DEdf61Da8"
   # What the org host carries for one node by default, with that node's own webhooks (did-directory/docs/README.md,
-  # "Capacity"). For all nodes together that is 1,500: raise its limits before more vehicles are active.
+  # "Capacity"). For all nodes together that is 1,500: raise MAX_VEHICLES and the org host's ALL_NODES_RATE_LIMIT_RPS
+  # together, never one alone. Past what the org host answers, every node's vehicles wait.
   MAX_VEHICLES_PER_NODE: "1000"
-  MAX_VEHICLES: "5000"
+  MAX_VEHICLES: "1500"
 secret:
   store: aws-secretsmanager-secret-store
 service:

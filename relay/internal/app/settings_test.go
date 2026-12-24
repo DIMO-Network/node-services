@@ -31,7 +31,7 @@ func settings(t *testing.T) Settings {
 		BaseURL: "https://node-relay.example/", RelayDID: worldtest.DID("relay"), SigningKey: pemKey(t, elliptic.P256()), DatabaseURL: "postgres://x", KafkaBrokers: []string{"k:9092"},
 		NodeControlURL: "http://nc:8082", IdentityURL: "https://identity.example/query", DirectoryURL: "https://directory.example", OrgHostURL: "https://org.example",
 		DauthURL: "https://dauth.example", SessionIssuer: "https://auth.example", SessionJWKSURL: "https://auth.example/keys", SessionClient: "node-relay",
-		ChainID: 137, VehicleAddress: contract, MaxPerNode: 1000, MaxTotal: 5000,
+		ChainID: 137, VehicleAddress: contract, MaxPerNode: 1000, MaxTotal: 1500,
 	}
 }
 
