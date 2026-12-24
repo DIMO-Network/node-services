@@ -2,7 +2,7 @@
 // The advance must be a compare-and-swap against a single pre-seeded row, not a
 // guard-less INSERT that two concurrent first-writers could both perform and
 // then both decode the same snapshot range (CHD-9). The full two-replica race
-// is the PG_CATALOG_DSN-gated test; this pins the seed-once invariant locally.
+// is in ducklake_pg_test.go; this pins the seed-once invariant locally.
 package tests
 
 import (

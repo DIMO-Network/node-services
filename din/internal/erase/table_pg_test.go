@@ -2,31 +2,25 @@ package erase
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/lake"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 // TestTable_Postgres runs the erasure table through the prod transport: meta
-// attached to the catalog Postgres via DuckDB's postgres extension. Skips
-// unless LAKE_TEST_PG_DSN points at a throwaway Postgres.
+// attached to the catalog Postgres via DuckDB's postgres extension.
 func TestTable_Postgres(t *testing.T) {
-	dsn := os.Getenv("LAKE_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("set LAKE_TEST_PG_DSN to a throwaway Postgres to run the catalog-transport test")
-	}
 	ctx := context.Background()
-	l, err := lake.Open(ctx, lake.Config{CatalogDSN: dsn, DataPath: t.TempDir()})
+	l, err := lake.Open(ctx, lake.Config{CatalogDSN: pgtest.URL(t), DataPath: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
 	db := l.DB()
 	require.NoError(t, EnsureTables(ctx, db))
 	subj := "did:dimo:pgtest-" + t.Name()
-	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM meta.din_erasures WHERE subject = ?", subj) })
 
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	conf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

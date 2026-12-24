@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/materializer"
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -132,33 +132,15 @@ func TestMaterializer_NoErasureTable(t *testing.T) {
 // din may create meta.din_erasures after dq attached; the postgres extension
 // caches its table list, so the table must be read by name.
 func TestDuckLakePostgres_ErasureTableCreatedAfterAttach(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	// DuckLake binds DATA_PATH into the catalog, so a suite run shares one
-	// (PG_DATA_PATH), like the other Postgres tests.
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
-	// Unique among the Postgres tests: they share one catalog, and one that
-	// restarts its cursor at 0 still sees this test's raw rows in the feed.
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:63", vehicleNFT.Hex())
 	day := time.Now().UTC().AddDate(0, 0, -2).Truncate(24 * time.Hour)
 
 	svc := newPGLakeService(t, dsn, dataPath)
 	db := svc.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS meta.din_erasures",
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	pgCursorAtHead(t, db)
+	createRawEvents(t, db)
 	_, runner := newRunner(t, db)
 
 	seedRawStatus(t, db, "pge-1", subject, day.Add(time.Hour), speedAt(day.Add(time.Hour), 10))
@@ -169,7 +151,6 @@ func TestDuckLakePostgres_ErasureTableCreatedAfterAttach(t *testing.T) {
 	createErasures(t, other.DB())
 	_, err := other.DB().ExecContext(ctx, `INSERT INTO meta.din_erasures (subject, hard_deleted_from) VALUES (?, ?)`, subject, day)
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = other.DB().ExecContext(ctx, "DROP TABLE IF EXISTS meta.din_erasures") })
 
 	seedRawStatus(t, db, "pge-2", subject, day.Add(2*time.Hour), speedAt(day.Add(2*time.Hour), 20))
 	require.Equal(t, 1, drainRunner(t, ctx, runner))

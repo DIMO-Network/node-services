@@ -3,28 +3,25 @@ package pgtest
 
 import (
 	"context"
+	"crypto/rand"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
-	"crypto/rand"
-
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+
+	"github.com/DIMO-Network/node-services/internal/testenv"
 )
 
 // URL creates an empty database on the server TEST_DATABASE_URL names and drops
-// it after the test. Without that variable the test is skipped.
+// it after the test. Without that variable the test is skipped, or fails in CI.
 func URL(t *testing.T) string {
 	t.Helper()
-	server := os.Getenv("TEST_DATABASE_URL")
-	if server == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
-	}
+	server := testenv.Need(t, testenv.PostgresURL)
 	u, err := url.Parse(server)
 	require.NoError(t, err)
-	name := "relay_" + strings.ToLower(rand.Text())
+	name := "test_" + strings.ToLower(rand.Text())
 	exec := func(sql string) {
 		c, err := pgx.Connect(context.Background(), server)
 		require.NoError(t, err)

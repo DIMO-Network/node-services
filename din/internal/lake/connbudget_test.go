@@ -2,9 +2,9 @@ package lake
 
 import (
 	"context"
-	"os"
 	"testing"
 
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,15 +56,11 @@ func TestCatalogMaxConnections_FileCatalogIsZero(t *testing.T) {
 }
 
 // Against a real Postgres catalog the probe must read the server's actual
-// max_connections through the attached meta database. Skips unless
-// LAKE_TEST_PG_DSN points at a throwaway Postgres.
+// max_connections through the attached meta database.
 func TestCatalogMaxConnections_Postgres(t *testing.T) {
-	dsn := os.Getenv("LAKE_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("set LAKE_TEST_PG_DSN to a throwaway Postgres to run the max_connections probe test")
-	}
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	l, err := Open(ctx, Config{CatalogDSN: dsn, DataPath: pgCatalogDataPath(t)})
+	l, err := Open(ctx, Config{CatalogDSN: dsn, DataPath: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
 

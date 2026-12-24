@@ -38,10 +38,10 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/relaycert"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 
 	"github.com/DIMO-Network/node-services/relay/internal/app"
 	"github.com/DIMO-Network/node-services/relay/internal/nodes"
-	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
 )
 

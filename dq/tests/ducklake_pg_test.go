@@ -1,10 +1,10 @@
 // ducklake_pg_test.go is the production-shaped DuckLake proof: a real
 // PostgreSQL catalog with two independent materializers (the multi-replica
-// case) racing the same raw_events delta. Skips unless PG_CATALOG_DSN is set,
-// e.g.:
+// case) racing the same raw_events delta. Each test has a database of its own on
+// the server TEST_DATABASE_URL names:
 //
-//	PG_CATALOG_DSN='dbname=ducklake_test host=127.0.0.1 port=54329 user=postgres' \
-//	  go test ./tests/ -run TestDuckLakePostgres -v
+//	TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/postgres' \
+//	  go test ./dq/tests/ -run '_PG_|Postgres' -v
 //
 // File-catalog tests cover the logic everywhere; this covers cross-connection
 // concurrency that a single-process file catalog cannot.
@@ -12,31 +12,22 @@ package tests
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/materializer"
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func pgCatalogDSN(t *testing.T) string {
-	dsn := os.Getenv("PG_CATALOG_DSN")
-	if dsn == "" {
-		t.Skip("set PG_CATALOG_DSN to run the Postgres-catalog DuckLake test")
-	}
-	return dsn
-}
-
-// newPGLakeService opens a duck service on the shared Postgres catalog + data
-// path. uniqueSchema is appended so parallel test runs don't collide; the
-// first caller creates raw_events.
+// newPGLakeService opens a duck service on a test's own Postgres catalog (dsn is
+// pgtest.URL's) and data path. DuckLake keeps the data path in the catalog, so a
+// catalog can't be used again with another folder.
 func newPGLakeService(t *testing.T, dsn, dataPath string) *duck.Service {
 	t.Helper()
 	svc, err := duck.NewService(duck.Config{
@@ -50,31 +41,15 @@ func newPGLakeService(t *testing.T, dsn, dataPath string) *duck.Service {
 }
 
 func TestDuckLakePostgres_ConcurrentMaterializers(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	// DuckLake binds DATA_PATH into the catalog permanently, so it must be
-	// stable across the services in this run (and across reruns against the
-	// same catalog DB). PG_DATA_PATH supplies a fixed, pre-cleaned dir.
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:55", vehicleNFT.Hex())
 	day := time.Now().UTC().AddDate(0, 0, -2).Truncate(24 * time.Hour)
 
-	// Fresh tables for this run.
 	seed := newPGLakeService(t, dsn, dataPath)
 	db := seed.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
+	createRawEvents(t, db)
 
 	const events = 40
 	for i := range events {
@@ -126,28 +101,15 @@ func TestDuckLakePostgres_ConcurrentMaterializers(t *testing.T) {
 // cursor-coupled final commit are the #1c invariant, exercised across connections that a
 // single-process file catalog cannot reproduce.
 func TestDuckLakePostgres_ConcurrentPaginatedFatSnapshot(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:56", vehicleNFT.Hex())
 	base := time.Now().UTC().AddDate(0, 0, -2).Truncate(time.Hour)
 
 	seed := newPGLakeService(t, dsn, dataPath)
 	db := seed.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.signals_latest", "DROP TABLE IF EXISTS lake.events_latest",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
+	createRawEvents(t, db)
 
 	// ONE snapshot, 50 rows: a single transaction commits them as one snapshot, so the
 	// span bound cannot split it — only intra-snapshot pagination can bound the pass.
@@ -215,50 +177,10 @@ func TestDuckLakePostgres_ConcurrentPaginatedFatSnapshot(t *testing.T) {
 // postgres extension (din_erasures read by name, dq_erasures written in its
 // own meta transaction, never in a lake one).
 func TestDuckLakePostgres_Erase(t *testing.T) {
-	dsn := pgCatalogDSN(t)
-	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dsn := pgtest.URL(t)
+	dataPath := t.TempDir()
 	svc := newPGLakeService(t, dsn, dataPath)
 	db := svc.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS meta.din_erasures", "DROP TABLE IF EXISTS meta.dq_erasures",
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.signals_latest", "DROP TABLE IF EXISTS lake.events_latest",
-		"DROP TABLE IF EXISTS lake.raw_types_latest", "DROP TABLE IF EXISTS lake.rollup_late_subjects",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS meta.din_erasures")
-		_, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS meta.dq_erasures")
-	})
-	pgCursorAtHead(t, db)
+	createRawEvents(t, db)
 	checkEraseDeletesFinalEraOnly(t, svc, "pgerase")
-}
-
-// pgCursorAtHead starts dq's snapshot cursor at the catalog's current head, so
-// a test on a reused Postgres catalog decodes only the rows it seeds: from
-// snapshot 0 the change feed still carries what earlier tests inserted into
-// their (since dropped) raw_events. Call after dropping lake.ingest_progress
-// and before building the materializer, whose seed keeps an existing row.
-func pgCursorAtHead(t *testing.T, db *sql.DB) {
-	t.Helper()
-	ctx := context.Background()
-	for _, q := range []string{
-		"CREATE TABLE IF NOT EXISTS lake.ingest_progress (partition VARCHAR, cursor VARCHAR)",
-		"DELETE FROM lake.ingest_progress WHERE partition = 'lake.raw_events#snapshot'",
-		`INSERT INTO lake.ingest_progress (partition, cursor)
-			SELECT 'lake.raw_events#snapshot', CAST(max(snapshot_id) AS VARCHAR) FROM ducklake_snapshots('lake')`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
 }

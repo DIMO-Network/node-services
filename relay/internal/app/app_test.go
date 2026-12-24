@@ -30,6 +30,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 
 	"github.com/DIMO-Network/node-services/relay/internal/api"
 	"github.com/DIMO-Network/node-services/relay/internal/checks"
@@ -37,7 +38,6 @@ import (
 	"github.com/DIMO-Network/node-services/relay/internal/links"
 	"github.com/DIMO-Network/node-services/relay/internal/metrics"
 	"github.com/DIMO-Network/node-services/relay/internal/nodes"
-	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
 )
 

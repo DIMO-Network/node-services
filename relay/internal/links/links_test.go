@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/nodes"
-	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
 )
 

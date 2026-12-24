@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 
 	"github.com/DIMO-Network/node-services/relay/internal/links"
-	"github.com/DIMO-Network/node-services/relay/internal/pgtest"
 	"github.com/DIMO-Network/node-services/relay/internal/worldtest"
 )
 
