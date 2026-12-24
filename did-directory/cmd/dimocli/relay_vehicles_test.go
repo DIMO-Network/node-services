@@ -134,6 +134,7 @@ func newRelayWorld(t *testing.T) *relayWorld {
 		}
 	})
 	w.apiURL = serve(&w.apiURL, func(rw http.ResponseWriter, r *http.Request) {
+		assert.NotContains(t, r.URL.String(), "s3cret", "an address is logged on the way")
 		if no := w.refuse[r.Method+" "+r.URL.Path]; no != nil {
 			answer(rw, no.Status, map[string]string{"error": no.Code, "message": no.Message})
 			return
@@ -141,7 +142,7 @@ func newRelayWorld(t *testing.T) *relayWorld {
 		token := strings.TrimPrefix(r.URL.Path, "/v1/vehicles/")
 		n, _ := strconv.ParseUint(token, 10, 64)
 		switch {
-		case r.URL.Path == "/v1/nodes/acme" && r.URL.Query().Get("code") == "s3cret":
+		case r.URL.Path == "/v1/nodes/acme" && r.Header.Get("X-Dimo-Connect-Code") == "s3cret":
 			answer(rw, http.StatusOK, map[string]string{"nodeId": "acme", "hostname": "nodes.acme.com", "relayDid": testRelayDID, "address": "https://nodes.acme.com"})
 		case strings.HasPrefix(r.URL.Path, "/v1/nodes/"):
 			answer(rw, http.StatusNotFound, map[string]string{"error": "unknown-node"})

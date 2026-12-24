@@ -463,8 +463,12 @@ func TestBinary(t *testing.T) {
 	base := "http://127.0.0.1:" + ops
 	waitFor(t, http.DefaultClient, base+"/ready")
 	waitFor(t, http.DefaultClient, base+"/live")
-	get := func(u string) (int, string) {
-		resp, err := http.Get(u)
+	get := func(u string, code ...string) (int, string) {
+		req := must(http.NewRequest(http.MethodGet, u, nil))
+		for _, c := range code {
+			req.Header.Set("X-Dimo-Connect-Code", c)
+		}
+		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode, string(must(io.ReadAll(resp.Body)))
@@ -473,10 +477,10 @@ func TestBinary(t *testing.T) {
 		_, m := get(base + "/metrics")
 		return strings.Contains(m, `node_relay_check_age_seconds{check="owner"}`) && strings.Contains(m, "node_relay_node_list_age_seconds") && strings.Contains(m, `node_relay_links{state="sending"} 0`)
 	}, 30*time.Second, 100*time.Millisecond)
-	status, body := get("http://127.0.0.1:" + api + "/v1/nodes/acme?code=code")
+	status, body := get("http://127.0.0.1:"+api+"/v1/nodes/acme", "code")
 	assert.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, address)
-	status, _ = get("http://127.0.0.1:" + api + "/v1/nodes/acme?code=nope")
+	status, _ = get("http://127.0.0.1:"+api+"/v1/nodes/acme", "nope")
 	assert.Equal(t, http.StatusNotFound, status)
 	status, _ = get("http://127.0.0.1:" + api + "/metrics")
 	assert.Equal(t, http.StatusNotFound, status, "metrics are not public")

@@ -52,6 +52,10 @@ type Server struct {
 	writes limiter
 }
 
+// CodeHeader carries a node's connect code where a request has no body. It is a
+// secret, and an address isn't: every proxy on the way may log one.
+const CodeHeader = "X-Dimo-Connect-Code"
+
 const (
 	maxBody = 4 << 10
 	// answerTime bounds one request, with every check it needs.
@@ -74,7 +78,7 @@ func (s *Server) Handler() http.Handler {
 			h.Set("Access-Control-Allow-Origin", o)
 			if r.Method == http.MethodOptions {
 				h.Set("Access-Control-Allow-Methods", "GET, PUT, DELETE")
-				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, DPoP, "+SessionHeader)
+				h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, DPoP, "+SessionHeader+", "+CodeHeader)
 				h.Set("Access-Control-Max-Age", "600")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -147,7 +151,11 @@ func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 		s.unavailable(w, r, "the node list was never read", nil)
 		return
 	}
-	n, ok := s.node(r.PathValue("id"), r.URL.Query().Get("code"))
+	if r.URL.Query().Has("code") {
+		fail(w, http.StatusBadRequest, "code-in-address", "send the connect code in the header "+CodeHeader+", never in the address: addresses are logged on the way")
+		return
+	}
+	n, ok := s.node(r.PathValue("id"), r.Header.Get(CodeHeader))
 	if !ok {
 		fail(w, http.StatusNotFound, "unknown-node", "no such node, or this link is no longer valid")
 		return

@@ -24,7 +24,7 @@ Two credentials:
 
 | Route | Credentials | Answers |
 |---|---|---|
-| `GET /v1/nodes/{id}?code=` | none | 200 `{nodeId, hostname, relayDid, address}`; 404 for a wrong code or no such node |
+| `GET /v1/nodes/{id}` with the connect code in the header `X-Dimo-Connect-Code` | none | 200 `{nodeId, hostname, relayDid, address}`; 404 for a wrong code or no such node; 400 `code-in-address` for a code in the query, as addresses are logged on the way and the code is a secret |
 | `GET /v1/vehicles` | either, scope `read` | 200, the caller's connections |
 | `PUT /v1/vehicles/{tokenId}` `{nodeId, code, vehicleDid}` | both, scope `write` | 200 with `address`, the exact endpoint to publish; 404 `unknown-node`; 403 `not-owner`; 409 `no-grant`, `did-taken`, `node-full`; 401 `sign-in-again`; 503 when a check can't be made |
 | `DELETE /v1/vehicles/{tokenId}` | either, scope `write` | 204; 404 for a vehicle the caller hasn't connected |

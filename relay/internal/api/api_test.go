@@ -184,18 +184,30 @@ func (r *rig) connected() []string {
 
 func TestGetNode(t *testing.T) {
 	r := newRig(t)
-	get := func(path string) (int, map[string]any) {
-		return r.do(httptest.NewRequest(http.MethodGet, baseURL+path, nil))
+	get := func(id string, code ...string) (int, map[string]any) {
+		req := httptest.NewRequest(http.MethodGet, baseURL+"/v1/nodes/"+id, nil)
+		for _, c := range code {
+			req.Header.Add(CodeHeader, c)
+		}
+		return r.do(req)
 	}
-	status, got := get("/v1/nodes/acme?code=code-a")
+	status, got := get("acme", "code-a")
 	assert.Equal(t, 200, status)
 	assert.Equal(t, map[string]any{"nodeId": "acme", "hostname": "nodes.acme.com", "relayDid": did("relay"), "address": acme}, got)
-	_, wrong := get("/v1/nodes/acme?code=code-b")
-	for _, path := range []string{"/v1/nodes/nope?code=code-a", "/v1/nodes/acme", "/v1/nodes/acme?code=", "/v1/nodes/nope", "/v1/nodes/acme?code=CODE-A", "/v1/nodes/b?code=code-a"} {
-		status, got := get(path)
-		assert.Equal(t, 404, status, path)
+	_, wrong := get("acme", "code-b")
+	for _, c := range [][]string{{"nope", "code-a"}, {"acme"}, {"acme", ""}, {"nope"}, {"acme", "CODE-A"}, {"b", "code-a"}} {
+		status, got := get(c[0], c[1:]...)
+		assert.Equal(t, 404, status, c)
 		assert.Equal(t, wrong, got, "a wrong code and no such node answer alike")
 	}
+	// An address is logged by whatever is on the way, so a code there is refused,
+	// a right one too, and the answer says what to do.
+	for _, id := range []string{"acme?code=code-a", "acme?code=nope", "acme?code", "nope?code=code-a"} {
+		status, got := get(id, "code-a")
+		r.refused(400, "code-in-address", status, got)
+		assert.Contains(t, got["message"], CodeHeader)
+	}
+	assert.NotContains(t, r.log.String(), "code-a")
 }
 
 func TestPutVehicle(t *testing.T) {
@@ -765,6 +777,7 @@ func TestCORS(t *testing.T) {
 		rec := httptest.NewRecorder()
 		r.h.ServeHTTP(rec, req)
 		assert.Equal(t, want, rec.Header().Get("Access-Control-Allow-Origin"))
+		assert.Equal(t, want != "", strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), CodeHeader))
 		assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"))
 	}
 }

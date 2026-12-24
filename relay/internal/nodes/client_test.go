@@ -45,6 +45,14 @@ func TestList(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, time.Hour, age)
 
+	// A list that makes no sense, or an entry of it, is logged without the codes.
+	for _, bad := range []string{`[{"id":"q","hostname":"Q","connectCode":"s3cret"}]`, `[{"id":7,"hostname":"q","connectCode":"s3cret"}]`, `[{"id":"q","connectCode":"s3cret"`, `"s3cret"`, `[{"id":"q","connectCode":"s3cret" s3cret`} {
+		status, body = 200, bad
+		err := (&List{URL: srv.URL, HTTP: srv.Client(), Now: time.Now}).Refresh(t.Context())
+		require.Error(t, err, bad)
+		assert.NotContains(t, err.Error(), "s3cret")
+	}
+
 	// One bad entry costs only itself.
 	status = 200
 	b, _ := json.Marshal([]Info{{"a", "nodes.acme.com", "c1"}, {"x", "Nodes.acme.com", "c"}, {"y", "10.0.0.1", "c"}, {"z", "z.example/x", "c"}, {"w", "w.example", ""}, {"../v", "v.example", "c"}, {"a", "again.example", "c"}})

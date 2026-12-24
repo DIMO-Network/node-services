@@ -43,6 +43,7 @@ const (
 const (
 	relayAbility    = "telemetry:write"
 	relaySessionApp = "node-relay" // the dex client whose sessions the relay takes
+	relayCodeHeader = "X-Dimo-Connect-Code"
 )
 
 const relayVehiclesUsage = `usage:
@@ -347,13 +348,14 @@ func (f *fleet) target(ctx context.Context, link string) (*target, error) {
 		return nil, errors.New("-connect-url is not a connect link: copy the whole link from the node's page")
 	}
 	id, code := u.Query().Get("node"), u.Query().Get("code")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Relay+"/v1/nodes/"+url.PathEscape(id)+"?"+url.Values{"code": {code}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Relay+"/v1/nodes/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set(relayCodeHeader, code) // a secret: an address would be logged on the way
 	resp, err := f.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("ask the relay about the node: %s", strings.ReplaceAll(err.Error(), url.QueryEscape(code), "...")) // the code is a secret
+		return nil, fmt.Errorf("ask the relay about the node: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
