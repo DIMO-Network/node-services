@@ -9,6 +9,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,18 +71,44 @@ func NewService(cfg Config) (*Service, error) {
 		}
 	}
 
+	// The connections share one DuckDB and so one storage secret, which each writes
+	// when it opens. DuckDB fails the second of two that replace it at once.
+	var secret sync.Mutex
+	var s3Written time.Time
+	run := func(execer driver.ExecerContext, query string) error {
+		_, err := execer.ExecContext(context.Background(), query, nil)
+		return err
+	}
+	runS3Secret := func(execer driver.ExecerContext, query string) error {
+		secret.Lock()
+		defer secret.Unlock()
+		// For a role DuckDB asks STS each time. One answer does for all that waited here.
+		if time.Since(s3Written) < time.Minute {
+			return nil
+		}
+		err := run(execer, query)
+		if err == nil {
+			s3Written = time.Now()
+		}
+		return err
+	}
 	connector, err := duckdb.NewConnector("", func(execer driver.ExecerContext) error {
 		for _, query := range bootstrap {
 			if query == gcsSecretPlaceholder {
 				if err := gcs.ExecWith(func(stmt string) error {
-					_, err := execer.ExecContext(context.Background(), stmt, nil)
-					return err
+					secret.Lock()
+					defer secret.Unlock()
+					return run(execer, stmt)
 				}); err != nil {
 					return err
 				}
 				continue
 			}
-			if _, err := execer.ExecContext(context.Background(), query, nil); err != nil {
+			exec := run
+			if strings.HasPrefix(query, "CREATE OR REPLACE SECRET") {
+				exec = runS3Secret
+			}
+			if err := exec(execer, query); err != nil {
 				if tempDirAlreadyPinned(execer, query, err, cfg.TempDirectory) {
 					continue
 				}
@@ -134,11 +161,28 @@ func NewService(cfg Config) (*Service, error) {
 		// fresh for connections that stay open past the token's hour.
 		ctx, cancel := context.WithCancel(context.Background())
 		svc.stopRefresh = cancel
-		go gcs.Run(ctx, db, cfg.GCSRefreshInterval, func(err error) {
+		go gcs.Run(ctx, lockedExec{db, &secret}, cfg.GCSRefreshInterval, func(err error) {
 			zlog.Warn().Err(err).Msg("duck: GCS token refresh failed; retrying")
 		})
 	}
 	return svc, nil
+}
+
+// lockedExec runs a statement on a pooled connection while it holds mu.
+type lockedExec struct {
+	db *sql.DB
+	mu *sync.Mutex
+}
+
+func (l lockedExec) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	conn, err := l.db.Conn(ctx) // before the lock, which a new connection takes too
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close() //nolint:errcheck
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return conn.ExecContext(ctx, query, args...)
 }
 
 // DB returns the underlying *sql.DB.
@@ -357,9 +401,11 @@ func createS3SecretSQL(cfg Config) string {
 		)
 	} else {
 		// A role's credentials run out, after an hour unless it is set otherwise, and
-		// DuckDB keeps those it got. Every new pooled connection writes this secret
+		// DuckDB keeps those it got. A new pooled connection writes this secret
 		// again (ConnMaxLifetime). REFRESH is the net under that: a request refused
-		// for its credentials gets new ones and is sent again.
+		// for its credentials gets new ones and is sent again. It has holes: of several
+		// queries refused at once DuckDB lets one replace the secret, and fails the
+		// others.
 		params = append(params, "PROVIDER credential_chain", "REFRESH auto")
 	}
 
