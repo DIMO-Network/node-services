@@ -494,8 +494,7 @@ retryLoop:
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
-				lastErr = ctx.Err()
-				break retryLoop
+				break retryLoop // with the error of the last send
 			}
 			delay *= 5
 		}
@@ -514,7 +513,9 @@ retryLoop:
 		// goroutine so other workers serving other receivers don't wait.
 		if d.limiter != nil {
 			if err := d.limiter.Wait(ctx, j.Trigger.TargetURI); err != nil {
-				lastErr = err
+				if lastErr == nil {
+					lastErr = err
+				}
 				break
 			}
 		}

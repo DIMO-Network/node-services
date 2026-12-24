@@ -309,7 +309,8 @@ A delivery succeeds when your endpoint answers with a 2xx status within 20 secon
 
 | The endpoint | What vt does |
 |---|---|
-| answers 5xx, 408 or 425, or can't be reached, or takes too long | tries twice more within a second, then counts one failed delivery |
+| answers 5xx, 408 or 425, or can't be reached | tries twice more within a second, then counts one failed delivery |
+| takes too long | tries once more, up to 35 seconds after it began, then counts one failed delivery |
 | answers another 4xx, or a redirect | counts one failed delivery |
 | answers 429 | drops the call, and doesn't count it |
 
