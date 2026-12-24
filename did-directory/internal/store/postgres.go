@@ -20,8 +20,8 @@ type PostgresStore struct {
 	pool *pgxpool.Pool
 	opts Options
 	log  zerolog.Logger
-	// state is the last one folded. See folded for when it still holds.
-	state atomic.Pointer[folded]
+	// cached is the last state folded. See folded for when it still holds.
+	cached atomic.Pointer[folded]
 	// lastAcquire is pool.Stat().AcquireCount() at the previous Busy probe.
 	lastAcquire atomic.Int64
 }
@@ -88,6 +88,11 @@ const schema = `
 		created_at    TIMESTAMPTZ NOT NULL,
 		receipt       TEXT NOT NULL,
 		receipt_key_n BIGINT NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS registry_freeze (
+		id     BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+		at     TIMESTAMPTZ NOT NULL,
+		reason TEXT NOT NULL
 	);
 `
 
@@ -176,8 +181,8 @@ func (s *PostgresStore) begin(ctx context.Context) (pgx.Tx, error) {
 // head is still expectedHead.
 func (s *PostgresStore) lockLog(ctx context.Context, tx pgx.Tx, didStr, expectedHead string) error {
 	// Serialize writers for this DID. The conflict is between two rows that do
-	// not exist yet, so no row lock — and no UNIQUE(did,cid), since the rival
-	// operations carry different CIDs — can catch it.
+	// not exist yet, so no row lock can catch it, and no UNIQUE(did,cid) either,
+	// since the rival operations carry different CIDs.
 	if err := lock(ctx, tx, didStr); err != nil {
 		return err
 	}
@@ -213,8 +218,9 @@ func (s *PostgresStore) moment(ctx context.Context, tx pgx.Tx) (*moment, error) 
 			COALESCE(GREATEST((SELECT MAX(seq) FROM operations), (SELECT MAX(seq) FROM registry_entries)), 0),
 			GREATEST((SELECT created_at FROM operations ORDER BY seq DESC LIMIT 1),
 				(SELECT created_at FROM registry_entries ORDER BY seq DESC LIMIT 1)),
-			COALESCE((SELECT receipt FROM registry_entries ORDER BY n DESC LIMIT 1), '')`,
-	).Scan(&m.clock, &m.head, &last, &receipt)
+			COALESCE((SELECT receipt FROM registry_entries ORDER BY n DESC LIMIT 1), ''),
+			EXISTS (SELECT 1 FROM registry_freeze)`,
+	).Scan(&m.clock, &m.head, &last, &receipt, &m.frozen)
 	m.pod = s.opts.now()
 	if err != nil {
 		return nil, fmt.Errorf("read the end of the log: %w", err)
@@ -222,57 +228,52 @@ func (s *PostgresStore) moment(ctx context.Context, tx pgx.Tx) (*moment, error) 
 	if last != nil {
 		m.last = *last
 	}
-	if m.state, err = s.stateOf(ctx, tx, receipt); err != nil {
+	if m.folded, err = s.foldedAt(ctx, tx, receipt); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
-// stateOf returns the state after the entry whose receipt is given, the last
+// foldedAt returns the state after the entry whose receipt is given, the last
 // one that q sees. It reads and folds the entries only if that is a new one.
-func (s *PostgresStore) stateOf(ctx context.Context, q querier, receipt string) (*did.RegistryState, error) {
-	if f := s.state.Load(); f != nil && f.receipt == receipt {
-		return f.state, nil
+func (s *PostgresStore) foldedAt(ctx context.Context, q querier, receipt string) (*folded, error) {
+	if f := s.cached.Load(); f != nil && f.receipt == receipt {
+		return f, nil
 	}
 	entries, err := readEntries(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	state, err := s.opts.fold(ctx, pgRecords{q}, entries)
+	f, err := s.opts.fold(ctx, pgRecords{q}, entries)
 	if err != nil {
 		return nil, err
 	}
-	s.state.Store(&folded{receipt: lastReceipt(entries), state: state})
-	return state, nil
+	s.cached.Store(f)
+	return f, nil
 }
 
-// nextSeq takes the next seq from the sequence. It must be above head, the
-// highest seq in use: a database that was copied without its sequences would
-// otherwise put a record in a gap below the end, where every reader has passed.
+// nextSeq takes the next seq from the sequence, for a caller that holds the
+// seq-order lock. head is the highest seq in use. The sequence is behind it
+// after a record that came with its own seq: a replicated one, on a mirror that
+// was promoted, or an entry applied after a restore. It can be behind in a copied
+// database too. It is then moved on first, since a record in a gap below the end
+// would be one that every reader has passed.
 func nextSeq(ctx context.Context, tx pgx.Tx, head int64) (int64, error) {
-	for {
-		var seq int64
-		if err := tx.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('operations', 'seq'))`).Scan(&seq); err != nil {
-			return 0, fmt.Errorf("take the next seq: %w", err)
-		}
-		if seq > head {
-			return seq, nil
-		}
-		if err := passSeq(ctx, tx, head); err != nil {
-			return 0, err
-		}
+	var seq int64
+	const next = `SELECT nextval(pg_get_serial_sequence('operations', 'seq'))`
+	if err := tx.QueryRow(ctx, next).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("take the next seq: %w", err)
 	}
-}
-
-// passSeq moves the sequence on, so that it next hands out a seq above seq. The
-// caller holds the seq-order lock, and seq is not below any in use. No rollback
-// takes this back, so the seq that a record asks for is passed only once the
-// record is accepted.
-func passSeq(ctx context.Context, tx pgx.Tx, seq int64) error {
-	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('operations', 'seq'), $1)`, seq); err != nil {
-		return fmt.Errorf("advance seq: %w", err)
+	if seq > head {
+		return seq, nil
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `SELECT setval(pg_get_serial_sequence('operations', 'seq'), $1)`, head); err != nil {
+		return 0, fmt.Errorf("move the sequence to %d: %w", head, err)
+	}
+	if err := tx.QueryRow(ctx, next).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("take the next seq: %w", err)
+	}
+	return seq, nil
 }
 
 func insertOperation(ctx context.Context, tx pgx.Tx, r *OperationRecord, keyN int64) error {
@@ -329,7 +330,7 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, req AppendRequest) (*Op
 	if err != nil {
 		return nil, err
 	}
-	at, err := s.opts.admit(&req, m, controllerHead)
+	at, err := m.admit(&req, controllerHead)
 	if err != nil {
 		return nil, err
 	}
@@ -394,11 +395,6 @@ func (s *PostgresStore) ApplyEntry(ctx context.Context, e did.SignedEntry, after
 	if err != nil {
 		return nil, err
 	}
-	if seq != free {
-		if err := passSeq(ctx, tx, seq); err != nil {
-			return nil, err
-		}
-	}
 	if err := insertEntry(ctx, tx, rec, keyN); err != nil {
 		return nil, err
 	}
@@ -439,11 +435,6 @@ func (s *PostgresStore) Replicate(ctx context.Context, line did.OpLine, req Appe
 	if err := insertOperation(ctx, tx, rec, keyN); err != nil {
 		return err
 	}
-	// The explicit seq leaves the sequence behind. A mirror promoted to central
-	// registry numbers its next record above every one it replicated.
-	if err := passSeq(ctx, tx, rec.Seq); err != nil {
-		return err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
@@ -469,9 +460,6 @@ func (s *PostgresStore) ReplicateEntry(ctx context.Context, line did.EntryLine) 
 		return err
 	}
 	if err := insertEntry(ctx, tx, rec, keyN); err != nil {
-		return err
-	}
-	if err := passSeq(ctx, tx, rec.Seq); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -509,13 +497,68 @@ func (r pgRecords) max(ctx context.Context, sql string, args ...any) (int64, err
 	return seq, nil
 }
 
+func (s *PostgresStore) SetFreeze(ctx context.Context, f *Freeze) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// A write under way read the flag after it took this lock.
+	if err := lock(ctx, tx, seqOrderLock); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM registry_freeze`); err != nil {
+		return fmt.Errorf("lift the freeze: %w", err)
+	}
+	if f != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO registry_freeze (at, reason) VALUES ($1, $2)`, f.At, f.Reason); err != nil {
+			return fmt.Errorf("set the freeze: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) Freeze(ctx context.Context) (*Freeze, error) {
+	var f Freeze
+	err := s.pool.QueryRow(ctx, `SELECT at, reason FROM registry_freeze`).Scan(&f.At, &f.Reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil //nolint:nilnil // no freeze is not an error (Store.Freeze)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query the freeze: %w", err)
+	}
+	f.At = f.At.UTC()
+	return &f, nil
+}
+
+func (s *PostgresStore) WriteReady(ctx context.Context) error {
+	f, err := s.folded(ctx)
+	if err != nil {
+		return err
+	}
+	return s.opts.writeReady(f)
+}
+
 func (s *PostgresStore) Registry(ctx context.Context) (*did.RegistryState, error) {
+	f, err := s.folded(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return f.state, nil
+}
+
+// folded is the state now, outside a write.
+func (s *PostgresStore) folded(ctx context.Context) (*folded, error) {
 	var receipt string
 	err := s.pool.QueryRow(ctx, `SELECT receipt FROM registry_entries ORDER BY n DESC LIMIT 1`).Scan(&receipt)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("query the last registry entry: %w", err)
 	}
-	return s.stateOf(ctx, s.pool, receipt)
+	return s.foldedAt(ctx, s.pool, receipt)
 }
 
 func (s *PostgresStore) Entries(ctx context.Context) ([]EntryRecord, error) {

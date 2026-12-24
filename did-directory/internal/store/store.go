@@ -33,7 +33,9 @@ var ErrSeqOrder = errors.New("replicated seq is not above the store's head seq")
 // stored, and a later try can succeed.
 var (
 	ErrClockSkew            = did.ErrClockSkew
+	ErrWriteGate            = did.ErrWriteGate
 	ErrReceiptKeyNotInForce = did.ErrReceiptKeyNotInForce
+	ErrClassicalFrozen      = did.ErrClassicalFrozen
 )
 
 var (
@@ -62,6 +64,11 @@ type Options struct {
 	// ReceiptKey signs the receipt of each record this process stores. It is nil
 	// on a mirror, whose AppendAfter and ApplyEntry then fail.
 	ReceiptKey didkey.Signer
+	// Required is the write gate: the entries this process's configuration
+	// lists. Until the store holds each of them, AppendAfter takes nothing. After
+	// a restore that lost the sunset, this keeps classical signatures out until
+	// the sunset is applied again.
+	Required []did.SignedEntry
 	// Now is this process's clock, which the store's own is compared with. nil
 	// is time.Now.
 	Now func() time.Time
@@ -72,6 +79,14 @@ func (o *Options) now() time.Time {
 		return time.Now()
 	}
 	return o.Now()
+}
+
+// Freeze is the on-call stop for classical signatures. It is a flag in the
+// store, for every process on it, and no part of the log: mirrors do not see it,
+// and it takes nothing away for good.
+type Freeze struct {
+	At     time.Time
+	Reason string
 }
 
 // OperationRecord is a stored operation with what the registry said of it.
@@ -140,14 +155,17 @@ type Store interface {
 	//
 	// In the same step it stamps the operation's createdAt, runs the checks
 	// that depend on it again (a *Refused), and signs its receipt. A record it
-	// returns is stored. ErrClockSkew and ErrReceiptKeyNotInForce mean this
-	// process cannot write now.
+	// returns is stored. ErrWriteGate, ErrClockSkew and ErrReceiptKeyNotInForce
+	// mean that this process cannot write now, and ErrClassicalFrozen that no
+	// process takes a classical signature.
 	AppendAfter(ctx context.Context, req AppendRequest) (*OperationRecord, error)
 
 	// ApplyEntry adds a registry entry, judged at the time it is stamped with.
-	// It is ErrEntryHeld for one that the store holds, did.ErrRegistryEntry or
-	// did.ErrSunsetChange for one that breaks a rule, and otherwise fails as
-	// AppendAfter does.
+	// It is ErrEntryHeld for one that the store holds, whichever roots signed
+	// it, and did.ErrRegistryEntry or did.ErrSunsetChange for one that breaks a
+	// rule. Otherwise it fails as AppendAfter does, but for the write gate and
+	// the freeze: entries are what opens the one and makes the other
+	// unnecessary.
 	//
 	// After a restore, the lastSeq of an entry the store lost can lie past the
 	// end of what is left. afterRestore then stores the entry at the seq after
@@ -177,6 +195,19 @@ type Store interface {
 
 	// Entries returns every registry entry, in order.
 	Entries(ctx context.Context) ([]EntryRecord, error)
+
+	// WriteReady returns why AppendAfter takes nothing in this process, as far as
+	// that shows before a write: ErrWriteGate or ErrReceiptKeyNotInForce. It is
+	// nil if nothing stands in the way, a freeze included, since that stops
+	// classical signatures alone.
+	WriteReady(ctx context.Context) error
+
+	// SetFreeze freezes the store, or lifts the freeze if f is nil. Once it has
+	// returned, no write is under way that did not see it.
+	SetFreeze(ctx context.Context, f *Freeze) error
+
+	// Freeze returns the freeze in force, nil if there is none.
+	Freeze(ctx context.Context) (*Freeze, error)
 
 	// HeadSeq returns the highest sequence number the store holds, or 0 when
 	// it holds nothing.

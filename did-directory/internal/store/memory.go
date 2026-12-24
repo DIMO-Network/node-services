@@ -21,8 +21,8 @@ import (
 // writes".
 type MemoryStore struct {
 	*memoryLog
-	opts  Options
-	state atomic.Pointer[folded] // as PostgresStore's
+	opts   Options
+	cached atomic.Pointer[folded] // as PostgresStore's
 }
 
 // memoryLog is the records. Every store that Reopen made shares them.
@@ -34,6 +34,7 @@ type memoryLog struct {
 	byDID   map[string][]int // did -> indices into records
 	entries []EntryRecord
 	seq     int64 // the last seq handed out
+	freeze  *Freeze
 }
 
 // memoryRecord is an operation, or an entry when op is nil.
@@ -65,27 +66,26 @@ func (s *MemoryStore) Reopen(opts Options) (*MemoryStore, error) {
 // moment reads the end of the log. The caller holds mu, which is both locks of
 // PostgresStore in one.
 func (s *MemoryStore) moment(ctx context.Context) (*moment, error) {
-	m := &moment{clock: s.clock(), pod: s.opts.now()}
+	m := &moment{clock: s.clock(), pod: s.opts.now(), frozen: s.freeze != nil}
 	if n := len(s.records); n > 0 {
 		m.head, m.last = s.records[n-1].seq, s.records[n-1].at
 	}
 	var err error
-	m.state, err = s.registry(ctx)
+	m.folded, err = s.folded(ctx)
 	return m, err
 }
 
-// registry is Registry for a caller that holds mu.
-func (s *MemoryStore) registry(ctx context.Context) (*did.RegistryState, error) {
-	receipt := lastReceipt(s.entries)
-	if f := s.state.Load(); f != nil && f.receipt == receipt {
-		return f.state, nil
+// folded is the state now, for a caller that holds mu.
+func (s *MemoryStore) folded(ctx context.Context) (*folded, error) {
+	if f := s.cached.Load(); f != nil && f.receipt == lastReceipt(s.entries) {
+		return f, nil
 	}
-	state, err := s.opts.fold(ctx, s.memoryLog, s.entries)
+	f, err := s.opts.fold(ctx, s.memoryLog, s.entries)
 	if err != nil {
 		return nil, err
 	}
-	s.state.Store(&folded{receipt: receipt, state: state})
-	return state, nil
+	s.cached.Store(f)
+	return f, nil
 }
 
 func (l *memoryLog) headBelow(_ context.Context, seq int64) (int64, error) {
@@ -161,7 +161,7 @@ func (s *MemoryStore) AppendAfter(ctx context.Context, req AppendRequest) (*Oper
 	if err != nil {
 		return nil, err
 	}
-	at, err := s.opts.admit(&req, m, s.headCID(req.Controller))
+	at, err := m.admit(&req, s.headCID(req.Controller))
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +250,41 @@ func (s *MemoryStore) ReplicateEntry(ctx context.Context, line did.EntryLine) er
 func (s *MemoryStore) Registry(ctx context.Context) (*did.RegistryState, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.registry(ctx)
+	f, err := s.folded(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return f.state, nil
+}
+
+func (s *MemoryStore) WriteReady(ctx context.Context) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	f, err := s.folded(ctx)
+	if err != nil {
+		return err
+	}
+	return s.opts.writeReady(f)
+}
+
+func (s *MemoryStore) SetFreeze(_ context.Context, f *Freeze) error {
+	if f != nil {
+		f = &Freeze{At: f.At.UTC().Truncate(time.Microsecond), Reason: f.Reason}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.freeze = f
+	return nil
+}
+
+func (s *MemoryStore) Freeze(context.Context) (*Freeze, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.freeze == nil {
+		return nil, nil //nolint:nilnil // no freeze is not an error (Store.Freeze)
+	}
+	f := *s.freeze
+	return &f, nil
 }
 
 func (s *MemoryStore) Entries(context.Context) ([]EntryRecord, error) {

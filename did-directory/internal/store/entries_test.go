@@ -11,7 +11,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -217,9 +216,7 @@ func TestRotationStrandsNothing(t *testing.T) {
 func restore(t *testing.T, fx *storetest.Fixture, seq int64) {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, fx.DSN)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close(ctx) }()
+	conn := connect(t, fx)
 	for _, sql := range []string{`DELETE FROM operations WHERE seq > $1`, `DELETE FROM registry_entries WHERE seq > $1`,
 		`SELECT setval('operations_seq_seq', $1)`} {
 		_, err := conn.Exec(ctx, sql, seq)

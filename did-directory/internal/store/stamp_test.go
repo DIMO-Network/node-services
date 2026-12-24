@@ -56,8 +56,8 @@ func TestCreatedAtStrictlyIncreasesUnderConcurrentWriters(t *testing.T) {
 }
 
 // A process whose clock and the store's are more than a second apart writes
-// nothing. A clock that is behind the last record, but not by so much, only
-// makes the next one follow it by a microsecond.
+// nothing. When they agree, and are behind the last record, the next one follows
+// that by a microsecond.
 func TestClockGuard(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
 		ctx := context.Background()
@@ -75,12 +75,14 @@ func TestClockGuard(t *testing.T) {
 		near := fx.Reopen(t, st, with(fx.Options(), func(o *store.Options) {
 			o.Now = func() time.Time { return time.Now().Add(-500 * time.Millisecond) }
 		}))
+		began := storeNow(t, st).Truncate(time.Microsecond)
 		first := write(t, near, genesis(1))
-		assert.WithinDuration(t, time.Now(), first.CreatedAt, 400*time.Millisecond, "the time is the store's")
+		assert.False(t, first.CreatedAt.Before(began), "the time is the store's")
 		assert.Equal(t, first.CreatedAt, first.CreatedAt.Truncate(time.Microsecond))
 
-		// The store's clock is half a second behind its last record.
-		last := storeNow(t, st).Add(500 * time.Millisecond).Truncate(time.Microsecond)
+		// Both clocks are right again, but the last record is from when they were
+		// ahead.
+		last := storeNow(t, st).Add(time.Hour).Truncate(time.Microsecond)
 		ahead := genesis(2)
 		require.NoError(t, st.Replicate(ctx, sealed(t, fx.Receipt, first.Seq+5, ahead, last, nil), ahead, 1))
 		assert.Equal(t, last.Add(time.Microsecond), write(t, st, genesis(3)).CreatedAt)
@@ -273,6 +275,43 @@ func TestSignerThatSignsWithAnotherKeyWritesNothing(t *testing.T) {
 	})
 }
 
+// watched is fx for processes whose waits waiting can count. Their database
+// sessions also have the strictest isolation that a write must work in, whatever
+// the database's default is.
+func watched(t *testing.T, fx *storetest.Fixture) (out *storetest.Fixture, waiting func(n int)) {
+	t.Helper()
+	ctx := context.Background()
+	u, err := url.Parse(fx.DSN)
+	require.NoError(t, err)
+	q := u.Query()
+	app := q.Get("search_path") + "_watched"
+	q.Set("application_name", app)
+	q.Set("default_transaction_isolation", "repeatable read")
+	u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20") // pgx reads a + as itself
+	w := *fx
+	w.DSN = u.String()
+
+	conn := connect(t, fx)
+	return &w, func(n int) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var got int
+			err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+				WHERE application_name = $1 AND wait_event_type = 'Lock'`, app).Scan(&got)
+			return assert.NoError(t, err) && got == n
+		}, 10*time.Second, 2*time.Millisecond, "%d processes never waited for a lock", n)
+	}
+}
+
+// connect opens a plain connection to fx's schema.
+func connect(t *testing.T, fx *storetest.Fixture) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.Connect(context.Background(), fx.DSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
 // turn is a write by a process with the options given.
 type turn struct {
 	opts  store.Options
@@ -285,41 +324,19 @@ type turn struct {
 func inTurn(t *testing.T, fx *storetest.Fixture, writes ...turn) []error {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, fx.DSN)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close(ctx) }()
-	tx, err := conn.Begin(ctx)
+	fx, waiting := watched(t, fx)
+	tx, err := connect(t, fx).Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('did-directory:seq-order', 0))`)
 	require.NoError(t, err)
 
-	u, err := url.Parse(fx.DSN)
-	require.NoError(t, err)
-	q := u.Query()
-	app := q.Get("search_path") + "_queue"
-	q.Set("application_name", app)
-	// Each statement of a store's write must see what was committed while it
-	// waited, whatever the database's default is.
-	q.Set("default_transaction_isolation", "repeatable read")
-	u.RawQuery = strings.ReplaceAll(q.Encode(), "+", "%20") // pgx reads a + as itself
-	queued := *fx
-	queued.DSN = u.String()
-
-	watch, err := pgx.Connect(ctx, fx.DSN)
-	require.NoError(t, err)
-	defer func() { _ = watch.Close(ctx) }()
 	errs := make([]error, len(writes))
 	var wg sync.WaitGroup
 	for i, w := range writes {
-		st := queued.Reopen(t, nil, w.opts)
+		st := fx.Reopen(t, nil, w.opts)
 		wg.Go(func() { errs[i] = w.write(st) })
-		require.Eventually(t, func() bool {
-			var waiting int
-			require.NoError(t, watch.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-				WHERE application_name = $1 AND wait_event_type = 'Lock' AND wait_event = 'advisory'`, app).Scan(&waiting))
-			return waiting == i+1
-		}, 10*time.Second, 2*time.Millisecond, "write %d never waited for the lock", i)
+		waiting(i + 1)
 	}
 	require.NoError(t, tx.Commit(ctx))
 	wg.Wait()
@@ -409,10 +426,7 @@ func TestSequenceBehindTheLog(t *testing.T) {
 	st := fx.Postgres(t)
 	op := genesis(1)
 	require.NoError(t, st.Replicate(context.Background(), sealed(t, fx.Receipt, 40, op, storeNow(t, st), nil), op, 1))
-	conn, err := pgx.Connect(context.Background(), fx.DSN)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close(context.Background()) }()
-	_, err = conn.Exec(context.Background(), `SELECT setval('operations_seq_seq', 7)`)
+	_, err := connect(t, fx).Exec(context.Background(), `SELECT setval('operations_seq_seq', 7)`)
 	require.NoError(t, err)
 
 	assert.Equal(t, int64(41), write(t, st, genesis(2)).Seq)
@@ -428,10 +442,8 @@ func TestOldStoreRefused(t *testing.T) {
 	open := func(t *testing.T, rows int) (*pgx.Conn, *storetest.Fixture, error) {
 		fx := storetest.New(t)
 		fx.DSN = storetest.Schema(t)
-		conn, err := pgx.Connect(ctx, fx.DSN)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = conn.Close(ctx) })
-		_, err = conn.Exec(ctx, `CREATE TABLE operations (
+		conn := connect(t, fx)
+		_, err := conn.Exec(ctx, `CREATE TABLE operations (
 			seq BIGSERIAL PRIMARY KEY, did TEXT NOT NULL, cid TEXT NOT NULL, operation JSONB NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(did, cid));
 			CREATE INDEX idx_operations_did ON operations(did);
@@ -474,10 +486,7 @@ func TestOldStoreRefused(t *testing.T) {
 		require.NoError(t, conn.QueryRow(ctx, shape).Scan(&upgraded))
 		other := storetest.New(t)
 		other.Postgres(t)
-		conn2, err := pgx.Connect(ctx, other.DSN)
-		require.NoError(t, err)
-		defer func() { _ = conn2.Close(ctx) }()
-		require.NoError(t, conn2.QueryRow(ctx, shape).Scan(&fresh))
+		require.NoError(t, connect(t, other).QueryRow(ctx, shape).Scan(&fresh))
 		assert.Equal(t, fresh, upgraded)
 		assert.NotContains(t, strings.ToLower(upgraded), "now()", "createdAt is never the database's to fill in")
 		fx.Reopen(t, nil, fx.Options()) // opens again

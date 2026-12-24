@@ -31,7 +31,9 @@ type moment struct {
 	pod   time.Time // this process's, read as soon as clock was there
 	head  int64     // the highest seq of any record, 0 if there is none
 	last  time.Time // the latest createdAt of any record, zero if there is none
-	state *did.RegistryState
+
+	frozen bool // whether a Freeze is set
+	*folded
 }
 
 // stamp returns the createdAt of the next record: the store's clock, or the
@@ -146,7 +148,13 @@ func (r *AppendRequest) recheck(at time.Time, sunset *time.Time, controllerHead 
 
 // admit decides whether the store takes req's operation at m, and returns the
 // createdAt it was judged at.
-func (o *Options) admit(req *AppendRequest, m *moment, controllerHead string) (time.Time, error) {
+func (m *moment) admit(req *AppendRequest, controllerHead string) (time.Time, error) {
+	if m.gate != nil {
+		return time.Time{}, m.gate
+	}
+	if m.frozen && req.Class == did.SignerClassical {
+		return time.Time{}, ErrClassicalFrozen
+	}
 	at, err := m.stamp()
 	if err != nil {
 		return time.Time{}, err
@@ -162,7 +170,8 @@ var errNoReceiptKey = fmt.Errorf("%w: this process has none", ErrReceiptKeyNotIn
 // is the number of the entry that authorized the receipt key.
 //
 // It then verifies the receipt as a mirror will. A signer that returned another
-// key's signature, or a corrupt one, would otherwise end every mirror here.
+// key's signature, or a corrupt one, would otherwise stop every mirror at this
+// record.
 func (o *Options) seal(ctx context.Context, req *AppendRequest, state *did.RegistryState, seq int64, at time.Time) (rec *OperationRecord, keyN int64, err error) {
 	if _, ok := state.ReceiptKeyN(o.ReceiptKey.DIDKey(), seq); !ok {
 		return nil, 0, fmt.Errorf("%w: seq %d", ErrReceiptKeyNotInForce, seq)
@@ -243,7 +252,7 @@ func next(ctx context.Context, r records, state *did.RegistryState, e *did.Signe
 
 // fold rebuilds the state from the entries a store holds, all of them in order.
 // It judges each as it was judged when it was stored, root signatures included.
-func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*did.RegistryState, error) {
+func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*folded, error) {
 	state, err := did.NewRegistryState(o.Network, o.RootPins)
 	if err != nil {
 		return nil, err
@@ -254,10 +263,10 @@ func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*
 			return nil, fmt.Errorf("stored registry entry %d, at seq %d: %w", e.Entry.Entry.N, e.Seq, err)
 		}
 	}
-	return state, nil
+	return &folded{receipt: lastReceipt(entries), state: state, gate: o.checkGate(state)}, nil
 }
 
-// folded is a state with the receipt of the last entry it was folded from, "" if
+// folded is a state, and the receipt of the last entry it was folded from, "" if
 // there was none.
 //
 // The receipt says whether the state is still that of a store: it covers the
@@ -267,6 +276,41 @@ func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*
 type folded struct {
 	receipt string
 	state   *did.RegistryState
+	gate    error // ErrWriteGate while the write gate is closed, or nil
+}
+
+// checkGate returns ErrWriteGate unless state has every entry that o requires,
+// the very one, and has come to the end of every pinned window.
+func (o *Options) checkGate(state *did.RegistryState) error {
+	for i := range o.Required {
+		e := &o.Required[i].Entry
+		switch h, ok := state.HashAt(e.N); {
+		case !ok:
+			return fmt.Errorf("%w: entry %d is not stored, the last one is %d", ErrWriteGate, e.N, state.N())
+		case h != e.Hash():
+			return fmt.Errorf("%w: another entry %d is stored than the one listed", ErrWriteGate, e.N)
+		}
+	}
+	if !state.PinsReached() {
+		return fmt.Errorf("%w: a root key is pinned up to an entry after %d, the last one stored", ErrWriteGate, state.N())
+	}
+	return nil
+}
+
+// writeReady is Store.WriteReady for a store at f.
+func (o *Options) writeReady(f *folded) error {
+	if f.gate != nil {
+		return f.gate
+	}
+	if o.ReceiptKey == nil {
+		return errNoReceiptKey
+	}
+	// A key is valid at every seq that is still to come, or at none: an entry
+	// retires it at a seq below its own.
+	if _, ok := f.state.ReceiptKeyN(o.ReceiptKey.DIDKey(), math.MaxInt64); !ok {
+		return ErrReceiptKeyNotInForce
+	}
+	return nil
 }
 
 func lastReceipt(entries []EntryRecord) string {
@@ -287,11 +331,13 @@ func headOf(rec *OperationRecord, err error) (*did.Operation, string, bool, erro
 	return &rec.Operation, rec.CID, true, nil
 }
 
-// entrySeq is where an entry goes when the next seq is free. After a restore
-// that is behind the entry's lastSeq if need be (Store.ApplyEntry).
+// entrySeq is where an entry goes when free is the next seq. After a restore that
+// is past the entry's lastSeq (Store.ApplyEntry).
 func entrySeq(e *did.RegistryEntry, free int64, afterRestore bool) int64 {
-	if afterRestore && e.LastSeq != nil && *e.LastSeq >= free && *e.LastSeq < math.MaxInt64 {
-		return *e.LastSeq + 1
+	if !afterRestore || e.LastSeq == nil {
+		return free
 	}
-	return free
+	// The highest lastSeq there is has no seq after it. The sum is then below
+	// free, and the entry is refused.
+	return max(free, *e.LastSeq+1)
 }

@@ -172,3 +172,45 @@ func TestExportMergesEntriesInOneSnapshot(t *testing.T) {
 		fx.Verify(t, lines)
 	})
 }
+
+// A page of the export is of one moment. While it is read, an operation, an
+// entry and another operation are stored. The page may hold none of them, or the
+// first ones, but not one without those before it.
+func TestExportPageHasNoGap(t *testing.T) {
+	for _, table := range []string{"operations", "registry_entries"} {
+		t.Run("while "+table+" is waited for", func(t *testing.T) {
+			ctx := context.Background()
+			fx := storetest.New(t)
+			write(t, fx.Postgres(t), genesis(1))
+			fx, waiting := watched(t, fx)
+			reader := fx.Reopen(t, nil, fx.Options())
+			tx, err := connect(t, fx).Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback(ctx) }()
+			_, err = tx.Exec(ctx, `LOCK TABLE `+table+` IN ACCESS EXCLUSIVE MODE`)
+			require.NoError(t, err)
+
+			var page []did.Line
+			done := make(chan error)
+			go func() {
+				var err error
+				page, err = reader.Export(ctx, 2, 10)
+				done <- err
+			}()
+			waiting(1)
+			// Rows such as a write leaves, but for the receipts.
+			for _, seq := range []int{3, 5} {
+				_, err = tx.Exec(ctx, `INSERT INTO operations SELECT $1::bigint, did || $1::bigint::text, cid, operation, created_at, op_bytes, pq_sunset, receipt, receipt_key_n
+					FROM operations WHERE seq = 2`, seq)
+				require.NoError(t, err)
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO registry_entries SELECT 4, 2, entry, created_at, receipt, receipt_key_n FROM registry_entries`)
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit(ctx))
+			require.NoError(t, <-done)
+			for i, l := range page {
+				assert.Equal(t, int64(3+i), l.Seq())
+			}
+		})
+	}
+}
