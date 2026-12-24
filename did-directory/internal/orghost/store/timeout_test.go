@@ -10,6 +10,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPostgres_MaxConns(t *testing.T) {
+	dbURL, _ := schemaOfItsOwn(t)
+	for url, want := range map[string]int32{dbURL: maxConns, dbURL + "&pool_max_conns=3": 3} {
+		s, err := NewPostgresStore(t.Context(), url, zerolog.Nop())
+		require.NoError(t, err)
+		assert.Equal(t, want, s.pool.Config().MaxConns)
+		require.NoError(t, s.Close())
+	}
+}
+
 // A statement for a request ends after a while, and that is no answer. A start, the
 // openings of earlier records, the issuer registry and expired proofs have no such
 // limit: they wait for as long as somebody has the table.

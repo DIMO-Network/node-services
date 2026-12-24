@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -65,11 +66,19 @@ func IsBusy(err error) bool {
 	return errors.Is(err, ErrBusy) || errors.As(err, &pgErr) && pgErr.Code == queryCanceled
 }
 
+// maxConns is how many connections a replica has, unless the connection string sets
+// pool_max_conns. pgx would take 4 on a small machine: too few for the questions of a
+// node with 1,000 cars beside everybody else's.
+const maxConns = 10
+
 // NewPostgresStore connects to connStr and ensures the schema exists.
 func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (*PostgresStore, error) {
 	cfg, err := pgxpool.ParseConfig(connStr)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool config: %w", err)
+	}
+	if !strings.Contains(connStr, "pool_max_conns") {
+		cfg.MaxConns = maxConns
 	}
 	if _, set := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !set {
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
