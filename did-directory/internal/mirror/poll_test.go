@@ -2,6 +2,7 @@ package mirror_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -77,16 +78,22 @@ func (p *poller) run(d time.Duration) []time.Duration {
 	return p.polls
 }
 
-// body is an answer's body that sends its parts one after another, waits after
-// each, and then never ends.
+// body is an answer's body that sends its parts one after another, and waits after
+// each. Then it ends, or stays silent for good.
 type body struct {
 	ctx   context.Context
 	parts []string
 	wait  time.Duration
+	ends  bool
 }
 
 func (b *body) Read(p []byte) (int, error) {
-	if len(b.parts) == 0 {
+	switch {
+	case b.ctx.Err() != nil:
+		return 0, b.ctx.Err()
+	case len(b.parts) == 0 && b.ends:
+		return 0, io.EOF
+	case len(b.parts) == 0:
 		<-b.ctx.Done()
 		return 0, b.ctx.Err()
 	}
@@ -161,10 +168,7 @@ func TestSlowPollIsNotDropped(t *testing.T) {
 		}
 		slow := func(n int, r *http.Request) (*http.Response, error) {
 			resp := exportAnswer(r, "1", time.Second, parts...)
-			resp.Body = struct {
-				io.Reader
-				io.Closer
-			}{io.LimitReader(resp.Body, 8), resp.Body}
+			resp.Body.(*body).ends = true
 			return resp, nil
 		}
 		p := newPoller(t, mirror.Options{MaxLag: 4 * time.Second}, slow)
@@ -183,8 +187,17 @@ func TestSlowPollIsNotDropped(t *testing.T) {
 		// The store takes three seconds for each record.
 		h := newHonest(t)
 		st := &slowStore{Store: mirrorStore(t)}
-		p = newPoller(t, mirror.Options{MaxLag: 4 * time.Second}, nil)
-		p.feed.serve(h.Lines[:3])
+		p = newPoller(t, mirror.Options{MaxLag: 4 * time.Second}, func(_ int, r *http.Request) (*http.Response, error) {
+			var lines []string
+			for _, l := range h.Lines[:3] {
+				text, err := json.Marshal(l)
+				assert.NoError(t, err)
+				lines = append(lines, string(text)+"\n")
+			}
+			resp := exportAnswer(r, "3", 0, lines...)
+			resp.Body.(*body).ends = true
+			return resp, nil
+		})
 		p.mirrored = newMirrorWith(t, st, mirror.Options{MaxLag: 4 * time.Second, Upstream: "http://registry.example",
 			Client: &http.Client{Transport: p}, Now: time.Now}, zerolog.Nop())
 		caughtUp, err := p.m.SyncPage(context.Background())

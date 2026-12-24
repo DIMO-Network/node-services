@@ -56,8 +56,7 @@ type answer struct {
 // have fetched the log just before the update that this read is here to see. It
 // waits for the end of it, and then begins the next or joins it.
 func (m *Mirror) lookup(client, didStr string, latest bool) (*store.MemoryStore, error) {
-	asked := time.Now()
-	key := fmt.Sprintf("%t %s", latest, didStr)
+	asked, key := time.Now(), lookupKey(didStr, latest)
 	var patience <-chan time.Time
 	for {
 		v, _, _ := m.lookups.Do(key, func() (any, error) {
@@ -87,6 +86,8 @@ func (m *Mirror) lookup(client, didStr string, latest bool) (*store.MemoryStore,
 		}
 	}
 }
+
+func lookupKey(didStr string, latest bool) string { return fmt.Sprintf("%t %s", latest, didStr) }
 
 // replayUpstream is lookup's work. It has a time limit of its own and nothing of
 // the request that began it, whose caller may hang up while others wait.
@@ -159,7 +160,7 @@ func (u *upstream) logs(ctx context.Context, didStr string) ([][]did.OpLine, err
 		return nil, err
 	}
 	fetch := controllersOf(log[held:], []string{didStr})
-	have := controllersOf(log[:held], append(fetch, didStr))
+	have := controllersOf(log[:held], append([]string{didStr}, fetch...))
 	if len(fetch) > maxControllers {
 		return nil, fmt.Errorf("the log names %d controllers that the mirror would have to ask for, more than %d", len(fetch), maxControllers)
 	}
@@ -325,11 +326,8 @@ func (u *upstream) noteHole(held []did.Line, l did.Line) {
 	if l.Seq() > u.seq || !u.registry.VouchedFor(l) || slices.ContainsFunc(held, func(h did.Line) bool { return same(h, l) }) {
 		return
 	}
-	ev := u.Mirror.log.Error().Int64("seq", l.Seq())
-	if l.Op != nil {
-		ev = ev.Str("did", l.Op.DID).Str("cid", l.Op.CID)
-	}
-	ev.Int64("applied", u.seq).Msg("The mirror does not hold a record that the registry vouched for, at a seq that the mirror has passed. " +
+	// Not the DID: it can be a controller's, next to the car it was asked for.
+	u.Mirror.log.Error().Int64("seq", l.Seq()).Int64("applied", u.seq).Msg("The mirror does not hold a record that the registry vouched for, at a seq that the mirror has passed. " +
 		"Either the mirror's store has a hole and must be built anew, or somebody else has the registry's receipt key.")
 }
 

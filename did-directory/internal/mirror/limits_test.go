@@ -2,6 +2,7 @@ package mirror_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -242,23 +243,20 @@ func TestAFloodOfOneClientIsItsOwnProblem(t *testing.T) {
 func TestNobodySharesARefusal(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBubble(t, storetest.New(t).Log(t, hourAgo()), nil, zerolog.Nop())
-		hold := b.holds()
 		var wg sync.WaitGroup
-		for i := range 2 {
-			wg.Go(func() { b.readAs("192.0.2.66", unknown(i), "") })
-		}
+		until := make(chan struct{})
+		wg.Go(func() { b.m.LookUpWithoutAPlace("another", nobody, until) })
 		synctest.Wait()
-		b.hold.Store(nil)
 		for range 3 {
-			wg.Go(func() { b.readAs("192.0.2.66", "/"+nobody, "") })
 			wg.Go(func() {
 				start := time.Now()
 				assert.Equal(t, http.StatusNotFound, b.read("/"+nobody, "").status)
 				assert.Zero(t, time.Since(start))
 			})
 		}
-		time.Sleep(500 * time.Millisecond)
-		close(hold)
+		synctest.Wait()
+		assert.Empty(t, b.feed.requests(), "they have joined it")
+		close(until)
 		wg.Wait()
 	})
 }
@@ -420,8 +418,27 @@ func TestPastControllersAreNotFetched(t *testing.T) {
 		assert.Equal(t, http.StatusOK, got.status, got.body)
 		assert.Contains(t, got.body, car.Head.CID)
 	}
+	// What it takes from its store counts as well.
+	var took int64
+	a.feed.answers(func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/registry/entries" {
+			took = 64*mib - a.m.ReplayBytesLeft()
+		}
+		return false
+	})
 	latest()
+	a.feed.answers(nil)
 	assert.Equal(t, []string{audit(d), "/registry/entries no-cache"}, a.feed.requests())
+	needed := 0
+	for _, l := range log.Lines {
+		if l.Op != nil && l.Op.CID != of.Head.CID { // the last one has signed nothing yet
+			text, err := json.Marshal(l)
+			require.NoError(t, err)
+			needed += len(text)
+		}
+	}
+	assert.GreaterOrEqual(t, took, int64(needed))
+	assert.Less(t, took, int64(needed+1000))
 
 	// The next one is by a controller that has rotated its key since.
 	next := log.Controller()
@@ -453,7 +470,6 @@ func TestPastControllersAreNotFetched(t *testing.T) {
 // that the mirror does not hold: its store has a hole, or somebody else has the
 // receipt key. Neither goes away by itself, so the log says it loud.
 func TestAHoleIsAnError(t *testing.T) {
-	const alarm = "does not hold a record"
 	fx := storetest.New(t)
 	log := fx.Log(t, hourAgo())
 	k := newKey(t)
@@ -472,15 +488,31 @@ func TestAHoleIsAnError(t *testing.T) {
 	require.Equal(t, last.Seq, mi.m.Applied())
 	alarms := func(path, cc string, want int) {
 		t.Helper()
-		before := logged.count(alarm)
+		before := logged.count(hole)
 		mi.refused(path, cc, unverified)
-		assert.Equal(t, want, logged.count(alarm)-before)
+		assert.Equal(t, want, logged.count(hole)-before)
 	}
 	f.serve(log.Lines)
 	alarms("/"+one.DID, "no-cache", 1)
 	alarms("/"+missing.DID, "", 1)
 	assert.Equal(t, 2, logged.count(`"level":"error"`))
-	assert.Equal(t, 1, logged.count(fmt.Sprintf(`"seq":%d,"did":"%s","cid":"%s"`, two.Seq, two.DID, two.CID)))
+	for _, l := range []did.OpLine{two, missing} {
+		assert.Equal(t, 1, logged.count(fmt.Sprintf(`"seq":%d,"applied":%d`, l.Seq, last.Seq)))
+	}
+
+	// One that the mirror does hold, in another place.
+	f.answers(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/"+one.DID+"/log/audit" {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		text, err := json.Marshal([]did.OpLine{one, one})
+		assert.NoError(t, err)
+		_, _ = w.Write(text)
+		return true
+	})
+	alarms("/"+one.DID, "no-cache", 0)
+	f.answers(nil)
 
 	// Another one in the place of a record that it holds.
 	other := one

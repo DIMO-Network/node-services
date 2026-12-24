@@ -94,7 +94,8 @@ type Options struct {
 	PageSize int
 	// PollInterval is how often a caught-up mirror polls.
 	PollInterval time.Duration
-	// MaxLag is how stale the mirror may be before it refuses reads.
+	// MaxLag is how stale the mirror may be before it refuses reads. A poll that
+	// brings nothing for a third of it is dropped.
 	MaxLag time.Duration
 	// Network is REGISTRY_NETWORK, the central registry's, and RootPins are the
 	// root keys pinned for it, both as the store was opened with. A log for
@@ -251,12 +252,14 @@ func (m *Mirror) resume(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read the last applied seq: %w", err)
 	}
-	if was := m.applied.Swap(seq); seq < was {
+	if was := m.applied.Load(); seq < was {
+		// Before applied goes back, so that whoever finds it there finds this too.
 		m.confirmed.Store(nil)
 		m.log.Error().Int64("seq", seq).Int64("was", was).
 			Msg("The mirror's store has lost records. Reads are refused until they are fetched again")
 		m.shown = min(m.shown, seq)
 	}
+	m.applied.Store(seq)
 	return seq, nil
 }
 
@@ -716,15 +719,28 @@ func (m *Mirror) Read(client func(c *fiber.Ctx) string, route func(st store.Stor
 // Own wraps a route that serves only what the mirror's own store holds, such as
 // the export that another mirror follows. A mirror that refuses reads refuses
 // this too: the other one would take an old log for the latest, and a log that is
-// being rebuilt for one that was reset.
+// being rebuilt for one that was reset. An answer that says where the store ends
+// (SeqHeader) is refused as well if that is before what the mirror applied. The
+// store has lost records then, and the next poll will notice.
 func (m *Mirror) Own(h fiber.Handler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if reason := m.notServing(); reason != nil {
-			m.setHeaders(c)
-			return unavailable(c, reason.Error())
+		applied := m.applied.Load() // before notServing: see resume
+		reason := m.notServing()
+		if reason == nil {
+			if err := h(c); err != nil || !endsBefore(c, applied) {
+				return err
+			}
+			reason = errBehind
 		}
-		return h(c)
+		m.setHeaders(c)
+		return unavailable(c, reason.Error())
 	}
+}
+
+// endsBefore reports whether the answer says that the store ends before seq.
+func endsBefore(c *fiber.Ctx, seq int64) bool {
+	end, err := strconv.ParseInt(c.GetRespHeader(SeqHeader), 10, 64)
+	return err == nil && end < seq
 }
 
 func unavailable(c *fiber.Ctx, reason string) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/replay"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
+	"github.com/gofiber/fiber/v2/middleware/adaptor"
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -156,6 +158,39 @@ func TestStoreThatLostRecordsIsFilledAgain(t *testing.T) {
 	})
 }
 
+// The central registry and the mirror's store are restored together, to the same
+// point or to two that are close. The mirror is not told of less than it holds, so
+// that is no reset.
+func TestStoreRestoredWithItsUpstream(t *testing.T) {
+	eachLossyMirror(t, func(t *testing.T, l *lossyMirror) {
+		l.lose(2)
+		l.feed.serve(l.log.Lines[:3])
+		l.sync()
+		assert.Equal(t, int64(3), l.m.Applied())
+		l.feed.serve(slices.Clone(l.log.Lines))
+		l.sync()
+		l.whole(4)
+
+		l.feed.serve(l.log.Lines[:3])
+		_, err := l.page()
+		require.ErrorContains(t, err, "was reset")
+	})
+}
+
+// A mirror that has not caught up knows a reset too, by what it applied.
+func TestResetWhileCatchingUp(t *testing.T) {
+	h := newHonest(t)
+	f := newFeed(t, h.Lines[:3])
+	f.head = int64(len(h.Lines))
+	mi := newMirror(t, f.srv.URL, nil)
+	caughtUp, err := mi.m.SyncPage(context.Background())
+	require.NoError(t, err)
+	require.False(t, caughtUp)
+	f.serve(h.Lines[:2])
+	_, err = mi.m.SyncPage(context.Background())
+	require.ErrorContains(t, err, "was reset")
+}
+
 // Until they are fetched the mirror is not fresh, even if it was a second ago.
 func TestStoreThatLostRecordsIsNotServed(t *testing.T) {
 	eachLossyMirror(t, func(t *testing.T, l *lossyMirror) {
@@ -229,6 +264,27 @@ func TestFreshnessIsTheStoresNotTheMirrors(t *testing.T) {
 		_, err = l.page()
 		require.NoError(t, err)
 		l.whole(4)
+	})
+}
+
+// A mirror that follows this one stops for good at an export that ends before what
+// it has: that is a registry which was reset. So it is not shown one, not even
+// before this mirror has noticed what its store lost.
+func TestStoreThatLostRecordsHaltsNoChainedMirror(t *testing.T) {
+	eachLossyMirror(t, func(t *testing.T, l *lossyMirror) {
+		srv := httptest.NewServer(adaptor.FiberApp(l.app))
+		t.Cleanup(srv.Close)
+		next := newMirror(t, srv.URL, nil)
+		next.sync()
+		l.lose(2)
+		assert.False(t, l.m.Stale(), "it has not noticed")
+		_, err := next.m.SyncPage(context.Background())
+		require.ErrorContains(t, err, "503")
+		l.refused("/export", "", behind)
+		assert.Nil(t, next.m.Halted())
+		l.sync()
+		next.sync()
+		l.holds(next, 4)
 	})
 }
 

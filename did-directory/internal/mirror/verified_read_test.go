@@ -72,6 +72,7 @@ const (
 	notPinned  = "root keys are pinned to"
 	unverified = "could not verify"
 	busy       = "too many reads"
+	hole       = "does not hold a record"
 )
 
 // ---------------------------------------------------------------- stale
@@ -639,7 +640,10 @@ func TestVerifiedReadHasATimeFloor(t *testing.T) {
 	for range 3 {
 		person(t, log)
 	}
+	logged := &logBuffer{}
 	a := newAhead(t, fx, log) // up to seq 4
+	a.mirrored = newMirrorWith(t, nil, mirror.Options{Upstream: a.feed.srv.URL}, zerolog.New(logged))
+	a.sync()
 	last := log.At()
 
 	k := newKey(t)
@@ -651,13 +655,16 @@ func TestVerifiedReadHasATimeFloor(t *testing.T) {
 		return "/" + l.DID
 	}
 	for name, l := range map[string]struct {
-		seq int64
-		at  time.Time
+		seq    int64
+		at     time.Time
+		alarms int // Only a seq that the mirror has passed shows that it should have the record.
 	}{
-		"from before": {5, last.Add(-30 * time.Minute)}, "at the same time": {5, last}, "at a seq it has passed": {4, last.Add(time.Minute)},
-		"in between": {3, last.Add(-1500 * time.Millisecond)},
+		"from before": {5, last.Add(-30 * time.Minute), 0}, "at the same time": {5, last, 0},
+		"at a seq it has passed": {4, last.Add(time.Minute), 1}, "in between": {3, last.Add(-1500 * time.Millisecond), 1},
 	} {
+		before := logged.count(hole)
 		a.refused(forge(l.seq, l.at), "", unverified, name)
+		assert.Equal(t, l.alarms, logged.count(hole)-before, name)
 	}
 	assert.Equal(t, http.StatusOK, a.get(forge(5, last.Add(time.Microsecond))).status, "what a stolen key can do")
 
@@ -772,7 +779,10 @@ func TestOverlappingReadsShareAReplay(t *testing.T) {
 				synctest.Wait()
 				audit := strings.TrimSpace("/" + one.DID + "/log/audit " + cc)
 				assert.Equal(t, []string{audit}, b.feed.requests())
+				next := b.holds() // the next one does not end before all have joined it
 				close(hold)
+				synctest.Wait()
+				close(next)
 				wg.Wait()
 				var audits int
 				for _, path := range b.feed.requests() {

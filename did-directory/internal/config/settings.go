@@ -64,7 +64,9 @@ type Settings struct {
 	// MirrorPollInterval is how often a caught-up mirror polls the upstream.
 	MirrorPollInterval time.Duration `yaml:"MIRROR_POLL_INTERVAL"`
 	// MirrorMaxLag is how long a mirror may go without confirming it holds
-	// everything the upstream holds. Past it, every read is refused (503).
+	// everything the upstream holds. Past it, every read is refused (503). A
+	// poll that brings nothing for a third of it is dropped, so for one lost
+	// connection to go unnoticed the poll interval must be less than a third.
 	MirrorMaxLag time.Duration `yaml:"MIRROR_MAX_LAG"`
 
 	// RateLimitRPS and RateLimitBurst limit the read routes
