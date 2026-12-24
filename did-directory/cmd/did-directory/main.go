@@ -44,6 +44,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 
+	if cfg.ReceiptKey, err = receiptKey(ctx, cfg, kmsDecrypter); err != nil {
+		log.Fatal().Err(err).Msg("Failed to unwrap the receipt key")
+	}
 	st, err := openStore(ctx, cfg, os.Getenv("ALLOW_MEMORY_STORE") == "true", log)
 	if err != nil {
 		log.Fatal().Err(err).Msg("Failed to open the store")
@@ -105,7 +108,7 @@ func main() {
 // only while the store holds the entries cfg lists. A mirror does neither.
 func openStore(ctx context.Context, cfg *config.Settings, allowMemory bool, log zerolog.Logger) (store.Store, error) {
 	if cfg.UpstreamURL == "" && cfg.ReceiptKey == nil {
-		return nil, errors.New("a registry needs a receipt key, which signs every record it stores: set RECEIPT_KEY_SEED_FILE")
+		return nil, errors.New("a registry needs a receipt key, which signs every record it stores: set RECEIPT_KEY_KMS_CIPHERTEXT, or RECEIPT_KEY_SEED_FILE on a network other than prod")
 	}
 	opts := store.Options{Network: cfg.RegistryNetwork, RootPins: cfg.RootPins, ReceiptKey: cfg.ReceiptKey, Required: cfg.RegistryEntries}
 	if cfg.DatabaseURL != "" {

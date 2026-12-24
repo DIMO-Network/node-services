@@ -2,6 +2,7 @@ package config
 
 import (
 	"crypto/mldsa"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -45,16 +46,22 @@ type Settings struct {
 	// one. It applies none itself, except to an in-memory store. A mirror gets
 	// them from the registry.
 	RegistryEntriesFile string `yaml:"REGISTRY_ENTRIES_FILE"`
-	// ReceiptKeySeedFile holds the 32-byte ML-DSA-65 seed of the registry's
-	// receipt key, in hex. It is for a registry outside AWS and for local runs:
-	// prod refuses it, and so does a mirror, which signs no receipts.
-	ReceiptKeySeedFile string `yaml:"RECEIPT_KEY_SEED_FILE"`
+	// ReceiptKeyKMSCiphertext is the 32-byte ML-DSA-65 seed of the registry's
+	// receipt key, wrapped by KMS (the CiphertextBlob of GenerateDataKey, in
+	// base64). ReceiptKeySeedFile is a file that holds such a seed in hex. It is
+	// for a registry outside AWS and for local runs, and prod refuses it. A
+	// registry takes exactly one of the two. A mirror signs no receipts and
+	// refuses both.
+	ReceiptKeyKMSCiphertext string `yaml:"RECEIPT_KEY_KMS_CIPHERTEXT"`
+	ReceiptKeySeedFile      string `yaml:"RECEIPT_KEY_SEED_FILE"`
 
-	// RootPins, RegistryEntries and ReceiptKey are the parsed forms LoadConfig
-	// fills in. ReceiptKey is nil without a seed.
-	RootPins        []did.RootPin     `yaml:"-"`
-	RegistryEntries []did.SignedEntry `yaml:"-"`
-	ReceiptKey      didkey.Signer     `yaml:"-"`
+	// RootPins, RegistryEntries, WrappedReceiptKey and ReceiptKey are the parsed
+	// forms LoadConfig fills in. ReceiptKey is nil without a seed file: whoever
+	// needs the key of a WrappedReceiptKey has KMS unwrap it.
+	RootPins          []did.RootPin     `yaml:"-"`
+	RegistryEntries   []did.SignedEntry `yaml:"-"`
+	WrappedReceiptKey []byte            `yaml:"-"`
+	ReceiptKey        didkey.Signer     `yaml:"-"`
 
 	// UpstreamURL, when set, runs the directory as a verified read-only
 	// mirror of the central registry at that URL: it pulls GET /export,
@@ -186,6 +193,7 @@ func LoadConfig(path string) (*Settings, error) {
 		{"REGISTRY_ROOT_KEYS", &s.RegistryRootKeys},
 		{"REGISTRY_ROOT_KEYS_FILE", &s.RegistryRootKeysFile},
 		{"REGISTRY_ENTRIES_FILE", &s.RegistryEntriesFile},
+		{"RECEIPT_KEY_KMS_CIPHERTEXT", &s.ReceiptKeyKMSCiphertext},
 		{"RECEIPT_KEY_SEED_FILE", &s.ReceiptKeySeedFile},
 		{"RATE_LIMIT_RPS", &s.RateLimitRPS},
 		{"RATE_LIMIT_BURST", &s.RateLimitBurst},
@@ -251,7 +259,7 @@ func LoadConfig(path string) (*Settings, error) {
 	return s, nil
 }
 
-// loadRegistry fills in RootPins, RegistryEntries and ReceiptKey.
+// loadRegistry fills in RootPins, RegistryEntries and the receipt key.
 func (s *Settings) loadRegistry() error {
 	name, roots := "REGISTRY_ROOT_KEYS", []byte(s.RegistryRootKeys)
 	switch {
@@ -284,17 +292,35 @@ func (s *Settings) loadRegistry() error {
 		}
 	}
 
-	if s.ReceiptKeySeedFile == "" {
-		return nil
-	}
-	if s.UpstreamURL != "" {
-		return errors.New("RECEIPT_KEY_SEED_FILE is set on a mirror (UPSTREAM_URL): a mirror signs no receipts")
-	}
-	if s.RegistryNetwork == did.NetworkProd {
-		return errors.New("RECEIPT_KEY_SEED_FILE is refused on the network prod: its receipt key is never stored unwrapped")
-	}
-	if s.ReceiptKey, err = readReceiptKey(s.ReceiptKeySeedFile); err != nil {
-		return fmt.Errorf("RECEIPT_KEY_SEED_FILE: %w", err)
+	return s.loadReceiptKey()
+}
+
+// loadReceiptKey fills in WrappedReceiptKey or ReceiptKey. A registry without
+// either passes: a command that signs no receipt needs none.
+func (s *Settings) loadReceiptKey() error {
+	const wrapped, file = "RECEIPT_KEY_KMS_CIPHERTEXT", "RECEIPT_KEY_SEED_FILE"
+	hasWrapped, hasFile := s.ReceiptKeyKMSCiphertext != "", s.ReceiptKeySeedFile != ""
+	var err error
+	switch {
+	case s.UpstreamURL != "" && (hasWrapped || hasFile):
+		name := wrapped
+		if hasFile {
+			name = file
+		}
+		return fmt.Errorf("%s is set on a mirror (UPSTREAM_URL): a mirror signs no receipts", name)
+	case hasWrapped && hasFile:
+		return fmt.Errorf("%s and %s are both set: set one", wrapped, file)
+	case hasWrapped:
+		if s.WrappedReceiptKey, err = base64.StdEncoding.DecodeString(strings.TrimSpace(s.ReceiptKeyKMSCiphertext)); err != nil {
+			return fmt.Errorf("%s: it must be the CiphertextBlob of KMS GenerateDataKey in base64: %w", wrapped, err)
+		}
+	case hasFile:
+		if s.RegistryNetwork == did.NetworkProd {
+			return fmt.Errorf("%s is refused on the network prod: its receipt key is never stored unwrapped, set %s", file, wrapped)
+		}
+		if s.ReceiptKey, err = readReceiptKey(s.ReceiptKeySeedFile); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
 	}
 	return nil
 }
@@ -302,6 +328,15 @@ func (s *Settings) loadRegistry() error {
 // readReceiptKey reads the seed in the file at path. Its errors do not repeat
 // what the file holds, nor the part that does not decode.
 func readReceiptKey(path string) (didkey.Signer, error) {
+	seed, err := ReadSeed(path)
+	if err != nil {
+		return nil, err
+	}
+	return ReceiptKeyFromSeed(seed)
+}
+
+// ReadSeed reads the ML-DSA seed that the file at path holds in hex.
+func ReadSeed(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -309,6 +344,14 @@ func readReceiptKey(path string) (didkey.Signer, error) {
 	seed, err := hex.DecodeString(strings.TrimSpace(string(data)))
 	if err != nil || len(seed) != mldsa.PrivateKeySize {
 		return nil, fmt.Errorf("it must hold %d bytes in hex and nothing else", mldsa.PrivateKeySize)
+	}
+	return seed, nil
+}
+
+// ReceiptKeyFromSeed returns the ML-DSA-65 key of seed, which signs receipts.
+func ReceiptKeyFromSeed(seed []byte) (didkey.Signer, error) {
+	if len(seed) != mldsa.PrivateKeySize {
+		return nil, fmt.Errorf("the seed of a receipt key is %d bytes, this is %d", mldsa.PrivateKeySize, len(seed))
 	}
 	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
 	if err != nil {

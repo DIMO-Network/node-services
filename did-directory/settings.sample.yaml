@@ -12,8 +12,10 @@ REGISTRY_ROOT_KEYS_FILE: ""
 # JSON list. A registry accepts writes only while its store holds all of them, and
 # none under an empty list.
 REGISTRY_ENTRIES_FILE: ""
-# The registry's receipt key: a file with a 32-byte seed in hex. Refused on "prod"
-# and on a mirror.
+# The registry's receipt key, a 32-byte seed. A registry takes one of the two, a
+# mirror neither: the CiphertextBlob of KMS GenerateDataKey in base64, or, refused on
+# "prod", a file with the seed in hex.
+RECEIPT_KEY_KMS_CIPHERTEXT: ""
 RECEIPT_KEY_SEED_FILE: ""
 LOG_LEVEL: "info"
 MAX_OPERATIONS_PER_DID: 1000
