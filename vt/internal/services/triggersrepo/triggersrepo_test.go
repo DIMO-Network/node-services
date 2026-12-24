@@ -900,7 +900,7 @@ func TestCreateVehicleSubscription(t *testing.T) {
 		// Try to create duplicate subscription
 		_, err = repo.CreateVehicleSubscription(ctx, assetDid, trigger.ID)
 		require.Error(t, err)
-		assert.True(t, IsDuplicateKeyError(err))
+		require.ErrorIs(t, err, ErrAlreadySubscribed)
 
 		// Verify only one subscription exists
 		subscriptions, err := repo.GetVehicleSubscriptionsByTriggerID(ctx, trigger.ID)

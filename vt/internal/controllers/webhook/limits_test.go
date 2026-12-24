@@ -20,12 +20,14 @@ func TestLimits_Webhooks(t *testing.T) {
 	const owner = "did:dimo:owner"
 	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("token")) }))
 	defer endpoint.Close()
+	var created error
 	register := func(have int, change map[string]string) (int, string) {
 		t.Helper()
 		c, repo, _ := newWebhookControllerAndMocks(t)
 		c.WithLimits(Limits{Webhooks: 3, ConditionBytes: 40})
 		repo.EXPECT().CountTriggersByOwner(gomock.Any(), owner).Return(have, nil).AnyTimes()
-		repo.EXPECT().CreateTrigger(gomock.Any(), gomock.Any()).Return(&models.Trigger{ID: "new"}, nil).MaxTimes(1)
+		repo.EXPECT().CreateTrigger(gomock.Any(), gomock.Cond(func(req triggersrepo.CreateTriggerRequest) bool { return req.MaxPerOwner == 3 })).
+			Return(&models.Trigger{ID: "new"}, created).MaxTimes(1)
 		app := newApp()
 		app.Use(tokenInjector(owner))
 		app.Post("/webhooks", c.RegisterWebhook)
@@ -50,6 +52,10 @@ func TestLimits_Webhooks(t *testing.T) {
 	status, body = register(3, nil)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, "You have 3 webhooks, and may have 3 here")
+	created = &triggersrepo.OverLimitError{Have: 3, Max: 3} // others were quicker
+	status, body = register(2, nil)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, "You have 3 webhooks, and may have 3 here")
 	for field, max := range map[string]int{"condition": 40, "targetURL": maxURLBytes, "metricName": maxNameBytes, "displayName": maxNameBytes, "description": maxDescriptionBytes} {
 		status, body = register(0, map[string]string{field: strings.Repeat("x", max+1)})
 		require.Equal(t, http.StatusBadRequest, status, field)
@@ -60,7 +66,7 @@ func TestLimits_Webhooks(t *testing.T) {
 func TestLimits_Subscriptions(t *testing.T) {
 	t.Parallel()
 	const webhookID, owner = "550e8400-e29b-41d4-a716-446655440000", "did:dimo:owner"
-	subscribe := func(have, creates int, path, body string) (int, string) {
+	subscribe := func(have int, asked bool, failed map[string]error, path, body string) (int, string) {
 		t.Helper()
 		c := NewVehicleSubscriptionControllerAndMocks(t)
 		c.controller.WithLimits(Limits{Subscriptions: 10})
@@ -72,7 +78,9 @@ func TestLimits_Subscriptions(t *testing.T) {
 			Return(&models.Trigger{ID: webhookID, OwnerDid: owner, Service: triggersrepo.ServiceSignal, MetricName: "vss.speed"}, nil)
 		c.mockAccess.EXPECT().Check(gomock.Any(), owner, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Allowed, nil).AnyTimes()
 		c.mockRepo.EXPECT().CountVehicleSubscriptionsByOwner(gomock.Any(), owner).Return(have, nil)
-		c.mockRepo.EXPECT().CreateVehicleSubscription(gomock.Any(), gomock.Any(), webhookID).Return(&models.VehicleSubscription{}, nil).Times(creates)
+		if asked {
+			c.mockRepo.EXPECT().SubscribeVehicles(gomock.Any(), owner, webhookID, gomock.Any(), 10).Return(failed, nil)
+		}
 		c.mockCache.EXPECT().ScheduleRefresh(gomock.Any()).AnyTimes()
 		req := httptest.NewRequest(http.MethodPost, "/webhooks/"+webhookID+"/subscribe/"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -85,18 +93,27 @@ func TestLimits_Subscriptions(t *testing.T) {
 	}
 	const three = `{"assetDIDs":["did:dimo:a","did:dimo:b","did:dimo:c"]}`
 
-	status, body := subscribe(9, 1, "did:dimo:a", "")
+	over := &triggersrepo.OverLimitError{Have: 10, Max: 10}
+
+	status, body := subscribe(9, true, nil, "did:dimo:a", "")
 	require.Equal(t, http.StatusCreated, status, body)
-	status, body = subscribe(10, 0, "did:dimo:a", "")
+	status, body = subscribe(9, true, map[string]error{"did:dimo:a": over}, "did:dimo:a", "") // others were quicker
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Contains(t, body, "may have 10 here")
-	status, body = subscribe(10, 0, "list", three)
-	require.Equal(t, http.StatusBadRequest, status, body)
-	status, body = subscribe(8, 2, "list", three)
+	status, body = subscribe(9, true, map[string]error{"did:dimo:a": triggersrepo.ErrAlreadySubscribed}, "did:dimo:a", "")
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Contains(t, body, "Already subscribed")
+	for path, body := range map[string]string{"did:dimo:a": "", "list": three} {
+		status, answer := subscribe(10, false, nil, path, body)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Contains(t, answer, "may have 10 here")
+	}
+	status, body = subscribe(8, true, map[string]error{"did:dimo:c": over}, "list", three)
 	require.Equal(t, http.StatusOK, status)
 	require.Contains(t, body, "did:dimo:c")
+	require.Contains(t, body, "over the limit")
 	require.NotContains(t, body, "did:dimo:b")
-	status, body = subscribe(7, 3, "list", three)
+	status, body = subscribe(7, true, nil, "list", three)
 	require.Equal(t, http.StatusOK, status)
 	require.Contains(t, body, "Subscribed 3 assets")
 }

@@ -2,10 +2,12 @@ package triggersrepo
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"time"
+	"slices"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
@@ -15,15 +17,20 @@ import (
 	"github.com/lib/pq"
 )
 
-// CreateVehicleSubscription creates a new vehicle subscription.
-func (r *Repository) CreateVehicleSubscription(ctx context.Context, assetDid string, triggerID string) (*models.VehicleSubscription, error) {
-	if assetDid == "" {
-		return nil, richerrors.Error{
-			ExternalMsg: "Asset DID is required",
-			Err:         ValidationError,
-			Code:        http.StatusBadRequest,
-		}
-	}
+// ErrAlreadySubscribed is why a vehicle was not subscribed again.
+var ErrAlreadySubscribed = errors.New("already subscribed")
+
+// subscribeAtOnce is how many vehicles one transaction subscribes: the owner's
+// other requests wait for it.
+const subscribeAtOnce = 1000
+
+// SubscribeVehicles subscribes the vehicles to a webhook of the owner's, and
+// returns why not for those that it didn't: ErrAlreadySubscribed, or an
+// OverLimitError when the owner's webhooks have max vehicles, all together. A max
+// of 0 is no limit.
+//
+// An error is for all vehicles that are not written yet.
+func (r *Repository) SubscribeVehicles(ctx context.Context, owner, triggerID string, assetDIDs []string, max int) (map[string]error, error) {
 	if triggerID == "" {
 		return nil, richerrors.Error{
 			ExternalMsg: "Webhook id is required",
@@ -31,40 +38,84 @@ func (r *Repository) CreateVehicleSubscription(ctx context.Context, assetDid str
 			Code:        http.StatusBadRequest,
 		}
 	}
-
-	subscription := &models.VehicleSubscription{
-		AssetDid:  assetDid,
-		TriggerID: triggerID,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-	}
-
-	if err := subscription.Insert(ctx, r.db, boil.Infer()); err != nil {
-		var pqErr *pq.Error
-		if errors.As(err, &pqErr) {
-			if pqErr.Code == ForeignKeyViolation {
-				return nil, richerrors.Error{
-					ExternalMsg: "Webhook not found",
-					Err:         err,
-					Code:        http.StatusNotFound,
-				}
-			}
-			if pqErr.Code == DuplicateKeyError {
-				return nil, richerrors.Error{
-					ExternalMsg: "Already subscribed",
-					Err:         err,
-					Code:        http.StatusBadRequest,
-				}
-			}
-		}
+	if slices.Contains(assetDIDs, "") {
 		return nil, richerrors.Error{
-			ExternalMsg: "Failed to create vehicle subscription",
-			Err:         err,
-			Code:        http.StatusInternalServerError,
+			ExternalMsg: "Asset DID is required",
+			Err:         ValidationError,
+			Code:        http.StatusBadRequest,
 		}
 	}
+	failed := map[string]error{}
+	for some := range slices.Chunk(assetDIDs, subscribeAtOnce) {
+		var refused map[string]error
+		err := r.underOwnerLock(ctx, owner, func(tx *sql.Tx) (err error) {
+			refused, err = subscribe(ctx, tx, owner, triggerID, some, max)
+			return err
+		})
+		if err != nil {
+			var rich richerrors.Error
+			if errors.As(err, &rich) {
+				return failed, err
+			}
+			return failed, richerrors.Error{
+				ExternalMsg: "Failed to create vehicle subscription",
+				Err:         err,
+				Code:        http.StatusInternalServerError,
+			}
+		}
+		maps.Copy(failed, refused)
+	}
+	return failed, nil
+}
 
-	return subscription, nil
+func subscribe(ctx context.Context, tx *sql.Tx, owner, triggerID string, assetDIDs []string, max int) (map[string]error, error) {
+	// Locked, so that the webhook isn't deleted before the vehicles are written.
+	exists, err := models.Triggers(
+		models.TriggerWhere.ID.EQ(triggerID),
+		models.TriggerWhere.OwnerDid.EQ(owner),
+		models.TriggerWhere.Status.NEQ(StatusDeleted),
+		qm.For("SHARE"),
+	).All(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if len(exists) == 0 {
+		return nil, richerrors.Error{
+			ExternalMsg: "Webhook not found",
+			Err:         sql.ErrNoRows,
+			Code:        http.StatusNotFound,
+		}
+	}
+	has, err := models.VehicleSubscriptions(
+		models.VehicleSubscriptionWhere.TriggerID.EQ(triggerID),
+		models.VehicleSubscriptionWhere.AssetDid.IN(assetDIDs),
+	).All(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	failed := map[string]error{}
+	for _, s := range has {
+		failed[s.AssetDid] = ErrAlreadySubscribed
+	}
+	have := 0
+	if max > 0 {
+		if have, err = countSubscriptions(ctx, tx, owner); err != nil {
+			return nil, err
+		}
+	}
+	var add []string
+	for _, car := range assetDIDs {
+		switch {
+		case failed[car] != nil || slices.Contains(add, car):
+		case max > 0 && have+len(add) >= max:
+			failed[car] = &OverLimitError{Have: have + len(add), Max: max}
+		default:
+			add = append(add, car)
+		}
+	}
+	_, err = tx.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s.%s (asset_did, trigger_id) SELECT unnest($1::text[]), $2::uuid",
+		migrations.SchemaName, models.TableNames.VehicleSubscriptions), pq.Array(add), triggerID)
+	return failed, err
 }
 
 // GetVehicleSubscriptionsByTriggerID retrieves all vehicle subscriptions for a trigger.
@@ -129,6 +180,10 @@ func (r *Repository) GetVehicleSubscriptionsByVehicleAndOwner(ctx context.Contex
 // CountVehicleSubscriptionsByOwner is how many vehicles owner's webhooks have, each
 // webhook's counted.
 func (r *Repository) CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error) {
+	return countSubscriptions(ctx, r.db, owner)
+}
+
+func countSubscriptions(ctx context.Context, db boil.ContextExecutor, owner string) (int, error) {
 	n, err := models.VehicleSubscriptions(
 		qm.InnerJoin(fmt.Sprintf("%s.%s on %s = %s",
 			migrations.SchemaName,
@@ -137,7 +192,8 @@ func (r *Repository) CountVehicleSubscriptionsByOwner(ctx context.Context, owner
 			models.VehicleSubscriptionTableColumns.TriggerID,
 		)),
 		qm.Where(fmt.Sprintf("%s = ?", models.TriggerTableColumns.OwnerDid), owner),
-	).Count(ctx, r.db)
+		qm.Where(fmt.Sprintf("%s != ?", models.TriggerTableColumns.Status), StatusDeleted),
+	).Count(ctx, db)
 	if err != nil {
 		return 0, richerrors.Error{
 			ExternalMsg: "Failed to get vehicle subscriptions",

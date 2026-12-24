@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"time"
@@ -65,20 +64,20 @@ func (v *VehicleSubscriptionController) WithLimits(l Limits) *VehicleSubscriptio
 	return v
 }
 
-// roomFor is how many more vehicles owner may subscribe: an error when there is
-// none, and math.MaxInt without a limit.
-func (v *VehicleSubscriptionController) roomFor(ctx context.Context, owner string) (int, error) {
+// checkRoom refuses an owner that has as many vehicles subscribed as it may, before
+// anything is asked about more. The count that holds is SubscribeVehicles'.
+func (v *VehicleSubscriptionController) checkRoom(ctx context.Context, owner string) error {
 	if v.limits.Subscriptions <= 0 {
-		return math.MaxInt, nil
+		return nil
 	}
 	n, err := v.repo.CountVehicleSubscriptionsByOwner(ctx, owner)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if n >= v.limits.Subscriptions {
-		return 0, overLimit("Your webhooks have %d vehicles subscribed, all together, and may have %d here.", n, v.limits.Subscriptions)
+		return tooManySubscriptions(&triggersrepo.OverLimitError{Have: n, Max: v.limits.Subscriptions})
 	}
-	return v.limits.Subscriptions - n, nil
+	return nil
 }
 
 // publishSubscriptionAudit emits a subscription change event. Best-effort.
@@ -131,16 +130,23 @@ func (v *VehicleSubscriptionController) AssignVehicleToWebhook(c *fiber.Ctx) err
 		permissions = signals.GetSignalDefinitionOrDefault(signals.BareSignalName(trigger.MetricName), signals.NumberType).Permissions
 	}
 
+	if err := v.checkRoom(c.Context(), owner); err != nil {
+		return err
+	}
 	if err := v.mayReceive(c.Context(), owner, assetDid, permissions); err != nil {
 		return err
 	}
 
-	if _, err := v.roomFor(c.Context(), owner); err != nil {
-		return err
-	}
-	_, err = v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
+	failed, err := v.repo.SubscribeVehicles(c.Context(), owner, webhookID, []string{assetDid}, v.limits.Subscriptions)
 	if err != nil {
 		return fmt.Errorf("failed to assign vehicle: %w", err)
+	}
+	if err := failed[assetDid]; err != nil {
+		var over *triggersrepo.OverLimitError
+		if errors.As(err, &over) {
+			return tooManySubscriptions(over)
+		}
+		return richerrors.Error{ExternalMsg: "Already subscribed", Err: err, Code: http.StatusBadRequest}
 	}
 
 	v.cache.ScheduleRefresh(c.Context())
@@ -408,8 +414,7 @@ func (v *VehicleSubscriptionController) ListVehiclesForWebhook(c *fiber.Ctx) err
 }
 
 func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fiber.Ctx, webhookID string, owner string, assetDIDs []string, permissions []string) error {
-	room, err := v.roomFor(c.Context(), owner)
-	if err != nil {
+	if err := v.checkRoom(c.Context(), owner); err != nil {
 		return err
 	}
 	for _, assetDid := range assetDIDs {
@@ -426,25 +431,20 @@ func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fi
 		}
 	}
 
+	failed, err := v.repo.SubscribeVehicles(c.Context(), owner, webhookID, assetDIDs, v.limits.Subscriptions)
+	if err != nil {
+		v.cache.ScheduleRefresh(c.Context()) // a part of a long list may be written
+		return err
+	}
 	var failedSubscriptions []FailedSubscription
-
 	for _, assetDid := range assetDIDs {
-		if room == 0 {
-			failedSubscriptions = append(failedSubscriptions, FailedSubscription{AssetDid: assetDid, Message: "over the limit of vehicles subscribed to your webhooks"})
-			continue
-		}
-		_, err := v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
-		if err == nil {
-			room--
-		} else {
-			errMsg := "failed to subscribe asset"
-			if richErr, ok := richerrors.AsRichError(err); ok {
-				errMsg = richErr.ExternalMsg
+		if err := failed[assetDid]; err != nil {
+			msg := "Already subscribed"
+			var over *triggersrepo.OverLimitError
+			if errors.As(err, &over) {
+				msg = "over the limit of vehicles subscribed to your webhooks"
 			}
-			failedSubscriptions = append(failedSubscriptions, FailedSubscription{
-				AssetDid: assetDid,
-				Message:  errMsg,
-			})
+			failedSubscriptions = append(failedSubscriptions, FailedSubscription{AssetDid: assetDid, Message: msg})
 		}
 	}
 

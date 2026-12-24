@@ -28,8 +28,8 @@ func TestLists_RefreshWhenSomeFail(t *testing.T) {
 		c.mockRepo.EXPECT().GetTriggerByIDAndOwner(gomock.Any(), webhookID, owner).
 			Return(&models.Trigger{ID: webhookID, OwnerDid: owner, Service: triggersrepo.ServiceSignal, MetricName: "vss.speed"}, nil)
 		c.mockAccess.EXPECT().Check(gomock.Any(), owner, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Allowed, nil).AnyTimes()
-		c.mockRepo.EXPECT().CreateVehicleSubscription(gomock.Any(), "did:dimo:a", webhookID).Return(nil, errors.New("already subscribed")).AnyTimes()
-		c.mockRepo.EXPECT().CreateVehicleSubscription(gomock.Any(), "did:dimo:b", webhookID).Return(&models.VehicleSubscription{}, nil).AnyTimes()
+		c.mockRepo.EXPECT().SubscribeVehicles(gomock.Any(), owner, webhookID, []string{"did:dimo:a", "did:dimo:b"}, 0).
+			Return(map[string]error{"did:dimo:a": triggersrepo.ErrAlreadySubscribed}, nil).AnyTimes()
 		c.mockRepo.EXPECT().DeleteVehicleSubscription(gomock.Any(), webhookID, "did:dimo:a").Return(int64(0), errors.New("no")).AnyTimes()
 		c.mockRepo.EXPECT().DeleteVehicleSubscription(gomock.Any(), webhookID, "did:dimo:b").Return(int64(1), nil).AnyTimes()
 		c.mockCache.EXPECT().ScheduleRefresh(gomock.Any()).Times(1)

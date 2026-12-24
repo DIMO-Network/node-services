@@ -29,6 +29,8 @@ type CreateTriggerRequest struct {
 	CooldownPeriod int
 	// OwnerDID is the DID that signed in to make the webhook.
 	OwnerDID string
+	// MaxPerOwner is how many the owner may have with this one; 0 is no limit.
+	MaxPerOwner int
 }
 
 func (req CreateTriggerRequest) Validate() error {
@@ -109,7 +111,29 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 		UpdatedAt:      currTime,
 	}
 
-	if err := trigger.Insert(ctx, r.db, boil.Infer()); err != nil {
+	insert := func(db boil.ContextExecutor) error { return trigger.Insert(ctx, db, boil.Infer()) }
+	if req.MaxPerOwner > 0 {
+		err = r.underOwnerLock(ctx, req.OwnerDID, func(tx *sql.Tx) error {
+			n, err := countTriggers(ctx, tx, req.OwnerDID)
+			if err != nil {
+				return err
+			}
+			if n >= req.MaxPerOwner {
+				return &OverLimitError{Have: n, Max: req.MaxPerOwner}
+			}
+			return insert(tx)
+		})
+	} else {
+		err = insert(r.db)
+	}
+	var over *OverLimitError
+	if errors.As(err, &over) {
+		return nil, over
+	}
+	if errors.Is(err, errOwnerBusy) {
+		return nil, err
+	}
+	if err != nil {
 		if isDuplicateDisplayNameError(err) {
 			return nil, richerrors.Error{
 				ExternalMsg: "Display name must be unique",
@@ -159,10 +183,14 @@ func (r *Repository) GetTriggersByOwner(ctx context.Context, owner string) ([]*m
 
 // CountTriggersByOwner is how many webhooks owner has.
 func (r *Repository) CountTriggersByOwner(ctx context.Context, owner string) (int, error) {
+	return countTriggers(ctx, r.db, owner)
+}
+
+func countTriggers(ctx context.Context, db boil.ContextExecutor, owner string) (int, error) {
 	n, err := models.Triggers(
 		models.TriggerWhere.OwnerDid.EQ(owner),
 		models.TriggerWhere.Status.NEQ(StatusDeleted),
-	).Count(ctx, r.db)
+	).Count(ctx, db)
 	if err != nil {
 		return 0, richerrors.Error{
 			ExternalMsg: "Error getting triggers",

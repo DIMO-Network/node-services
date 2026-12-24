@@ -27,7 +27,7 @@ type Repository interface {
 
 	// subscriptions
 	CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error)
-	CreateVehicleSubscription(ctx context.Context, assetDID string, triggerID string) (*models.VehicleSubscription, error)
+	SubscribeVehicles(ctx context.Context, owner, triggerID string, assetDIDs []string, max int) (map[string]error, error)
 	GetVehicleSubscriptionsByTriggerID(ctx context.Context, triggerID string) ([]*models.VehicleSubscription, error)
 	GetVehicleSubscriptionsByVehicleAndOwner(ctx context.Context, assetDID string, owner string) ([]*models.VehicleSubscription, error)
 	DeleteVehicleSubscription(ctx context.Context, triggerID string, assetDID string) (int64, error)
@@ -159,23 +159,23 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 		return err
 	}
 
-	if err := w.verifyWebhookURL(c.Context(), payload.TargetURL, payload.VerificationToken); err != nil {
-		return err
-	}
-
 	owner, err := getOwner(c)
 	if err != nil {
 		return err
 	}
-
 	if w.limits.Webhooks > 0 {
+		// A quick answer. The count that holds is CreateTrigger's.
 		n, err := w.repo.CountTriggersByOwner(c.Context(), owner)
 		if err != nil {
 			return err
 		}
 		if n >= w.limits.Webhooks {
-			return overLimit("You have %d webhooks, and may have %d here. Delete some that you no longer need.", n, w.limits.Webhooks)
+			return tooManyWebhooks(&triggersrepo.OverLimitError{Have: n, Max: w.limits.Webhooks})
 		}
+	}
+
+	if err := w.verifyWebhookURL(c.Context(), payload.TargetURL, payload.VerificationToken); err != nil {
+		return err
 	}
 
 	req := triggersrepo.CreateTriggerRequest{
@@ -188,10 +188,15 @@ func (w *WebhookController) RegisterWebhook(c *fiber.Ctx) error {
 		CooldownPeriod: payload.CoolDownPeriod,
 		OwnerDID:       owner,
 		DisplayName:    payload.DisplayName,
+		MaxPerOwner:    w.limits.Webhooks,
 	}
 
 	trigger, err := w.repo.CreateTrigger(c.Context(), req)
 	if err != nil {
+		var over *triggersrepo.OverLimitError
+		if errors.As(err, &over) {
+			return tooManyWebhooks(over)
+		}
 		return richerrors.Error{
 			ExternalMsg: "Failed to add webhook",
 			Err:         err,

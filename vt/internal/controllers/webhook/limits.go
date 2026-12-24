@@ -3,6 +3,7 @@ package webhook
 import (
 	"fmt"
 
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/gofiber/fiber/v2"
 )
@@ -38,6 +39,14 @@ func (l Limits) validateSizes(condition, targetURL, metricName, displayName, des
 		}
 	}
 	return nil
+}
+
+func tooManyWebhooks(e *triggersrepo.OverLimitError) error {
+	return overLimit("You have %d webhooks, and may have %d here. Delete some that you no longer need.", e.Have, e.Max)
+}
+
+func tooManySubscriptions(e *triggersrepo.OverLimitError) error {
+	return overLimit("Your webhooks have %d vehicles subscribed, all together, and may have %d here.", e.Have, e.Max)
 }
 
 func overLimit(format string, args ...any) error {
