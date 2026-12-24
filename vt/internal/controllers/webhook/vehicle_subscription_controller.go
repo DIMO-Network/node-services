@@ -217,10 +217,11 @@ func (v *VehicleSubscriptionController) UnsubscribeVehiclesFromList(c *fiber.Ctx
 		}
 	}
 
+	// Also when some failed: the others are written.
+	v.cache.ScheduleRefresh(c.Context())
 	if len(failedUnSubscriptions) > 0 {
 		return c.JSON(FailedSubscriptionResponse{FailedSubscriptions: failedUnSubscriptions})
 	}
-	v.cache.ScheduleRefresh(c.Context())
 	return c.JSON(GenericResponse{Message: fmt.Sprintf("Unsubscribed %d assets", len(req.AssetDIDs)-len(failedUnSubscriptions))})
 
 }
@@ -410,10 +411,11 @@ func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fi
 		}
 	}
 
+	// Also when some failed: the others are written.
+	v.cache.ScheduleRefresh(c.Context())
 	if len(failedSubscriptions) > 0 {
 		return c.JSON(FailedSubscriptionResponse{FailedSubscriptions: failedSubscriptions})
 	}
-	v.cache.ScheduleRefresh(c.Context())
 	return c.JSON(GenericResponse{Message: fmt.Sprintf("Subscribed %d assets", len(assetDIDs)-len(failedSubscriptions))})
 }
 
