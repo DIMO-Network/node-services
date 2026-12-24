@@ -49,6 +49,7 @@ With `ERASE_DIRECTORY_URL` set, the maintenance process tails did-directory's `/
 - **What stays:** data under legacy `did:erc721:` subjects stored before connection-license ingest was retired (not linked to the car's `did:dimo` DID), catalog PITR backups and noncurrent bucket versions until their retention ends, and any copy a grantee already downloaded.
 - **Permissions:** the blob bucket role needs `s3:DeleteObject` (GCS: object delete).
 - **Alerts:** `DinErasureStalled` fires when a car's raw rows are not verified gone 2h after confirmation (`din_erase_oldest_unsettled_seconds`). `DinErasurePhysicalOverdue` fires when an erasure is not physically done past `LAKE_SNAPSHOT_RETENTION` + `LAKE_CLEANUP_GRACE` + 8h (80.5h by default). `DinErasureFeedFailing` fires when the export feed has kept failing for 1h: a failing line holds the cursor, so every later hard delete waits behind it.
+- **A directory restored from a backup** has a head below the stored cursor. The feed is then read again from the start, deletes already recorded are skipped, and `din_erase_feed_went_back_total` counts it. A delete that the directory lost has to be asked for again. If the directory has passed the old cursor before din asks again, din can't tell: clear `meta.din_erase_cursor`, and it reads everything.
 
 `din maintain` refuses `NATS_MODE=embedded` while the eraser is on, because the embedded WAL is reachable only in-process. In single-node mode the in-process maintainer runs the eraser too.
 

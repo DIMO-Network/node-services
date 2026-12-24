@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/rs/zerolog"
 )
 
 // ControlReader confirms a hard delete against the directory. It is
@@ -31,6 +32,7 @@ type Feed struct {
 	DB       *sql.DB
 	PageSize int
 	Now      func() time.Time
+	Log      zerolog.Logger
 }
 
 const defaultPageSize = 500
@@ -60,11 +62,17 @@ func (l exportLine) hardCandidate() bool {
 // confirms. It returns how many erasures were added. On any error it returns
 // it after committing the lines handled so far, so the cursor never passes a
 // line that was not fully handled and the next Poll retries it.
+//
+// A head below the cursor means that the directory lost operations, as when it
+// is restored from a backup, and gives their numbers out again. The feed is then
+// read again from the start, once in a Poll: deletes already recorded are
+// skipped, so a head that was wrong for a moment costs no more than the reading.
 func (f *Feed) Poll(ctx context.Context) (added int, err error) {
 	cur, err := readCursor(ctx, f.DB)
 	if err != nil {
 		return 0, err
 	}
+	wentBack := false
 	for {
 		n, last, head, perr := f.page(ctx, cur)
 		added += n
@@ -73,6 +81,19 @@ func (f *Feed) Poll(ctx context.Context) (added int, err error) {
 		}
 		if perr != nil {
 			return added, perr
+		}
+		if head < cur {
+			if wentBack {
+				return added, fmt.Errorf("export: the head is %d, again below what was read (%d)", head, cur)
+			}
+			wentBack = true
+			eraseFeedWentBackTotal.Inc()
+			f.Log.Error().Int64("cursor", cur).Int64("head", head).Msg("erase: the directory's feed went back, as after a restore; reading it again from the start")
+			cur = 0
+			if err := inTxn(ctx, f.DB, func(conn *sql.Conn) error { return saveCursorOn(ctx, conn, 0, f.now()) }); err != nil {
+				return added, err
+			}
+			continue
 		}
 		if last == 0 || cur >= head {
 			return added, nil

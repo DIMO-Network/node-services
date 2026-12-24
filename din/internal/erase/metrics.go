@@ -51,6 +51,10 @@ var (
 		Name: "din_erase_late_rows_total",
 		Help: "Raw rows of an erased era deleted after its settle pass: late sink commits, or events admitted after the WAL purge.",
 	})
+	eraseFeedWentBackTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "din_erase_feed_went_back_total",
+		Help: "Times the directory's head was below the stored cursor, as after a restore from a backup: the export feed is read again from the start.",
+	})
 	eraseWALSkippedTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "din_erase_wal_skipped_total",
 		Help: "WAL purges skipped because the subject sanitizes to a different NATS token; the settle pass and the WAL max age cover them.",
@@ -69,6 +73,6 @@ func registerMetrics() {
 			eraseStepErrorsTotal.WithLabelValues(s)
 		}
 		prometheus.MustRegister(eraseConfirmedTotal, eraseStepErrorsTotal, erasePendingGauge,
-			eraseOldestPendingSeconds, eraseOldestUnsettledSeconds, eraseLateRowsTotal, eraseWALSkippedTotal)
+			eraseOldestPendingSeconds, eraseOldestUnsettledSeconds, eraseLateRowsTotal, eraseFeedWentBackTotal, eraseWALSkippedTotal)
 	})
 }

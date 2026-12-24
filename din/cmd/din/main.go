@@ -327,6 +327,7 @@ func newEraser(ctx context.Context, settings config.Settings, lk *lake.Lake, js 
 		HTTP:    &http.Client{Timeout: eraseHTTPTimeout},
 		Control: dirclient.New(settings.EraseDirectoryURL),
 		DB:      lk.DB(),
+		Log:     log.With().Str("component", "eraser").Logger(),
 	}
 	partitions := settings.NATSStreamPartitions
 	wal := func(ctx context.Context, subject string) (bool, error) {
