@@ -81,7 +81,7 @@ Port 8080 is the API. Port 8888 has `/live`, `/ready` (Postgres answers and the 
 
 Once for each environment, by hand:
 
-1. **The DID.** `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key, `openssl ecparam -name prime256v1 -genkey -noout -out relay.pem`, and publish its public half: `dimocli update --did <relay DID> --signing-key "$(dimocli pubkey --pem relay.pem)"`. Put the DID into `RELAY_DID`.
+1. **The DID.** First `export DIRECTORY_URL=<the directory of that environment>`: without it dimocli asks `http://localhost:8080`. Then `dimocli create` on the machine of whoever keeps its rotation key, which stays there. Then make the signing key, `openssl ecparam -name prime256v1 -genkey -noout -out relay.pem`, and publish its public half: `dimocli update --did <relay DID> --signing-key "$(dimocli pubkey --pem relay.pem)"`. Put the DID into `RELAY_DID`, and delete `relay.pem` once it is in the secret.
 2. **The secret** `<namespace>/node-relay` in Secrets Manager, one JSON object:
 
    | Property | Value |
