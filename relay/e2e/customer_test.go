@@ -247,7 +247,7 @@ func (r *rig) connect(c *cli, person string, n int) []string {
 		status, body := c.call(person, r.api, "read", http.MethodGet, "/v1/vehicles", nil, nil)
 		return status == http.StatusOK && strings.Count(body, `"state":"sending"`) == n
 	}, 60*time.Second, 200*time.Millisecond)
-	time.Sleep(6 * time.Second) // the node's worker runs since the first car, and reads the links again every 5 s
+	time.Sleep(6 * time.Second) // the node's worker runs since the first car, and reads the links again every second
 	return cars
 }
 

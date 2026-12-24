@@ -328,7 +328,7 @@ func TestConnectSendDisconnect(t *testing.T) {
 	produce(t, r.kafka, 5)
 	c.run("update", "--did", car, "--service", "dimo_storage=DimoStorageNode:"+address)
 	r.state(c, person, "sending")
-	time.Sleep(6 * time.Second) // the node's worker is running already, and reads the links again every 5 s
+	time.Sleep(6 * time.Second) // the node's worker is running already, and reads the links again every second
 	produce(t, r.kafka, 6)
 	r.arrives(car, 3, 4, 6)
 

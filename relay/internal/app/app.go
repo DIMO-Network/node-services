@@ -52,7 +52,9 @@ type App struct {
 // intervals are how often the leader does each of its jobs.
 type intervals struct{ feed, sweep, owners, tidy, lead, retry time.Duration }
 
-var production = intervals{feed: 5 * time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}
+// production's feed is how long a vehicle's data can still go to the node that its
+// driver left, and be missing at the next: that, and links.ReloadEvery on top.
+var production = intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}
 
 const (
 	noGrantLimit = 24 * time.Hour      // refusals for this long stop a link
@@ -225,7 +227,7 @@ func (a *App) lead(ctx context.Context) {
 						wait := every
 						if err := f(ctx); err != nil && ctx.Err() == nil {
 							a.failed(what, err)
-							wait = min(every, retry)
+							wait = retry
 						}
 						sleep(ctx, wait)
 					}
@@ -233,7 +235,7 @@ func (a *App) lead(ctx context.Context) {
 			}
 			gone := &goneNodes{list: a.manager.Nodes, now: time.Now, groups: a.groups, log: a.log}
 			// Each on its own, so one that hangs can't hold up another.
-			job("following the directory", a.every.feed, a.every.retry, a.directory.Follow)
+			job("following the directory", a.every.feed, min(a.every.retry, 5*time.Second), a.directory.Follow)
 			job("reading every document", a.every.sweep, a.every.retry, a.directory.Sweep)
 			job("checking the owners", a.every.owners, a.every.retry, func(ctx context.Context) error { return checks.OwnerPass(ctx, a.store, a.identity) })
 			job("tidying up", a.every.tidy, a.every.retry, func(ctx context.Context) error {

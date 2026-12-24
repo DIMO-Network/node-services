@@ -11,9 +11,11 @@ Two things have to agree:
 - **A link**, in this service's database: the vehicle's controller showed that node's connect code (`PUT /v1/vehicles/{tokenId}`). It also ties the vehicle's NFT token id to its `did:dimo`.
 - **The address** in the vehicle's DID document: the service `dimo_storage`, of type `DimoStorageNode`, with endpoint `https://<the node's hostname>` and nothing else.
 
-`links.Sendable` is the one place that decides. When either changes, sending stops within 10 seconds. The relay reads documents and never writes them, and it never dials an address it finds in one: it compares it with the hostnames node-control lists.
+`links.Sendable` is the one place that decides. When either changes, sending stops within 3 seconds, as long as the relay, its database and the directory answer. The relay reads documents and never writes them, and it never dials an address it finds in one: it compares it with the hostnames node-control lists.
 
-Nothing recorded before both were true is ever sent, also when the device uploads it later. A node that already gets other vehicles' data can miss up to 5 seconds of a new one's at the start: that is how often each pod reads the links again.
+Nothing recorded before both were true is ever sent, also when the device uploads it later.
+
+**The first 2 seconds or so can be missing**, at every start: when a vehicle is connected, moves to another node, or is stopped and started again. The relay looks at the directory once a second and counts from when it sees the address, by its own clock. The time that the directory has for the change would be a little earlier, but if its clock were behind, something from before the choice would be sent. Then each pod reads the links once a second, and passes over for good what a vehicle sent until it knows of it. (A node's first vehicle loses only the first part: the node's delivery begins after that, and goes back to where the choice counts from.) At a move, the old node may still get those seconds. It takes longer when the relay, its database or the directory is away. What still waited for the old node when a vehicle leaves goes to neither.
 
 ## API
 
@@ -41,7 +43,7 @@ One pod at a time, holding a lock in Postgres, does these for all:
 
 | Check | How often | What it stops |
 |---|---|---|
-| The directory's `/export` feed | 5 s | an address that changed, a deleted vehicle |
+| The directory's `/export` feed | 1 s, and 5 s after one that failed | an address that changed, a deleted vehicle |
 | Every linked vehicle's document | 1 h | whatever the feed missed |
 | The owner of every linked NFT, at identity-api | 10 min | a vehicle that was sold or burned. When it knows nothing of over half of them, or names another owner (10 or more together), it is behind, as while it reads the chain again: none is stopped, and the check counts as failed |
 | node-control's list | 30 s, each pod | a node off the list for a day becomes `node-gone`, and its consumer group is deleted. Not when the list is empty, or has an entry for it that makes no sense |

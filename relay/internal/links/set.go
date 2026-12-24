@@ -115,17 +115,23 @@ func (s *Set) Reload(ctx context.Context) error {
 	return nil
 }
 
-// Run reloads every 5 s until ctx is done. failed hears of each reload that
-// didn't work.
+// ReloadEvery is how often a pod reads the links. For 1,500 of them that takes about
+// 10 ms.
+const ReloadEvery = time.Second
+
+// Run reloads every ReloadEvery until ctx is done, or in 5 s after a reload that
+// didn't work, which failed hears of.
 func (s *Set) Run(ctx context.Context, failed func(error)) {
 	for {
+		wait := ReloadEvery
 		if err := s.reload(ctx); err != nil && ctx.Err() == nil {
 			failed(err)
+			wait = 5 * time.Second
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(wait):
 		}
 	}
 }

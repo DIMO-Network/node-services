@@ -318,7 +318,7 @@ func (s *Server) deleteVehicle(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// reload is a courtesy: every pod reloads within 5 s anyway.
+// reload is a courtesy: every pod reloads within a second or so anyway.
 func (s *Server) reload(r *http.Request) {
 	if err := s.Reload(context.WithoutCancel(r.Context())); err != nil {
 		s.Log.Warn("reloading the links after a write", "err", clean.Error(err))
