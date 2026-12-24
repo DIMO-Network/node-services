@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/mldsa"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -344,6 +345,55 @@ func TestFreezeNeedsOnlyTheDatabase(t *testing.T) {
 	c.refused("no registry", "freeze", "--reason", "x")
 }
 
+type noOutput struct{}
+
+func (noOutput) Write([]byte) (int, error) { return 0, errors.New("nobody reads this") }
+
+// Whoever is told that the freeze failed goes on looking for another way to stop
+// the registry. So once it is set, nothing that goes wrong afterwards says so.
+func TestAFreezeThatIsSetSaysSo(t *testing.T) {
+	c := newCLI(t)
+	dsn := c.database()
+	c.ok("apply")
+	pod := c.pod(dsn, c.path("receipt.seed"))
+	frozen := func() bool {
+		t.Helper()
+		f, err := pod.Freeze(context.Background())
+		require.NoError(t, err)
+		return f != nil
+	}
+	// How long the log is cannot be read.
+	conn, err := pgx.Connect(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	_, err = conn.Exec(context.Background(), "ALTER TABLE operations RENAME COLUMN seq TO lost")
+	require.NoError(t, err)
+	r := c.ok("freeze", "--reason", "forged")
+	assert.True(t, frozen())
+	assert.Contains(t, r.stdout, "Frozen.")
+	assert.NotContains(t, r.stdout, "ends at seq")
+	assert.Contains(t, r.stderr, "not known how long the log")
+	r = c.ok("freeze", "--reason", "again")
+	assert.Contains(t, r.stdout, "frozen already")
+	r = c.ok("unfreeze")
+	assert.False(t, frozen())
+	assert.Contains(t, r.stdout, "Lifted")
+
+	// Its output goes nowhere.
+	var errOut bytes.Buffer
+	tool := &registryTool{stdin: strings.NewReader(""), stdout: noOutput{}, stderr: &errOut, now: time.Now}
+	assert.Equal(t, 0, tool.run(context.Background(), []string{"freeze", "--reason", "forged"}))
+	assert.True(t, frozen())
+	assert.Contains(t, errOut.String(), "Frozen.")
+
+	// A freeze that was not set does not say that it was.
+	c.ok("unfreeze")
+	_, err = conn.Exec(context.Background(), "ALTER TABLE registry_freeze ADD CHECK (reason <> 'forged')")
+	require.NoError(t, err)
+	c.refused("may not be frozen, run this again", "freeze", "--reason", "forged")
+	assert.False(t, frozen())
+}
+
 // NewPostgresStore does not open this database under these root keys. The freeze
 // does not ask.
 func TestFreezeWithStalePins(t *testing.T) {
@@ -399,11 +449,18 @@ func TestStatus(t *testing.T) {
 	assert.Regexp(t, `this process signs with +`+fingerprint(next), r.stdout)
 	assert.Contains(t, r.stdout, fingerprint(c.entries()[0].Sigs[0].Root))
 
+	assert.Regexp(t, `CHECKPOINT KEY +AUTHORIZED BY +VALIDITY\nnone\n`, r.stdout)
+
 	c.list(c.ok(c.signArgs("--kind", "receiptKey", "--key", k1, "--last-seq", strconv.FormatInt(last, 10))...).stdout)
 	c.list(c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...).stdout)
+	old, checkpoint := seeded(t, mldsa.MLDSA65(), 0x31).DIDKey(), seeded(t, mldsa.MLDSA65(), 0x32).DIDKey()
+	for _, args := range [][]string{{"--key", old}, {"--key", old, "--last-seq", "6"}, {"--key", checkpoint}} {
+		c.list(c.ok(c.signArgs(append([]string{"--kind", "checkpointKey"}, args...)...)...).stdout)
+	}
 	c.ok("apply")
 	c.ok("freeze", "--reason", "drill")
 	r = c.ok("status")
+	assert.Regexp(t, fingerprint(old)+` +entry 5 +valid up to seq 6\n`+fingerprint(checkpoint)+` +entry 7 +in force\n`, r.stdout)
 	assert.Regexp(t, fingerprint(k1)+` +entry 1 +valid up to seq `+strconv.FormatInt(last, 10), r.stdout)
 	assert.Regexp(t, `pqSunset +`+future, r.stdout)
 	assert.Regexp(t, `freeze +since .*drill`, r.stdout)

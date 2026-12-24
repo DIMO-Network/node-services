@@ -195,21 +195,74 @@ func TestSignNeedsAConfirmation(t *testing.T) {
 // A sunset that nothing can undo is announced as that.
 func TestSignWarnsOfAPermanentSunset(t *testing.T) {
 	c := newCLI(t)
-	for _, value := range []string{"2020-01-01T00:00:00Z", time.Now().UTC().Format("2006-01-02T15:04:05Z")} {
-		r := c.ok(c.signArgs("--kind", "pqSunset", "--value", value)...)
-		assert.Contains(t, r.stderr, "WARNING: this is permanent")
+	now := time.Now().UTC().Truncate(time.Second)
+	c.now = func() time.Time { return now }
+	sunset := func(value time.Time, args ...string) string {
+		t.Helper()
+		return c.ok(c.signArgs(append([]string{"--kind", "pqSunset", "--value", value.Format(timeLayout)}, args...)...)...).stderr
 	}
-	r := c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...)
-	assert.NotContains(t, r.stderr, "WARNING: this is permanent")
-	assert.Contains(t, r.stderr, "permanent from "+future+" on")
+	for _, value := range []time.Time{now.AddDate(-6, 0, 0), now} {
+		out := sunset(value)
+		assert.Contains(t, out, "WARNING: this is permanent. "+value.Format(timeLayout)+" has passed")
+	}
+	// Too soon for a second entry to be signed, committed and synced.
+	for _, ahead := range []time.Duration{time.Second, 10 * time.Minute, 24*time.Hour - time.Second} {
+		out := sunset(now.Add(ahead))
+		assert.Contains(t, out, "WARNING: this is as good as permanent", ahead)
+		assert.Contains(t, out, now.Add(ahead).Format(timeLayout)+" is less than 24 hours away")
+	}
+	out := sunset(now.Add(24 * time.Hour))
+	assert.NotContains(t, out, "WARNING")
+	assert.Contains(t, out, "permanent from "+now.Add(24*time.Hour).Format(timeLayout)+" on")
+	// What counts is the time from which the entry is in force.
+	assert.Contains(t, sunset(now.Add(48*time.Hour), "--at", now.Add(30*time.Hour).Format(timeLayout)), "WARNING: this is as good as permanent")
+	// Clearing one is no danger of this kind.
+	soon := now.Add(time.Hour)
+	c.list(c.ok(c.signArgs("--kind", "pqSunset", "--value", soon.Format(timeLayout))...).stdout)
+	assert.NotContains(t, c.ok(c.signArgs("--kind", "pqSunset", "--clear")...).stderr, "WARNING")
 
 	// A sunset that is in force, and will have passed when the entry is applied.
-	soon := time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05Z")
-	c.list(c.ok(c.signArgs("--kind", "pqSunset", "--value", soon)...).stdout)
-	c.ok(c.signArgs("--kind", "pqSunset", "--clear")...)
-	later := time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04:05Z")
+	later := now.Add(2 * time.Hour).Format(timeLayout)
 	c.refused("cannot be loosened", c.signArgs("--kind", "pqSunset", "--clear", "--at", later)...)
 	assert.Equal(t, 2, c.run(c.signArgs("--kind", "pqSunset", "--clear", "--at", "2020-01-01T00:00:00Z")...).code, "it cannot be applied in the past")
+}
+
+// A retired key never comes back, and a root that is retired is out at once,
+// whatever its lastSeq is. The roots are what everything else rests on.
+func TestSignWarnsOfWhatIsFinal(t *testing.T) {
+	c := newCLI(t)
+	const final = "WARNING: this is final"
+	k1 := *c.entries()[0].Entry.Key
+	next, _ := c.newReceiptKey(0x22)
+	r := c.ok(c.signArgs("--kind", "receiptKey", "--key", next)...)
+	assert.NotContains(t, r.stderr, "WARNING", "a new receipt key can be retired again")
+	c.list(r.stdout)
+	r = c.ok(c.signArgs("--kind", "receiptKey", "--key", k1, "--last-seq", "7")...)
+	assert.Contains(t, r.stderr, "retires a receipt key for good: it is valid up to seq 7")
+	assert.Contains(t, r.stderr, final)
+	assert.Contains(t, r.stderr, "503", "what a pod does that still has it")
+
+	checkpoint := seeded(t, mldsa.MLDSA65(), 0x23).DIDKey()
+	c.list(c.ok(c.signArgs("--kind", "checkpointKey", "--key", checkpoint)...).stdout)
+	r = c.ok(c.signArgs("--kind", "checkpointKey", "--key", checkpoint, "--last-seq", "7")...)
+	assert.Contains(t, r.stderr, "retires a checkpoint key for good")
+	assert.Contains(t, r.stderr, final)
+
+	// Both holders of a root are warned, as each is asked on their own.
+	root3 := seeded(t, mldsa.MLDSA87(), 0x44).DIDKey()
+	r = c.ok(c.signArgs("--kind", "rootKey", "--key", root3)...)
+	assert.Contains(t, r.stderr, "WARNING: this changes who can sign entries")
+	assert.NotContains(t, r.stderr, final)
+	r = c.ok(c.cosignArgs(c.file(r.stdout))...)
+	assert.Contains(t, r.stderr, "WARNING: this changes who can sign entries")
+	c.list(r.stdout)
+	root2 := strings.TrimSpace(c.ok("key", "--seed-file", c.path("root-2.seed")).stdout)
+	r = c.ok(c.signArgs("--kind", "rootKey", "--key", root2, "--last-seq", "7")...)
+	for _, out := range []string{r.stderr, c.ok(c.cosignArgs(c.file(r.stdout))...).stderr} {
+		assert.Contains(t, out, "retires a root key for good: it signs no entry after this one")
+		assert.NotContains(t, out, "valid up to seq")
+		assert.Contains(t, out, final)
+	}
 }
 
 func TestSignCommandLines(t *testing.T) {
@@ -386,6 +439,48 @@ func TestSignRecovery(t *testing.T) {
 	assert.Contains(t, r.stderr, "stopped")
 	c.list(r.stdout)
 	c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...)
+}
+
+// The date of a recovery is what keeps a thief of the new key from moving it back
+// before a sunset. The second signer is the only check on it.
+func TestCosignComparesTheDateOfARecovery(t *testing.T) {
+	c := newCLI(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	c.now = func() time.Time { return now }
+	key, _ := c.newReceiptKey(0x22)
+	r := c.ok(c.signArgs("--kind", "receiptRecovery", "--key", key, "--head-seq", "57")...)
+	assert.NotContains(t, r.stderr, "it is dated", "who signs first dates it")
+	assert.Contains(t, r.stderr, "for good", "the receipt keys before it do not come back")
+	half := c.file(r.stdout)
+	cosign := func(at time.Time) string {
+		t.Helper()
+		c.now = func() time.Time { return at }
+		r := c.ok(c.cosignArgs(half)...)
+		assert.Len(t, decodeSigned(t, r.stdout).Sigs, 2)
+		return r.stderr
+	}
+	for _, after := range []time.Duration{0, 5 * time.Minute} {
+		assert.NotContains(t, cosign(now.Add(after)), "it is dated", after)
+	}
+	for _, after := range []time.Duration{5*time.Minute + time.Second, 40 * 24 * time.Hour} {
+		out := cosign(now.Add(after))
+		assert.Contains(t, out, "WARNING: it is dated "+now.Format(timeLayout)+", which is "+after.String()+" before now")
+		assert.Contains(t, out, "sunset", "the danger")
+	}
+	for _, before := range []time.Duration{time.Second, 3 * time.Hour} {
+		out := cosign(now.Add(-before))
+		assert.Contains(t, out, "WARNING: it is dated "+now.Format(timeLayout)+", which is "+before.String()+" after now")
+		assert.Contains(t, out, "refuses it until then", "what it costs")
+	}
+
+	// With the database at hand, now is the later one of the two clocks.
+	dsn := c.database()
+	st := c.pod(dsn, c.path("receipt.seed"))
+	_, err := st.ApplyEntry(context.Background(), c.entries()[0], false)
+	require.NoError(t, err)
+	c.now = func() time.Time { return time.Now().Add(-time.Hour) }
+	half = c.file(c.ok(c.signArgs("--kind", "receiptRecovery", "--key", key)...).stdout)
+	assert.NotContains(t, c.ok(c.cosignArgs(half)...).stderr, "it is dated")
 }
 
 // With the database at hand an entry is judged where it will stand: after the

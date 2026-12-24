@@ -27,16 +27,16 @@ func (t *registryTool) freeze(ctx context.Context, args []string) error {
 	if strings.TrimSpace(*reason) == "" {
 		return usageError(`--reason is required: did-directory registry freeze --reason "<why>"`)
 	}
-	return t.withFreeze(ctx, *settings, func(ctx context.Context, in *store.Inspector, was *store.Freeze) error {
+	return t.withFreeze(ctx, *settings, func(ctx context.Context, in *store.Inspector, was *store.Freeze) (string, error) {
 		if was != nil {
-			return t.say("The registry was frozen already, %s\nThat freeze stays as it is.\n", describeFreeze(was))
+			return fmt.Sprintf("The registry was frozen already, %s\nThat freeze stays as it is.\n", describeFreeze(was)), nil
 		}
 		f := &store.Freeze{At: t.now(), Reason: *reason}
 		if err := in.SetFreeze(ctx, f); err != nil {
-			return err
+			return "", fmt.Errorf("the registry may not be frozen, run this again: %w", err)
 		}
-		return t.say("Frozen. Every pod on this database refuses classical signatures from the next write on (ErrClassicalFrozen, 503).\n" +
-			"Check that /health of the registry says \"classicalFrozen\": true. To lift it: registry unfreeze\n")
+		return "Frozen. Every pod on this database refuses classical signatures from the next write on (ErrClassicalFrozen, 503).\n" +
+			"Check that /health of the registry says \"classicalFrozen\": true. To lift it: registry unfreeze\n", nil
 	})
 }
 
@@ -45,14 +45,14 @@ func (t *registryTool) unfreeze(ctx context.Context, args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	return t.withFreeze(ctx, *settings, func(ctx context.Context, in *store.Inspector, was *store.Freeze) error {
+	return t.withFreeze(ctx, *settings, func(ctx context.Context, in *store.Inspector, was *store.Freeze) (string, error) {
 		if was == nil {
-			return t.say("The registry is not frozen: nothing to do\n")
+			return "The registry is not frozen: nothing to do\n", nil
 		}
 		if err := in.SetFreeze(ctx, nil); err != nil {
-			return err
+			return "", fmt.Errorf("the registry may still be frozen, run this again: %w", err)
 		}
-		return t.say("Lifted the freeze that was set %s\nThe registry takes classical signatures again, unless a sunset has passed.\n", describeFreeze(was))
+		return fmt.Sprintf("Lifted the freeze that was set %s\nThe registry takes classical signatures again, unless a sunset has passed.\n", describeFreeze(was)), nil
 	})
 }
 
@@ -61,9 +61,12 @@ func describeFreeze(f *store.Freeze) string {
 }
 
 // withFreeze opens the database and runs change on it with the freeze that is set,
-// nil for none. It says how long the log is, by which a person notices a database
-// that is not the registry's.
-func (t *registryTool) withFreeze(ctx context.Context, settings string, change func(context.Context, *store.Inspector, *store.Freeze) error) error {
+// nil for none. It prints what change returns, and how long the log is, by which a
+// person notices a database that is not the registry's.
+//
+// Once change is through, the command has done what it was asked for and exits with
+// 0. Whoever is told that a freeze failed looks for another way to stop the registry.
+func (t *registryTool) withFreeze(ctx context.Context, settings string, change func(context.Context, *store.Inspector, *store.Freeze) (string, error)) error {
 	url, err := config.DatabaseURL(settings)
 	if err != nil {
 		return err
@@ -84,14 +87,20 @@ func (t *registryTool) withFreeze(ctx context.Context, settings string, change f
 	if err != nil {
 		return err
 	}
-	if err := change(ctx, in, was); err != nil {
-		return err
-	}
-	head, err := in.HeadSeq(ctx)
+	done, err := change(ctx, in, was)
 	if err != nil {
 		return err
 	}
-	return t.say("The log of this database ends at seq %d\n", head)
+	if err := t.say("%s", done); err != nil {
+		t.note("%s", done)
+	}
+	// After the change, which does not wait for it.
+	if head, err := in.HeadSeq(ctx); err != nil {
+		t.note("That is done. It is not known how long the log of this database is: %v\n", err)
+	} else {
+		_ = t.say("The log of this database ends at seq %d\n", head)
+	}
+	return nil
 }
 
 // status shows what the registry's database holds, what is in force, and what this
@@ -174,15 +183,27 @@ func (t *registryTool) status(ctx context.Context, args []string) error {
 	}
 	part("RECEIPT KEY", "AUTHORIZED BY", "VALIDITY", "LAST SEQ IT SIGNED")
 	if v.State != nil {
-		for _, k := range v.State.Keys() {
-			if k.Kind != did.KindReceiptKey {
-				continue
+		keys := func(kind string) (found bool) {
+			for _, k := range v.State.Keys() {
+				if k.Kind != kind {
+					continue
+				}
+				found = true
+				cells := []string{fingerprint(k.Key), fmt.Sprintf("entry %d", k.N), "in force"}
+				if k.LastSeq != nil {
+					cells[2] = fmt.Sprintf("valid up to seq %d", *k.LastSeq)
+				}
+				if kind == did.KindReceiptKey { // A checkpoint key signs no record.
+					cells = append(cells, fmt.Sprint(v.Signed[k.N]))
+				}
+				row(cells...)
 			}
-			validity := "in force"
-			if k.LastSeq != nil {
-				validity = fmt.Sprintf("valid up to seq %d", *k.LastSeq)
-			}
-			row(fingerprint(k.Key), fmt.Sprintf("entry %d", k.N), validity, fmt.Sprint(v.Signed[k.N]))
+			return found
+		}
+		keys(did.KindReceiptKey)
+		part("CHECKPOINT KEY", "AUTHORIZED BY", "VALIDITY")
+		if !keys(did.KindCheckpointKey) {
+			row("none")
 		}
 		part(fmt.Sprintf("ROOT KEYS THAT MAY SIGN ENTRY %d", v.State.N()+1))
 		for _, root := range v.State.Roots() {

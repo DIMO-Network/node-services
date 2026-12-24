@@ -252,6 +252,7 @@ type signedLog struct {
 	after   *did.RegistryState // after the new one, once judge has passed it
 	head    int64              // the highest seq before the new entry, as far as is known
 	seq     int64              // the new entry's, likewise
+	now     time.Time          // the later one of this process's clock and the database's
 	at      time.Time          // when the new entry is applied at the earliest
 }
 
@@ -269,7 +270,7 @@ func (t *registryTool) readLog(ctx context.Context, cfg *config.Settings, listed
 		if err != nil {
 			return nil, err
 		}
-		l.at = later(l.at, now)
+		l.now, l.at = now, later(l.at, now)
 		return l, nil
 	}
 	v, err := look(ctx, cfg, store.Options{Network: cfg.RegistryNetwork, RootPins: cfg.RootPins})
@@ -283,7 +284,8 @@ func (t *registryTool) readLog(ctx context.Context, cfg *config.Settings, listed
 	if err != nil {
 		return nil, err
 	}
-	l := &signedLog{network: cfg.RegistryNetwork, view: v, listed: listed, before: v.State, head: v.Head, at: later(now, v.Clock)}
+	now = later(now, v.Clock)
+	l := &signedLog{network: cfg.RegistryNetwork, view: v, listed: listed, before: v.State, head: v.Head, now: now, at: now}
 	if n := len(v.Entries); n > 0 {
 		l.at = later(l.at, v.Entries[n-1].CreatedAt.Add(time.Microsecond))
 	}
@@ -316,10 +318,8 @@ func (l *signedLog) follow(entries []did.SignedEntry) error {
 		if e.LastSeq != nil {
 			seq = max(seq, *e.LastSeq+1)
 		}
-		if e.Kind == did.KindReceiptRecovery && e.Value != nil {
-			if signedAt, err := time.Parse(timeLayout, *e.Value); err == nil {
-				l.at = later(l.at, signedAt)
-			}
+		if signedAt, ok := recoveryDate(e); ok {
+			l.at = later(l.at, signedAt)
 		}
 		next, err := l.before.Next(&entries[i], seq, l.at, l.held(e))
 		if err != nil {
@@ -328,6 +328,16 @@ func (l *signedLog) follow(entries []did.SignedEntry) error {
 		l.before, l.head, l.at = next, seq, l.at.Add(time.Microsecond)
 	}
 	return nil
+}
+
+// recoveryDate is when a receiptRecovery says that it was signed, not ok for any
+// other entry. It cannot be applied before that.
+func recoveryDate(e *did.RegistryEntry) (signedAt time.Time, ok bool) {
+	if e.Kind != did.KindReceiptRecovery || e.Value == nil {
+		return time.Time{}, false
+	}
+	signedAt, err := time.Parse(timeLayout, *e.Value)
+	return signedAt, err == nil
 }
 
 func later(a, b time.Time) time.Time {
@@ -360,6 +370,9 @@ func (l *signedLog) judge(e *did.RegistryEntry, at string) error {
 			return usageError("--at is before " + l.at.Format(timeLayout) + ", and the entry cannot be applied before that")
 		}
 		l.at = t
+	}
+	if signedAt, ok := recoveryDate(e); ok {
+		l.at = later(l.at, signedAt)
 	}
 	l.seq = l.head + 1
 	if l.view == nil && e.LastSeq != nil {
@@ -439,11 +452,13 @@ func describeChange(e *did.RegistryEntry, s *did.RegistryState) string {
 	name := map[string]string{did.KindReceiptKey: "receipt key", did.KindCheckpointKey: "checkpoint key", did.KindRootKey: "root key"}[e.Kind]
 	switch old := s.SunsetValue(); {
 	case e.Kind == did.KindReceiptRecovery:
-		return "replaces every receipt key by a new one"
+		return "retires every receipt key for good, and authorizes a new one"
 	case e.Kind != did.KindSunset && e.LastSeq == nil:
 		return "authorizes a " + name + " for the records after this entry"
+	case e.Kind == did.KindRootKey:
+		return "retires a root key for good: it signs no entry after this one"
 	case e.Kind != did.KindSunset:
-		return fmt.Sprintf("retires a %s: it is valid up to seq %d", name, *e.LastSeq)
+		return fmt.Sprintf("retires a %s for good: it is valid up to seq %d", name, *e.LastSeq)
 	case e.Value == nil:
 		return "clears the sunset"
 	case old == nil:
@@ -483,18 +498,43 @@ func inForce(s *did.RegistryState) []inForceLine {
 	}
 }
 
+const (
+	// secondThoughts is the least time in which another entry can be signed,
+	// committed and synced. A sunset that is nearer cannot be taken back.
+	secondThoughts = 24 * time.Hour
+	// cosignTime is how old a recovery may be before the second root is asked
+	// whether its date is true.
+	cosignTime = 5 * time.Minute
+)
+
 // warnings returns what a person could miss about the entry that judge passed.
 func (l *signedLog) warnings(entry *did.SignedEntry) []string {
 	var out []string
 	e := &entry.Entry
 	if e.Kind == did.KindSunset && e.Value != nil {
-		if sunset := l.after.Sunset(); !sunset.After(l.at) {
+		switch left := l.after.Sunset().Sub(l.at); {
+		case left <= 0:
 			out = append(out, fmt.Sprintf("WARNING: this is permanent. %s has passed. Once the entry is applied, the registry refuses every\n"+
 				"classical signature, and nothing can clear the sunset or postpone it: no entry, no restore, no promotion.", *e.Value))
-		} else {
+		case left < secondThoughts:
+			out = append(out, fmt.Sprintf("WARNING: this is as good as permanent. %s is less than 24 hours away: hardly time to sign another\n"+
+				"entry, commit it and sync it. From then on the registry refuses every classical signature, and nothing can clear\n"+
+				"the sunset or postpone it: no entry, no restore, no promotion.", *e.Value))
+		default:
 			out = append(out, fmt.Sprintf("NOTE: this sunset is permanent from %s on. Only an entry that is applied before then, and not\n"+
 				"only signed, can clear it or postpone it.", *e.Value))
 		}
+	}
+	if e.Kind == did.KindRootKey {
+		out = append(out, fmt.Sprintf("WARNING: this changes who can sign entries. After it there are %d root keys. Each of them can set a sunset or\n"+
+			"authorize a receipt key alone, and any two of them can change the roots again.", len(l.after.Roots())))
+	}
+	if e.Kind != did.KindReceiptRecovery && e.LastSeq != nil {
+		final := "WARNING: this is final. A key that was retired can never be authorized again."
+		if e.Kind == did.KindReceiptKey {
+			final += " A pod that still signs with it\nanswers every write with a 503."
+		}
+		out = append(out, final)
 	}
 	if e.Kind != did.KindSunset && e.Kind != did.KindRootKey && slices.Contains(l.before.Roots(), *e.Key) {
 		out = append(out, "WARNING: the key is a root key. A receipt or checkpoint key is held by a service: it must be a key of its own.")
@@ -502,6 +542,7 @@ func (l *signedLog) warnings(entry *did.SignedEntry) []string {
 	if e.Kind == did.KindReceiptRecovery {
 		out = append(out, fmt.Sprintf("WARNING: every pod of the registry must be stopped, and stay stopped until this entry is applied. One record\n"+
 			"after seq %d makes it void. It says that it was signed at %s, and no mirror takes it as older than that.", *e.LastSeq, *e.Value))
+		out = append(out, l.misdated(e)...)
 	}
 	if l.view == nil {
 		out = append(out, "NOT CHECKED, because DATABASE_URL is not set:\n"+
@@ -511,6 +552,29 @@ func (l *signedLog) warnings(entry *did.SignedEntry) []string {
 		out = append(out, fmt.Sprintf("NOTE: the database does not hold entry %d of the list yet. This one can only be applied after it.", l.pending[0]))
 	}
 	return out
+}
+
+// misdated warns of a recovery whose date is not now. Its receipt is by the key
+// that it adds, so that date is all that keeps a thief of that key from moving it
+// back in time, and whoever adds the second signature is the only one to check it.
+func (l *signedLog) misdated(e *did.RegistryEntry) []string {
+	signedAt, _ := recoveryDate(e)
+	now := l.now.Truncate(time.Second)
+	switch age := now.Sub(signedAt); {
+	case age > cosignTime:
+		return []string{fmt.Sprintf("WARNING: it is dated %s, which is %s before now (%s). A date that is too early is\n"+
+			"dangerous: whoever gets hold of the new receipt key could show a mirror this entry, and forged records after it, as\n"+
+			"being that old, from before a sunset for example. Sign only if the holder of the other root tells you that they\n"+
+			"signed it then, and no sunset has passed since. Otherwise answer no, and have the entry made again.",
+			*e.Value, age, now.Format(timeLayout))}
+	case age < 0:
+		return []string{fmt.Sprintf("WARNING: it is dated %s, which is %s after now (%s). The registry refuses it until then,\n"+
+			"and has to stay stopped until then. One of two clocks is wrong, yours or the one it was made with. If it is the\n"+
+			"other one, answer no, and have the entry made again.",
+			*e.Value, -age, now.Format(timeLayout))}
+	default:
+		return nil
+	}
 }
 
 // unchecked is what only the database could tell about e.
