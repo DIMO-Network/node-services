@@ -236,7 +236,7 @@ var indexes = []index{
 	{name: "dpop_proofs_expires_idx", on: `dpop_proofs (expires_at)`},
 	{name: "commits_membership_idx", on: `commits (org, (record_json->>'tag'), (record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
 	{name: "commits_membership_vehicle_idx", on: `commits (org, (record_json->>'vehicle')) WHERE collection = 'network.dimo.org.tagMembership'`},
-	{name: "commits_custody_idx", on: `commits (md5(record_json->>'vehicle'), md5(record_json->>'holder')) WHERE collection = 'network.dimo.org.custody'`, rehash: true},
+	{name: "commits_custody_idx", on: `commits (org, md5(record_json->>'vehicle'), md5(record_json->>'holder')) WHERE collection = 'network.dimo.org.custody'`, rehash: true},
 	{name: "commits_role_assignee_idx", on: `commits (org, md5(record_json->>'assignee')) WHERE collection = 'network.dimo.org.role'`, rehash: true},
 	// The same, host-wide, for a caller asking what it holds. One hash of both, so
 	// that no lookup of one org's roles can use it: it is as long as strangers make
@@ -594,14 +594,27 @@ const storedColumns = `
 	r.org, r.seq, r.cid, r.rev, r.collection, r.rkey, r.record, r.committed_by, r.approved_by, r.committed_at,
 	t.seq, t.cid, t.committed_by, t.committed_at`
 
-// storedFrom is the current view of records. (org, seq) alone finds r, but a
-// record's commits all carry its collection and rkey, and saying so lets a query
-// that starts from an index on commits read each head by its primary key, instead
-// of scanning every head in the collection.
+// storedFrom is the current view of records, for one that is asked for by its key.
 const storedFrom = `
 	FROM heads h
 	JOIN commits r ON r.org = h.org AND r.seq = h.record_seq AND r.collection = h.collection AND r.rkey = h.rkey
 	LEFT JOIN commits t ON t.org = h.org AND t.seq = h.tombstone_seq`
+
+// currentOf is storedFrom for records asked for by what they say: those of the
+// versions r, which where selects, that are current. There is one way to go about it,
+// whatever the statistics know of the org: the versions by an index on what where
+// asks for, then the head of each by its key. The planner's own choice may be to look
+// at all of an org's heads for each of its records. OFFSET 0 keeps it from that.
+// place is seq, for an order that is no index's.
+func currentOf(where string) string {
+	return `
+	FROM (SELECT *, r.seq + 0 AS place FROM commits r WHERE ` + where + ` OFFSET 0) r
+	JOIN LATERAL (SELECT h.tombstone_seq FROM heads h WHERE h.org = r.org AND h.collection = r.collection AND h.rkey = r.rkey AND h.record_seq = r.seq OFFSET 0) h ON true
+	LEFT JOIN LATERAL (SELECT * FROM commits t WHERE t.org = r.org AND t.seq = h.tombstone_seq OFFSET 0) t ON true`
+}
+
+// live is the end of currentOf for those that no tombstone revoked.
+const live = ` WHERE h.tombstone_seq IS NULL`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -719,10 +732,10 @@ func (s *PostgresStore) List(ctx context.Context, org, collection, afterRKey str
 	return out, err
 }
 
-// queryStored runs a query over the current view of records. where is applied
-// to the head row h and the record commit r, with args numbered from $1.
-func (s *PostgresStore) queryStored(ctx context.Context, where string, args ...any) ([]Stored, error) {
-	return s.collect(ctx, `SELECT `+storedColumns+storedFrom+` WHERE `+where+` ORDER BY r.org, r.seq`, args...)
+// queryStored returns the records that where, a condition on commits r, selects.
+// which is live, or empty for the tombstoned ones too.
+func (s *PostgresStore) queryStored(ctx context.Context, which, where string, args ...any) ([]Stored, error) {
+	return s.collect(ctx, `SELECT `+storedColumns+currentOf(where)+which+` ORDER BY r.org, r.seq`, args...)
 }
 
 // collectStored is scanStored for pgx to collect with.
@@ -752,7 +765,7 @@ func (s *PostgresStore) collect(ctx context.Context, query string, args ...any) 
 	return out, nil
 }
 
-// memberValues runs a query over the live memberships m that where selects and
+// memberValues runs a query over the live memberships r that where selects and
 // returns the distinct values of field in those whose interval contains at.
 //
 // The interval is compared here and not in SQL. Its times are whatever text a
@@ -773,9 +786,8 @@ func (s *PostgresStore) memberValues(ctx context.Context, field string, at time.
 		out = append(out, v)
 		return spendText(ctx, v)
 	}, `
-		SELECT COALESCE(m.record_json->>'`+field+`', ''), COALESCE(m.record_json->>'joinedAt', ''), COALESCE(m.record_json->>'leftAt', '')
-		FROM heads h JOIN commits m ON m.org = h.org AND m.seq = h.record_seq AND m.collection = h.collection AND m.rkey = h.rkey
-		WHERE h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL AND `+where, args...)
+		SELECT COALESCE(r.record_json->>'`+field+`', ''), COALESCE(r.record_json->>'joinedAt', ''), COALESCE(r.record_json->>'leftAt', '')
+		`+currentOf(`r.collection = 'network.dimo.org.tagMembership' AND `+where)+live, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query memberships: %w", err)
 	}
@@ -786,25 +798,24 @@ func (s *PostgresStore) TagSize(ctx context.Context, org, tag string, at time.Ti
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return 0, err
 	}
-	vehicles, err := s.memberValues(ctx, "vehicle", at, `h.org = $1 AND m.record_json->>'tag' = $2`, org, tag)
+	vehicles, err := s.memberValues(ctx, "vehicle", at, `r.org = $1 AND r.record_json->>'tag' = $2`, org, tag)
 	return len(vehicles), err
 }
 
 func (s *PostgresStore) Custody(ctx context.Context, org, vehicle, holder string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.org.custody' AND h.tombstone_seq IS NULL
-		AND r.collection = 'network.dimo.org.custody' AND md5(r.record_json->>'vehicle') = md5($2::text) AND md5(r.record_json->>'holder') = md5($3::text)
+	return s.queryStored(ctx, live, `r.org = $1 AND r.collection = 'network.dimo.org.custody' AND md5(r.record_json->>'vehicle') = md5($2::text) AND md5(r.record_json->>'holder') = md5($3::text)
 		AND r.record_json->>'vehicle' = $2 AND r.record_json->>'holder' = $3`, org, vehicle, holder)
 }
 
 func (s *PostgresStore) Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error) {
-	return s.afterPlace(ctx, after, `h.collection = $1 AND r.collection IN ('network.dimo.org.role', 'network.dimo.delegation')
+	return s.afterPlace(ctx, after, `r.collection = $1 AND r.collection IN ('network.dimo.org.role', 'network.dimo.delegation')
 		AND md5(r.collection || ' ' || (r.record_json->>'assignee')) = md5($1::text || ' ' || $2::text) AND r.record_json->>'assignee' = $2`, collection, assignee)
 }
 
 // afterPlace is a page of what where selects, by org and seq.
 func (s *PostgresStore) afterPlace(ctx context.Context, after Place, where, first, second string) ([]Stored, bool, error) {
-	out, more, err := s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE `+where+` AND (r.org, r.seq) > ($3, $4)
-		ORDER BY r.org, r.seq + 0 LIMIT $5`, first, second, after.Org, after.Seq, maxPageRecords+1)
+	out, more, err := s.storedPage(ctx, `SELECT `+storedColumns+currentOf(where)+` WHERE (r.org, r.seq) > ($3, $4)
+		ORDER BY r.org, r.seq LIMIT $5`, first, second, after.Org, after.Seq, maxPageRecords+1)
 	if len(out) > maxPageRecords {
 		out, more = out[:maxPageRecords], true
 	}
@@ -824,7 +835,7 @@ func grantedVehicleSQL(record string) string {
 var namesNoOtherVehicle = `md5(` + grantedVehicleSQL(`r.record_json`) + `) IN (md5($2::text), md5('')) AND ` + grantedVehicleSQL(`r.record_json`) + ` IN ($2, '')`
 
 func (s *PostgresStore) AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error) {
-	return s.afterPlace(ctx, after, `h.collection = 'network.dimo.delegation' 
+	return s.afterPlace(ctx, after, `r.collection = 'network.dimo.delegation'
 		AND md5(r.record_json->>'assignee') = md5($1::text) AND r.record_json->>'assignee' = $1
 		AND `+namesNoOtherVehicle, assignee, vehicle)
 }
@@ -850,7 +861,7 @@ func (s *PostgresStore) DelegationsOver(ctx context.Context, org, target string)
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.queryStored(ctx, `h.org = $1 AND h.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
+	return s.queryStored(ctx, live, `r.org = $1 AND r.collection = 'network.dimo.delegation'
 		AND r.record_json->'permission'->0->>'target' = $2`, org, target)
 }
 
@@ -858,24 +869,20 @@ func (s *PostgresStore) VehicleTags(ctx context.Context, org, vehicle string) ([
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'tag' `+storedFrom+`
-		WHERE h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
-			AND r.record_json->>'vehicle' = $2
-		ORDER BY 1`, org, vehicle)
+	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'tag' `+currentOf(`r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
+			AND r.record_json->>'vehicle' = $2`)+live+` ORDER BY 1`, org, vehicle)
 }
 
 func (s *PostgresStore) TagVehicles(ctx context.Context, org, tag string) ([]string, error) {
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'vehicle' `+storedFrom+`
-		WHERE h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
-			AND r.record_json->>'tag' = $2
-		ORDER BY 1`, org, tag)
+	return s.strings(ctx, `SELECT DISTINCT r.record_json->>'vehicle' `+currentOf(`r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
+			AND r.record_json->>'tag' = $2`)+live+` ORDER BY 1`, org, tag)
 }
 
 func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error) {
-	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND h.tombstone_seq IS NULL
+	return s.queryStored(ctx, live, `r.collection = 'network.dimo.delegation'
 		AND jsonb_typeof(r.record_json->'dimo:basis') = 'array' AND r.record_json->'dimo:basis' ? $1`, uri)
 }
 
@@ -883,7 +890,9 @@ func (s *PostgresStore) Authored(ctx context.Context, org, member string, since 
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, false, err
 	}
-	return s.storedPage(ctx, `SELECT `+storedColumns+storedFrom+` WHERE h.org = $1 AND h.tombstone_seq IS NULL AND r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3 AND r.seq > $4 ORDER BY r.seq`, org, member, since, after)
+	// In order before the heads are looked up, as a page may end long before the last.
+	// By place, since for one by seq all of the org's records might be read.
+	return s.storedPage(ctx, `SELECT `+storedColumns+currentOf(`r.org = $1 AND md5(r.committed_by) = md5($2::text) AND r.committed_by = $2 AND r.committed_at > $3 AND r.seq > $4 ORDER BY place`)+live+` ORDER BY r.place`, org, member, since, after)
 }
 
 func (s *PostgresStore) AddPending(ctx context.Context, p Pending) error {

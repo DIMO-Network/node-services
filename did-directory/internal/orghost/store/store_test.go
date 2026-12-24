@@ -788,6 +788,12 @@ func TestStore_GrantsUnder(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, sts, 1)
 			assert.Equal(t, "to-acting", sts[0].RKey)
+			// Revoked ones too.
+			appendRecord(t, s, org, repo.OpTombstone, coll, "to-acting", "", "")
+			sts, err = s.AssignedBy(ctx, acts, car, org)
+			require.NoError(t, err)
+			require.Len(t, sts, 1)
+			assert.False(t, sts[0].Live())
 		})
 	}
 }

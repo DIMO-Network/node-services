@@ -157,7 +157,7 @@ func (s *PostgresStore) AssignedBy(ctx context.Context, assignee, vehicle, org s
 	if err != nil {
 		return nil, err
 	}
-	return s.queryStored(ctx, `h.collection = 'network.dimo.delegation' AND r.collection = 'network.dimo.delegation' AND r.org = $1
+	return s.queryStored(ctx, ``, `r.collection = 'network.dimo.delegation' AND r.org = $1
 		AND `+targetOfR+` = ANY ($2::text[]) AND r.record_json->>'assignee' = $3`, org, append(tags[org], vehicle, targetInherit), assignee)
 }
 
@@ -165,7 +165,7 @@ func (s *PostgresStore) Memberships(ctx context.Context, org, tag, vehicle strin
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.withHistory(ctx, "memberships", `h.org = $1 AND h.collection = 'network.dimo.org.tagMembership' AND h.tombstone_seq IS NULL
+	return s.withHistory(ctx, "memberships", live, `r.org = $1 AND r.collection = 'network.dimo.org.tagMembership'
 		AND r.record_json->>'tag' = $2 AND r.record_json->>'vehicle' = $3`, org, tag, vehicle)
 }
 
@@ -173,15 +173,12 @@ func (s *PostgresStore) Roles(ctx context.Context, org, member string) ([]Stored
 	if _, err := s.head(ctx, s.pool, org); err != nil {
 		return nil, err
 	}
-	return s.withHistory(ctx, "roles", `h.org = $1 AND h.collection = 'network.dimo.org.role'
-		AND r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
+	return s.withHistory(ctx, "roles", ``, `r.org = $1 AND r.collection = 'network.dimo.org.role' AND md5(r.record_json->>'assignee') = md5($2::text) AND r.record_json->>'assignee' = $2`, org, member)
 }
 
 // withHistory is queryStored for records whose history is read next.
-func (s *PostgresStore) withHistory(ctx context.Context, what, where string, args ...any) ([]Stored, error) {
+func (s *PostgresStore) withHistory(ctx context.Context, what, which, where string, args ...any) ([]Stored, error) {
 	return withHistory(ctx, func(limit int) ([]Stored, error) {
-		// Not in the order of an index (+ 0): the planner might read all of the org's
-		// records in that order, to stop at the limit.
-		return atMost(ctx, s, limit, what, collectStored(ctx), `SELECT `+storedColumns+storedFrom+` WHERE `+where+` ORDER BY r.org, r.seq + 0`, args...)
+		return atMost(ctx, s, limit, what, collectStored(ctx), `SELECT `+storedColumns+currentOf(where)+which+` ORDER BY r.org, r.seq`, args...)
 	})
 }
