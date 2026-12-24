@@ -520,17 +520,12 @@ func (s *MemoryStore) TagVehicles(_ context.Context, org, tag string) ([]string,
 	return vehicles, nil
 }
 
-func (s *MemoryStore) DelegationsWithBasis(_ context.Context, uri string) ([]Stored, error) {
+func (s *MemoryStore) DelegationsWithBasis(_ context.Context, org, uri string) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	orgs := make([]string, 0, len(s.orgs))
-	for did := range s.orgs {
-		orgs = append(orgs, did)
-	}
-	sort.Strings(orgs)
 	out := []Stored{}
-	for _, did := range orgs {
-		s.orgs[did].each("network.dimo.delegation", func(st Stored, rec map[string]any) {
+	if o, ok := s.orgs[org]; ok {
+		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
 			basis, _ := rec["dimo:basis"].([]any)
 			if slices.Contains(basis, any(uri)) {
 				out = append(out, st)

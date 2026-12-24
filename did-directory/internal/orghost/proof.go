@@ -338,8 +338,8 @@ type Descendant struct {
 // recipient that passed the grant on sees what it passed on. That shows the
 // recipient nothing it does not already reach: a descendant that evaluates
 // was issued by the recipient or below one of its grants. A descendant that
-// no longer evaluates is still listed, with the reason, since a record that
-// names the grant is part of what either party is entitled to see.
+// no longer evaluates is still listed, with the reason, since what the recipient
+// wrote under the grant is part of what either party is entitled to see.
 func (s *Server) descendants(c *fiber.Ctx) error {
 	org, _, rkey := params(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
@@ -359,7 +359,7 @@ func (s *Server) descendants(c *fiber.Ctx) error {
 	}
 
 	at := s.repo.now()
-	out, err := s.walkDescendants(c.Context(), s.evaluator(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
+	out, err := s.walkDescendants(c.Context(), s.evaluator(), []Descendant{{URI: cur.URI, To: st.Record.To}}, vehicle, at, map[string]bool{cur.URI: true})
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -471,16 +471,17 @@ func (s *Server) candidates(ctx context.Context, rec *delegation.Record, depth i
 
 // walkDescendants lists every delegation on this host that chains from the
 // roots, breadth first to the chain depth limit, each resolved over vehicle
-// at time at. seen holds what is already listed, the roots included, so a
+// at time at. Below each are the records of whom it is to, as nobody else can
+// pass it on, and what another org wrote under its name isn't read. seen holds what is already listed, the roots included, so a
 // record reached twice is listed once.
-func (s *Server) walkDescendants(ctx context.Context, ev *delegation.Evaluator, roots []string, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
+func (s *Server) walkDescendants(ctx context.Context, ev *delegation.Evaluator, roots []Descendant, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
 	maxDepth := delegation.DefaultPolicy().MaxChainDepth
 	out := []Descendant{}
 	frontier := roots
 	for depth := 2; depth <= maxDepth && len(frontier) > 0; depth++ {
-		var next []string
-		for _, uri := range frontier {
-			sts, err := s.repo.Store.DelegationsWithBasis(ctx, uri)
+		var next []Descendant
+		for _, above := range frontier {
+			sts, err := s.repo.Store.DelegationsWithBasis(ctx, above.To, above.URI)
 			if err != nil {
 				return nil, err
 			}
@@ -494,7 +495,7 @@ func (s *Server) walkDescendants(ctx context.Context, ev *delegation.Evaluator, 
 					return nil, err
 				}
 				out = append(out, d)
-				next = append(next, d.URI)
+				next = append(next, d)
 			}
 		}
 		frontier = next
@@ -561,7 +562,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 	ev := s.evaluator()
 	out := []Descendant{}
 	seen := map[string]bool{}
-	var roots []string
+	var roots []Descendant
 	for _, target := range append([]string{vehicle}, tags...) {
 		sts, err := s.repo.Store.DelegationsOver(c.Context(), org, target)
 		if err != nil {
@@ -577,7 +578,7 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 				return s.fail(c, err)
 			}
 			out = append(out, d)
-			roots = append(roots, d.URI)
+			roots = append(roots, d)
 		}
 	}
 	below, err := s.walkDescendants(c.Context(), ev, roots, vehicle, at, seen)

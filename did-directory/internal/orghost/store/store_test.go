@@ -464,7 +464,12 @@ func TestStore_DelegationsWithBasis(t *testing.T) {
 			head, _ = s.Head(ctx, dealer)
 			require.NoError(t, s.AppendAfter(ctx, head, commit(dealer, head, repo.OpCreate, "network.dimo.org.role", "r", `{"dimo:basis":["`+root+`"],"assignee":"did:dimo:v"}`, "")))
 
-			got, err := s.DelegationsWithBasis(ctx, root)
+			// Whoever else names the root has no part in what the dealer was given.
+			other := newOrg(t, s)
+			head, _ = s.Head(ctx, other)
+			require.NoError(t, s.AppendAfter(ctx, head, commit(other, head, repo.OpCreate, delegations, "o", `{"dimo:basis":["`+root+`"],"assignee":"did:dimo:u"}`, "")))
+
+			got, err := s.DelegationsWithBasis(ctx, dealer, root)
 			require.NoError(t, err)
 			keys := []string{}
 			for _, st := range got {
@@ -474,7 +479,7 @@ func TestStore_DelegationsWithBasis(t *testing.T) {
 			for _, st := range got {
 				assert.Equal(t, "at://"+dealer+"/"+delegations+"/"+st.RKey, st.URI)
 			}
-			got, err = s.DelegationsWithBasis(ctx, "at://"+owner+"/network.dimo.delegation/nothing")
+			got, err = s.DelegationsWithBasis(ctx, dealer, "at://"+owner+"/network.dimo.delegation/nothing")
 			require.NoError(t, err)
 			assert.Empty(t, got)
 		})

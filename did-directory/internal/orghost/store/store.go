@@ -296,10 +296,10 @@ type Store interface {
 	// tag, current or ended, sorted: the cars a delegation over the tag may
 	// reach. Whether one does is the evaluator's call.
 	TagVehicles(ctx context.Context, org, tag string) ([]string, error)
-	// DelegationsWithBasis returns the live delegation records, from every
-	// repository on this host, whose basis names uri: its direct descendants
-	// (spec §9.3).
-	DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error)
+	// DelegationsWithBasis returns org's live delegation records whose basis names
+	// uri. With org the recipient of uri these are its direct descendants (spec
+	// §9.3): nobody else can pass it on. None for an org this host doesn't have.
+	DelegationsWithBasis(ctx context.Context, org, uri string) ([]Stored, error)
 	// Authored returns org's live records whose current version was committed
 	// by member after since, ordered by seq.
 	Authored(ctx context.Context, org, member string, since time.Time, after int64) (_ []Stored, more bool, err error)

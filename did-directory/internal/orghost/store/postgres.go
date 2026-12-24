@@ -927,9 +927,9 @@ func (s *PostgresStore) TagVehicles(ctx context.Context, org, tag string) ([]str
 			AND r.record_json->>'tag' = $2`)+live+` ORDER BY 1`, org, tag)
 }
 
-func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error) {
-	return s.queryStored(ctx, live, `r.collection = 'network.dimo.delegation'
-		AND jsonb_typeof(r.record_json->'dimo:basis') = 'array' AND r.record_json->'dimo:basis' ? $1`, uri)
+func (s *PostgresStore) DelegationsWithBasis(ctx context.Context, org, uri string) ([]Stored, error) {
+	return s.queryStored(ctx, live, `r.org = $1 AND r.collection = 'network.dimo.delegation'
+		AND jsonb_typeof(r.record_json->'dimo:basis') = 'array' AND r.record_json->'dimo:basis' ? $2`, org, uri)
 }
 
 func (s *PostgresStore) Authored(ctx context.Context, org, member string, since time.Time, after int64) ([]Stored, bool, error) {
