@@ -252,12 +252,12 @@ func (m *DuckLakeMaterializer) promoteDailyRollup(ctx context.Context) error {
 	return nil
 }
 
-// execRetryConflict runs one DDL/DML statement, retrying commit conflicts —
-// the same courtesy ensureSchema extends to din racing catalog maintenance.
+// execRetryConflict runs one DDL/DML statement, retrying commit conflicts and
+// a table that somebody else makes at the same time.
 func (m *DuckLakeMaterializer) execRetryConflict(ctx context.Context, stmt string) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
-		if _, err = m.db.ExecContext(ctx, stmt); err == nil || !isCommitConflict(err) {
+		if _, err = m.db.ExecContext(ctx, stmt); err == nil || !isCommitConflict(err) && !isCreateRace(err) {
 			return err
 		}
 		select {

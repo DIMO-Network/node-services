@@ -382,23 +382,12 @@ func (m *DuckLakeMaterializer) ensureSchema(ctx context.Context) error {
 		exists["signals_latest.loc_ts"] = hasLocTS
 	}
 	stmts := setupStatements(exists, sigTmp, evTmp, m.grain)
-	// IF NOT EXISTS still raises a commit conflict when two materializers
-	// bootstrap a fresh catalog at once (both transactions start before
-	// either commits). Retry: by the next attempt the other transaction has
-	// committed and IF NOT EXISTS is a no-op.
+	// IF NOT EXISTS still fails when somebody else makes the same table at once
+	// (both transactions start before either commits): another materializer, or
+	// din, which makes meta.din_consumer_progress too. Retry: by the next attempt
+	// the other transaction has committed and IF NOT EXISTS is a no-op.
 	for _, s := range stmts {
-		var err error
-		for attempt := 0; attempt < 5; attempt++ {
-			if _, err = m.db.ExecContext(ctx, s); err == nil || !isCommitConflict(err) {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
-			}
-		}
-		if err != nil {
+		if err := m.execRetryConflict(ctx, s); err != nil {
 			return fmt.Errorf("ensuring lake schema: %w", err)
 		}
 	}
@@ -2395,6 +2384,13 @@ func clampProbeFloor(minT, maxT time.Time) (time.Time, time.Time) {
 	}
 	return minT, maxT
 }
+
+// isCreateRace reports a CREATE TABLE IF NOT EXISTS in the catalog's Postgres
+// (meta) that met another session's for the same table. Postgres checks for the
+// table before it makes it, so the second one fails on the table's type or name
+// (`type "x" already exists`, or a unique index: `Key (typname, ...) already exists`)
+// instead of finding the table.
+func isCreateRace(err error) bool { return strings.Contains(err.Error(), "already exists") }
 
 func isCommitConflict(err error) bool {
 	// DuckLake reports "Transaction conflict - ..." / "Failed to commit
