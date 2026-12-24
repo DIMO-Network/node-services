@@ -49,19 +49,40 @@ func TestReadRateLimit(t *testing.T) {
 		resp := do(t, app, http.MethodGet, "/"+testDID, "")
 		require.NotEqual(t, fiber.StatusTooManyRequests, resp.StatusCode)
 	}
-	for _, path := range []string{"/" + testDID, "/" + testDID + "/data", "/" + testDID + "/control", "/" + testDID + "/log/audit", "/export", "/registry/entries"} {
+	for _, path := range []string{"/" + testDID, "/" + testDID + "/data", "/" + testDID + "/control", "/" + testDID + "/log/audit", "/registry/entries"} {
 		resp := do(t, app, http.MethodGet, path, "")
 		require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode, path)
 		assert.Equal(t, "1000", resp.Header.Get("Retry-After"), path)
 	}
 	// The probes are never limited.
-	for _, path := range []string{"/ping", "/health"} {
-		resp := do(t, app, http.MethodGet, path, "")
-		assert.Equal(t, fiber.StatusOK, resp.StatusCode, path)
+	for range 5 {
+		for _, path := range []string{"/ping", "/health", "/ready"} {
+			resp := do(t, app, http.MethodGet, path, "")
+			assert.Equal(t, fiber.StatusOK, resp.StatusCode, path)
+		}
 	}
 	// Writes have buckets of their own, and here no limit.
 	resp := do(t, app, http.MethodPost, "/"+testDID, "")
 	assert.NotEqual(t, fiber.StatusTooManyRequests, resp.StatusCode)
+}
+
+// A mirror polls the export from the address that its verified reads come from, and
+// is stale for everybody if it gets no answer. So reads take nothing from the
+// export, nor the other way round.
+func TestExportHasBucketsOfItsOwn(t *testing.T) {
+	limit := config.RateLimit{PerSecond: 0.001, Burst: 2}
+	for _, order := range [][]string{{"/" + testDID, "/export"}, {"/export", "/registry/entries"}} {
+		app := limitedApp(t, limit, config.RateLimit{})
+		for _, path := range order {
+			for range 2 {
+				resp := do(t, app, http.MethodGet, path, "")
+				require.NotEqual(t, fiber.StatusTooManyRequests, resp.StatusCode, path)
+			}
+			resp := do(t, app, http.MethodGet, path, "")
+			require.Equal(t, fiber.StatusTooManyRequests, resp.StatusCode, path)
+			assert.Equal(t, "1000", resp.Header.Get("Retry-After"), path)
+		}
+	}
 }
 
 func TestWriteRateLimit(t *testing.T) {

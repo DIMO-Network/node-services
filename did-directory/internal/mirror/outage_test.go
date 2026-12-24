@@ -2,9 +2,11 @@ package mirror_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
@@ -265,4 +267,71 @@ func TestMirrorWithoutEntriesServesNothing(t *testing.T) {
 	mi.sync()
 	assert.Equal(t, http.StatusOK, mi.get("/registry/entries").status)
 	assert.Equal(t, "none", mi.sunset())
+}
+
+type unreachable struct {
+	store.Store
+	down bool
+}
+
+func (s *unreachable) Ping(ctx context.Context) error {
+	if s.down {
+		return io.ErrUnexpectedEOF
+	}
+	return s.Store.Ping(ctx)
+}
+
+// Whoever sends reads to a mirror asks /ready first. It says no as long as the
+// mirror refuses them, and from the moment it halts, when it will refuse them soon.
+// /health answers all the while.
+func TestReady(t *testing.T) {
+	fx := storetest.New(t)
+	log := fx.Log(t, hourAgo())
+	person(t, log)
+	ready := func(mi *mirrored, want string) {
+		t.Helper()
+		assert.Equal(t, http.StatusOK, mi.get("/health").status)
+		got := mi.get("/ready")
+		if want == "" {
+			assert.Equal(t, http.StatusOK, got.status, got.body)
+			assert.Equal(t, mi.get("/health").body, got.body)
+			return
+		}
+		assert.Equal(t, http.StatusServiceUnavailable, got.status)
+		assert.Contains(t, got.body, want)
+	}
+
+	f := newFeed(t, log.Lines)
+	mi := newMirror(t, f.srv.URL, nil)
+	ready(mi, behind)
+	mi.sync()
+	ready(mi, "")
+	mi.clock.add(5 * time.Second)
+	ready(mi, "")
+	mi.clock.add(time.Millisecond)
+	ready(mi, behind)
+	mi.sync()
+	ready(mi, "")
+	bad := *log.Lines[1].Op
+	bad.Seq = 3
+	f.serve(append(slices.Clip(log.Lines), did.Line{Op: &bad}))
+	_, err := mi.m.SyncPage(context.Background())
+	require.Error(t, err)
+	assert.False(t, mi.m.Stale())
+	ready(mi, "halted at seq 3")
+
+	mi = newPinned(t, newFeed(t, log.Lines), pinnedTo(fx.Pins, 3, "x"))
+	mi.sync()
+	ready(mi, notPinned)
+	mi = newMirror(t, newFeed(t, nil).srv.URL, nil)
+	mi.sync()
+	ready(mi, "no registry entry")
+
+	// Without its store it can answer nothing, and /health says so too.
+	broken := &unreachable{Store: mirrorStore(t)}
+	mi = newMirror(t, newFeed(t, log.Lines).srv.URL, broken)
+	mi.sync()
+	ready(mi, "")
+	broken.down = true
+	assert.Equal(t, http.StatusServiceUnavailable, mi.get("/ready").status)
 }

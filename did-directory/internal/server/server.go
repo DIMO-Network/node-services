@@ -30,8 +30,8 @@ type options struct {
 }
 
 // WithMirror serves the directory as a read-only mirror that m keeps in
-// sync: m decides what reads are answered from, writes are refused and /health
-// reports m's progress.
+// sync: m decides what reads are answered from, writes are refused, /health
+// reports m's progress and /ready says whether m answers reads.
 func WithMirror(m *mirror.Mirror) Option {
 	return func(o *options) { o.mirror = m }
 }
@@ -64,8 +64,12 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
-	// Readiness: includes the store and, on a registry, whether it may write.
-	app.Get("/health", newHealth(st, cfg.RegistryNetwork, o.mirror, log).handle)
+	// Health includes the store and, on a registry, whether it may write.
+	// Readiness is the same but for a mirror, which may refuse every read while it
+	// is healthy.
+	health := newHealth(st, cfg.RegistryNetwork, o.mirror, log)
+	app.Get("/health", health.handle)
+	app.Get("/ready", health.handleReady)
 
 	// Initialize handlers.
 	submitHandler := handlers.NewSubmitHandler(st, cfg.RegistryNetwork, cfg.MaxOperationsPerDID, log)
@@ -86,13 +90,16 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	}
 
 	// Per-client limits on the public routes, reads and writes on separate
-	// buckets; /ping and /health stay unlimited for the probes.
+	// buckets; /ping, /health and /ready stay unlimited for the probes. The export
+	// has buckets of its own too: a mirror polls it from the address that its
+	// verified reads come from, and goes stale if it gets no answer.
 	readLimit := rateLimit(cfg.ReadLimit, cfg.TrustedProxyPrefixes)
+	exportLimit := rateLimit(cfg.ReadLimit, cfg.TrustedProxyPrefixes)
 	writeLimit := rateLimit(cfg.WriteLimit, cfg.TrustedProxyPrefixes)
 
 	// Export endpoint (must be before /:did to avoid capture). A mirror
 	// exports what it holds, so mirrors can chain.
-	app.Get("/export", readLimit, export)
+	app.Get("/export", exportLimit, export)
 	app.Get("/registry/entries", readLimit, read(entriesHandler.Handle))
 
 	// DID operations.

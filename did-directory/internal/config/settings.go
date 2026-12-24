@@ -67,9 +67,11 @@ type Settings struct {
 	// everything the upstream holds. Past it, every read is refused (503).
 	MirrorMaxLag time.Duration `yaml:"MIRROR_MAX_LAG"`
 
-	// RateLimitRPS and RateLimitBurst limit the read routes (GET /export,
-	// GET /registry/entries and the GET /:did routes) per client address:
-	// RateLimitRPS requests a second with bursts of RateLimitBurst.
+	// RateLimitRPS and RateLimitBurst limit the read routes
+	// (GET /registry/entries and the GET /:did routes) per client address:
+	// RateLimitRPS requests a second with bursts of RateLimitBurst. GET /export
+	// has the same limit on buckets of its own, so that a mirror's other reads
+	// do not hold up the export it follows.
 	// WriteRateLimitRPS and WriteRateLimitBurst do the same for POST /:did,
 	// on buckets of their own. Empty takes the default (reads 100 a second,
 	// bursts of 200; writes 10 a second, bursts of 20); "0" requests a second

@@ -33,8 +33,8 @@ var (
 	errPanicked         = errors.New("the health check failed")
 )
 
-// health answers GET /health: whether the process should be sent requests and
-// what is in force. It reads only the end of the log and takes no lock, since
+// health answers GET /health, whether the process works and what is in force, and
+// GET /ready. It reads only the end of the log and takes no lock, since
 // kubelet, dauth and mirrors ask all the time, and a writer that is stuck must not
 // take the reads out of service with it.
 type health struct {
@@ -76,9 +76,27 @@ type report struct {
 // without entryN or classicalFrozen means that they are not known either, and not
 // that there is no entry or no freeze.
 func (h *health) handle(c *fiber.Ctx) error {
-	v, _, _ := h.probes.Do("", func() (any, error) { return h.guarded(), nil })
-	r := v.(*report)
+	r := h.report()
 	return c.Status(r.status).JSON(r.body)
+}
+
+// handleReady answers GET /ready: whether the process should be sent requests. A
+// registry answers as it does /health. A mirror is healthy while it catches up, is
+// stale or has halted, and /health says how far it has come, but it is ready only
+// while it answers reads.
+func (h *health) handleReady(c *fiber.Ctx) error {
+	r := h.report()
+	if r.status == fiber.StatusOK && h.mirror != nil {
+		if reason := h.mirror.Ready(); reason != nil {
+			r = &report{fiber.StatusServiceUnavailable, fiber.Map{"error": reason.Error()}}
+		}
+	}
+	return c.Status(r.status).JSON(r.body)
+}
+
+func (h *health) report() *report {
+	v, _, _ := h.probes.Do("", func() (any, error) { return h.guarded(), nil })
+	return v.(*report)
 }
 
 // guarded is probe, but for a panic. singleflight would hand that to every waiting

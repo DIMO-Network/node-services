@@ -354,11 +354,17 @@ func (s probedStore) Export(context.Context, int64, int) ([]did.Line, error) {
 	return nil, nil
 }
 
-// health is the answer to a probe, each field as its JSON text.
+// health is the answer to a probe, each field as its JSON text. A registry gives
+// /ready the same one.
 func (f *flow) health() (int, map[string]string) {
 	f.t.Helper()
 	var fields map[string]json.RawMessage
 	status := f.get("/health", &fields)
+	if _, isMirror := fields["mode"]; !isMirror {
+		var ready map[string]json.RawMessage
+		assert.Equal(f.t, status, f.get("/ready", &ready))
+		assert.Equal(f.t, fields, ready)
+	}
 	out := map[string]string{}
 	for k, v := range fields {
 		out[k] = string(v)
