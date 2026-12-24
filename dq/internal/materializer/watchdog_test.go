@@ -2,6 +2,7 @@ package materializer
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -118,7 +119,12 @@ func TestStallWatchdog_HeartbeatGauge(t *testing.T) {
 // the watchdog from Runner.Run.
 func TestRunnerRun_StalledPassTripsWatchdog(t *testing.T) {
 	r := New(Config{PollInterval: time.Hour, StallTimeout: 100 * time.Millisecond}, zerolog.Nop())
-	r.lake = &DuckLakeMaterializer{dailyMode: DailyRollupOff}
+	db, err := sql.Open("duckdb", "") // without a lake: what reads one at the start fails, and Run goes on
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close() //nolint:errcheck
+	r.lake = &DuckLakeMaterializer{db: db, dailyMode: DailyRollupOff}
 	block := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

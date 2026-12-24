@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -2781,6 +2782,68 @@ func (m *DuckLakeMaterializer) FlushEventRollup(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// eventCatchUpMargin is how long before the last write to events_latest an event may
+// have been committed and still be missing there: a flush is many transactions and may
+// have been cut short, or one of them failed and was left for the next flush.
+const eventCatchUpMargin = time.Hour
+
+// MarkUnflushedEvents marks the subjects whose events may have been committed and not
+// flushed to events_latest: the process that knew them was killed. It takes the
+// snapshots that added events since the last write to events_latest, less
+// eventCatchUpMargin, so it doesn't matter how long the materializer was down or how
+// often it failed to start. It reads the subject column of the files that those
+// snapshots added, and no history. More than maxDirtySubjects make it a full rebuild,
+// as in FlushEventRollup. Returns how many subjects it found. Decode-loop goroutine
+// only.
+func (m *DuckLakeMaterializer) MarkUnflushedEvents(ctx context.Context) (int, error) {
+	if m.eventRollupFullRebuild {
+		return 0, nil // covers them
+	}
+	var from, to sql.NullInt64
+	if err := m.db.QueryRowContext(ctx, `
+		WITH ids AS (
+			SELECT max(table_id::VARCHAR) FILTER (WHERE table_name = 'events') AS events,
+			       max(table_id::VARCHAR) FILTER (WHERE table_name = 'events_latest') AS latest
+			FROM ducklake_table_info('lake')
+		), added AS MATERIALIZED (
+			SELECT snapshot_id, snapshot_time, flatten([changes['tables_inserted_into'], changes['inlined_insert']]) AS tables
+			FROM lake.snapshots()
+		)
+		SELECT min(snapshot_id), max(snapshot_id) FROM added, ids
+		WHERE list_contains(tables, ids.events) AND snapshot_time >= coalesce(
+			(SELECT max(snapshot_time) FROM added, ids WHERE list_contains(tables, ids.latest)) - to_seconds(?),
+			'-infinity'::TIMESTAMPTZ)`, int64(eventCatchUpMargin.Seconds())).Scan(&from, &to); err != nil {
+		return 0, fmt.Errorf("finding the snapshots with events since the last flush: %w", err)
+	}
+	if !from.Valid {
+		return 0, nil
+	}
+	rows, err := m.db.QueryContext(ctx, fmt.Sprintf(
+		`SELECT DISTINCT subject FROM ducklake_table_changes('lake', 'main', 'events', %d, %d)
+		 WHERE change_type = 'insert' LIMIT %d`, from.Int64, to.Int64, m.maxDirtySubjects+1))
+	if err != nil {
+		return 0, fmt.Errorf("reading the subjects of snapshots %d to %d: %w", from.Int64, to.Int64, err)
+	}
+	defer rows.Close() //nolint:errcheck
+	found := map[string]struct{}{}
+	for rows.Next() {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
+			return 0, err
+		}
+		found[subject] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("reading the subjects of snapshots %d to %d: %w", from.Int64, to.Int64, err)
+	}
+	if len(found) > m.maxDirtySubjects {
+		m.eventRollupFullRebuild = true
+		return len(found), nil
+	}
+	maps.Copy(m.dirtyEventSubjects, found)
+	return len(found), nil
 }
 
 // recomputeEventSubjects DELETEs+recomputes the events_latest rows of one bucket's

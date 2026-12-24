@@ -149,6 +149,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	lastPrune := time.Now()
 	lastRollup := time.Now()
+	if r.catchUpEventRollup(ctx) {
+		lastRollup = time.Time{} // flush after the first pass, before anything can end this start too
+	}
+	defer r.flushAtStop(ctx)
 	var eraseRetryAt time.Time
 	failures := failureTracker{window: materializerMaxFailureWindow}
 	triedSessionRecycle := false
@@ -287,6 +291,45 @@ func (r *Runner) flushRollup(ctx context.Context) {
 		eventRollupFlushErrorsTotal.Inc()
 		r.log.Error().Err(err).Msg("events_latest flush failed; event summaries may be stale until the next flush")
 	}
+}
+
+const (
+	// catchUpTimeout bounds catchUpEventRollup. Decoding waits for it.
+	catchUpTimeout = time.Minute
+	// stopFlushTimeout bounds flushAtStop. A pod has 60 s to stop, and the servers'
+	// drain, which comes first, may take 25 s of them.
+	stopFlushTimeout = 15 * time.Second
+)
+
+// catchUpEventRollup marks what the process before this one committed and may not have
+// flushed, and reports whether there is any. Best effort: a car that it misses is
+// right again with its next event.
+func (r *Runner) catchUpEventRollup(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(parent, catchUpTimeout)
+	defer cancel()
+	start := time.Now()
+	n, err := r.lake.MarkUnflushedEvents(ctx)
+	if err != nil {
+		if parent.Err() == nil {
+			r.log.Warn().Err(err).Msg("could not look for events that events_latest may lack; the event summary of a car stays behind until its next event")
+		}
+		return false
+	}
+	if n > 0 {
+		r.log.Info().Int("subjects", n).Dur("took", time.Since(start)).Msg("events_latest: recomputing the cars with events since the last flush")
+	}
+	return n > 0
+}
+
+// flushAtStop flushes the rollups once more when ctx has ended: what is only marked
+// in memory would be left to the next start. A full rebuild is left to it anyway.
+func (r *Runner) flushAtStop(ctx context.Context) {
+	if ctx.Err() == nil || r.lake.eventRollupFullRebuild {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopFlushTimeout)
+	defer cancel()
+	r.flushRollup(ctx)
 }
 
 // maybeFlushRollup runs flushRollup (signals + events rollups) at most once per
