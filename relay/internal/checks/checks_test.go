@@ -140,6 +140,33 @@ func TestOwnerPass_IdentityLostThem(t *testing.T) {
 	assert.Equal(t, "stopped owner-changed", states(t, s)[21])
 }
 
+// It lost most of them, and answers for only half of them besides. The others say
+// nothing of how many it lost.
+func TestOwnerPass_IdentityLostThemAndFails(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	const n = 2 * ownersAtOnce
+	for token := uint64(1); token <= n; token++ {
+		connect(t, s, token, wallet(1))
+		if token%20 == 0 {
+			w.SetOwner(token, wallet(1))
+		}
+	}
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if asked++; asked == 1 {
+			rw.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Identity.Config.Handler.ServeHTTP(rw, r)
+	}))
+	defer srv.Close()
+	require.ErrorContains(t, OwnerPass(t.Context(), s, &Identity{URL: srv.URL, HTTP: http.DefaultClient}), "nothing of 95 of 100")
+	require.Equal(t, 2, asked)
+	for token, st := range states(t, s) {
+		assert.Equal(t, "linked", st, token)
+	}
+}
+
 // The new owner connected while the pass was asking about the old one.
 func TestOwnerPass_NewOwnerTakesOver(t *testing.T) {
 	s := newStore(t)

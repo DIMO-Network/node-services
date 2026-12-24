@@ -130,9 +130,9 @@ func first(path []any) any {
 // belong to somebody else now, or to nobody. A request that fails marks nothing,
 // and the pass goes on; only a pass without one counts as complete.
 //
-// Vehicles are burned one by one. When over half are said not to exist, and ten or
-// more, identity-api lost them, as when it reads the chain again from the start.
-// That stops none, and is no complete pass either.
+// Vehicles are burned one by one. When identity-api says that over half of those it
+// answered for don't exist, and ten or more, it lost them, as when it reads the
+// chain again from the start. That stops none, and is no complete pass either.
 func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 	linked, err := s.Checked(ctx)
 	if err != nil {
@@ -154,6 +154,7 @@ func OwnerPass(ctx context.Context, s *links.Store, i *Identity) error {
 				return ctx.Err()
 			}
 			failed = err
+			asked -= len(some) // it said nothing of these
 			continue
 		}
 		for _, l := range some {
