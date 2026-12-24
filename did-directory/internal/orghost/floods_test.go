@@ -69,7 +69,7 @@ func (f *flood) put(org, collection, key string, record any) string {
 	head, err := st.Head(f.t.Context(), did)
 	require.NoError(f.t, err)
 	f.n++
-	c := repo.Committed{Commit: repo.Commit{DID: did, Seq: head.Seq + 1, Prev: head.CID, Rev: fmt.Sprintf("%06d", f.n), Op: repo.OpCreate, Collection: collection, RKey: key, CommittedAt: day(1), Record: data}}
+	c := repo.Committed{Commit: repo.Commit{DID: did, Seq: head.Seq + 1, Prev: head.CID, Rev: fmt.Sprintf("%06d", f.n), Op: repo.OpCreate, Collection: collection, RKey: key, CommittedBy: f.by, CommittedAt: day(1), Record: data}}
 	c.CID, err = c.Commit.CID()
 	require.NoError(f.t, err)
 	require.NoError(f.t, st.AppendAfter(f.t.Context(), head, c))
@@ -217,6 +217,65 @@ func TestAuthorize_Floods(t *testing.T) {
 		assert.Equal(t, "error", f.any("owner", unlock))
 		assert.Equal(t, "error", f.says(AuthorizeRequest{URI: both, Caller: "both", Abilities: []string{write}}), "it was exclusive_hold")
 	})
+}
+
+// One partner of the controller's writes much: records that are large, or one grant
+// by a member whose roles are more than are read. That is felt by whom it lets, and
+// neither by those whom the controller lets itself nor by another partner's.
+func TestAuthorize_PartnerWritesMuch(t *testing.T) {
+	const read, write = "telemetry:read", "telemetry:write"
+	for name, st := range stores(t) {
+		for _, c := range []struct {
+			name string
+			much func(f *flood, basis string)
+		}{
+			{"large records", func(f *flood, basis string) {
+				for i := range 2 * requestBudget.Bytes / maxRecordBytes {
+					f.grant("a-partner", "x", fmt.Sprint("x", i), delegation.Record{Abilities: []string{read}, Basis: []string{basis}, Redelegate: passesOn(1, false), Terms: strings.Repeat("x", maxRecordBytes-2<<10)})
+				}
+			}},
+			{"roles", func(f *flood, basis string) {
+				f.roles("a-partner", "clerk", requestBudget.Histories+1, 0)
+				f.by = f.prefix + "clerk"
+				for _, to := range []string{"relay", "app"} {
+					f.grant("a-partner", to, "by-clerk-"+to, delegation.Record{Abilities: []string{read}, Basis: []string{basis}})
+				}
+				f.by = ""
+			}},
+		} {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				f := newFlood(t, st, "owner")
+				f.s.resolver.most = 0
+				f.grant("owner", "relay", "relay", delegation.Record{Abilities: []string{read, write}})
+				toA := f.grant("owner", "a-partner", "a", delegation.Record{Abilities: []string{read}, Redelegate: passesOn(2, false)})
+				toB := f.grant("owner", "b-partner", "b", delegation.Record{Abilities: []string{read, write}, Redelegate: passesOn(2, false)})
+				f.roles("b-partner", "boss", 1, 0)
+				f.grant("b-partner", "app", "app", delegation.Record{Abilities: []string{read, write}, Basis: []string{toB}})
+				ask := func(when string) {
+					t.Helper()
+					for _, q := range [][2]string{{"relay", write}, {"relay", read}, {"app", write}, {"app", read}, {"owner", read}, {"boss", read}} {
+						assert.Equal(t, "yes", f.any(q[0], q[1]), "%s: %s, %s", when, q[0], q[1])
+					}
+				}
+				ask("before")
+				c.much(f, toA)
+				ask("after")
+			})
+		}
+	}
+}
+
+// Up to the limit all of them count, for whoever has them.
+func TestAuthorize_AsManyRolesAsAreRead(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			f := newFlood(t, st, "owner")
+			f.grant("owner", "partner", "a", delegation.Record{Abilities: []string{"telemetry:read"}})
+			f.roles("partner", "clerk", requestBudget.Histories-10, 0)
+			assert.Equal(t, "yes", f.any("clerk", "telemetry:read"))
+			assert.Equal(t, "not_covered", f.any("clerk", "telemetry:write"))
+		})
+	}
 }
 
 // lookups counts how often a store is asked for grants.

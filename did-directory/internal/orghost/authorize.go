@@ -466,45 +466,53 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	// covering is the first of grants to the caller that covers, nil for none.
 	covering := func(grants []store.Stored) (*delegation.Coverage, error) {
 		grants, err := s.toCaller(ctx, req.Caller, grants)
-		if err != nil {
-			return nil, err
-		}
-		for i := range grants {
-			cov, err := no.or(ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at))
-			if cov != nil || err != nil {
-				return cov, err
+		for i := 0; err == nil && i < len(grants); i++ {
+			var cov *delegation.Coverage
+			if cov, err = no.or(ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)); cov != nil {
+				return cov, nil
+			}
+			if errors.Is(err, store.ErrTooMany) { // its writer's doing, and maybe not the next one's
+				no.cut, err = true, nil
 			}
 		}
-		return nil, nil
-	}
-
-	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
-	grants, all, err := s.resolver.shared(ctx, q, live)
-	if err != nil {
+		if errors.Is(err, store.ErrTooMany) {
+			no.cut, err = true, nil
+		}
 		return nil, err
 	}
-	no.cut = !all
-	if cov, err := covering(grants); cov != nil || err != nil {
+	// under looks at all grants under roots together. When that is too much it forgets
+	// them, and looks at each by itself.
+	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
+	under := func(roots []string) (*delegation.Coverage, error) {
+		forget, before := store.Unkept(ctx), no.cut
+		no.cut = false
+		grants, err := s.resolver.under(ctx, q, from(roots...), 1)
+		var cov *delegation.Coverage
+		if errors.Is(err, store.ErrTooMany) {
+			no.cut, err = true, nil
+		} else if err == nil {
+			cov, err = covering(grants)
+		}
+		if cov == nil && err == nil && no.cut {
+			forget()
+			cov, err = s.resolver.apart(ctx, q, roots, covering)
+		}
+		no.cut = no.cut || before
 		return cov, err
 	}
-	if !historical(state, req) {
-		return nil, no.err(req.Vehicle)
+
+	if cov, err := under(live); cov != nil || err != nil {
+		return cov, err
 	}
 	// What former controllers wrote is looked at only now: whoever the controller now
 	// lets doesn't wait for it, however much it is.
-	grants, err = s.resolver.under(ctx, q, from(former...), 1)
-	if errors.Is(err, store.ErrTooMany) {
-		no.cut = true
-		grants, err = s.resolver.apart(ctx, q, former)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if cov, err := covering(grants); cov != nil || err != nil {
-		return cov, err
-	}
-	if cov, err := s.asFormer(ctx, ev, req, former, at, &no); cov != nil || err != nil {
-		return cov, err
+	if historical(state, req) {
+		if cov, err := under(former); cov != nil || err != nil {
+			return cov, err
+		}
+		if cov, err := s.asFormer(ctx, ev, req, former, at, &no); cov != nil || err != nil {
+			return cov, err
+		}
 	}
 	return nil, no.err(req.Vehicle)
 }

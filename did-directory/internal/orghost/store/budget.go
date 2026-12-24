@@ -101,6 +101,34 @@ func SetMemory(ctx context.Context, m *Memory) {
 	}
 }
 
+// Share leaves the request the n-th part of what it may still read, until done, which
+// returns what is left of the other parts and of this one. So who may have written
+// what one part is spent on takes nothing from the others.
+func Share(ctx context.Context, n int) (done func()) {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	if b == nil || n <= 1 {
+		return func() {}
+	}
+	bytes, histories := b.Bytes-b.Bytes/n, b.Histories-b.Histories/n
+	b.Bytes, b.Histories = b.Bytes/n, b.Histories/n
+	return func() { b.Bytes, b.Histories = bytes+max(0, b.Bytes), histories+max(0, b.Histories) }
+}
+
+// Unkept is for reads of which nothing is kept: done gives back what they took of the
+// budget and of the memory. So a record of a list can be judged, and how many records
+// there are doesn't decide whether there is an answer.
+func Unkept(ctx context.Context) (done func()) {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	if b == nil {
+		return func() {}
+	}
+	bytes, histories, held := b.Bytes, b.Histories, b.held
+	return func() {
+		b.Bytes, b.Histories = bytes, histories
+		b.letGo(b.held - held)
+	}
+}
+
 // Answered leaves the request what its answer takes, until Close.
 func (b *Budget) Answered(answer int) { b.letGo(max(0, b.held-answer)) }
 

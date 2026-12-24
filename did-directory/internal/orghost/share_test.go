@@ -69,7 +69,7 @@ func TestRevokeAuthoredBy_Pages(t *testing.T) {
 				pages++
 				require.LessOrEqual(t, pages, n+2)
 			}
-			assert.Len(t, uris, n)
+			assert.Len(t, uris, n+1, "the roles, and the tag that they are over")
 			assert.Greater(t, pages, 1)
 		})
 	}

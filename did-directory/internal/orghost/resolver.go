@@ -428,57 +428,61 @@ func (r *Resolver) under(ctx context.Context, q search, links []store.Link, dept
 	return found, nil
 }
 
-// shared is under from roots, and apart when that is too much. all is false then.
-func (r *Resolver) shared(ctx context.Context, q search, roots []string) (found []store.Stored, all bool, err error) {
-	found, err = r.under(ctx, q, from(roots...), 1)
-	if errors.Is(err, store.ErrTooMany) {
-		found, err = r.apart(ctx, q, roots)
-		return found, false, err
-	}
-	return found, true, err
-}
-
 // maxApart is the most lookups that apart makes. One takes some milliseconds, and
 // whoever asks may have written the grants, to keep the store busy.
 const maxApart = 50
 
-// apart is for when there are too many grants under roots: it looks at each root,
-// and then at each grant that it lets be passed on, by itself, so that one of them
-// who wrote too many takes no room from the others. The roots take turns, up to
-// maxApart. What it returns is never all there is, so it may grant and not refuse.
-func (r *Resolver) apart(ctx context.Context, q search, roots []string) (found []store.Stored, err error) {
-	left := maxApart
-	var links [][]store.Link
-	for _, root := range roots {
-		if left == 0 {
-			return found, nil
+// apart is for when there is too much under roots: it looks at each root, and then at
+// each grant that it lets be passed on, by itself and with a share of its own of what
+// the request may read, so that one of them who wrote too much takes no room from the
+// others. The roots take turns, up to maxApart. judge gets the grants of each, and what
+// it covers is the answer. That is never all there is, so it may grant and not refuse.
+func (r *Resolver) apart(ctx context.Context, q search, roots []string, judge func([]store.Stored) (*delegation.Coverage, error)) (*delegation.Coverage, error) {
+	each := func(parts int, read func() ([]store.Stored, error)) (*delegation.Coverage, error) {
+		defer store.Share(ctx, parts)()
+		sts, err := read()
+		if errors.Is(err, store.ErrTooMany) {
+			return nil, nil
 		}
-		left--
-		sts, next, err := r.level(ctx, q, from(root), r.limit())
-		if err != nil && !errors.Is(err, store.ErrTooMany) {
+		if err != nil {
 			return nil, err
 		}
-		found, links = append(found, sts...), append(links, next)
+		return judge(sts)
 	}
-	for turn, more := 0, true; more; turn++ {
-		more = false
-		for _, next := range links {
-			if turn >= len(next) {
-				continue
-			}
-			if left == 0 {
-				return found, nil
-			}
-			left--
-			more = true
-			sts, err := r.under(ctx, q, []store.Link{next[turn]}, 2)
-			if err != nil && !errors.Is(err, store.ErrTooMany) {
-				return nil, err
-			}
-			found = append(found, sts...)
+	left := maxApart
+	var below [][]store.Link
+	for i, root := range roots {
+		if left == 0 {
+			return nil, nil
+		}
+		left--
+		// One part more, for what is below them.
+		cov, err := each(len(roots)-i+1, func() (sts []store.Stored, err error) {
+			var next []store.Link
+			sts, next, err = r.level(ctx, q, from(root), r.limit())
+			below = append(below, next)
+			return sts, err
+		})
+		if cov != nil || err != nil {
+			return cov, err
 		}
 	}
-	return found, nil
+	var turns []store.Link
+	for turn, more := 0, true; more; turn++ {
+		more = false
+		for _, next := range below {
+			if turn < len(next) && len(turns) < left {
+				turns, more = append(turns, next[turn]), true
+			}
+		}
+	}
+	for i, link := range turns {
+		cov, err := each(len(turns)-i, func() ([]store.Stored, error) { return r.under(ctx, q, []store.Link{link}, 2) })
+		if cov != nil || err != nil {
+			return cov, err
+		}
+	}
+	return nil, nil
 }
 
 // level is one step of under: the grants at links, at most room, and where the
