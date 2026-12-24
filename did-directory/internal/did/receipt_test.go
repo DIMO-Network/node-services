@@ -333,6 +333,44 @@ func TestOperationReceiptNeedsTheSunsetInForce(t *testing.T) {
 	assert.ErrorIs(t, verify(a), ErrReceipt)
 }
 
+// VouchedFor asks only who signed for the line, and for what. It is said of records
+// from anywhere in the log, so the sunset in force now is no part of it.
+func TestVouchedFor(t *testing.T) {
+	l := startedLog(t)
+	k2 := receiptSigner(t, 12)
+	l.apply(l.add(KindReceiptKey, k2), 0) // seq 11
+	entry := l.step(l.sunset("2030-01-01T00:00:00Z"), 0, k2).line
+	l.apply(l.retire(KindReceiptKey, l.k1, 15), 15) // seq 21
+	vouched := func(o *OpLine) bool { return l.state.VouchedFor(Line{Op: o}) }
+
+	sunset := ptr("2030-01-01T00:00:00Z")
+	good := opLine(t, 15, sunset, l.k1)
+	assert.True(t, vouched(good))
+	assert.True(t, vouched(opLine(t, 5, nil, l.k1)))
+	assert.False(t, vouched(opLine(t, 16, sunset, l.k1)), "retired")
+	assert.False(t, vouched(opLine(t, 11, sunset, k2)), "not authorized yet")
+	assert.False(t, vouched(opLine(t, 15, sunset, receiptSigner(t, 99))))
+	for name, edit := range map[string]func(*OpLine){
+		"seq": func(o *OpLine) { o.Seq-- }, "pqSunset": func(o *OpLine) { o.PQSunset = nil },
+		"createdAt": func(o *OpLine) { o.CreatedAt = "2027-02-03" }, "receipt": func(o *OpLine) { o.Receipt += "=" },
+		"no receipt": func(o *OpLine) { o.Receipt = "" }, "sig": func(o *OpLine) { o.Operation.Sig = "AAAA" },
+		"an operation that is not the CID's": func(o *OpLine) { o.Operation.AlsoKnownAs = []string{"at://other"} },
+	} {
+		line := *good
+		edit(&line)
+		assert.False(t, vouched(&line), name)
+	}
+
+	require.Equal(t, int64(21), entry.Seq)
+	assert.True(t, l.state.VouchedFor(Line{Entry: entry}))
+	changed := *entry
+	changed.Entry.N++
+	assert.False(t, l.state.VouchedFor(Line{Entry: &changed}))
+	unsigned := *entry
+	unsigned.Receipt = ""
+	assert.False(t, l.state.VouchedFor(Line{Entry: &unsigned}))
+}
+
 func TestEntryOneSelfReceipt(t *testing.T) {
 	l := emptyLog(t)
 	e := l.add(KindReceiptKey, l.k1)

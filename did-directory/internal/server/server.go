@@ -79,7 +79,8 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	read := func(route func(st store.Store) fiber.Handler) fiber.Handler { return route(st) }
 	export, submit := exportHandler.Handle, submitHandler.Handle
 	if o.mirror != nil {
-		read = o.mirror.Read
+		client := func(c *fiber.Ctx) string { return clientKey(c, cfg.TrustedProxyPrefixes) }
+		read = func(route func(st store.Store) fiber.Handler) fiber.Handler { return o.mirror.Read(client, route) }
 		export = o.mirror.Own(export)
 		submit = o.mirror.RefuseWrite
 	}

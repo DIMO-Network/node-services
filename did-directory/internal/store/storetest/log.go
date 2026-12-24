@@ -100,25 +100,76 @@ func (l *Log) SunsetNow() did.EntryLine {
 	return l.Entry(l.fx.Sign(did.KindSunset, Ptr(l.at.Format("2006-01-02T15:04:05Z")), nil, nil))
 }
 
-// RevealedCar adds a controller with a post-quantum key, a car of its, the
-// sunset, and an operation of the car that the controller signs, which shows who
-// it is by a controlReveal. It returns that operation and the controller's DID.
-func (l *Log) RevealedCar() (car did.OpLine, controller string) {
+// Controller is a person with a post-quantum key, for cars.
+type Controller struct {
+	Key  didkey.Signer
+	Head did.OpLine // its newest operation, for the test to keep
+}
+
+// Controller adds a controller.
+func (l *Log) Controller() *Controller {
 	l.tb.Helper()
 	key, dk := optest.NewPQSigner(l.tb)
-	custody, custodyDK := optest.NewSigner(l.tb)
-	head := l.Person(key, dk, nil)
+	return &Controller{Key: key, Head: l.Person(key, dk, nil)}
+}
+
+// Car is a car that is committed to a controller.
+type Car struct {
+	Head did.OpLine
+
+	of   *Controller
+	era  uint64
+	salt string
+}
+
+// commit makes of the controller of car in an era, and returns the commitment.
+func (l *Log) commit(car *Car, of *Controller, era uint64) *string {
+	l.tb.Helper()
 	salt, err := control.NewSalt()
 	require.NoError(l.tb, err)
-	commitment, err := control.Commit(control.Opening{Controller: head.DID, Salt: salt})
+	commitment, err := control.Commit(control.Opening{Controller: of.Head.DID, Era: era, Salt: salt})
 	require.NoError(l.tb, err)
-	op := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{custodyDK}, AlsoKnownAs: []string{},
-		Services: map[string]did.Service{}, ControlCommitment: &commitment}
-	genesis := l.Op("", optest.Sign(l.tb, custody, &op))
+	car.of, car.era, car.salt = of, era, salt
+	return &commitment
+}
+
+// Car adds a car of a controller. A custody key signs for it until the first Reveal.
+func (l *Log) Car(of *Controller) *Car {
+	l.tb.Helper()
+	custody, dk := optest.NewSigner(l.tb)
+	car := &Car{}
+	op := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, AlsoKnownAs: []string{},
+		Services: map[string]did.Service{}, ControlCommitment: l.commit(car, of, 0)}
+	car.Head = l.Op("", optest.Sign(l.tb, custody, &op))
+	return car
+}
+
+// Reveal adds an operation of car that its controller signs, which shows who that
+// is by a controlReveal. It transfers the car to another controller, unless that is
+// nil.
+func (l *Log) Reveal(car *Car, to *Controller) did.OpLine {
+	l.tb.Helper()
+	of := car.of
+	op := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{of.Key.DIDKey()}, AlsoKnownAs: []string{},
+		Services: map[string]did.Service{}, ControlCommitment: car.Head.Operation.ControlCommitment, Prev: Ptr(car.Head.CID),
+		ControlReveal: &did.ControlReveal{Controller: of.Head.DID, ControllerHead: of.Head.CID, Era: car.era, Salt: car.salt}}
+	if to != nil {
+		op.Type, op.RotationKeys, op.EffectiveAt = did.OpTypeTransfer, []string{to.Key.DIDKey()}, Ptr(l.at.Add(time.Second).Format("2006-01-02T15:04:05Z"))
+		op.ControlCommitment = l.commit(car, to, car.era+1)
+	}
+	car.Head = l.Op(car.Head.DID, optest.Sign(l.tb, of.Key, &op))
+	return car.Head
+}
+
+// RevealedCar adds a controller, a car of its, the sunset, and an operation of the
+// car that the controller signs, which shows who it is. It returns that operation
+// and the controller's DID.
+func (l *Log) RevealedCar() (op did.OpLine, controller string) {
+	l.tb.Helper()
+	of := l.Controller()
+	car := l.Car(of)
 	l.SunsetNow()
-	op.Prev, op.RotationKeys = &genesis.CID, []string{dk}
-	op.ControlReveal = &did.ControlReveal{Controller: head.DID, ControllerHead: head.CID, Salt: salt}
-	return l.Op(genesis.DID, optest.Sign(l.tb, key, &op)), head.DID
+	return l.Reveal(car, nil), of.Head.DID
 }
 
 // Entries returns the entries' lines.

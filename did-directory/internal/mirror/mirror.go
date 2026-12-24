@@ -163,7 +163,8 @@ type Mirror struct {
 	newClient func() *http.Client // nil if Options.Client is set
 
 	lookups singleflight.Group // by what is looked up
-	replays chan struct{}      // has an item for each that is under way
+	places  *places
+	bytes   budget
 
 	applied     atomic.Int64
 	upstreamSeq atomic.Int64
@@ -197,13 +198,14 @@ func New(st store.Store, opts Options, log zerolog.Logger) *Mirror {
 		opts.MaxOps = config.DefaultMaxOperationsPerDID
 	}
 	m := &Mirror{
-		opts:    opts,
-		st:      st,
-		replay:  replay.New(st, opts.Network, opts.MaxOps, opts.Now),
-		log:     log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
-		replays: make(chan struct{}, maxReplays),
-		noted:   errBehind,
+		opts:   opts,
+		st:     st,
+		replay: replay.New(st, opts.Network, opts.MaxOps, opts.Now),
+		log:    log.With().Str("component", "mirror").Str("upstream", opts.Upstream).Logger(),
+		places: newPlaces(),
+		noted:  errBehind,
 	}
+	m.bytes.left.Store(maxReplayBytes)
 	if m.client.Store(opts.Client); opts.Client == nil {
 		m.newClient = newClient
 		m.client.Store(newClient())
@@ -672,8 +674,9 @@ func (m *Mirror) Status() Status {
 
 // Read makes a read route of one that answers from the store it is given, for a
 // DID (the parameter did) or for the registry's entries. See the package's
-// comment for which store that is, and when there is none.
-func (m *Mirror) Read(route func(st store.Store) fiber.Handler) fiber.Handler {
+// comment for which store that is, and when there is none. client names the client
+// that sent a request, as the rate limits count them.
+func (m *Mirror) Read(client func(c *fiber.Ctx) string, route func(st store.Store) fiber.Handler) fiber.Handler {
 	local := route(m.st)
 	return m.Own(func(c *fiber.Ctx) error {
 		m.setHeaders(c)
@@ -689,14 +692,18 @@ func (m *Mirror) Read(route func(st store.Store) fiber.Handler) fiber.Handler {
 			c.Status(fiber.StatusOK) // A route sets it only if it is another one.
 		}
 
-		st, err := m.lookup(didStr, latest)
+		st, err := m.lookup(strings.Clone(client(c)), didStr, latest)
 		switch {
 		case err == nil:
 			c.Set(SourceHeader, "upstream")
 			return route(st)(c)
 		case errors.Is(err, errUnknownDID):
 			return local(c) // It does not hold the DID either, so this is a 404.
-		case errors.Is(err, errBusy):
+		case errors.Is(err, errBusy), errors.Is(err, errOverBudget):
+			if !errors.Is(err, errBusy) {
+				// This can be one read alone, and then to try again is no use.
+				m.log.Warn().Err(err).Str("path", c.Path()).Bool("latest", latest).Msg("Read refused for its size")
+			}
 			c.Set(fiber.HeaderRetryAfter, "1")
 			return unavailable(c, "this registry mirror is verifying too many reads: try again")
 		default:

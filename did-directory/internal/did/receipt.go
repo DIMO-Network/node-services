@@ -137,6 +137,32 @@ func VerifyEntryReceipt(before, after *RegistryState, l *EntryLine) (keyN int64,
 	return after.verifyReceipt(l.Seq, msg, l.Receipt)
 }
 
+// VouchedFor reports whether l's receipt is for just what l says, and by a key
+// that s has in force at l's seq. A record that the registry did not write is not
+// vouched for, unless somebody else has a receipt key. Whether l has its place in
+// the log is for VerifyOperationReceipt and VerifyEntryReceipt to say.
+func (s *RegistryState) VouchedFor(l Line) bool {
+	var msg []byte
+	var err error
+	var receipt string
+	if l.Entry != nil {
+		receipt = l.Entry.Receipt
+		msg, err = EntryReceiptMessage(l.Entry)
+	} else {
+		receipt = l.Op.Receipt
+		// The message names the operation by its CID.
+		if cid, cerr := ComputeCID(&l.Op.Operation); cerr != nil || cid != l.Op.CID {
+			return false
+		}
+		msg, err = OperationReceiptMessage(l.Op.Seq, l.Op.DID, l.Op.CID, l.Op.Operation.Sig, l.Op.CreatedAt, l.Op.PQSunset)
+	}
+	if err != nil || checkReceiptForm(receipt) != nil {
+		return false
+	}
+	_, err = s.verifyReceipt(l.Seq(), msg, receipt)
+	return err == nil
+}
+
 // SelfReceipted reports whether e's receipt is by the key that e authorizes, and
 // by no other: on entry 1, as no key comes before it, and on a recovery, which
 // is for a log whose receipt keys can no longer sign (KindReceiptRecovery).
