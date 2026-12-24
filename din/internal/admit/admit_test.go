@@ -314,6 +314,12 @@ func TestOrgHost(t *testing.T) {
 		assert.ErrorIs(t, err, ErrNotIssuer, answer)
 		assert.False(t, errors.As(err, &refusal), answer)
 	}
+	// So is one that doesn't know this node, whatever code comes with it.
+	status, answer = http.StatusUnauthorized, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`
+	_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
+	assert.ErrorIs(t, err, ErrUnavailable)
+	assert.ErrorIs(t, err, ErrNotIssuer)
+	assert.False(t, errors.As(err, &refusal))
 }
 
 // The org host limits a customer node to a rate of its own, so din waits a 429

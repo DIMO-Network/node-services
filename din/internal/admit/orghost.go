@@ -20,8 +20,9 @@ var (
 	// ErrIdentity is din failing to get its identity token (dauth) or sign
 	// its DPoP proof, before any org host call. It also wraps ErrUnavailable.
 	ErrIdentity = errors.New("din identity unavailable")
-	// ErrNotIssuer is the org host refusing din itself (a 403 with no code):
-	// din's DID is not one of its issuers. It also wraps ErrUnavailable.
+	// ErrNotIssuer is the org host refusing din itself (a 401, or a 403 with no
+	// code or about din's token): din's DID is not one of its issuers, or this
+	// node is not registered there. It also wraps ErrUnavailable.
 	ErrNotIssuer = errors.New("org host does not list din as an issuer")
 	// ErrBusy is the org host limiting din (429). It also wraps ErrUnavailable.
 	ErrBusy = errors.New("org host is limiting din")
@@ -182,9 +183,10 @@ func (h *OrgHost) authorize(ctx context.Context, source, vehicle string, abiliti
 		return "", &busyError{wait: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")), msg: resp.Status + ": " + strings.TrimSpace(string(data))}
 	case resp.StatusCode == http.StatusForbidden && answer.Code != "" && !aboutDin[answer.Code]:
 		return "", &Refusal{Code: answer.Code, Message: answer.Error}
-	case resp.StatusCode == http.StatusForbidden:
+	case resp.StatusCode == http.StatusForbidden, resp.StatusCode == http.StatusUnauthorized:
 		// The host refuses din itself, with no code when din is not one of its
-		// issuers: an outage, not the source's fault.
+		// issuers, and with 401 when it doesn't know the dauth din signed in at, as
+		// before this node is registered there: an outage, not the source's fault.
 		return "", fmt.Errorf("%w: %w: %s: %s", ErrUnavailable, ErrNotIssuer, resp.Status, strings.TrimSpace(string(data)))
 	default:
 		return "", fmt.Errorf("%w: org host: %s: %s", ErrUnavailable, resp.Status, strings.TrimSpace(string(data)))

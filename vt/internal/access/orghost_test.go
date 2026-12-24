@@ -233,6 +233,7 @@ func TestOrgHostAuthorizeWhatIsRetried(t *testing.T) {
 		{http.StatusBadRequest, `{"error":"vehicle must be a DID"}`, false, false},
 		{http.StatusRequestEntityTooLarge, ``, false, false},
 		{http.StatusUnauthorized, ``, true, false},
+		{http.StatusUnauthorized, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`, true, false},
 		{http.StatusRequestTimeout, ``, true, false},
 		{http.StatusTooManyRequests, coded, true, false},
 		{http.StatusInternalServerError, ``, true, false},

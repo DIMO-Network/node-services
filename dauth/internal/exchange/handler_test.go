@@ -510,6 +510,22 @@ func TestExchangeRefusals(t *testing.T) {
 		assert.ErrorIs(t, err, ErrOrgHost)
 	})
 
+	// The node is not registered at the host: nothing about the caller, and the host
+	// was reached.
+	t.Run("host does not know this dauth", func(t *testing.T) {
+		saved := e.host.body
+		e.host.status, e.host.body = http.StatusUnauthorized, map[string]any{"error": "unauthenticated: unknown issuer", "code": "invalid_token"}
+		defer func() { e.host.status, e.host.body = http.StatusOK, saved }()
+		status, body := e.exchange(t, identity, true, request)
+		assert.Equal(t, http.StatusBadGateway, status, "an outage, and not a refusal: %v", body)
+		assert.Equal(t, "server_error", body["error"])
+		assert.Contains(t, body["error_description"], "does not accept this node")
+		_, err := e.handler.Host.Authorize(t.Context(), AuthorizeRequest{Vehicle: vehicleDID})
+		assert.ErrorIs(t, err, ErrOrgHost)
+		var refusal *Refusal
+		assert.False(t, errors.As(err, &refusal))
+	})
+
 	t.Run("host down", func(t *testing.T) {
 		e.host.status = http.StatusInternalServerError
 		e.host.body = map[string]any{"error": "internal error"}

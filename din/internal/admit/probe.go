@@ -9,8 +9,9 @@ import (
 const (
 	// ReasonDauth: din could not get or sign its identity credential.
 	ReasonDauth = "dauth"
-	// ReasonOrgHostNotIssuer: the org host answered 403 with no code, so din's
-	// DID is not one of its issuers and every admission would 503.
+	// ReasonOrgHostNotIssuer: the org host answered 401, or 403 with no code:
+	// it doesn't know this node, or din's DID is not one of its issuers, and every
+	// admission would 503.
 	ReasonOrgHostNotIssuer = "orghost_not_issuer"
 	// ReasonOrgHostBusy: the org host kept answering 429, so it is up but this
 	// node asks more than its rate there allows.

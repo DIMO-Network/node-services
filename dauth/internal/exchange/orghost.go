@@ -62,6 +62,11 @@ func (r *Refusal) Error() string {
 // a 5xx, or a body that does not parse. The exchange answers 502 for these.
 var ErrOrgHost = errors.New("org host unavailable")
 
+// ErrNotAccepted is an ErrOrgHost that answers, but takes no token of this dauth
+// (401): the host has no registration for a customer's node, as it is new or was
+// removed. It says nothing about the caller.
+var ErrNotAccepted = fmt.Errorf("%w: it does not accept this dauth", ErrOrgHost)
+
 // BusyError is the host asking dauth to slow down (429): an ErrOrgHost that
 // passes on retry. A customer node's dauth shares its node's rate there.
 type BusyError struct {
@@ -151,6 +156,8 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 			return nil, fmt.Errorf("%w: %s: %s", ErrOrgHost, resp.Status, string(data))
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}
+	case http.StatusUnauthorized:
+		return nil, fmt.Errorf("%w: %s", ErrNotAccepted, string(data))
 	case http.StatusTooManyRequests:
 		return nil, &BusyError{RetryAfter: int(httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")) / time.Second)}
 	case http.StatusBadRequest:

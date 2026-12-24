@@ -181,6 +181,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Log.Warn().Err(err).Msg("org host is limiting this dauth")
 			w.Header().Set("Retry-After", strconv.Itoa(busy.RetryAfter))
 			writeError(w, http.StatusServiceUnavailable, "server_error", "the org host is busy, retry shortly")
+		case errors.Is(err, ErrNotAccepted):
+			h.Log.Error().Err(err).Str("grant", req.Grant).Msg("org host does not accept this dauth's tokens")
+			writeError(w, http.StatusBadGateway, "server_error", "the org host does not accept this node: it may not be registered there yet, or no longer be")
 		case errors.Is(err, ErrOrgHost):
 			h.Log.Error().Err(err).Str("grant", req.Grant).Msg("org host unavailable")
 			writeError(w, http.StatusBadGateway, "server_error", "the org host could not be reached, retry shortly")
