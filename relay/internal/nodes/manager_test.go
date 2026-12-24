@@ -620,3 +620,25 @@ func TestDial_RefusesPrivate(t *testing.T) {
 	}
 	assert.Zero(t, hits.Load())
 }
+
+// Every pod is replaced while node-control is down, as after an outage of the
+// region. The vehicles' data goes on.
+func TestManager_StartsWithoutNodeControl(t *testing.T) {
+	a := newFakeNode(t, "a.example")
+	r := newRig(t, a)
+	r.Nodes.Kept = &kept{now: time.Now}
+	r.list.Store([]Info{{"a", "a.example", "c"}})
+	r.routes.set("a", true)
+	r.settles(t, "a")
+	r.produce(t)
+	delivers(t, a, 1)
+	r.commits(t, "a", 1)
+
+	r.stopAll()
+	r.list.Store([]Info(nil))
+	r.running = nil
+	r.Nodes = &List{URL: r.Nodes.URL, HTTP: r.Nodes.HTTP, Now: time.Now, Kept: r.Nodes.Kept}
+	r.produce(t)
+	r.settles(t, "a")
+	delivers(t, a, 2)
+}

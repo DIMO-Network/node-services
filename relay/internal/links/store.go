@@ -240,6 +240,25 @@ func (s *Store) ForgetProofs(ctx context.Context) error {
 	return err
 }
 
+// KeepNodes implements nodes.Kept. Of two pods' answers the newer one stays,
+// whichever is written last. One from the future, which only a clock that was put
+// back can leave, doesn't stand in the way.
+func (s *Store) KeepNodes(ctx context.Context, list []byte, age time.Duration) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO node_list (nodes, at) VALUES ($1, now() - $2::interval)
+		ON CONFLICT (id) DO UPDATE SET nodes = EXCLUDED.nodes, at = EXCLUDED.at WHERE node_list.at < EXCLUDED.at OR node_list.at > now()`, list, age)
+	return err
+}
+
+// KeptNodes implements nodes.Kept.
+func (s *Store) KeptNodes(ctx context.Context) (list []byte, age time.Duration, err error) {
+	var seconds float64
+	err = s.pool.QueryRow(ctx, `SELECT nodes, extract(epoch FROM now() - at)::float8 FROM node_list WHERE at <= now()`).Scan(&list, &seconds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, nil
+	}
+	return list, time.Duration(seconds * float64(time.Second)), err
+}
+
 // Checks is how the relay's checks stand, by the database's clock.
 type Checks struct {
 	FeedSeq              int64

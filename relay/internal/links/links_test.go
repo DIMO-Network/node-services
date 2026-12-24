@@ -679,3 +679,48 @@ func TestDirectory_BadAnswers(t *testing.T) {
 		assert.Error(t, d.Follow(t.Context()), name)
 	}
 }
+
+// The node list outlives the pods.
+func TestStore_KeptNodes(t *testing.T) {
+	url := pgtest.URL(t)
+	s := open(t, url, Limits{})
+	kept := func(want string, age time.Duration) {
+		t.Helper()
+		list, is, err := s.KeptNodes(t.Context())
+		require.NoError(t, err)
+		if want == "" {
+			assert.Nil(t, list)
+			return
+		}
+		assert.JSONEq(t, want, string(list))
+		assert.InDelta(t, age, is, float64(10*time.Second))
+	}
+	kept("", 0)
+	const older, newer = `[{"id":"a","hostname":"nodes.acme.com"}]`, `[]`
+	require.NoError(t, s.KeepNodes(t.Context(), []byte(newer), time.Minute))
+	// The other pod's answer is older, and was written last.
+	require.NoError(t, s.KeepNodes(t.Context(), []byte(older), time.Hour))
+	kept(newer, time.Minute)
+	require.NoError(t, s.KeepNodes(t.Context(), []byte(older), 0))
+	kept(older, 0)
+
+	// A version that doesn't know the table ran for two days, or the database was
+	// restored: the list has its real age.
+	_, err := s.pool.Exec(t.Context(), `UPDATE node_list SET at = now() - interval '48 hours'`)
+	require.NoError(t, err)
+	kept(older, 48*time.Hour)
+	// The database's clock was put back.
+	_, err = s.pool.Exec(t.Context(), `UPDATE node_list SET at = now() + interval '1 day'`)
+	require.NoError(t, err)
+	kept("", 0)
+	require.NoError(t, s.KeepNodes(t.Context(), []byte(newer), time.Minute))
+	kept(newer, time.Minute)
+
+	// A database from before this table.
+	_, err = s.pool.Exec(t.Context(), `DROP TABLE node_list`)
+	require.NoError(t, err)
+	_, _, err = s.KeptNodes(t.Context())
+	require.Error(t, err)
+	s = open(t, url, Limits{})
+	kept("", 0)
+}

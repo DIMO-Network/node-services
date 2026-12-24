@@ -147,7 +147,7 @@ func (s *Server) node(id, code string) (nodes.Info, bool) {
 }
 
 func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
-	if !s.Nodes.Loaded() {
+	if !s.Nodes.Answered() {
 		s.unavailable(w, r, "the node list was never read", nil)
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) listVehicles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.Nodes.Loaded() { // every node would look gone
+	if !s.Nodes.Answered() { // every node would look gone
 		s.unavailable(w, r, "the node list was never read", nil)
 		return
 	}
@@ -219,7 +219,7 @@ func (s *Server) putVehicle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if !s.Nodes.Loaded() {
+	if !s.Nodes.Answered() {
 		s.unavailable(w, r, "the node list was never read", nil)
 		return
 	}

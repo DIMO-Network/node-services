@@ -101,7 +101,7 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 	orgHostToken := &signin.Client{Request: signin.Request{Dauth: s.DauthURL, DID: s.RelayDID, Key: key, Audience: []string{s.OrgHostURL}, Scope: "read", HTTP: hc}}
 
 	kafka := []kgo.Opt{kgo.SeedBrokers(s.KafkaBrokers...), kgo.ClientID("node-relay")}
-	list := &nodes.List{URL: s.NodeControlURL + "/internal/relay/nodes", HTTP: hc, Now: time.Now}
+	list := &nodes.List{URL: s.NodeControlURL + "/internal/relay/nodes", HTTP: hc, Now: time.Now, Kept: store}
 	set := &links.Set{Store: store, Nodes: list}
 	recorder := &links.Recorder{Store: store, NoGrantLimit: noGrantLimit}
 	collector := &metrics.Collector{Ages: ages{set, list, time.Now()}}

@@ -32,3 +32,8 @@ CREATE TABLE IF NOT EXISTS proofs ( -- DPoP proofs already used, so that no pod 
   PRIMARY KEY (jkt, jti)
 );
 CREATE INDEX IF NOT EXISTS proofs_expires_idx ON proofs (expires);
+CREATE TABLE IF NOT EXISTS node_list ( -- node-control's last answer, for a pod that starts while it is down
+  id    bool PRIMARY KEY DEFAULT true CHECK (id),
+  nodes jsonb NOT NULL,      -- [{"id","hostname"}]. No connect codes: they are secrets, and sending needs none
+  at    timestamptz NOT NULL -- when node-control gave it, so it moves with every answer
+);

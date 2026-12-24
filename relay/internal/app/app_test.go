@@ -31,6 +31,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 
+	"github.com/DIMO-Network/node-services/relay/internal/api"
 	"github.com/DIMO-Network/node-services/relay/internal/checks"
 	"github.com/DIMO-Network/node-services/relay/internal/deliver"
 	"github.com/DIMO-Network/node-services/relay/internal/links"
@@ -492,3 +493,64 @@ func TestNodeListAge(t *testing.T) {
 	assert.True(t, ok)
 	assert.InDelta(t, time.Hour, age, float64(time.Minute))
 }
+
+// node-control is down and every pod is new. The relay sends by the list that an
+// earlier pod kept, says how old that is, and connects nobody: for that it needs
+// the codes.
+func TestStartsWithoutNodeControl(t *testing.T) {
+	w := worldtest.New(t)
+	w.SetNodes(worldtest.Node{ID: "acme", Hostname: "nodes.acme.com", ConnectCode: "s3cret"})
+	w.PublishAddress(did("car"), acme)
+	var url string
+	before := builtWith(t, w, func(s *Settings) { url = s.DatabaseURL })
+	require.NoError(t, before.directory.Follow(t.Context()))
+	_, _, err := before.store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
+	require.NoError(t, err)
+	require.NoError(t, before.manager.Nodes.Refresh(t.Context()))
+	db, err := pgx.Connect(t.Context(), url)
+	require.NoError(t, err)
+	defer func() { _ = db.Close(context.Background()) }()
+	_, err = db.Exec(t.Context(), `UPDATE node_list SET at = now() - interval '2 hours'`)
+	require.NoError(t, err)
+
+	w.Down("nodecontrol", true)
+	a := builtWith(t, w, func(s *Settings) { s.DatabaseURL = url })
+	require.ErrorContains(t, a.manager.Nodes.Refresh(t.Context()), "2h0m0s old")
+	require.NoError(t, a.set.Reload(t.Context()))
+	require.NoError(t, a.set.Fresh())
+	_, ok := a.set.Earliest("acme")
+	assert.True(t, ok)
+	rec := httptest.NewRecorder()
+	a.Ops.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	assert.Regexp(t, `(?m)^node_relay_node_list_age_seconds 720\d\.`, rec.Body.String())
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/nodes/acme", nil)
+	req.Header.Set(api.CodeHeader, "s3cret")
+	a.API.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	// Nothing is stopped by it, however long node-control is away.
+	c := &clock{}
+	g := &goneNodes{list: a.manager.Nodes, now: c.now, groups: noGroups{}, log: a.log}
+	_, err = db.Exec(t.Context(), `UPDATE node_list SET nodes = '[{"id":"spare","hostname":"nodes.spare.com"}]'`)
+	require.NoError(t, err)
+	require.Error(t, a.manager.Nodes.Refresh(t.Context()))
+	for range 3 {
+		require.NoError(t, g.stop(t.Context(), a.store))
+		c.ahead.Add(int64(25 * time.Hour))
+	}
+	all, err := a.store.All(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, links.Linked, all[0].State)
+
+	// An operator takes it away, while the pod runs.
+	_, err = db.Exec(t.Context(), `DELETE FROM node_list`)
+	require.NoError(t, err)
+	require.Error(t, a.manager.Nodes.Refresh(t.Context()))
+	assert.Error(t, a.set.Fresh())
+}
+
+type noGroups struct{}
+
+func (noGroups) Nodes(context.Context) ([]string, error) { return nil, nil }
+func (noGroups) Delete(context.Context, string) error    { return nil }

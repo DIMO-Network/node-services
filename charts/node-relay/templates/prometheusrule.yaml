@@ -127,7 +127,7 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: 'node-control has not given the relay its node list for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. A pod that starts now sends nothing.'
+            summary: 'node-control has not given the relay its node list for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. It goes on with the last one; after 72 hours a pod that starts sends nothing.'
             runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
         - alert: NodeRelayNodeUnlisted
           expr: max by (namespace) (node_relay_links{namespace="{{ $ns }}",state="node-unlisted"}) > 0

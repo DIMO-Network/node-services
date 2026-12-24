@@ -210,7 +210,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, namespace: prod}
             exp_annotations:
-              summary: node-control has not given the relay its node list for 40m 0s. A pod that starts now sends nothing.
+              summary: node-control has not given the relay its node list for 40m 0s. It goes on with the last one; after 72 hours a pod that starts sends nothing.
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
   # A node leaves node-control's list for ten minutes, and later for good. Most
   # vehicles are on others.
