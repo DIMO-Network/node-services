@@ -432,7 +432,10 @@ func (s *Server) checkTombstone(ctx context.Context, org, caller string, cur *st
 			return nil
 		}
 		manage := delegation.ManageAbility(rec)
-		for _, p := range principals {
+		// Each side by itself: what one wrote about the caller's roles there is no reason
+		// to keep them from acting for the other.
+		var tooMuch error
+		for i, p := range principals {
 			party, err := s.resolver.Party(ctx, p)
 			if err != nil {
 				return err
@@ -440,13 +443,20 @@ func (s *Server) checkTombstone(ctx context.Context, org, caller string, cur *st
 			if !party.CanHaveMembers() {
 				continue
 			}
+			done := store.Share(ctx, len(principals)-i)
 			roles, err := s.evaluator().RolesCovering(ctx, p, caller, rec.Covers, []string{manage}, s.repo.now())
-			if err != nil {
+			done()
+			switch {
+			case errors.Is(err, store.ErrTooMany):
+				tooMuch = err
+			case err != nil:
 				return err
-			}
-			if len(roles) > 0 {
+			case len(roles) > 0:
 				return nil
 			}
+		}
+		if tooMuch != nil {
+			return tooMuch
 		}
 		return forbidden("only %s may revoke this record, or a member of them holding %s over %s", strings.Join(principals, " or "), manage, describe(rec.Covers))
 	case delegation.CollectionTag:

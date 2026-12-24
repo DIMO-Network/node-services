@@ -17,7 +17,8 @@ import (
 // ErrBusy is for a request that needs more memory than others leave it just now.
 var ErrBusy = errors.New("busy with other large requests")
 
-// Budget is what may still be read for one request.
+// Budget is what may still be read for one request, or for one part of it (Share,
+// Unkept).
 type Budget struct {
 	// Bytes is the size of all records read, but for those of a list's page.
 	Bytes int
@@ -116,7 +117,8 @@ func Share(ctx context.Context, n int) (done func()) {
 
 // Unkept is for reads of which nothing is kept: done gives back what they took of the
 // budget and of the memory. So a record of a list can be judged, and how many records
-// there are doesn't decide whether there is an answer.
+// there are doesn't decide whether there is an answer; and so a question can look in
+// one place after another. Whoever uses it has to know how often that is.
 func Unkept(ctx context.Context) (done func()) {
 	b, _ := ctx.Value(budgetKey{}).(*Budget)
 	if b == nil {

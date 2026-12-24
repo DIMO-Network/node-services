@@ -259,8 +259,9 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	return c.JSON(AuthorizeResponse{Coverage: cov, At: at, Era: eraAt(witness.states[req.Vehicle], at)})
 }
 
-// requestBudget is what one request may read, but for the pages of lists. A real
-// question needs some dozens of records.
+// requestBudget is what one request may read, but for the pages of lists. One that
+// looks at several things that have nothing to do with each other may read as much for
+// each (store.Unkept). A real question needs some dozens of records.
 var requestBudget = store.Budget{Bytes: 8 << 20, Histories: 2000}
 
 // What requests may hold together: under a third of the usual 256 MiB, as
@@ -328,7 +329,7 @@ func (s *Server) authorizeController(ctx context.Context, ev *delegation.Evaluat
 		return nil, err
 	}
 	var no refusal
-	if cov, err := no.or(s.asController(ctx, ev, req, live, at)); cov != nil || err != nil {
+	if cov, err := no.part(ctx, func() (*delegation.Coverage, error) { return s.asController(ctx, ev, req, live, at) }); cov != nil || err != nil {
 		return cov, err
 	}
 	if historical(state, req) {
@@ -361,6 +362,20 @@ func (r *refusal) or(cov *delegation.Coverage, err error) (*delegation.Coverage,
 	return nil, nil
 }
 
+// part looks in one of the places an answer may come from: the controller's roles, its
+// grants, and the same of those before it. Each has the whole limit of a request, and
+// keeps nothing for the next, since what is in one says nothing about another. One
+// with more than that is noted as cut.
+func (r *refusal) part(ctx context.Context, look func() (*delegation.Coverage, error)) (*delegation.Coverage, error) {
+	defer store.Unkept(ctx)()
+	cov, err := r.or(look())
+	if errors.Is(err, store.ErrTooMany) {
+		r.cut = true
+		return nil, nil
+	}
+	return cov, err
+}
+
 // err is the refusal that says the most about the vehicle rather than about any
 // one grant: somebody holding it exclusively, then its hard delete (deleted, which
 // reaches the caller only through a root in the deleted era), and otherwise
@@ -379,20 +394,24 @@ func (r *refusal) err(vehicle string) error {
 	return delegation.ErrNotCovered
 }
 
-// asFormer is asController for former controllers, one by one, so that one who
-// wrote too many roles to read them all hides nothing of the others'.
+// asFormer is asController for former controllers, one by one and each with a share of
+// what may be read, so that one who wrote too many roles to read them all hides
+// nothing of the others'.
 func (s *Server) asFormer(ctx context.Context, ev *delegation.Evaluator, req AuthorizeRequest, former []string, at time.Time, no *refusal) (*delegation.Coverage, error) {
-	for _, org := range former {
-		cov, err := no.or(s.asController(ctx, ev, req, []string{org}, at))
-		if errors.Is(err, store.ErrTooMany) {
-			no.cut = true
-			continue
+	return no.part(ctx, func() (*delegation.Coverage, error) {
+		for i, org := range former {
+			done := store.Share(ctx, len(former)-i)
+			cov, err := no.or(s.asController(ctx, ev, req, []string{org}, at))
+			done()
+			if errors.Is(err, store.ErrTooMany) {
+				no.cut, err = true, nil
+			}
+			if cov != nil || err != nil {
+				return cov, err
+			}
 		}
-		if cov != nil || err != nil {
-			return cov, err
-		}
-	}
-	return nil, nil
+		return nil, nil
+	})
 }
 
 // asController is authorizeController given the vehicle's controllers. A role from
@@ -466,23 +485,28 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 		return nil, err
 	}
 	var no refusal
-	if cov, err := no.or(s.asController(ctx, ev, req, live, at)); cov != nil || err != nil {
+	if cov, err := no.part(ctx, func() (*delegation.Coverage, error) { return s.asController(ctx, ev, req, live, at) }); cov != nil || err != nil {
 		return cov, err
 	}
-	// covering is the first of grants to the caller that covers, nil for none.
+	// covering is the first of grants to the caller that covers, nil for none. Once
+	// something was too much, each has a share of its own of what is left: they may be to
+	// several orgs, and what one of those wrote about the caller is no other's doing.
 	covering := func(grants []store.Stored) (*delegation.Coverage, error) {
 		grants, err := s.toCaller(ctx, req.Caller, grants)
 		for i := 0; err == nil && i < len(grants); i++ {
+			done := func() {}
+			if no.cut {
+				done = store.Share(ctx, len(grants)-i)
+			}
 			var cov *delegation.Coverage
-			if cov, err = no.or(ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at)); cov != nil {
+			cov, err = no.or(ev.Authorize(ctx, grants[i].URI, req.Caller, req.ClientID, req.Vehicle, req.Abilities, at))
+			done()
+			if cov != nil {
 				return cov, nil
 			}
-			if errors.Is(err, store.ErrTooMany) { // its writer's doing, and maybe not the next one's
+			if errors.Is(err, store.ErrTooMany) {
 				no.cut, err = true, nil
 			}
-		}
-		if errors.Is(err, store.ErrTooMany) {
-			no.cut, err = true, nil
 		}
 		return nil, err
 	}
@@ -490,18 +514,17 @@ func (s *Server) authorizeAny(ctx context.Context, ev *delegation.Evaluator, req
 	// them, and looks at each by itself.
 	q := search{vehicle: req.Vehicle, member: req.Caller, at: at}
 	under := func(roots []string) (*delegation.Coverage, error) {
-		forget, before := store.Unkept(ctx), no.cut
+		before := no.cut
 		no.cut = false
-		grants, err := s.resolver.under(ctx, q, from(roots...), 1)
-		var cov *delegation.Coverage
-		if errors.Is(err, store.ErrTooMany) {
-			no.cut, err = true, nil
-		} else if err == nil {
-			cov, err = covering(grants)
-		}
+		cov, err := no.part(ctx, func() (*delegation.Coverage, error) {
+			grants, err := s.resolver.under(ctx, q, from(roots...), 1)
+			if err != nil {
+				return nil, err
+			}
+			return covering(grants)
+		})
 		if cov == nil && err == nil && no.cut {
-			forget()
-			cov, err = s.resolver.apart(ctx, q, roots, covering)
+			cov, err = no.part(ctx, func() (*delegation.Coverage, error) { return s.resolver.apart(ctx, q, roots, covering) })
 		}
 		no.cut = no.cut || before
 		return cov, err
