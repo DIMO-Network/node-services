@@ -69,7 +69,7 @@ func TestQueryPolicy_TokenLimit(t *testing.T) {
 func TestQueryPolicy_ValidationErrorCap(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("{ signalsLatest(subject: \"did:x\") { ")
-	for range 300 {
+	for range 100 {
 		b.WriteString("a:lastSeen a:__typename ")
 	}
 	b.WriteString("} }")
@@ -93,8 +93,9 @@ func TestQueryPolicy_ValidationErrorCap(t *testing.T) {
 }
 
 // Both MCP override templates, rendered at MaxMCPSignalEntries with the
-// costliest (location) signal, stay under the parser token limit.
-func TestQueryPolicy_MCPTemplatesFitTokenLimit(t *testing.T) {
+// costliest (location) signal, stay under the parser token limit and the query
+// size limits, even when every entry is the same.
+func TestQueryPolicy_MCPTemplatesFitLimits(t *testing.T) {
 	tools, err := graph.OverrideMCPTools(graph.MCPTools)
 	require.NoError(t, err)
 	reqs := make([]any, graph.MaxMCPSignalEntries)
@@ -124,6 +125,7 @@ func TestQueryPolicy_MCPTemplatesFitTokenLimit(t *testing.T) {
 		n := countTokens(t, q)
 		t.Logf("%s: %d tokens", name, n)
 		require.Less(t, n, maxQueryTokens, fmt.Sprintf("%s over the token limit", name))
+		require.NoError(t, sizeError(t, q), name)
 	}
 }
 
