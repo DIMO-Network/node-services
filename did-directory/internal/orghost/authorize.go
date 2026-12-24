@@ -234,18 +234,39 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.own()
+	log, node := s.log, callerNode(c)
 	if req.Background {
-		asBackground(c.Context().SetUserValue, callerNode(c)) // one for this host's own issuers
+		asBackground(c.Context().SetUserValue, node) // one for this host's own issuers
 	}
-	log := s.log
-	if node := callerNode(c); node != "" {
+	if node != "" {
 		log = log.With().Str("node", node).Logger()
+	}
+
+	// A node is one asker, whichever of its DIDs asks and for whom. An own issuer asks for
+	// everybody, so there each caller is one. Those questions that a reading caused are
+	// another, or the caller's own would take longer when a vehicle just sent something.
+	who := "node " + node
+	if node == "" {
+		who = fmt.Sprint(caller(c), " for ", req.Caller, " ", req.Background)
+	}
+	done, ok := s.turns.take(who)
+	switch {
+	case ok:
+		defer done()
+	case node != "":
+		if s.nodeLimits.logged.AllowN("turns "+node, s.repo.now(), 1) {
+			log.Warn().Msg("registered node has more questions than are answered at once")
+		}
+		return s.busy(c, store.ErrBusy)
+	default:
+		// busy would stop the issuer's questions for others as well.
+		return s.refuse(c, log, req.URI, fmt.Errorf("%w: more questions about one caller than are answered at once", ErrResolve))
 	}
 
 	at := s.repo.now()
 	cov, witness, err := s.answer(c.Context(), req, at)
 	if err != nil {
-		if callerNode(c) != "" {
+		if node != "" {
 			log = log.With().Str("caller", logName(req.Caller)).Str("vehicle", logName(req.Vehicle)).Logger()
 		}
 		return s.refuse(c, log, req.URI, err)

@@ -1,0 +1,97 @@
+package orghost
+
+import (
+	"sync"
+	"time"
+)
+
+// DefaultAuthorizeConcurrency is how many questions of one asker POST /authorize
+// answers at once. With two, one node's costly questions held up everybody else's
+// under half a CPU; with one they hardly did.
+const DefaultAuthorizeConcurrency = 1
+
+const (
+	// turnWait is how long a question waits for others of its asker.
+	turnWait = 2 * time.Second
+	// maxTurns bounds the questions that are answered or wait, of all askers. The
+	// rates keep far below it.
+	maxTurns = 10_000
+)
+
+// turns has each asker's questions answered one or a few at a time. What a question costs
+// depends on what is written about the vehicle, and a rate counts questions only: so
+// one asker with costly ones waits for itself, and not everybody for it.
+type turns struct {
+	each int
+	wait time.Duration
+	most int
+
+	mu     sync.Mutex
+	all    int
+	askers map[string]*asker
+}
+
+// asker is there for as long as a question of its is answered or waits.
+type asker struct {
+	turn chan struct{} // holds one for each that is answered
+	n    int
+}
+
+// newTurns takes the default for an each below one: there is no turning it off.
+func newTurns(each int, wait time.Duration) *turns {
+	if each < 1 {
+		each = DefaultAuthorizeConcurrency
+	}
+	if wait <= 0 {
+		wait = turnWait
+	}
+	return &turns{each: each, wait: wait, most: maxTurns, askers: map[string]*asker{}}
+}
+
+// take waits for who's turn, and is not ok when none came in time. done ends it.
+func (t *turns) take(who string) (done func(), ok bool) {
+	a := t.come(who)
+	if a == nil {
+		return nil, false
+	}
+	done = func() { <-a.turn; t.leave(who, a) }
+	select {
+	case a.turn <- struct{}{}:
+		return done, true
+	default:
+	}
+	timer := time.NewTimer(t.wait)
+	defer timer.Stop()
+	select {
+	case a.turn <- struct{}{}:
+		return done, true
+	case <-timer.C:
+		t.leave(who, a)
+		return nil, false
+	}
+}
+
+func (t *turns) come(who string) *asker {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.all >= t.most {
+		return nil
+	}
+	a := t.askers[who]
+	if a == nil {
+		a = &asker{turn: make(chan struct{}, t.each)}
+		t.askers[who] = a
+	}
+	a.n++
+	t.all++
+	return a
+}
+
+func (t *turns) leave(who string, a *asker) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.all--
+	if a.n--; a.n == 0 {
+		delete(t.askers, who)
+	}
+}

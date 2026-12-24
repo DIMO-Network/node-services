@@ -221,9 +221,9 @@ func TestLoadSettings_NodeRateLimits(t *testing.T) {
 	for _, path := range []string{"/nonexistent", "../../org-host.sample.yaml"} {
 		s, err := LoadSettings(path)
 		require.NoError(t, err)
-		assert.Equal(t, []int{70, 140, 100}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS}, path)
+		assert.Equal(t, []int{70, 140, 100, 1}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS, s.AuthorizeConcurrency}, path)
 	}
-	for _, name := range []string{"NODE_RATE_LIMIT_RPS", "NODE_RATE_LIMIT_BURST", "ALL_NODES_RATE_LIMIT_RPS"} {
+	for _, name := range []string{"NODE_RATE_LIMIT_RPS", "NODE_RATE_LIMIT_BURST", "ALL_NODES_RATE_LIMIT_RPS", "AUTHORIZE_CONCURRENCY"} {
 		t.Run(name, func(t *testing.T) {
 			for _, bad := range []string{"0", "-1", "off", "1.5"} {
 				t.Setenv(name, bad)
@@ -238,7 +238,8 @@ func TestLoadSettings_NodeRateLimits(t *testing.T) {
 	t.Setenv("NODE_RATE_LIMIT_RPS", "5")
 	t.Setenv("NODE_RATE_LIMIT_BURST", "6")
 	t.Setenv("ALL_NODES_RATE_LIMIT_RPS", "7")
+	t.Setenv("AUTHORIZE_CONCURRENCY", "8")
 	s, err := LoadSettings("/nonexistent")
 	require.NoError(t, err)
-	assert.Equal(t, []int{5, 6, 7}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS})
+	assert.Equal(t, []int{5, 6, 7, 8}, []int{s.NodeRateLimitRPS, s.NodeRateLimitBurst, s.AllNodesRateLimitRPS, s.AuthorizeConcurrency})
 }

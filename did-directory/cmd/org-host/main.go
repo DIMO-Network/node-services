@@ -145,6 +145,7 @@ func main() {
 	go registry.Run(ctx)
 	log.Info().Int("registered_issuers", registry.Len()).Int("issuer_admins", len(cfg.IssuerAdminDIDs)).
 		Int("node_rps", cfg.NodeRateLimitRPS).Int("node_burst", cfg.NodeRateLimitBurst).Int("all_nodes_rps", cfg.AllNodesRateLimitRPS).
+		Int("authorize_concurrency", cfg.AuthorizeConcurrency).
 		Msg("Registered customer nodes may call /authorize; issuer admins may change which")
 
 	if cfg.DirectoryURL == "" {
@@ -293,6 +294,7 @@ func options(cfg *orghost.Settings) orghost.Options {
 		NodeRatePerSecond:                  cfg.NodeRateLimitRPS,
 		NodeBurst:                          cfg.NodeRateLimitBurst,
 		AllNodesRatePerSecond:              cfg.AllNodesRateLimitRPS,
+		AuthorizeConcurrency:               cfg.AuthorizeConcurrency,
 		PageSize:                           cfg.PageSize,
 	}
 }

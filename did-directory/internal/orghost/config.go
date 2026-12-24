@@ -91,6 +91,10 @@ type Settings struct {
 	NodeRateLimitRPS     int `yaml:"NODE_RATE_LIMIT_RPS"`
 	NodeRateLimitBurst   int `yaml:"NODE_RATE_LIMIT_BURST"`
 	AllNodesRateLimitRPS int `yaml:"ALL_NODES_RATE_LIMIT_RPS"`
+	// AuthorizeConcurrency is how many questions to POST /authorize each replica
+	// answers at once for one asker, which is a registered node, or one caller of
+	// ISSUER_DIDS. The others wait up to 2 s. It can't be turned off.
+	AuthorizeConcurrency int `yaml:"AUTHORIZE_CONCURRENCY"`
 	// OpsAddress is where Prometheus metrics are served, host:port on a port
 	// other than Port; empty serves none.
 	OpsAddress string `yaml:"OPS_ADDRESS"`
@@ -156,7 +160,8 @@ func LoadSettings(path string) (*Settings, error) {
 	s := &Settings{Port: 8081, LogLevel: "info", PageSize: 100, Signer: "local", KMSAliasPrefix: "alias/dimo-org/",
 		RegisterRateLimitPerMinute: 10, RegisterRateLimitPerCallerPerMinute: 3, RegisterMaxPerDay: 200, RegisterAttemptsPerCallerPerMinute: 30,
 		DPoPMaxProofsPerSubject: DefaultProofsPerSubject,
-		NodeRateLimitRPS:        DefaultNodeRatePerSecond, NodeRateLimitBurst: DefaultNodeBurst, AllNodesRateLimitRPS: DefaultAllNodesRatePerSecond}
+		NodeRateLimitRPS:        DefaultNodeRatePerSecond, NodeRateLimitBurst: DefaultNodeBurst, AllNodesRateLimitRPS: DefaultAllNodesRatePerSecond,
+		AuthorizeConcurrency: DefaultAuthorizeConcurrency}
 	if data, err := os.ReadFile(path); err == nil {
 		if err := yaml.Unmarshal(data, s); err != nil {
 			return nil, err
@@ -235,7 +240,7 @@ func LoadSettings(path string) (*Settings, error) {
 		dst  *int
 	}{
 		{"NODE_RATE_LIMIT_RPS", &s.NodeRateLimitRPS}, {"NODE_RATE_LIMIT_BURST", &s.NodeRateLimitBurst},
-		{"ALL_NODES_RATE_LIMIT_RPS", &s.AllNodesRateLimitRPS},
+		{"ALL_NODES_RATE_LIMIT_RPS", &s.AllNodesRateLimitRPS}, {"AUTHORIZE_CONCURRENCY", &s.AuthorizeConcurrency},
 	} {
 		if v := os.Getenv(l.name); v != "" {
 			n, err := strconv.Atoi(v)
@@ -245,7 +250,7 @@ func LoadSettings(path string) (*Settings, error) {
 			*l.dst = n
 		}
 		if *l.dst < 1 {
-			return nil, fmt.Errorf("%s must be 1 or more: registered nodes are always limited", l.name)
+			return nil, fmt.Errorf("%s must be 1 or more: this limit can't be turned off", l.name)
 		}
 	}
 	return s, nil

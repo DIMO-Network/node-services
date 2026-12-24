@@ -66,6 +66,7 @@ type Server struct {
 	reserved     map[string]bool
 	staticIssuer string
 	nodeLimits   *nodeLimits
+	turns        *turns
 	memory       memories
 	pageSize     int
 	log          zerolog.Logger
@@ -122,6 +123,10 @@ type Options struct {
 	// together may, with twice that as burst: when they want more, each gets
 	// an equal share. Below one means the default.
 	NodeRatePerSecond, NodeBurst, AllNodesRatePerSecond int
+	// AuthorizeConcurrency is how many questions to POST /authorize are answered at
+	// once for one asker: a registered node, or one caller of an own issuer. The
+	// others wait a little. Below one means the default.
+	AuthorizeConcurrency int
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
 	Policies Policies
@@ -134,6 +139,8 @@ type Options struct {
 
 	// memories is what requests may hold together, for tests; nil is the usual.
 	memories *memories
+	// turnWait is how long a question waits for others, for tests; zero is the usual.
+	turnWait time.Duration
 }
 
 // maxBodyBytes caps a request body. A record may have maxRecordBytes, and the
@@ -171,6 +178,7 @@ func New(o Options) *fiber.App {
 		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins),
 		reserved: set(slices.Concat(o.IssuerAdmins, o.Admins, o.FeedReaders)), staticIssuer: o.StaticIssuer,
 		nodeLimits: newNodeLimits(o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond),
+		turns:      newTurns(o.AuthorizeConcurrency, o.turnWait),
 		pageSize:   o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
