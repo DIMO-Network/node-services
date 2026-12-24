@@ -98,6 +98,8 @@ func fanoutAndFire[E any](
 	var (
 		mu    sync.Mutex
 		bpErr error
+		// denied are the owners that have no grant over the vehicle.
+		denied = map[string]bool{}
 	)
 	for _, wh := range webhooks {
 		if redelivered && m.enqueued.Contains(enqueueKey{stream: meta.Stream, seq: meta.StreamSeq, sample: scope.sample, triggerID: wh.Trigger.ID}) {
@@ -105,6 +107,12 @@ func fanoutAndFire[E any](
 		}
 		group.Go(func() error {
 			err := evalAndFire(groupCtx, m, wh, vehicleDID, raw, eval, evaluate, build, historyReferenced)
+			if errors.Is(err, errDenied) {
+				mu.Lock()
+				denied[wh.Trigger.OwnerDid] = true
+				mu.Unlock()
+				err = nil
+			}
 			if errors.Is(err, webhookdispatcher.ErrQueueFull) && !oneOwner(webhooks) {
 				// Its owner's receiver doesn't keep up. Delivering the message again
 				// could send the other owners theirs twice, so this call is dropped.
@@ -127,8 +135,7 @@ func fanoutAndFire[E any](
 			// let every sibling take its shot (queue slots free up as workers drain,
 			// so later attempts can succeed), and return it after group.Wait so the
 			// message still NAKs for the webhooks that didn't make it. Every OTHER
-			// per-webhook failure (bad CEL, build error, a permission-denied
-			// unsubscribe error) stays swallowed — one bad webhook must never
+			// per-webhook failure (bad CEL, build error) stays swallowed — one bad webhook must never
 			// NAK/redeliver the whole inbound message.
 			if errors.Is(err, vtnats.ErrBackpressure) {
 				mu.Lock()
@@ -143,10 +150,38 @@ func fanoutAndFire[E any](
 		})
 	}
 	_ = group.Wait() // goroutines only return nil; errors are collected above
+	if len(denied) > 0 {
+		m.unsubscribe(ctx, webhooks, denied, vehicleDID)
+	}
 	if ownScope {
 		scope.finish(m.enqueued, bpErr)
 	}
 	return bpErr
+}
+
+// errDenied: the webhook's owner has no grant over the vehicle.
+var errDenied = errors.New("no grant over the vehicle")
+
+// unsubscribe takes the vehicle from all webhooks of owners among webhooks, which
+// are those on one signal or event and take the same abilities. Not just from the
+// ones whose condition was met: which of them are gone would tell the owner about a
+// reading that isn't theirs to have.
+//
+// Surgical local invalidation; no broadcast. A permission-denied signal stream can
+// fire this thousands of times per second on a misconfigured developer and
+// broadcasting each one would thrash every replica. Other replicas catch up via
+// the periodic poll or the next permission-denied on their side.
+func (m *MetricListener) unsubscribe(ctx context.Context, webhooks []*webhookcache.Webhook, owners map[string]bool, vehicleDID string) {
+	for _, wh := range webhooks {
+		if !owners[wh.Trigger.OwnerDid] {
+			continue
+		}
+		if _, err := m.repo.DeleteVehicleSubscription(ctx, wh.Trigger.ID, vehicleDID); err != nil {
+			zerolog.Ctx(ctx).Error().Str("trigger_id", wh.Trigger.ID).Err(err).Msg("failed to delete vehicle subscription")
+			continue
+		}
+		m.webhookCache.InvalidateVehicleTrigger(vehicleDID, wh.Trigger.ID)
+	}
 }
 
 // oneOwner reports whether all of webhooks are one owner's.
@@ -244,15 +279,7 @@ func evalAndFire[E any](
 	}
 	if !result.ShouldFire {
 		if result.PermissionDenied {
-			if _, err := m.repo.DeleteVehicleSubscription(ctx, wh.Trigger.ID, vehicleDID); err != nil {
-				return fmt.Errorf("failed to delete vehicle subscription: %w", err)
-			}
-			// Surgical local invalidation; no broadcast. A permission-denied
-			// signal stream can fire this thousands of times per second on a
-			// misconfigured developer and broadcasting each one would thrash
-			// every replica. Other replicas catch up via the periodic poll or
-			// the next permission-denied on their side.
-			m.webhookCache.InvalidateVehicleTrigger(vehicleDID, wh.Trigger.ID)
+			return errDenied
 		}
 		return nil
 	}
