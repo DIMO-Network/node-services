@@ -169,7 +169,7 @@ func TestDispatcher_APathThatHangsDoesNotFailItsNeighbours(t *testing.T) {
 		pathSender{bad: bad.Trigger.TargetURI}, nil, nil, repo, zerolog.Nop())
 	for range 6 {
 		require.NoError(t, d.Enqueue(t.Context(), bad))
-		require.NoError(t, d.Enqueue(t.Context(), good))
 	}
+	require.NoError(t, d.Enqueue(t.Context(), good))
 	require.Equal(t, map[string]int{"bad": 6}, repo.failed)
 }

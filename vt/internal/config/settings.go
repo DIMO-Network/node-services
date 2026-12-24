@@ -135,6 +135,10 @@ type DispatcherSettings struct {
 	// before a half-open trial (findings #3d/#3e). 0 uses the dispatcher
 	// default.
 	BreakerCooldown time.Duration `env:"BREAKER_COOLDOWN" envDefault:"30s"`
+	// RecheckAfter is how long a call may wait for a slow endpoint before vt looks
+	// again whether it is still to be sent. A revoked grant can keep delivering for
+	// GRANT_CACHE_TTL and this.
+	RecheckAfter time.Duration `env:"RECHECK_AFTER" envDefault:"10s"`
 }
 
 // AuditSettings tunes the fire-and-forget audit queue fronting JetStream

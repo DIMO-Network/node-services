@@ -111,18 +111,17 @@ type Job struct {
 	// flag across the whole fanout.
 	HistoryReferenced bool
 	// Recheck returns the trigger as it is now, or nil when the call isn't to be
-	// made any more. It is asked about a job that waited recheckAfter. Nil: the
+	// made any more. It is asked about a job that waited Config.RecheckAfter. Nil: the
 	// job is sent as it is.
 	Recheck func(ctx context.Context) (*models.Trigger, error)
 
 	queued time.Time
 }
 
-// recheckAfter is how long a job may wait before the reasons to send it are looked
-// at again. A receiver that keeps up has none that wait so long. With one that
+// DefaultRecheckAfter is Config.RecheckAfter's default. A receiver that keeps up has none that wait so long. With one that
 // doesn't, a job can wait for many minutes, in which the vehicle's data may have
 // stopped being the owner's to have.
-const recheckAfter = 10 * time.Second
+const DefaultRecheckAfter = 10 * time.Second
 
 // FailureFlushInterval is how often the failure-count coalescer drains its
 // in-memory accumulator into the DB. Default 1s: short enough that the
@@ -184,6 +183,10 @@ type Config struct {
 	// open before a half-open trial. 0 uses defaultBreakerCooldown.
 	BreakerCooldown time.Duration
 
+	// RecheckAfter is how long a job may wait before the reasons to send it are looked
+	// at again (Job.Recheck). 0 = DefaultRecheckAfter.
+	RecheckAfter time.Duration
+
 	// FailureFlushInterval is the failure-count coalescer drain cadence.
 	// 0 = DefaultFailureFlushInterval. Set to a negative value to disable
 	// coalescing entirely (writes go straight to the repo, legacy
@@ -218,8 +221,6 @@ type Dispatcher struct {
 
 	queue *fairQueue
 	wg    sync.WaitGroup
-
-	recheckAfter time.Duration
 
 	// cooling holds the calls under way of webhooks with a cooldown. A cooldown
 	// begins when a call is delivered, and until then nothing else says that
@@ -304,6 +305,9 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 	if cfg.AuditTimeout <= 0 {
 		cfg.AuditTimeout = 5 * time.Second
 	}
+	if cfg.RecheckAfter <= 0 {
+		cfg.RecheckAfter = DefaultRecheckAfter
+	}
 	if cfg.MaxFailureCount < 1 {
 		cfg.MaxFailureCount = 1
 	}
@@ -345,8 +349,7 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		hostBreaker: hostBreaker,
 		log:         log,
 
-		recheckAfter: recheckAfter,
-		cooling:      map[coolingKey]struct{}{},
+		cooling: map[coolingKey]struct{}{},
 
 		queue: newFairQueue(cfg.QueueSize, cfg.Workers),
 	}
@@ -455,7 +458,7 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	ctx, cancel := context.WithTimeout(detach(parent), d.cfg.JobTimeout)
 	defer cancel()
 
-	if j.Recheck != nil && !j.queued.IsZero() && start.Sub(j.queued) >= d.recheckAfter {
+	if j.Recheck != nil && !j.queued.IsZero() && start.Sub(j.queued) >= d.cfg.RecheckAfter {
 		trigger, err := j.Recheck(ctx)
 		if trigger == nil || err != nil {
 			// Without an answer it isn't sent either. The org host answers each

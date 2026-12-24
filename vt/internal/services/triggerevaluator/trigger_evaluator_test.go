@@ -555,3 +555,50 @@ func TestTriggerEvaluator_ChecksAccessAtTheDataTimestamp(t *testing.T) {
 		assert.False(t, result.PermissionDenied)
 	})
 }
+
+// A call that waited is allowed if the owner may still be sent this very reading: the
+// check is for its abilities and its own time, and a grant that doesn't reach it is
+// not enough.
+func TestTriggerEvaluator_StillAllowed(t *testing.T) {
+	t.Parallel()
+	taken := time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC)
+	trigger := createTestTrigger()
+	signal, event := createTestSignalData(), createTestEventData()
+	signal.Signal.Data.Timestamp, event.Event.Data.Timestamp = taken, taken
+	onSignal, err := celcondition.PrepareSignalCondition("true", signal.Def.ValueType)
+	require.NoError(t, err)
+	onEvent, err := celcondition.PrepareEventCondition("true")
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		vehicle   string
+		abilities []string
+		evaluate  func(e *TriggerEvaluator) (*TriggerEvaluationResult, error)
+	}{
+		"signal": {signal.VehicleDID, signal.Def.Permissions, func(e *TriggerEvaluator) (*TriggerEvaluationResult, error) {
+			return e.EvaluateSignalTrigger(t.Context(), trigger, onSignal, false, signal)
+		}},
+		"event": {event.VehicleDID, signals.DefaultPermissions, func(e *TriggerEvaluator) (*TriggerEvaluationResult, error) {
+			return e.EvaluateEventTrigger(t.Context(), trigger, onEvent, false, event)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checker := NewMockAccessChecker(gomock.NewController(t))
+			answer := func(d access.Decision, err error) {
+				checker.EXPECT().Check(gomock.Any(), trigger.OwnerDid, tc.vehicle, tc.abilities, taken).Return(d, err)
+			}
+			answer(access.Allowed, nil)
+			result, err := tc.evaluate(NewTriggerEvaluator(checker).WithStateStore(noState{}))
+			require.NoError(t, err)
+			require.NotNil(t, result.StillAllowed)
+			for decision, want := range map[access.Decision]bool{access.Allowed: true, access.Outside: false, access.Denied: false} {
+				answer(decision, nil)
+				got, err := result.StillAllowed(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, want, got, decision)
+			}
+			answer(access.Denied, errors.New("away"))
+			_, err = result.StillAllowed(t.Context())
+			require.Error(t, err)
+		})
+	}
+}

@@ -44,8 +44,8 @@ func TestWebhookID(t *testing.T) {
 func TestReadingsOfOneMessageHaveTheirOwnWebhookID(t *testing.T) {
 	t.Parallel()
 	for service, body := range map[string]string{
-		triggersrepo.ServiceSignal: `{"id":"ce","subject":"did:dimo:car","data":{"signals":[{"name":"speed","timestamp":"2026-12-24T10:00:00Z","valueNumber":1},{"name":"speed","timestamp":"2026-12-24T10:00:01Z","valueNumber":2}]}}`,
-		triggersrepo.ServiceEvent:  `{"id":"ce","subject":"did:dimo:car","data":{"events":[{"name":"speed","timestamp":"2026-12-24T10:00:00Z"},{"name":"speed","timestamp":"2026-12-24T10:00:01Z"}]}}`,
+		triggersrepo.ServiceSignal: `{"id":"ce","subject":"did:dimo:car","data":{"signals":[{"name":"speed","timestamp":"2026-12-24T10:00:00Z","valueNumber":1},{"name":"speed","timestamp":"2026-12-24T10:00:00.25Z","valueNumber":2}]}}`,
+		triggersrepo.ServiceEvent:  `{"id":"ce","subject":"did:dimo:car","data":{"events":[{"name":"speed","timestamp":"2026-12-24T10:00:00Z"},{"name":"speed","timestamp":"2026-12-24T10:00:00.25Z"}]}}`,
 	} {
 		disp := newRecordingDispatcher(4)
 		m := &MetricListener{

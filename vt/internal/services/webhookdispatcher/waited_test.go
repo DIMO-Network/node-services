@@ -37,9 +37,9 @@ func TestDispatcher_AJobThatWaitedIsCheckedAgain(t *testing.T) {
 		sender := &urlSender{first: make(chan struct{}), release: make(chan struct{})}
 		repo := &failureRepo{failed: map[string]int{}}
 		d := New(Config{Workers: 1, QueueSize: 10, MaxFailureCount: 5, FailureFlushInterval: -1}, sender, nil, nil, repo, zerolog.Nop())
-		d.recheckAfter = time.Hour
+		d.cfg.RecheckAfter = time.Hour
 		if waits {
-			d.recheckAfter = 0
+			d.cfg.RecheckAfter = 0
 		}
 		job := func(url string, now *models.Trigger, err error) {
 			j := sampleJob()

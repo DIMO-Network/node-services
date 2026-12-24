@@ -17,6 +17,7 @@ import (
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/model-garage/pkg/vss"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/app"
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/node-services/vt/internal/nats"
@@ -39,6 +40,7 @@ type node struct {
 
 	endpoint *httptest.Server
 	hang     chan struct{} // calls to a path with "hang" stay open until it is closed
+	release  func()        // closes it
 	mu       sync.Mutex
 	calls    map[string][]time.Time // by path
 	last     map[string]sentCall    // the last of them
@@ -99,8 +101,9 @@ func startNode(t *testing.T, change ...func(*config.Settings)) *node {
 			<-n.hang
 		}
 	}))
+	n.release = sync.OnceFunc(func() { close(n.hang) })
 	t.Cleanup(func() {
-		close(n.hang)
+		n.release()
 		cancel()
 		running.Wait()
 		_ = n.app.NATSClient.Close()
@@ -237,6 +240,89 @@ func TestReadingsAskInTheBackground(t *testing.T) {
 		require.Len(t, n.tc.OrgHost.Asked(did), 1+i, "asked once a condition is met")
 	}
 	require.Equal(t, []bool{false, true}, n.tc.OrgHost.Asked(did))
+}
+
+// While an endpoint hangs, grants end. The calls that wait behind it are looked at
+// again before they are sent: none goes out without a grant, and another owner's, with
+// a grant, all do.
+func TestCallsThatWaitedAreCheckedAgain(t *testing.T) {
+	t.Parallel()
+	n := startNode(t, func(s *config.Settings) {
+		s.GrantCacheTTL, s.Dispatcher.RecheckAfter = 300*time.Millisecond, 600*time.Millisecond
+		s.Dispatcher.Workers = 2
+	})
+	car := "did:dimo:vehwaited"
+	type app struct {
+		did  string
+		sent string
+	}
+	var apps []app
+	for _, name := range []string{"former", "present"} {
+		did := tests.RandomDID(t)
+		n.tc.OrgHost.SetAccess(did, true)
+		d := n.tc.Auth.NewDeveloper(t, did, publicURL)
+		n.webhook(d, "vss.fuel", "value > 0", "/hang-"+name, car)
+		n.webhook(d, "vss.speed", "value > 0", "/"+name, car)
+		apps = append(apps, app{did, "/" + name})
+	}
+	settle()
+	reading := func(name string) { n.send(car, vss.SignalData{Name: name, Timestamp: time.Now(), ValueNumber: 5}) }
+	for range 3 { // more than there are workers
+		reading("fuel")
+	}
+	for range 4 {
+		reading("speed")
+	}
+	require.Zero(t, n.called("/former")+n.called("/present"), "all wait")
+	n.tc.OrgHost.SetAccess(apps[0].did, false)
+	time.Sleep(700 * time.Millisecond)
+	n.release()
+	require.Eventually(t, func() bool { return n.called("/present") == 4 }, 10*time.Second, 10*time.Millisecond)
+	settle()
+	require.Zero(t, n.called("/former"), "sent after the grant was gone")
+}
+
+// What a reading's question left at vt says nothing to the owner either: vt asks the
+// org host again for the API, and takes a grant that is made for it soon, however long
+// it remembers refusals for deliveries.
+func TestTheAPIAsksForItself(t *testing.T) {
+	t.Parallel()
+	n := startNode(t)
+	did, car := tests.RandomDID(t), "did:dimo:vehasks"
+	n.tc.OrgHost.SetAccess(did, true)
+	d := n.tc.Auth.NewDeveloper(t, did, publicURL)
+	made := n.webhook(d, "vss.speed", "value > 0", "/asks", car)
+	other := n.webhook(d, "vss.speed", "value > 99", "/asks-other", "did:dimo:vehasks2")
+	settle()
+	n.tc.OrgHost.SetAccess(did, false)
+	subscribe := func(hook, car string) int {
+		t.Helper()
+		req, err := newRequest(t.Context(), http.MethodPost, "/v1/webhooks/"+hook+"/subscribe/"+car, nil)
+		require.NoError(t, err)
+		d.Authorize(t, req)
+		resp, err := n.app.Application.Test(req, -1)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		return resp.StatusCode
+	}
+	n.send(car, vss.SignalData{Name: "speed", Timestamp: time.Now(), ValueNumber: 5})
+	asked := n.tc.OrgHost.Asked(did)
+	require.Equal(t, []bool{false, false, true}, asked)
+	require.Zero(t, n.called("/asks"))
+
+	const next = "did:dimo:vehasks3"
+	require.Equal(t, http.StatusForbidden, subscribe(made.ID, next))
+	require.Equal(t, http.StatusForbidden, subscribe(made.ID, next))
+	require.Len(t, n.tc.OrgHost.Asked(did), 4, "asked once, and remembered")
+	n.tc.OrgHost.SetAccess(did, true)
+	require.Eventually(t, func() bool { return subscribe(made.ID, next) == http.StatusCreated }, access.DefaultRefusalTTL+5*time.Second, 200*time.Millisecond)
+
+	// The deliveries' refusal is there still, and the API doesn't answer from it.
+	before := len(n.tc.OrgHost.Asked(did))
+	n.send(car, vss.SignalData{Name: "speed", Timestamp: time.Now(), ValueNumber: 6})
+	require.Len(t, n.tc.OrgHost.Asked(did), before)
+	require.Zero(t, n.called("/asks"))
+	require.Equal(t, http.StatusCreated, subscribe(other.ID, car))
 }
 
 // One owner has a hundred webhooks at addresses that never answer, and readings for

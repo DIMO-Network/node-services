@@ -1817,8 +1817,11 @@ func TestRepository_LateDeliveryOutcomes(t *testing.T) {
 			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
 		}
 		assert.Equal(t, StatusDisabled, after(t, sent).Status)
-		require.NoError(t, repo.ResetTriggerFailureCount(ctx, sent))
-		assert.Equal(t, StatusDisabled, after(t, sent).Status)
+		for _, failures := range []int{0, 2} {
+			change(t, repo, sent, func(row *models.Trigger) { row.FailureCount = failures })
+			require.NoError(t, repo.ResetTriggerFailureCount(ctx, sent))
+			assert.Equal(t, StatusDisabled, after(t, sent).Status)
+		}
 	})
 
 	t.Run("given another URL", func(t *testing.T) {

@@ -188,6 +188,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 				PerHostBurst:         settings.Dispatcher.PerHostBurst,
 				HostBreakerThreshold: settings.Dispatcher.HostBreakerThreshold,
 				BreakerCooldown:      settings.Dispatcher.BreakerCooldown,
+				RecheckAfter:         settings.Dispatcher.RecheckAfter,
 			}, webhookSender, stateStore, auditQ, repo, logger).WithTriggerBreaker(triggerBreaker)
 			// Promote the dispatcher's per-pod limiter to a cluster-shared
 			// one when RATE_LIMIT_BUCKET is configured and reachable. KV
