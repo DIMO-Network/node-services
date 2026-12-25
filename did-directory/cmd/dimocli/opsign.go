@@ -276,6 +276,14 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *openingFile != "" {
+		// The file may open the commitment that the car gets, and dimocli's own record the one
+		// that it has. The record tells whether the controller changes, and nothing is lost
+		// without it but that: a warning is then given that need not be.
+		if own, err := openingsFor(cmp.Or(*didFlag, d), ""); err == nil {
+			openings = append(openings, own...)
+		}
+	}
 	if (op.PQReveal != nil || op.ControlReveal != nil) && op.Prev != nil {
 		// The rules would say so too, but not which of the reasons it is.
 		if err := view.sunset.open(t.now()); err != nil {
@@ -286,7 +294,7 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *openingFile != "" && p.before == nil && p.after == nil {
+	if *openingFile != "" && !p.fits(openings[0]) {
 		return fmt.Errorf("--opening-file: the opening in %s fits neither the control commitment that the car has nor the one it gets", signui.Name(*openingFile))
 	}
 	if p.from = *offline; view.partial {

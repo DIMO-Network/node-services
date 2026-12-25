@@ -80,6 +80,15 @@ func (r *registryView) controllerOf(ctx context.Context, commitment *string, ope
 	return c, nil
 }
 
+// fits reports whether o opens the commitment that the car has, or the one it gets.
+func (p *proposal) fits(o control.Opening) bool {
+	commitments := []*string{p.op.ControlCommitment}
+	if p.head != nil {
+		commitments = append(commitments, p.head.Operation.ControlCommitment)
+	}
+	return slices.ContainsFunc(commitments, func(c *string) bool { return c != nil && control.Verify(*c, o) == nil })
+}
+
 func (c *carController) String() string { return signui.Quote(c.did) + ",\n" + c.what }
 
 func className(s did.State) string {
@@ -414,7 +423,7 @@ func (p *proposal) warnings(now time.Time) []string {
 	case was == did.StateLocked && (is == did.StateCommitted || is == did.StateClassical):
 		warn("this unlocks the DID: it goes from class L to " + string(is) + ". " + p.afterUnlock(now, is, car))
 	}
-	if car && is == did.StateLocked && was != did.StateLocked {
+	if car && is == did.StateLocked && (was != did.StateLocked || !p.keepsController()) {
 		p.warnController(warn)
 	}
 	if is == did.StateLocked && distinct(op.RotationKeys) == 1 {
@@ -538,14 +547,19 @@ func (p *proposal) warnStranded(now time.Time, was did.State, warn, note func(st
 	default:
 		when = "it is not known here whether the sunset has passed. If it has,"
 	}
-	if sunset.phase(now) != sunsetPassed && was == did.StateCommitted {
+	keeps := p.keepsController()
+	if sunset.phase(now) != sunsetPassed && was == did.StateCommitted && keeps {
 		return // It is so for the car already.
 	}
 	const only = " only the car's controller can change a car with classical keys, "
 	const lost = " If it has no post-quantum key and no commitment, nobody can ever change this car again."
 	switch {
 	case p.after == nil:
-		warn(when + only + "and nobody has checked that it can." + lost +
+		whose := "the controller's"
+		if !keeps {
+			whose = "the new controller's"
+		}
+		warn(when + only + "and " + whose + " class can't be checked." + lost +
 			" The registry does not know who the controller is: the opening of the control commitment tells (--opening-file).")
 	case p.after.unasked:
 		warn(when+only+"and nobody has checked that it can."+lost+" The controller is", p.after.String())
@@ -555,6 +569,20 @@ func (p *proposal) warnStranded(now time.Time, was did.State, warn, note func(st
 		warn("nobody could ever change this car again. "+strings.ToUpper(when[:1])+when[1:]+only+
 			"and this one has no post-quantum key and no commitment:", p.after.String())
 	}
+}
+
+// keepsController reports that the car has the controller it had. A transfer and a move
+// are there to change it, and any other commitment can be to somebody else, so then it
+// takes both openings to know.
+func (p *proposal) keepsController() bool {
+	if p.before != nil && p.after != nil {
+		return p.before.did == p.after.did
+	}
+	if p.head == nil || p.op.Type == did.OpTypeTransfer || p.op.Type == did.OpTypeMove {
+		return false
+	}
+	was, is := p.head.Operation.ControlCommitment, p.op.ControlCommitment
+	return was != nil && is != nil && *was == *is
 }
 
 // newController says who controls the car once the operation counts.

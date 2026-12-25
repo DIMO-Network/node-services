@@ -194,6 +194,12 @@ Services
 
 None, before it or after: commitments, verification methods, other names
 
+WARNING: nobody has checked that the car's controller is locked. A locked car
+is only as strong as its controller: whoever takes the controller with its
+classical key before the sunset has this car after it. Lock the controller
+first. The registry does not know who that is: the opening of the control
+commitment tells (--opening-file).
+
 WARNING: one rotation key is left. If it is lost, only the car's controller can
 change the car, and only after the sunset.
 
@@ -678,7 +684,7 @@ func TestOpSignWarns(t *testing.T) {
 			op := w.next(w.car)
 			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
 			return w.car, op
-		}, want: []string{"nobody has checked that\nit can", "--opening-file"}},
+		}, want: []string{"the controller's class can't be checked", "--opening-file"}},
 		"a car unlocked late, its controller L": {late: true, op: func(w *world) (string, *did.Operation) {
 			op := w.next(w.car)
 			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
@@ -705,7 +711,7 @@ func TestOpSignWarns(t *testing.T) {
 			op := w.next(w.car)
 			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
 			return w.car, op
-		}, want: []string{"the sunset is at 2027-03-01T13:00:00Z", "nobody has checked that it can"}, absent: []string{"nobody could ever"}},
+		}, want: []string{"the sunset is at 2027-03-01T13:00:00Z", "the controller's class can't be checked"}, absent: []string{"nobody could ever"}},
 		"a person's tombstone": {op: func(w *world) (string, *did.Operation) {
 			prev := w.head(w.l).CID
 			return w.l, &did.Operation{Type: did.OpTypeTombstone, Prev: &prev}
@@ -791,6 +797,133 @@ func TestOpSignWarnsWhenTheSunsetIsUnknown(t *testing.T) {
 			assert.Contains(t, sign(classical, true), "nobody could ever change this car again")
 		}
 	}
+}
+
+// What a car depends on is its controller. An operation that gives it another one is
+// warned about as one that changes the car's own keys is, also where the car's class stays.
+func TestOpSignWarnsOfTheNewController(t *testing.T) {
+	r := newRig(t)
+	commit, err := pqcommit.Commit(pqKey(t, 9).DIDKey(), strings.Repeat("A", 43))
+	require.NoError(t, err)
+	c, k, l := r.person(walletOf(t, 0x11)), r.person(walletOf(t, 0x12), commit), r.lockedPerson(pqKey(t, 1))
+	custody := walletOf(t, 0x21)
+	classical, wasC := r.car(custody, l)
+	ofC, _ := r.car(custody, c)
+	locked, _ := r.car(pqKey(t, 2), l)
+	lockedOfC, _ := r.car(pqKey(t, 4), c)
+	r.sunsetIn(time.Hour)
+
+	const (
+		stranded  = "nobody could ever change this car again"
+		unchecked = "the new controller's class can't be checked"
+		notLocked = "the car's controller is not locked"
+		whoever   = "nobody has checked that the car's controller is locked"
+	)
+	none := []string{stranded, unchecked, "nobody can ever change this car again", "only the car's controller can change"}
+	for name, tc := range map[string]struct {
+		car, typ, to string
+		opening      bool // of the new commitment
+		want, absent []string
+	}{
+		"K to K, a transfer to a controller C":      {classical, did.OpTypeTransfer, c, true, []string{stranded, "class C (classical)"}, []string{unchecked}},
+		"K to K, a move to a controller C":          {classical, did.OpTypeMove, c, true, []string{stranded, "class C (classical)"}, []string{unchecked}},
+		"K to K, a transfer to a controller K":      {classical, did.OpTypeTransfer, k, true, []string{"only once it has revealed a post-quantum key"}, []string{stranded, unchecked}},
+		"K to K, a transfer to a controller L":      {classical, did.OpTypeTransfer, l, true, nil, none},
+		"K to K, a transfer to nobody knows whom":   {classical, did.OpTypeTransfer, c, false, []string{unchecked, "nobody can ever change this car again"}, []string{stranded}},
+		"K to K, a move to nobody knows whom":       {classical, did.OpTypeMove, c, false, []string{unchecked}, []string{stranded}},
+		"K to K, a revocation, the same controller": {ofC, did.OpTypeRevokeSince, c, true, nil, none},
+		"K to K, a revocation that names another":   {classical, did.OpTypeRevokeSince, c, true, []string{stranded}, []string{unchecked}},
+		"K to K, a revocation, no opening":          {ofC, did.OpTypeRevokeSince, c, false, []string{unchecked}, []string{stranded}},
+		"K to K, an update":                         {classical, did.OpTypeCreate, "", false, nil, none},
+		"L to L, a transfer to a controller C":      {locked, did.OpTypeTransfer, c, true, []string{notLocked}, []string{whoever}},
+		"L to L, a move to a controller K":          {locked, did.OpTypeMove, k, true, []string{notLocked}, []string{whoever}},
+		"L to L, a transfer to nobody knows whom":   {locked, did.OpTypeTransfer, c, false, []string{whoever}, []string{notLocked}},
+		"L to L, a transfer to a controller L":      {locked, did.OpTypeTransfer, l, true, nil, []string{notLocked, whoever}},
+		"L to L, an update":                         {locked, did.OpTypeCreate, "", false, nil, []string{notLocked, whoever}},
+		"L to L, an update, the controller C":       {lockedOfC, did.OpTypeCreate, "", false, nil, []string{notLocked, whoever}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What dimocli keeps of a car is the opening of its present era.
+			for car, controller := range map[string]string{classical: l, ofC: c, locked: l, lockedOfC: c} {
+				o := wasC
+				o.Controller = controller
+				require.NoError(t, SaveOpening(car, o))
+			}
+			op := r.next(tc.car)
+			at, era := r.now().Format(time.RFC3339), uint64(1)
+			if tc.typ == did.OpTypeMove {
+				era = 0
+			}
+			o := opening(tc.to, era, 7)
+			if tc.typ != did.OpTypeCreate {
+				op.Type, op.EffectiveAt, op.ControlCommitment = tc.typ, &at, commitTo(t, o)
+			}
+			if tc.typ == did.OpTypeTransfer { // The seller keeps no key.
+				op.RotationKeys = []string{walletOf(t, 0x31).DIDKey()}
+				if tc.car == locked {
+					op.RotationKeys = []string{pqKey(t, 3).DIDKey()}
+				}
+			}
+			if tc.typ == did.OpTypeRevokeSince {
+				op.RevokeSince = &[]string{r.now().Add(-time.Minute).Format(time.RFC3339)}[0]
+			}
+			if tc.typ == did.OpTypeCreate {
+				op.AlsoKnownAs = []string{"at://new"}
+			}
+			key := keyFilePath(tc.car)
+			switch tc.car {
+			case locked:
+				key = r.pqFile(2)
+			case lockedOfC:
+				key = r.pqFile(4)
+			}
+			args := r.signOp(tc.car, op, "--key-file", key, "--yes")
+			if tc.opening {
+				args = append(args, "--opening-file", r.file("new.json", o))
+			}
+			for _, unknown := range []bool{false, true} {
+				if unknown {
+					r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+						if req.URL.Path == "/health" {
+							_ = json.NewEncoder(w).Encode(map[string]string{"network": did.NetworkProd, "pqSunset": "unknown"})
+						}
+						return req.URL.Path == "/health"
+					})
+					defer r.onRequest(nil)
+				}
+				res := r.ok(args...)
+				for _, want := range tc.want {
+					shows(t, res.stderr, want, "unknown: %v", unknown)
+				}
+				for _, absent := range tc.absent {
+					showsNot(t, res.stderr, absent, "unknown: %v", unknown)
+				}
+			}
+		})
+	}
+}
+
+// dimocli's own record is a help beside an --opening-file, and never stands in for it.
+func TestOpSignWithBothOpenings(t *testing.T) {
+	r := newRig(t)
+	c := r.person(walletOf(t, 0x11))
+	car, was := r.car(walletOf(t, 0x21), c)
+	require.NoError(t, SaveOpening(car, was))
+	r.sunsetIn(time.Hour)
+	op := r.next(car)
+	at, since, is := r.now().Format(time.RFC3339), r.now().Add(-time.Minute).Format(time.RFC3339), opening(c, 1, 7)
+	op.Type, op.EffectiveAt, op.RevokeSince, op.ControlCommitment = did.OpTypeRevokeSince, &at, &since, commitTo(t, is)
+	sign := func(o control.Opening) []string {
+		return r.signOp(car, op, "--key-file", keyFilePath(car), "--yes", "--opening-file", r.file("o.json", o))
+	}
+	const stranded = "nobody could ever change this car again"
+	shown := r.ok(sign(is)...).stderr
+	showsNot(t, shown, stranded, "the controller is the one it was")
+	shows(t, shown, "to "+signui.Quote(c)+", class C (classical), says the directory adds", "both are shown")
+	r.refused(sign(opening(c, 1, 8)), "fits neither the control commitment that the car has nor the one it gets")
+
+	require.NoError(t, os.WriteFile(openingFilePath(car), []byte("{"), 0o600))
+	shows(t, r.ok(sign(is)...).stderr, stranded)
 }
 
 // Whoever writes the operation chooses its strings, and must not choose what the
