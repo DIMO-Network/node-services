@@ -944,12 +944,15 @@ func (m *Maintainer) cleanup(ctx context.Context, call string) (int, error) {
 	return m.execCount(ctx, call)
 }
 
+// globLiteral writes a path so that glob takes each character of it for itself.
+var globLiteral = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
+
 // forgetMissingFiles takes the files that aren't in the storage any more off the list of
 // those that wait for their deletion, and returns how many. It does nothing outside of
 // Google's storage. Names are unique (ducklake-<uuid>), so they are compared without
 // their folders. Those that a backfill registered where they were have a whole path, and
-// are looked for there. Where the list of the storage has no file at all, the data path
-// is wrong and not empty.
+// are looked for there, whatever the folder is called. Where the list of the storage has
+// no file at all, the data path is wrong and not empty.
 func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
 	if !gcsauth.IsGCSPath(l.dataPath) {
 		return 0, nil
@@ -957,7 +960,7 @@ func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
 	const waiting = "__ducklake_metadata_lake.ducklake_files_scheduled_for_deletion"
 	data := strings.TrimSuffix(l.dataPath, "/") + "/"
 	patterns := []string{sqlString(data + "**")}
-	rows, err := l.db.QueryContext(ctx, "SELECT DISTINCT regexp_replace(path, '[^/]*$', '*') FROM "+waiting+" WHERE NOT path_is_relative")
+	rows, err := l.db.QueryContext(ctx, "SELECT DISTINCT regexp_replace(path, '[^/]*$', '') FROM "+waiting+" WHERE NOT path_is_relative")
 	if err != nil {
 		return 0, fmt.Errorf("files that are gone already: %w", err)
 	}
@@ -967,7 +970,7 @@ func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
 		if err := rows.Scan(&folder); err != nil {
 			return 0, fmt.Errorf("files that are gone already: %w", err)
 		}
-		patterns = append(patterns, sqlString(folder))
+		patterns = append(patterns, sqlString(globLiteral.Replace(folder)+"*"))
 	}
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("files that are gone already: %w", err)

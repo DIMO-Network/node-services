@@ -214,6 +214,13 @@ func TestGCSBearer_ErasureOutlivesItsToken(t *testing.T) {
 // the database went back. In the worst case it calls that an error. din must get over it
 // by itself: DuckLake takes no file off its list then, and would fail in every cycle.
 func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
+	// A folder's name can have what a pattern takes for more than itself.
+	for _, folder := range []string{"history", "hist[1]", "a*b?"} {
+		t.Run(folder, func(t *testing.T) { cleanupOfAFileThatIsGone(t, folder) })
+	}
+}
+
+func cleanupOfAFileThatIsGone(t *testing.T, folder string) {
 	const bucket = "din-gcs-gone"
 	ctx := t.Context()
 	endpoint := s3test.Start(t, bucket)
@@ -224,7 +231,7 @@ func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
 	pass := httputil.NewSingleHostReverseProxy(must(url.Parse(proxy.URL)))
 	var complaints, refused atomic.Int32
 	remove := func(key string) bool {
-		if key == "history/refused.parquet" && refused.Add(1) == 1 {
+		if key == folder+"/refused.parquet" && refused.Add(1) == 1 {
 			return false
 		}
 		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
@@ -309,10 +316,10 @@ func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
 	// Two that a backfill registered where they were, outside of the data path. The first
 	// try deletes one, and the storage refuses the other.
 	for i, name := range []string{"x", "refused"} {
-		_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String("history/" + name + ".parquet"), Body: strings.NewReader("x")})
+		_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(folder + "/" + name + ".parquet"), Body: strings.NewReader("x")})
 		require.NoError(t, err)
 		_, err = lk.DB().ExecContext(ctx, `INSERT INTO __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
-			VALUES (?, ?, false, now() - INTERVAL 1 DAY)`, 100000+i, "gs://"+bucket+"/history/"+name+".parquet")
+			VALUES (?, ?, false, now() - INTERVAL 1 DAY)`, 100000+i, "gs://"+bucket+"/"+folder+"/"+name+".parquet")
 		require.NoError(t, err)
 	}
 	require.NoError(t, cycle(-1))
