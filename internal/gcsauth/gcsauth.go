@@ -11,8 +11,9 @@
 // A new token reaches the next transaction, not the one that runs: DuckDB looks secrets
 // up as they were when the transaction began, so httpfs' own retry after a 401 finds the
 // old token again. A statement that outlives its token fails, and only a new transaction
-// can succeed. A token lives for an hour, but the metadata server can hand out one with a
-// few minutes left. So work that can take long must go in parts, each a transaction of
+// can succeed. A token lives for an hour, but the metadata server hands out the same one
+// until about four minutes before its end, so a transaction can begin with one that has
+// three minutes left. So work that can take long must go in parts, each a transaction of
 // its own, that are tried again when they fail.
 package gcsauth
 
@@ -37,9 +38,14 @@ const (
 	// ScopeReadOnly is for callers that only read.
 	ScopeReadOnly = "https://www.googleapis.com/auth/devstorage.read_only"
 
-	// earlyExpiry makes a cached token count as expired this long before its
-	// real expiry, so the replacement is in DuckDB before GCS starts refusing the
-	// old one. Metadata-server tokens live about an hour.
+	// earlyExpiry makes a cached token count as expired this long before its real
+	// expiry: from then on the source is asked at every look. When it has another one
+	// is up to the source. The metadata server of GKE answers with the same token until
+	// about four minutes before its end (x/oauth2 itself asks it 3m45s early, "the
+	// shortest MDS cache is currently 4 minutes"), and Run looks once a minute, so
+	// there DuckDB gets the replacement when the old token has three to four minutes
+	// left, not ten. A source that makes a token whenever it is asked gives all ten.
+	// Metadata-server tokens live about an hour.
 	earlyExpiry = 10 * time.Minute
 	// DefaultInterval is how often Run checks for a new token.
 	DefaultInterval = time.Minute
@@ -109,7 +115,7 @@ func New(ctx context.Context, opts Options) (*Secret, error) {
 	return s, nil
 }
 
-// token returns the current access token, fetching a new one when the cached
+// token returns the current access token, asking the source when the cached
 // one is inside its early-expiry window.
 func (s *Secret) token() (string, error) {
 	tok, err := s.ts.Token()
