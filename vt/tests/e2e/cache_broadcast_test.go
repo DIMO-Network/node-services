@@ -16,8 +16,6 @@ type recordingRefresher struct {
 	count atomic.Uint64
 }
 
-func (r *recordingRefresher) InvalidateTrigger(string) {}
-
 func (r *recordingRefresher) ScheduleRefreshSilent(context.Context) {
 	r.count.Add(1)
 }
@@ -47,7 +45,7 @@ func TestCacheBroadcast(t *testing.T) {
 	// publish; without this the publish can race ahead of subscription setup.
 	require.NoError(t, subConn.Flush())
 
-	require.NoError(t, notifier.Notify(t.Context(), "wh-1", "update"))
+	require.NoError(t, notifier.Notify(t.Context()))
 	require.NoError(t, pubConn.Flush())
 
 	require.Eventually(t, func() bool { return refresher.count.Load() == 1 }, 2*time.Second, 10*time.Millisecond, "refresher should receive the notification")

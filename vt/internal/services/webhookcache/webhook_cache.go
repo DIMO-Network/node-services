@@ -47,12 +47,12 @@ type Repository interface {
 // can invalidate their own caches in milliseconds instead of waiting for
 // the periodic poll. Set via SetNotifier when NATS is configured.
 type Notifier interface {
-	Notify(ctx context.Context, webhookID string, op string) error
+	Notify(ctx context.Context) error
 }
 
 type noopNotifier struct{}
 
-func (noopNotifier) Notify(context.Context, string, string) error { return nil }
+func (noopNotifier) Notify(context.Context) error { return nil }
 
 // WebhookCache is an in-memory map: assetDID -> signal name -> []*Webhook.
 //
@@ -84,7 +84,7 @@ type WebhookCache struct {
 
 	// compiled is the shared {trigger row, CEL program} cache keyed by
 	// trigger ID. Owned by mu (read under RLock for build-time lookup,
-	// write under Lock for refresh + targeted invalidation). nil program
+	// write under Lock for refresh). nil program
 	// entries are never stored - compile failures are skipped at fetch
 	// time. The dispatch path doesn't read this map; it only reads the
 	// `webhooks` map populated from it.
@@ -108,22 +108,6 @@ func NewWebhookCache(repo Repository, settings *config.Settings) *WebhookCache {
 		buildWorkers: workers,
 		notifier:     noopNotifier{},
 	}
-}
-
-// InvalidateTrigger drops a single trigger from the compiled-program cache
-// so the next rebuild recompiles it. Called by the cachebroadcast subscriber
-// when a remote replica's CRUD broadcast carries a specific webhook ID.
-//
-// Does NOT trigger an immediate rebuild - the caller decides cadence via
-// ScheduleRefreshSilent. Keep these methods orthogonal so a burst of
-// CRUDs collapses into one rebuild after the debounce window.
-func (wc *WebhookCache) InvalidateTrigger(triggerID string) {
-	if triggerID == "" {
-		return
-	}
-	wc.mu.Lock()
-	delete(wc.compiled, triggerID)
-	wc.mu.Unlock()
 }
 
 // SetNotifier wires the cache to publish a "config changed" event on
@@ -196,7 +180,7 @@ func (wc *WebhookCache) ScheduleRefreshSilent(ctx context.Context) {
 
 func (wc *WebhookCache) scheduleRefresh(ctx context.Context, broadcast bool) {
 	if broadcast && wc.notifier != nil {
-		if err := wc.notifier.Notify(ctx, "", "any"); err != nil {
+		if err := wc.notifier.Notify(ctx); err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("cache invalidate publish failed; relying on poll")
 		}
 	}

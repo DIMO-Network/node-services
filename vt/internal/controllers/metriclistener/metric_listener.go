@@ -27,7 +27,6 @@ type TriggerEvaluator interface {
 
 type WebhookCache interface {
 	GetWebhooks(vehicleDID string, service string, metricName string) []*webhookcache.Webhook
-	ScheduleRefresh(ctx context.Context)
 }
 
 // WebhookDispatcher is the sink for evaluated triggers. The production

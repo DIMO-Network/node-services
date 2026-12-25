@@ -20,7 +20,6 @@ type staticCache struct {
 }
 
 func (c *staticCache) GetWebhooks(string, string, string) []*webhookcache.Webhook { return c.webhooks }
-func (c *staticCache) ScheduleRefresh(context.Context)                            {}
 
 // captureEvaluator records the SignalEvaluationData pointers it is handed so
 // tests can assert what the listener wires into the fanout. Mutex-guarded:

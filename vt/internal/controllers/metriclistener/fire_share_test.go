@@ -17,7 +17,6 @@ import (
 type hooksByMetric map[string][]*webhookcache.Webhook
 
 func (h hooksByMetric) GetWebhooks(_, _, metric string) []*webhookcache.Webhook { return h[metric] }
-func (hooksByMetric) ScheduleRefresh(context.Context)                           {}
 
 // byOwner fires the webhooks of every owner but those with a result here.
 type byOwner map[string]triggerevaluator.TriggerEvaluationResult
