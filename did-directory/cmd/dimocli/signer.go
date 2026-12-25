@@ -24,6 +24,9 @@ type fileSigner struct {
 	didkey.Signer
 	key *ecdsa.PrivateKey
 	k1  *secp256k1.PrivateKey
+	// seed is an ML-DSA key's, for the salts that come from it. It is in a key file
+	// that a person named, never the keystore key of a DID.
+	seed []byte
 }
 
 func newFileSigner(key *ecdsa.PrivateKey) (*fileSigner, error) {
@@ -203,6 +206,11 @@ func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current
 		s, err := loadSigner(didStr)
 		if err != nil {
 			return nil, fmt.Errorf("loading key: %w", err)
+		}
+		if s.seed != nil {
+			// None of the commands that come here knows what a change means for a
+			// locked DID, such as that a car it unlocks may be lost after the sunset.
+			return nil, errors.New("the keystore holds an ML-DSA key for this DID, and this command signs with classical keys alone: use dimocli op sign")
 		}
 		return s, nil
 	}

@@ -1,0 +1,447 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/kmssigner"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/operation"
+)
+
+// signTool runs `dimocli op` and `dimocli pq`. What a person has to read goes to
+// stderr, warnings and questions always, and stdout has what is for another program.
+type signTool struct {
+	prompt         signui.Prompt
+	stdout, stderr io.Writer
+	now            func() time.Time
+	kms            func(ctx context.Context, region string) (kmssigner.API, error)
+}
+
+func newSignTool() *signTool {
+	return &signTool{prompt: signui.Stdin(os.Stderr), stdout: os.Stdout, stderr: os.Stderr, now: time.Now, kms: awsKMS}
+}
+
+// errBadFlags is a command line that the flag package has refused and explained.
+var errBadFlags = errors.New("bad flags")
+
+// exitWith ends dimocli if err is one: with 2 for bad flags, as every command does, and
+// with what fatal gives otherwise.
+func exitWith(err error) {
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+	case errors.Is(err, errBadFlags):
+		os.Exit(2)
+	default:
+		fatal(err)
+	}
+}
+
+// note writes to stderr. If that is gone, nobody can be told.
+func (t *signTool) note(format string, args ...any) { _, _ = fmt.Fprintf(t.stderr, format, args...) }
+
+// say writes to stdout what a command has done.
+func (t *signTool) say(format string, args ...any) error {
+	_, err := fmt.Fprintf(t.stdout, format, args...)
+	return err
+}
+
+// flags is a command's flag set. usage is what -h shows above the flags.
+func (t *signTool) flags(name, usage string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(t.stderr)
+	fs.Usage = func() {
+		t.note("Usage: dimocli %s %s\n", name, usage)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+// parseOne parses a command's flags and its one argument, which may stand before them
+// or after. what names the argument.
+func parseOne(fs *flag.FlagSet, args []string, what string) (string, error) {
+	var found []string
+	for {
+		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+			return "", err
+		} else if err != nil {
+			return "", errBadFlags
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		found, args = append(found, fs.Arg(0)), fs.Args()[1:]
+	}
+	if len(found) != 1 {
+		return "", fmt.Errorf("%s takes %s, and nothing else without a flag: %d given", fs.Name(), what, len(found))
+	}
+	return found[0], nil
+}
+
+func (t *signTool) directory(server string) *client.Client {
+	c := client.New(server)
+	c.SetVerbose(isVerbose())
+	return c
+}
+
+// propose prepares op, an operation on d, for the key signer. It sets what the signature
+// covers besides what the caller chose, so that what is shown is what is signed, and
+// runs the registry's own rules.
+func (t *signTool) propose(ctx context.Context, view *registryView, d string, op *did.UnsignedOperation, signer string, alg string, openings []control.Opening) (*proposal, error) {
+	final := *op
+	final.Alg = alg
+	if final.AlsoKnownAs == nil {
+		final.AlsoKnownAs = []string{} // As operation.Sign writes it.
+	}
+	p := &proposal{view: view, did: d, whose: d, op: &final, signer: signer}
+	if err := view.preview(ctx, d, p.op, signer, t.now()); err != nil {
+		if errors.Is(err, did.ErrNoKeyForAlg) || errors.Is(err, did.ErrBadSignature) {
+			return nil, notYours(ctx, p, err)
+		}
+		return nil, err
+	}
+
+	var err error
+	if p.head, err = view.head(ctx, d); err != nil {
+		return nil, err
+	}
+	if r := final.ControlReveal; r != nil {
+		openings = append(slices.Clone(openings), control.Opening{Controller: r.Controller, Era: r.Era, Salt: r.Salt})
+	}
+	if p.after, err = view.controllerOf(ctx, final.ControlCommitment, openings); err != nil {
+		return nil, err
+	}
+	if p.head == nil || !p.head.Operation.IsControlled() {
+		return p, nil
+	}
+	if p.before, err = view.controllerOf(ctx, p.head.Operation.ControlCommitment, openings); err != nil {
+		return nil, err
+	}
+	eras, err := view.eras(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if cur := eras.Current(); cur != nil && !view.partial {
+		p.era, p.eraOK = cur.Number, true
+	}
+	return p, nil
+}
+
+// notYours says which keys can sign p's operation, when the signer's is none of them, as
+// err says.
+func notYours(ctx context.Context, p *proposal, err error) error {
+	head, _, _, headErr := p.view.Head(ctx, p.did)
+	if headErr != nil {
+		return err
+	}
+	able, _, ableErr := did.AuthorizedKeys(ctx, p.view, head, p.op.Signed(p.op.Alg, ""))
+	if ableErr != nil {
+		return err
+	}
+	return explained{fmt.Sprintf("the key %s can't sign this operation. It takes one of these:\n  %s",
+		signui.DescribeKey(p.signer), strings.Join(keys(able), "\n  ")), err}
+}
+
+// show writes the operation and what it does to stderr.
+func (t *signTool) show(p *proposal) error {
+	text, err := p.describe(t.now())
+	if err != nil {
+		return err
+	}
+	t.note("%s", text)
+	return nil
+}
+
+// sign signs what was shown, and nothing else, and runs the registry's rules on the
+// result.
+func (t *signTool) sign(ctx context.Context, p *proposal, signer opSigner) (*did.Operation, error) {
+	shown, err := p.op.Signed(p.op.Alg, "").SigningBytes()
+	if err != nil {
+		return nil, err
+	}
+	op, err := operation.Sign(ctx, signer, p.op)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := op.SigningBytes()
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(shown, signed) || signer.DIDKey() != p.signer {
+		return nil, errors.New("what was signed is not what was shown: the signature is thrown away")
+	}
+	if err := p.view.check(ctx, p.did, op, t.now()); err != nil {
+		return nil, fmt.Errorf("the operation just signed does not pass: %w", err)
+	}
+	return op, nil
+}
+
+func runOp(args []string) { exitWith(newSignTool().op(context.Background(), args)) }
+
+func (t *signTool) op(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "sign" {
+		return errors.New("dimocli op has one command: op sign (-h lists its flags)")
+	}
+	return t.opSign(ctx, args[1:])
+}
+
+const opSignUsage = `(--kms-key <arn> | --key-file <file>) [--did <did>] [flags] <op.json>
+
+Shows what an operation on a DID does, in words, asks, and signs exactly that with your
+own key. DIMO hands you operations to sign, never a hash: a hash shows nothing of what
+it stands for, and this command makes it from the operation it has shown.
+
+The signed operation goes to stdout, or to --out. Nothing is submitted.
+`
+
+// maxOpFile bounds the file with an operation. The registry takes no body longer than
+// this.
+const maxOpFile = 4 * did.MaxOperationBytes
+
+// opSign is how a customer signs an operation with a key that DIMO does not hold.
+func (t *signTool) opSign(ctx context.Context, args []string) error {
+	fs := t.flags("op sign", opSignUsage)
+	server := fs.String("server", defaultServer(), "directory server URL")
+	didFlag := fs.String("did", "", "the DID that the operation is about. An operation does not say so itself, unless it makes the DID")
+	key := bindSignerFlags(fs, "the key that signs")
+	offline := fs.String("offline-head", "", "do not ask the registry, and take the operation in this file as the one that <op.json> follows")
+	openingFile := fs.String("opening-file", "", "the opening of a car's control commitment, to show who controls the car (default: dimocli's own record)")
+	out := fs.String("out", "", "write the signed operation to this new file, 0600, and not to stdout")
+	yes := fs.Bool("yes", false, "sign without asking")
+	path, err := parseOne(fs, args, "one file with an operation")
+	if err != nil {
+		return err
+	}
+	if err := key.check(); err != nil {
+		return err
+	}
+	if *out != "" {
+		if err := checkNoFile(*out); err != nil {
+			return fmt.Errorf("--out: %w", err)
+		}
+	}
+	op, err := readOperation(path)
+	if err != nil {
+		return err
+	}
+
+	signer, err := t.open(ctx, key)
+	if err != nil {
+		return err
+	}
+	view, d, err := t.subject(ctx, *server, *didFlag, *offline, op, signer)
+	if err != nil {
+		return err
+	}
+	openings, err := openingsFor(cmp.Or(*didFlag, d), *openingFile)
+	if err != nil {
+		return err
+	}
+	if (op.PQReveal != nil || op.ControlReveal != nil) && op.Prev != nil {
+		// The rules would say so too, but not which of the reasons it is.
+		if err := view.sunset.open(t.now()); err != nil {
+			return err
+		}
+	}
+	p, err := t.propose(ctx, view, d, op.ToUnsigned(), signer.DIDKey(), signer.Algorithm(), openings)
+	if err != nil {
+		return err
+	}
+	if *openingFile != "" && p.before == nil && p.after == nil {
+		return fmt.Errorf("--opening-file: the opening in %s fits neither the control commitment that the car has nor the one it gets", *openingFile)
+	}
+	if p.from = *offline; view.partial {
+		p.whose = fmt.Sprintf("not known: %s does not say whose operation it is", *offline)
+		if *didFlag != "" {
+			p.whose = fmt.Sprintf("%s, as you say: %s does not tell", *didFlag, *offline)
+		}
+	}
+	if op.Alg != "" && op.Alg != signer.Algorithm() {
+		p.notes = append(p.notes, fmt.Sprintf("NOTE: %s names the algorithm %s. The key that signs is an %s one, so the operation will name that.",
+			path, quote(op.Alg), signer.Algorithm()))
+	}
+	if err := t.show(p); err != nil {
+		return err
+	}
+	if err := t.prompt.Confirm(*yes, "Sign this operation?"); err != nil {
+		return err
+	}
+	signed, err := t.sign(ctx, p, signer)
+	if err != nil {
+		return err
+	}
+	text, err := json.Marshal(signed)
+	if err != nil {
+		return err
+	}
+	if *out == "" {
+		t.note("Signed. Nothing was submitted.\n")
+		return t.say("%s\n", text)
+	}
+	if err := createFile(*out, append(text, '\n')); err != nil {
+		return fmt.Errorf("--out: %w", err)
+	}
+	t.note("Signed, in %s. Nothing was submitted.\n", *out)
+	return nil
+}
+
+// readOperation reads the file with an operation, signed or not, as strictly as the
+// registry would: a field that is misspelled would otherwise vanish, and be missing from
+// what is shown.
+func readOperation(path string) (*did.Operation, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxOpFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxOpFile {
+		return nil, fmt.Errorf("%s: %w", path, did.ErrOperationTooLarge)
+	}
+	op, err := did.DecodeOperation(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s holds no operation that the registry would take: %w", path, err)
+	}
+	return op, nil
+}
+
+// unnamedDID stands for the DID of an --offline-head that does not say whose it is.
+const unnamedDID = "unnamed"
+
+// subject finds the DID that op is about, and what it changes. It refuses an operation
+// that does not follow the DID's latest one.
+func (t *signTool) subject(ctx context.Context, server, named, offline string, op *did.Operation, signer opSigner) (*registryView, string, error) {
+	if op.Prev == nil {
+		if offline != "" {
+			return nil, "", errors.New("the operation makes a DID, so there is none before it: --offline-head does not go with it")
+		}
+		// The DID is the hash of the operation, its alg included.
+		d, err := did.DeriveFromGenesis(op.ToUnsigned().Signed(signer.Algorithm(), ""))
+		if err != nil {
+			return nil, "", err
+		}
+		if named != "" && named != d {
+			return nil, "", fmt.Errorf("the operation makes %s, not %s", d, named)
+		}
+		view, err := viewRegistry(ctx, t.directory(server))
+		if err != nil {
+			return nil, "", err
+		}
+		if head, err := view.head(ctx, d); err != nil {
+			return nil, "", err
+		} else if head != nil {
+			return nil, "", fmt.Errorf("the operation makes %s, which exists", d)
+		}
+		return view, d, nil
+	}
+
+	var view *registryView
+	if offline != "" {
+		var err error
+		if view, named, err = offlineView(offline, named); err != nil {
+			return nil, "", err
+		}
+	} else {
+		if named == "" {
+			return nil, "", errors.New("the operation changes a DID and does not say which: give --did")
+		}
+		var err error
+		if view, err = viewRegistry(ctx, t.directory(server)); err != nil {
+			return nil, "", err
+		}
+		if _, err := view.live(ctx, named); err != nil {
+			return nil, "", err
+		}
+	}
+	head, err := view.head(ctx, named)
+	if err != nil {
+		return nil, "", err
+	}
+	if *op.Prev != head.CID {
+		return nil, "", fmt.Errorf("the operation follows %s, and the latest one is %s: it was made for a state that the DID has left. Have it made again",
+			quote(*op.Prev), head.CID)
+	}
+	return view, named, nil
+}
+
+// offlineView is the view of a machine that does not reach the registry, or must not: it
+// knows the operation in the file at path alone. It returns the DID, which only a genesis
+// tells.
+func offlineView(path, named string) (*registryView, string, error) {
+	head, err := readOperation(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("--offline-head: %w", err)
+	}
+	cid, err := did.ComputeCID(head)
+	if err != nil {
+		return nil, "", fmt.Errorf("--offline-head: %w", err)
+	}
+	if head.IsTombstone() {
+		return nil, "", fmt.Errorf("--offline-head: the operation in %s deactivates the DID, so nothing can follow it", path)
+	}
+	d, log := unnamedDID, []store.OperationRecord{{CID: cid, Operation: *head}}
+	if head.IsGenesis() {
+		if d, err = did.DeriveFromGenesis(head); err != nil {
+			return nil, "", fmt.Errorf("--offline-head: %w", err)
+		}
+		if named != "" && named != d {
+			return nil, "", fmt.Errorf("--offline-head: the operation in %s is of %s, not of %s", path, d, named)
+		}
+	} else if head.IsControlled() {
+		// The rules ask in what era a car is, and only the whole log tells. With a
+		// genesis in its place they judge the operation as far as the head goes.
+		stand := store.OperationRecord{Operation: did.Operation{Type: did.OpTypeCreate, ControlCommitment: head.ControlCommitment}}
+		log = append([]store.OperationRecord{stand}, log...)
+	}
+	log[0].DID, log[len(log)-1].DID = d, d
+	return &registryView{sunset: sunset{unknown: errNotAsked}, partial: d == unnamedDID,
+		logs: map[string][]store.OperationRecord{d: log}}, d, nil
+}
+
+// openingsFor returns the openings at hand for the car d: the one in the file at path or,
+// without a path, dimocli's own record, if there is one.
+func openingsFor(d, path string) ([]control.Opening, error) {
+	if path == "" {
+		o, err := LoadOpening(d)
+		if err != nil {
+			return nil, nil //nolint:nilerr // Without one the car's controller is not known, which is said.
+		}
+		return []control.Opening{*o}, nil
+	}
+	o, err := readOpening(path)
+	if err != nil {
+		return nil, fmt.Errorf("--opening-file: %w", err)
+	}
+	return []control.Opening{*o}, nil
+}
+
+// readOpening reads the opening of a car's control commitment from a file as
+// SaveOpening and `custody-proof --opening-file` write it.
+func readOpening(path string) (*control.Opening, error) {
+	data, err := readSecretFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var o control.Opening
+	if err := json.Unmarshal(data, &o); err != nil || o.Controller == "" || o.Salt == "" {
+		return nil, fmt.Errorf("%s holds no opening of a control commitment", path)
+	}
+	return &o, nil
+}

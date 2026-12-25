@@ -1,0 +1,268 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+)
+
+// registryView is what a command that signs knows of the registry: its network, its
+// sunset, and the logs of the DIDs that an operation is about, each read once, when it
+// is first asked for.
+//
+// It is as much of a store as handlers.Validator reads. So the registry's own rules
+// judge an operation here, before anybody signs it.
+type registryView struct {
+	store.Store                // nil: the Validator calls no method but those below
+	c           *client.Client // nil when the registry is not asked (--offline-head)
+	network     string
+	sunset      sunset
+	logs        map[string][]store.OperationRecord
+	partial     bool // the log is not whole: it has no genesis, so not the DID nor the eras
+}
+
+// viewRegistry asks c's directory for the network and the sunset.
+func viewRegistry(ctx context.Context, c *client.Client) (*registryView, error) {
+	network, err := c.Network(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading the directory's network: %w", err)
+	}
+	s, err := readSunset(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return &registryView{c: c, network: network, sunset: s, logs: map[string][]store.OperationRecord{}}, nil
+}
+
+// errNotAsked is an answer that only the registry has.
+var errNotAsked = errors.New("the registry is not asked with --offline-head")
+
+// log returns the operations of d, none if the registry holds no such DID.
+func (r *registryView) log(ctx context.Context, d string) ([]store.OperationRecord, error) {
+	if log, ok := r.logs[d]; ok {
+		return log, nil
+	}
+	if r.c == nil {
+		return nil, errNotAsked
+	}
+	log, err := fetchLog(ctx, r.c, d)
+	if err != nil && !errors.Is(err, client.ErrNotFound) {
+		return nil, err
+	}
+	r.logs[d] = log
+	return log, nil
+}
+
+// fetchLog reads the log of d and checks what makes it d's: the first operation hashes
+// to the DID, and each one names the hash of the one before. An operation that is shown
+// as following the last one, and whose prev is that hash, can then follow no other,
+// whatever the directory or whoever answers in its place has made up.
+//
+// Who signed the operations is not checked. The registry does that, and an operation
+// that follows a made-up one is good for nothing.
+func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.OperationRecord, error) {
+	raw, err := c.AuditLog(ctx, d)
+	if err != nil {
+		return nil, fmt.Errorf("reading the log of %s: %w", d, err)
+	}
+	log := make([]store.OperationRecord, 0, len(raw))
+	for i, text := range raw {
+		line, err := did.DecodeLine(text)
+		if err == nil && line.Op == nil {
+			err = errors.New("it is a registry entry")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("operation %d of %s is not one this dimocli can read: %w", i+1, d, err)
+		}
+		op := &line.Op.Operation
+		cid, err := did.ComputeCID(op)
+		if err != nil {
+			return nil, fmt.Errorf("operation %d of %s: %w", i+1, d, err)
+		}
+		if i == 0 {
+			if of, err := did.DeriveFromGenesis(op); err != nil || of != d {
+				return nil, fmt.Errorf("the directory answered for %s with the log of another DID", d)
+			}
+		} else if op.Prev == nil || *op.Prev != log[i-1].CID {
+			return nil, fmt.Errorf("the directory's log of %s has a gap: operation %d does not follow the one before", d, i+1)
+		}
+		log = append(log, store.OperationRecord{DID: d, CID: cid, Operation: *op, Seq: line.Op.Seq})
+	}
+	if len(log) == 0 {
+		return nil, fmt.Errorf("the directory has an empty log for %s", d)
+	}
+	head := &log[len(log)-1]
+	if head.Operation.IsTombstone() {
+		return log, nil // Nothing comes after it.
+	}
+	// The log can be a mirror's copy. This asks past that, and says what the head is now.
+	now, err := c.Data(ctx, d)
+	if err != nil {
+		return nil, fmt.Errorf("reading the state of %s: %w", d, err)
+	}
+	if now.CID != head.CID {
+		return nil, fmt.Errorf("the directory's log of %s is behind: it has just changed. Run it again in a moment", d)
+	}
+	return log, nil
+}
+
+// head returns the last record of d's log, nil if there is no such DID.
+func (r *registryView) head(ctx context.Context, d string) (*store.OperationRecord, error) {
+	log, err := r.log(ctx, d)
+	if err != nil || len(log) == 0 {
+		return nil, err
+	}
+	return &log[len(log)-1], nil
+}
+
+// live is head for a DID that a command is to change.
+func (r *registryView) live(ctx context.Context, d string) (*store.OperationRecord, error) {
+	if !did.CanExist(d) {
+		return nil, fmt.Errorf("%q is no did:dimo DID", d)
+	}
+	head, err := r.head(ctx, d)
+	switch {
+	case err != nil:
+		return nil, err
+	case head == nil:
+		return nil, fmt.Errorf("the directory holds no %s", d)
+	case head.Operation.IsTombstone():
+		return nil, fmt.Errorf("%s has been deactivated, for good", d)
+	}
+	return head, nil
+}
+
+func (r *registryView) Exists(ctx context.Context, d string) (bool, error) {
+	log, err := r.log(ctx, d)
+	return len(log) > 0, err
+}
+
+func (r *registryView) GetLatest(ctx context.Context, d string) (*store.OperationRecord, error) {
+	return r.head(ctx, d)
+}
+
+func (r *registryView) GetLog(ctx context.Context, d string) ([]store.OperationRecord, error) {
+	return r.log(ctx, d)
+}
+
+func (r *registryView) LogSize(ctx context.Context, d string) (ops int, bytes int64, err error) {
+	log, err := r.log(ctx, d)
+	if err != nil {
+		return 0, 0, err
+	}
+	for i := range log {
+		encoded, err := json.Marshal(&log[i].Operation)
+		if err != nil {
+			return 0, 0, err
+		}
+		bytes += int64(len(encoded))
+	}
+	return len(log), bytes, nil
+}
+
+func (r *registryView) Head(ctx context.Context, d string) (op *did.Operation, cid string, ok bool, err error) {
+	head, err := r.head(ctx, d)
+	if err != nil || head == nil {
+		return nil, "", false, err
+	}
+	return &head.Operation, head.CID, true, nil
+}
+
+// eras is the control history of a car.
+func (r *registryView) eras(ctx context.Context, d string) (*control.State, error) {
+	log, err := r.log(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	ops := make([]did.Operation, len(log))
+	for i := range log {
+		ops[i] = log[i].Operation
+	}
+	return did.ResolveControlState(d, ops), nil
+}
+
+// preview says why the registry would refuse op once signer, a did:key, has signed it,
+// nil if it would not.
+func (r *registryView) preview(ctx context.Context, d string, op *did.UnsignedOperation, signer string, now time.Time) error {
+	return refusal(handlers.NewValidator(r, r.network, 0).Preview(ctx, d, op, signer, now, r.sunset.at))
+}
+
+// check is preview for a signed operation, and checks the signature too.
+func (r *registryView) check(ctx context.Context, d string, op *did.Operation, now time.Time) error {
+	_, err := handlers.NewValidator(r, r.network, 0).CheckSubmission(ctx, d, op, now, r.sunset.at)
+	return refusal(err)
+}
+
+// explained is an error in other words than its own.
+type explained struct {
+	text string
+	err  error
+}
+
+func (e explained) Error() string { return e.text }
+func (e explained) Unwrap() error { return e.err }
+
+// refusal puts a Rejection in the words of the registry's answer, without the HTTP
+// status.
+func refusal(err error) error {
+	if rej, ok := handlers.IsRejection(err); ok {
+		return explained{fmt.Sprintf("the registry would refuse this operation: %v", rej.Body["error"]), err}
+	}
+	return err
+}
+
+// sunset is what a directory says of the time from which on classical signatures count
+// for nothing and commitments open. That none is set and that it cannot be known are two
+// different answers, and with neither may anybody go by a sunset that has passed.
+type sunset struct {
+	at      *time.Time
+	unknown error // why it cannot be known, nil if it is
+}
+
+func readSunset(ctx context.Context, c *client.Client) (sunset, error) {
+	at, err := c.Sunset(ctx)
+	if errors.Is(err, client.ErrSunsetUnknown) {
+		return sunset{unknown: err}, nil
+	}
+	if err != nil {
+		return sunset{}, fmt.Errorf("reading the sunset: %w", err)
+	}
+	return sunset{at: at}, nil
+}
+
+func (s sunset) passed(now time.Time) bool { return s.at != nil && !now.Before(*s.at) }
+
+func (s sunset) describe(now time.Time) string {
+	switch {
+	case s.unknown != nil:
+		return fmt.Sprintf("not known (%v)", s.unknown)
+	case s.at == nil:
+		return "none is set"
+	case s.passed(now):
+		return s.at.Format(time.RFC3339) + ", which has passed"
+	default:
+		return s.at.Format(time.RFC3339) + ", still to come"
+	}
+}
+
+// open fails until the sunset has passed, as every commitment stays shut until then. It
+// says which of the reasons it is.
+func (s sunset) open(now time.Time) error {
+	switch {
+	case s.unknown != nil:
+		return fmt.Errorf("%w, and whether that has passed cannot be known: %v. Ask again, or another directory (--server)", did.ErrRevealBeforeSunset, s.unknown)
+	case s.at == nil:
+		return fmt.Errorf("%w, and none is set: nobody can say yet when that will be", did.ErrRevealBeforeSunset)
+	case !s.passed(now):
+		return fmt.Errorf("%w, which is at %s", did.ErrRevealBeforeSunset, s.at.Format(time.RFC3339))
+	}
+	return nil
+}
