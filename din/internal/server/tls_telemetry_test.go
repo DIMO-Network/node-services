@@ -40,7 +40,10 @@ func TestConnectionServer_TLSTelemetry(t *testing.T) {
 	t.Run("TLS 1.2 client is refused", func(t *testing.T) {
 		client := newMTLSClient(ca, &clientCert)
 		client.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
-		_, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		resp, err := client.Post(baseURL+"/", "application/json", strings.NewReader(`{}`))
+		if err == nil {
+			_ = resp.Body.Close()
+		}
 		require.Error(t, err)
 	})
 }
