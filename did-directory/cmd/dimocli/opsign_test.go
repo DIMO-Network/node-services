@@ -1132,6 +1132,64 @@ func TestOpSignOfManyEntries(t *testing.T) {
 	assert.Equal(t, "  adds     "+signui.DescribeKey(pqKey(t, 2).DIDKey()), rows[len(rows)-3], "the last row before the answer")
 }
 
+// The keys that go and the keys that come are the last thing before the question, and the
+// rotation keys are the last of them.
+func TestOpSignEndsWithTheKeysThatChange(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	op := r.next(d)
+	op.RotationKeys = []string{pqKey(t, 1).DIDKey(), pqKey(t, 2).DIDKey()}
+	op.VerificationMethods = map[string]string{"signing": pqKey(t, 3).DIDKey(), "another": pqKey(t, 4).DIDKey()}
+	op.Services = map[string]did.Service{"x": {Type: signuitest.Flood, Endpoint: signuitest.Flood}}
+	shown := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...).stderr
+	_, last, ok := strings.Cut(shown, "WARNING: the keys that change, once more. Compare each with the one you expect.\n")
+	require.True(t, ok)
+	var keys []string
+	for _, n := range []byte{1, 3, 4, 2} {
+		keys = append(keys, signui.DescribeKey(pqKey(t, n).DIDKey()))
+	}
+	shows(t, last, "Verification methods, which sign in and sign data as the DID removes #signing "+keys[0]+
+		" adds #another "+keys[2]+" adds #signing "+keys[1]+
+		" Rotation keys, which can change the DID adds "+keys[3]+" Signed. Nothing was submitted.")
+	assert.Less(t, strings.LastIndex(shown, "@"), strings.Index(shown, "once more"))
+}
+
+// Two cars that name each other as controller would be read for ever.
+func TestOpSignReadsNoLogsInACircle(t *testing.T) {
+	r := newRig(t)
+	log := map[string][]did.OpLine{}
+	var cars []string
+	for n := byte(1); n <= 2; n++ {
+		d, _ := r.car(pqKey(t, n), "did:dimo:"+strings.Repeat("a", 24))
+		cars, log[d] = append(cars, d), []did.OpLine{r.head(d).Line()}
+	}
+	for i, d := range cars {
+		second := r.head(d).Line()
+		second.Operation.Prev = &r.head(d).CID
+		second.Operation.ControlReveal = &did.ControlReveal{Controller: cars[1-i], ControllerHead: r.head(cars[1-i]).CID, Salt: strings.Repeat("A", 43)}
+		optest.Sign(t, pqKey(t, 1), &second.Operation)
+		log[d] = append(log[d], second)
+	}
+	asked := 0
+	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+		d, what, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/")
+		if log[d] == nil || asked > 20 {
+			return false
+		}
+		asked++
+		if what == "data" {
+			cid, err := did.ComputeCID(&log[d][1].Operation)
+			assert.NoError(t, err)
+			_ = json.NewEncoder(w).Encode(map[string]string{"cid": cid})
+		} else {
+			_ = json.NewEncoder(w).Encode(log[d])
+		}
+		return true
+	})
+	r.refused(r.signOp(cars[0], r.next(cars[0]), "--key-file", r.pqFile(1), "--yes"), "says that a car controls it, which no registry takes")
+	assert.LessOrEqual(t, asked, 4)
+}
+
 // The signed operation holds texts of somebody else in one long line, so it does not go
 // to a terminal.
 func TestOpSignGivesATerminalNoOperation(t *testing.T) {
