@@ -342,7 +342,12 @@ func (b *Bridge) decodeAndSubmit(ctx context.Context, msg jetstream.Msg) msgOutc
 func (b *Bridge) finish(ctx context.Context, o msgOutcome) {
 	pubErr := errors.Join(o.submitErr, b.awaitFutures(ctx, o.futures))
 	if pubErr != nil {
-		b.log.Error().Err(pubErr).Str("subject", o.msg.Subject()).Msg("publishing decoded message failed; nak for redelivery")
+		// A stop while a publish is under way is no fault: the message comes again.
+		logAt := b.log.Error()
+		if ctx.Err() != nil {
+			logAt = b.log.Info()
+		}
+		logAt.Err(pubErr).Str("subject", o.msg.Subject()).Msg("publishing decoded message failed; nak for redelivery")
 		// NakWithDelay, not a bare Nak: a bare Nak redelivers near-immediately, so a
 		// persistent publish failure spins a hot loop. The delay spaces the first
 		// retry out; the consumer's BackOff/MaxDeliver bound the rest (D4).
