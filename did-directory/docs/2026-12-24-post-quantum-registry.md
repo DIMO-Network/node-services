@@ -1205,7 +1205,7 @@ Mistakes that the vectors catch: `pq-ops.json#ecdsa-unframed`, `pq-ops.json#mlds
 1. **Read the latest state** with `client.Data`, or `GET /<did>/data` with `Cache-Control: no-cache`. With that header a mirror answers with what the registry has now.
 2. **Write down the whole new state.** An operation replaces everything, so what you leave out is gone. Whoever leaves out `pqCommits` takes the DID's commitments away, and the registry says nothing about it. `prev` is the `cid` that you read. Some fields belong to one operation alone, so never copy them from the one before: `network`, `pqReveal`, `controlReveal`, `effectiveAt`, `revokeSince`, and the service `dimo_prior_era`.
 3. **Sign it** with `operation.Sign`, which sets `alg`. The algorithm is part of what is signed.
-4. **Send it** with `client.Submit`, or `POST /<did>`. A 200 has the `cid`, the `seq` and the `createdAt`.
+4. **Send it** to the registry itself with `client.Submit`, or `POST /<did>`. A mirror takes no operations: it answers 405, and `registry` in the body is the address that it copies from. A 200 has the `cid`, the `seq` and the `createdAt`.
 5. **Read it back**, and compare `rotationKeys` and `pqCommits` with what you sent.
 
 The examples show the fields that matter here, and cut long texts off. The case that is named has all of it.
@@ -1454,19 +1454,20 @@ aws kms create-key --key-spec ML_DSA_65 --key-usage SIGN_VERIFY --description "A
 
 ```sh
 KEY1=arn:aws:kms:eu-central-1:111122223333:key/1c2d...
+KEY2=arn:aws:kms:eu-central-1:444455556666:key/9e8f...
 dimocli pq prove --nonce G-llAS3PNhx31XLz2m6UR8VsYtNxbvX2lI_5XaHNAJ0 --kms-key "$KEY1"
 ```
 
-**3. Lock the DID.** Whoever has the classical key so far does this once. With that key in dimocli's keystore:
+**3. Lock the DID.** Whoever has the classical key so far does this once. Here it is in dimocli's keystore. The `--turnkey` flags, which `-h` lists, are for one in Turnkey.
 
 ```sh
+export DIRECTORY_URL=https://THE-REGISTRY
 dimocli pq lock did:dimo:mzii2gbxxmvdhmusn3clqjsc --kms-key "$KEY1" --kms-key "$KEY2"
 ```
 
 **4. From then on you sign every change.** DIMO hands you the operation as a file, `op.json`, without a signature. An operation does not say which DID it is for, so you name yours:
 
 ```sh
-export DIRECTORY_URL=https://YOUR-MIRROR
 dimocli op sign --did did:dimo:mzii2gbxxmvdhmusn3clqjsc --kms-key "$KEY1" --out signed.json op.json
 ```
 
@@ -1491,7 +1492,7 @@ curl -X POST -H 'Content-Type: application/json' --data-binary @signed.json "$DI
 
 If `op sign` says that the operation `was made for a state that the DID has left`, somebody changed the DID in the meantime. Have the operation made again.
 
-- **The directory's word is all there is about the latest state.** `op sign` checks every signature that it is shown, but the directory can hold back newer operations. Use a mirror that you trust, or your own. When you ask about a car, it also looks up the controller, so whoever runs the directory can connect the two.
+- **The directory's word is all there is about the latest state.** `op sign` checks every signature that it is shown, but the directory can hold back newer operations. If you run a mirror, ask that one, with `--server`. It has checked the log. When you ask about a car, it also looks up the controller, so whoever runs the directory can connect the two.
 - Use a terminal with at least 80 columns. In a narrower one the lines break, and a text in an operation could look like a line of dimocli's.
 - `--yes` signs without asking. Read the same output first.
 - `--offline-head <file>` takes the state before from a file, and asks nobody. A reveal can't be signed like that, because whether it is allowed depends on the sunset.
