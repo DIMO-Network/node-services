@@ -131,23 +131,28 @@ func settle(ctx context.Context, c *client.Client, d string) error {
 }
 
 // settle asks the directory about f's operation. taken is that it is in force, and f in its
-// place. open is that it may still be taken, so that f stays where it is. Otherwise f
-// counts for nothing and is gone.
+// place. open is that it may still be taken, so that f stays where it is. Otherwise the
+// directory has gone on without it, and f is out of the way (retire).
 func (f *successorFile) settle(ctx context.Context, c *client.Client, d string) (taken, open bool, err error) {
-	head, ops, err := history(ctx, c, d)
+	_, ops, err := history(ctx, c, d)
 	if err != nil {
 		return false, false, err
 	}
-	at := slices.IndexFunc(ops, func(op did.Operation) bool {
-		cid, err := did.ComputeCID(&op)
-		return err == nil && cid == f.CID
-	})
-	if at < 0 {
+	at := func(want string) int {
+		return slices.IndexFunc(ops, func(op did.Operation) bool {
+			cid, err := did.ComputeCID(&op)
+			return err == nil && cid == want
+		})
+	}
+	if at(f.CID) < 0 {
 		// An operation is only ever taken right after the one that it names.
-		if head == f.Prev {
+		switch at(f.Prev) {
+		case -1:
+			return false, false, errors.New("the directory's answer lacks the operation before it too, so it is an old one, or another directory's")
+		case len(ops) - 1:
 			return false, true, nil
 		}
-		return false, false, gone(os.Remove(f.path))
+		return false, false, f.retire()
 	}
 	inForce := false
 	if f.PrivateKeyBase64 != "" {
@@ -180,7 +185,20 @@ func (f *successorFile) takePlace(d string, inForce, present bool) error {
 		}
 		return syncDir(keystoreDir())
 	}
-	return gone(os.Remove(f.path))
+	return f.retire()
+}
+
+// retire takes f out of the way. A key is never deleted: that it doesn't count is only the
+// directory's word, and nobody could make it again.
+func (f *successorFile) retire() error {
+	if f.PrivateKeyBase64 == "" {
+		return gone(os.Remove(f.path))
+	}
+	dir, name := filepath.Split(f.path)
+	if err := gone(os.Rename(f.path, filepath.Join(dir, strings.Replace(name, ".next-", ".unused-", 1)))); err != nil {
+		return err
+	}
+	return syncDir(keystoreDir())
 }
 
 // gone is err but for a file that isn't there: another run was faster, and did the same.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ type flaky struct {
 	c      *client.Client
 	onPost atomic.Pointer[func(take func())]
 	down   atomic.Bool // it can't be asked
+	old    atomic.Bool // it answers with the car's first operation only
 }
 
 func newFlaky(t *testing.T) *flaky {
@@ -48,6 +50,15 @@ func newFlaky(t *testing.T) *flaky {
 		}
 		if w.down.Load() {
 			panic(http.ErrAbortHandler)
+		}
+		if w.old.Load() {
+			rec := httptest.NewRecorder()
+			proxy.ServeHTTP(rec, r)
+			var entries []json.RawMessage
+			if assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &entries)) {
+				assert.NoError(t, json.NewEncoder(rw).Encode(entries[:1]))
+			}
+			return
 		}
 		proxy.ServeHTTP(rw, r)
 	}))
@@ -215,11 +226,42 @@ func TestSuccessor_ARunThatEnded(t *testing.T) {
 			require.Len(t, next(t, car), 1)
 			// Another one goes through with the old key. Then the first can't any more.
 			op, s = w.revocation(car)
+			unsent := contents(t, next(t, car)...)
 			_, err = submitSuccessor(t.Context(), w.c, car, op, s)
 			require.NoError(t, err)
 			w.inPlace(car, s)
+			for path, key := range unsent {
+				path = strings.Replace(path, ".next-", ".unused-", 1)
+				assert.Equal(t, key, contents(t, path)[path], "no key is ever deleted")
+			}
 		})
 	}
+}
+
+// An answer from before the operation that the new key follows says nothing about it.
+func TestSuccessor_AnOldAnswer(t *testing.T) {
+	w := newFlaky(t)
+	car := w.car()
+	op, s := w.revocation(car)
+	_, err := submitSuccessor(t.Context(), w.c, car, op, s)
+	require.NoError(t, err)
+	op, s = w.revocation(car)
+	_, err = s.store(car, op)
+	require.NoError(t, err)
+	_, err = w.c.Submit(t.Context(), car, op)
+	require.NoError(t, err)
+	paths := append(next(t, car), keyFilePath(car), openingFilePath(car))
+	was := contents(t, paths...)
+
+	w.old.Store(true)
+	_, err = loadSigner(t.Context(), w.c, car)
+	require.ErrorContains(t, err, "an old one, or another directory's")
+	assert.Equal(t, was, contents(t, paths...))
+
+	w.old.Store(false)
+	_, err = loadSigner(t.Context(), w.c, car)
+	require.NoError(t, err)
+	w.inPlace(car, s)
 }
 
 // The answer is lost: the command itself finds out what became of the operation.
