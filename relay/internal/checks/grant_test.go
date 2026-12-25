@@ -59,6 +59,16 @@ func without(t *testing.T, s *links.Store) []uint64 {
 	return out
 }
 
+// unseenFor makes it d longer that the grants in the database at url were seen.
+func unseenFor(t *testing.T, url string, d time.Duration) {
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), url)
+	require.NoError(t, err)
+	defer func() { _ = db.Close(context.Background()) }()
+	_, err = db.Exec(t.Context(), `UPDATE links SET grant_ok_at = grant_ok_at - $1::interval`, d)
+	require.NoError(t, err)
+}
+
 // complete is whether pass counts as a complete one.
 func complete(t *testing.T, s *links.Store, pass func()) bool {
 	t.Helper()
@@ -113,7 +123,7 @@ func TestGrantPass_OrgHostLostItsRecords(t *testing.T) {
 				w.SetGrants(carOf(n))
 			}
 			require.False(t, complete(t, s, func() {
-				require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "of 105 vehicles the org host finds no grant for 105,")
+				require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "of 105 vehicles, the org host didn't answer about 0, and finds no grant for 105,")
 			}), "after an hour nothing is sent")
 			assert.Empty(t, without(t, s))
 
@@ -135,7 +145,8 @@ func TestGrantPass_OrgHostLostItsRecords(t *testing.T) {
 // DIDs can be chosen, so some people's vehicles can all be asked about together. When
 // none of those has a grant, everybody else's data goes on.
 func TestGrantPass_SomeStandTogether(t *testing.T) {
-	w, s := worldtest.New(t), newStore(t)
+	w := worldtest.New(t)
+	s, url := newStoreAt(t)
 	g := newGrants(t, w)
 	const cars = 200
 	var all []string
@@ -154,6 +165,23 @@ func TestGrantPass_SomeStandTogether(t *testing.T) {
 	assert.Empty(t, without(t, s))
 	w.Unread(all[cars-1], true)
 	assert.False(t, complete(t, s, pass), "it is sure of less than half")
+	w.Unread(all[cars-1], false)
+
+	// It isn't believed at once, but nobody's data goes on for more than an hour on that.
+	unseenFor(t, url, 61*time.Minute)
+	assert.True(t, complete(t, s, pass))
+	assert.Len(t, without(t, s), cars/2)
+	for _, n := range without(t, s) {
+		assert.Contains(t, all[:cars/2], carOf(n))
+	}
+
+	// Nor do they stop the others when the org host can't read any of them.
+	for _, car := range all[:cars/2] {
+		w.Unread(car, true)
+	}
+	assert.True(t, complete(t, s, func() {
+		require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "didn't answer about 100,")
+	}))
 }
 
 // A fleet with most of the vehicles ends its permission, and somebody else ends theirs
@@ -187,12 +215,21 @@ func TestGrantPass_FleetEndsItsPermission(t *testing.T) {
 // The org host can't read one vehicle's records, ever. Its driver may have written too
 // many: that must not end everybody's sending after an hour.
 func TestGrantPass_OneThatCantBeAsked(t *testing.T) {
-	w, s := worldtest.New(t), newStore(t)
+	w := worldtest.New(t)
+	s, url := newStoreAt(t)
 	g := newGrants(t, w)
 	granted(t, w, s, did("fleet"), 1, 4)
-	pass := func() { require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "no answer about") }
+	pass := func() { require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "didn't answer about") }
 	w.Unread(carOf(1), true)
 	assert.True(t, complete(t, s, pass))
+	assert.Empty(t, without(t, s))
+	unseenFor(t, url, 61*time.Minute)
+	assert.True(t, complete(t, s, pass))
+	assert.Equal(t, []uint64{1}, without(t, s), "that one alone isn't sent any more")
+	w.Unread(carOf(1), false)
+	require.NoError(t, GrantPass(t.Context(), s, g, atOnce, day))
+	assert.Empty(t, without(t, s), "and goes on with the first answer")
+	w.Unread(carOf(1), true)
 	w.Unread(carOf(2), true)
 	w.Unread(carOf(3), true)
 	w.SetGrants(carOf(4))

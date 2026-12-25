@@ -47,7 +47,8 @@ type Link struct {
 	ConnectedAt time.Time
 	CreatedAt   time.Time
 	LastSentAt  *time.Time
-	// RefusedSince is since when the org host finds no grant, nil while it does.
+	// RefusedSince is since when the org host finds no grant, or couldn't say for too
+	// long. Nil while there is one.
 	RefusedSince *time.Time
 }
 

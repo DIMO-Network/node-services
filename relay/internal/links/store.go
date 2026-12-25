@@ -136,7 +136,7 @@ func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err 
 				created_at = CASE WHEN l.controller_did = EXCLUDED.controller_did THEN l.created_at ELSE now() END,
 				vehicle_did = EXCLUDED.vehicle_did, node_id = EXCLUDED.node_id, address = EXCLUDED.address, version = l.version + 1,
 				controller_did = EXCLUDED.controller_did, owner_address = EXCLUDED.owner_address, state = 'linked', reason = '',
-				connected_at = now(), refused_since = NULL, owner_checked = now(), updated_at = now()
+				connected_at = now(), grant_ok_at = now(), refused_since = NULL, owner_checked = now(), updated_at = now()
 			RETURNING `+columns, int64(l.TokenID), l.VehicleDID, l.NodeID, l.Address, l.Controller, l.Owner)
 		if err != nil {
 			return err
@@ -208,9 +208,23 @@ func (s *Store) GrantMissing(ctx context.Context, l Link, limit time.Duration) e
 // ever sent, so the choice counts from now. l is as it was read before the org host
 // was asked: a refusal since then stays.
 func (s *Store) GrantFound(ctx context.Context, l Link) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = NULL, linked_at = now(), updated_at = now()
+	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = NULL, grant_ok_at = now(), linked_at = now(), updated_at = now()
 		WHERE token_id = $1 AND refused_since = $2 AND state = 'linked'`, int64(l.TokenID), l.RefusedSince)
 	return err
+}
+
+// GrantsSeen records that these links' grants are still there.
+func (s *Store) GrantsSeen(ctx context.Context, tokens []int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE links SET grant_ok_at = now() WHERE token_id = ANY($1) AND state = 'linked'`, tokens)
+	return err
+}
+
+// GrantsUnseen treats every link whose grant wasn't seen for limit as one without a
+// grant, until it is seen again (GrantFound), and returns how many are new.
+func (s *Store) GrantsUnseen(ctx context.Context, limit time.Duration) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = now(), updated_at = now()
+		WHERE state = 'linked' AND refused_since IS NULL AND grant_ok_at < now() - $1::interval`, limit)
+	return tag.RowsAffected(), err
 }
 
 // Delivered records that a node took the vehicle's events.

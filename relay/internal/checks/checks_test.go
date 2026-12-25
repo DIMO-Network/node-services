@@ -60,11 +60,18 @@ func TestOwners(t *testing.T) {
 
 func newStore(t *testing.T) *links.Store {
 	t.Helper()
-	s, err := links.Open(t.Context(), pgtest.URL(t), links.Limits{PerNode: 1000, Total: 1000})
+	s, _ := newStoreAt(t)
+	return s
+}
+
+func newStoreAt(t *testing.T) (*links.Store, string) {
+	t.Helper()
+	url := pgtest.URL(t)
+	s, err := links.Open(t.Context(), url, links.Limits{PerNode: 1000, Total: 1000})
 	require.NoError(t, err)
 	t.Cleanup(s.Close)
 	require.NoError(t, s.StartFeed(t.Context(), 0))
-	return s
+	return s, url
 }
 
 func connect(t *testing.T, s *links.Store, token uint64, owner string) links.Link {

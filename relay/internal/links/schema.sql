@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS links (
   reason         text NOT NULL DEFAULT '',   -- owner-changed | no-grant | node-gone | vehicle-deleted
   linked_at      timestamptz NOT NULL DEFAULT now(), -- when this choice of node was made, or there was a grant for it again; nothing older is sent
   connected_at   timestamptz NOT NULL DEFAULT now(), -- when the vehicle was last connected, also to where it was: there was a grant then
-  refused_since  timestamptz,                -- since when the org host finds no grant; null while it does, and only then is anything sent
+  grant_ok_at    timestamptz NOT NULL DEFAULT now(), -- when there was last seen to be a grant
+  refused_since  timestamptz,                -- since when there is no grant, or none was seen for too long; only while it is null is anything sent
   last_sent_at   timestamptz,
   owner_checked  timestamptz NOT NULL,       -- orders the next owner pass
   created_at     timestamptz NOT NULL DEFAULT now(),
