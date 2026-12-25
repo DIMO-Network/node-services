@@ -3,9 +3,6 @@ package handlers_test
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base32"
@@ -23,6 +20,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/replay"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
@@ -136,18 +134,6 @@ func (r *pqRecord) line(t *testing.T) string {
 	return string(line)
 }
 
-// steadySigner makes one signature for one message, as the receipts of the file
-// were made. A registry's own signer is hedged.
-type steadySigner struct {
-	didkey.Signer
-	key *mldsa.PrivateKey
-}
-
-func (s steadySigner) SignDomain(_ context.Context, domain string, msg []byte) (string, error) {
-	raw, err := s.key.SignDeterministic(msg, &mldsa.Options{Context: domain})
-	return base64.RawURLEncoding.EncodeToString(raw), err
-}
-
 func readPQVectors(t *testing.T) *pqVectors {
 	t.Helper()
 	raw, err := os.ReadFile(pqVectorsPath)
@@ -157,29 +143,7 @@ func readPQVectors(t *testing.T) *pqVectors {
 	dec.DisallowUnknownFields()
 	require.NoError(t, dec.Decode(f))
 	for name, k := range f.Keys {
-		private, err := hex.DecodeString(k.Private)
-		require.NoError(t, err)
-		switch k.Alg {
-		case "ES256":
-			key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), private)
-			require.NoError(t, err)
-			f.signers[name], err = didkey.NewECDSASigner(key)
-			require.NoError(t, err)
-		case "ES256K":
-			f.signers[name] = didkey.NewSecp256k1Signer(secp256k1.PrivKeyFromBytes(private))
-		case "ML-DSA-65", "ML-DSA-87":
-			params := mldsa.MLDSA65()
-			if k.Alg == "ML-DSA-87" {
-				params = mldsa.MLDSA87()
-			}
-			key, err := mldsa.NewPrivateKey(params, private)
-			require.NoError(t, err)
-			signer, err := didkey.NewMLDSASigner(key)
-			require.NoError(t, err)
-			f.signers[name] = steadySigner{signer, key}
-		default:
-			t.Fatalf("key %s has the alg %q", name, k.Alg)
-		}
+		f.signers[name] = optest.VectorSigner(t, k.Alg, k.Private)
 		require.Equal(t, k.DIDKey, f.signers[name].DIDKey(), name)
 	}
 	return f

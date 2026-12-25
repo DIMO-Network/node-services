@@ -30,6 +30,8 @@ var files = []vectorFile{
 		func() (any, error) { return did.GenerateControlStateVectors() }},
 	{"pq-ops-out", "testdata/vectors/pq-ops.json", "post-quantum operation vectors output file",
 		func() (any, error) { return did.GeneratePQVectors() }},
+	{"pq-replay-out", "testdata/vectors/pq-replay.json", "replay vectors output file",
+		func() (any, error) { return did.GenerateReplayVectors() }},
 }
 
 func main() {

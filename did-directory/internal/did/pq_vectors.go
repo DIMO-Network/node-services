@@ -125,22 +125,9 @@ var (
 // the refused ones, and the matrix's rows for dimo_move. It is the same file
 // every time and everywhere.
 func GeneratePQVectors() (f PQVectorFile, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			failed, ok := r.(pqFailure)
-			if !ok {
-				panic(r)
-			}
-			f, err = PQVectorFile{}, failed.error
-		}
-	}()
-	g := &pqGenerator{signers: map[string]*vectorSigner{}, entries: map[string][]EntryLine{}}
-	f = PQVectorFile{Version: pqVectorFormat, Network: NetworkProd, Keys: map[string]VectorKey{}}
-	for _, k := range pqVectorKeys {
-		s := pqMust(newVectorSigner(k.alg, k.private))
-		g.signers[k.name] = s
-		f.Keys[k.name] = VectorKey{Alg: k.alg, Private: k.private, DIDKey: s.DIDKey()}
-	}
+	defer pqCatch(&f, &err)
+	g := newPQGenerator()
+	f = PQVectorFile{Version: pqVectorFormat, Network: NetworkProd, Keys: g.keys}
 	f.RootKeys = []string{g.key("ROOT"), g.key("ROOT2")}
 	f.ReceiptKey = g.key("PQ-R")
 	f.Entries = g.entriesOf(NetworkProd)
@@ -165,6 +152,18 @@ func GeneratePQVectors() (f PQVectorFile, err error) {
 // step would hide the cases.
 type pqFailure struct{ error }
 
+// pqCatch, deferred, makes that error the generator's, and its file empty.
+func pqCatch[T any](f *T, err *error) {
+	switch r := recover().(type) {
+	case nil:
+	case pqFailure:
+		var empty T
+		*f, *err = empty, r.error
+	default:
+		panic(r)
+	}
+}
+
 func pqMust[T any](v T, err error) T {
 	if err != nil {
 		panic(pqFailure{fmt.Errorf("pq vectors: %w", err)})
@@ -183,7 +182,18 @@ type pqCase struct {
 
 type pqGenerator struct {
 	signers map[string]*vectorSigner
+	keys    map[string]VectorKey   // the same ones, as a file has them
 	entries map[string][]EntryLine // by network
+}
+
+func newPQGenerator() *pqGenerator {
+	g := &pqGenerator{signers: map[string]*vectorSigner{}, keys: map[string]VectorKey{}, entries: map[string][]EntryLine{}}
+	for _, k := range pqVectorKeys {
+		s := pqMust(newVectorSigner(k.alg, k.private))
+		g.signers[k.name] = s
+		g.keys[k.name] = VectorKey{Alg: k.alg, Private: k.private, DIDKey: s.DIDKey()}
+	}
+	return g
 }
 
 // key returns the did:key of a named key.
@@ -230,7 +240,7 @@ func (g *pqGenerator) entriesOf(network string) []EntryLine {
 		e.N, e.Network, e.Prev = int64(i+1), network, prev
 		signed := pqMust(SignEntry(context.Background(), e, g.signers["ROOT"]))
 		line := EntryLine{Seq: e.N, Entry: signed.Entry, Sigs: signed.Sigs, CreatedAt: pqFixtureTime(e.N)}
-		line.Receipt = g.receipt(pqMust(EntryReceiptMessage(&line)))
+		line.Receipt = g.receipt("PQ-R", pqMust(EntryReceiptMessage(&line)))
 		lines = append(lines, line)
 		prev = signed.Entry.Hash()
 	}
@@ -238,8 +248,9 @@ func (g *pqGenerator) entriesOf(network string) []EntryLine {
 	return lines
 }
 
-func (g *pqGenerator) receipt(msg []byte) string {
-	return pqMust(g.signers["PQ-R"].SignDomain(context.Background(), didkey.DomainReceipt, msg))
+// receipt signs what a receipt covers, with a named key.
+func (g *pqGenerator) receipt(key string, msg []byte) string {
+	return pqMust(g.signers[key].SignDomain(context.Background(), didkey.DomainReceipt, msg))
 }
 
 // pqFixtureTime is the createdAt of the record at seq, unless it is the last
@@ -259,6 +270,18 @@ type pqLog struct {
 type pqHead struct {
 	did, cid string
 	op       *Operation
+}
+
+// then is the head after op, a signed operation that follows h, or a genesis if h
+// is nil.
+func (h *pqHead) then(op *Operation) *pqHead {
+	next := &pqHead{cid: pqMust(ComputeCID(op)), op: op}
+	if h != nil {
+		next.did = h.did
+	} else {
+		next.did = pqMust(DeriveFromGenesis(op))
+	}
+	return next
 }
 
 // pqStep is an operation to add to a log.
@@ -292,12 +315,7 @@ func (l *pqLog) add(s pqStep) *pqHead {
 		op.Sig = s.sig(op.Sig)
 	}
 
-	head := &pqHead{cid: pqMust(ComputeCID(&op)), op: &op}
-	if s.of != nil {
-		head.did = s.of.did
-	} else {
-		head.did = pqMust(DeriveFromGenesis(&op))
-	}
+	head := s.of.then(&op)
 	seq, sunset := int64(len(l.entries)+len(l.records)+1), pqSunsetAt.Format(valueLayout)
 	r := PQVectorRecord{Op: PQVectorOp{Operation: &op}, Seq: seq, CreatedAt: pqFixtureTime(seq), PQSunset: &sunset, Signer: s.signer,
 		PayloadHex: hex.EncodeToString(m), CBORHex: hex.EncodeToString(pqMust(MarshalDAGCBOR(op.ToUnsigned()))), CID: head.cid, DID: head.did}
@@ -314,7 +332,7 @@ func (l *pqLog) add(s pqStep) *pqHead {
 	// spelling of them gets the receipt of the first, as from a registry that
 	// did not notice.
 	sig := b64(pqMust(base64.RawURLEncoding.DecodeString(op.Sig)))
-	r.Receipt = l.receipt(pqMust(OperationReceiptMessage(seq, r.DID, r.CID, sig, r.CreatedAt, r.PQSunset)))
+	r.Receipt = l.receipt("PQ-R", pqMust(OperationReceiptMessage(seq, r.DID, r.CID, sig, r.CreatedAt, r.PQSunset)))
 	l.records = append(l.records, r)
 	return head
 }
@@ -624,9 +642,9 @@ func (r pqRow) step(l *pqLog, signer string, at time.Time) pqStep {
 
 // become is an update that hands an uncontrolled DID to one rotation key, with
 // these commitments and no other.
-func (l *pqLog) become(of *pqHead, rotation string, commits ...string) *Operation {
+func (g *pqGenerator) become(of *pqHead, rotation string, commits ...string) *Operation {
 	op := of.next()
-	op.RotationKeys, op.PQCommits = []string{l.key(rotation)}, commits
+	op.RotationKeys, op.PQCommits = []string{g.key(rotation)}, commits
 	return op
 }
 
