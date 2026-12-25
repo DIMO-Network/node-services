@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
@@ -28,6 +29,8 @@ type registryView struct {
 	sunset      sunset
 	logs        map[string][]store.OperationRecord
 	partial     bool // the log is not whole: it has no genesis, so not the DID nor the eras
+	// of is the car whose controller's log is being read (controllerLog).
+	of string
 }
 
 // viewRegistry asks c's directory for the network and the sunset.
@@ -58,8 +61,62 @@ func (r *registryView) log(ctx context.Context, d string) ([]store.OperationReco
 	if err != nil && !errors.Is(err, client.ErrNotFound) {
 		return nil, err
 	}
+	if err := r.verify(ctx, d, log); err != nil {
+		return nil, err
+	}
 	r.logs[d] = log
 	return log, nil
+}
+
+// verify runs the rules that a mirror runs on every operation of d's log, the signatures
+// among them, each at the time and with the sunset that its line gives. So a directory
+// can't show an operation that nobody with a say has signed. It can still leave out the
+// last ones.
+func (r *registryView) verify(ctx context.Context, d string, log []store.OperationRecord) error {
+	past := &registryView{network: r.network, logs: map[string][]store.OperationRecord{}}
+	rules := handlers.NewValidator(past, r.network, len(log))
+	for i := range log {
+		op := &log[i].Operation
+		past.logs[d] = log[:i]
+		if c := op.ControlReveal; c != nil && i > 0 && log[i-1].Operation.IsControlled() && did.CanExist(c.Controller) {
+			// It was signed by the keys that the controller had then.
+			whole, err := r.controllerLog(ctx, d, c.Controller)
+			if err != nil {
+				return err
+			}
+			then := slices.IndexFunc(whole, func(rec store.OperationRecord) bool { return rec.CID == c.ControllerHead })
+			past.logs[c.Controller] = whole[:then+1]
+		}
+		var sunset *time.Time
+		if s := log[i].PQSunset; s != nil {
+			at, err := time.Parse("2006-01-02T15:04:05Z", *s)
+			if err != nil {
+				return fmt.Errorf("operation %d of %s: its sunset: %w", i+1, d, signui.Outside(err))
+			}
+			sunset = &at
+		}
+		if _, err := rules.CheckReplay(ctx, d, op, log[i].CreatedAt, sunset); err != nil {
+			text := err.Error()
+			if rej, ok := handlers.IsRejection(err); ok {
+				text = fmt.Sprint(rej.Body["error"])
+			}
+			return explained{fmt.Sprintf("the directory's log of %s is not one that a registry has made. Operation %d breaks its rules:\n%s",
+				d, i+1, signui.Line(text)), err}
+		}
+	}
+	return nil
+}
+
+// controllerLog is the log of the controller that an operation of the car reveals. A
+// controller is no car, so none of its operations reveals another one, and reading one
+// log leads to one more at the most.
+func (r *registryView) controllerLog(ctx context.Context, car, d string) ([]store.OperationRecord, error) {
+	if r.of != "" {
+		return nil, fmt.Errorf("the directory's log of %s says that a car controls it, which no registry takes", r.of)
+	}
+	r.of = car
+	defer func() { r.of = "" }()
+	return r.log(ctx, d)
 }
 
 // fetchLog reads the log of d and checks what makes it d's: the first operation hashes
@@ -67,8 +124,8 @@ func (r *registryView) log(ctx context.Context, d string) ([]store.OperationReco
 // as following the last one, and whose prev is that hash, can then follow no other,
 // whatever the directory or whoever answers in its place has made up.
 //
-// Who signed the operations is not checked. The registry does that, and an operation
-// that follows a made-up one is good for nothing.
+// That is not enough for a car's controller, to whose log nothing that is signed here is
+// bound. So whether each operation was signed by a key that could is for verify to say.
 func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.OperationRecord, error) {
 	raw, err := c.AuditLog(ctx, d)
 	if err != nil {
@@ -95,7 +152,11 @@ func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.Operatio
 		} else if op.Prev == nil || *op.Prev != log[i-1].CID {
 			return nil, fmt.Errorf("the directory's log of %s has a gap: operation %d does not follow the one before", d, i+1)
 		}
-		log = append(log, store.OperationRecord{DID: d, CID: cid, Operation: *op, Seq: line.Op.Seq})
+		rec := store.OperationRecord{DID: d, CID: cid, Operation: *op, Seq: line.Op.Seq, PQSunset: line.Op.PQSunset}
+		if rec.CreatedAt, err = did.ParseCreatedAt(line.Op.CreatedAt); err != nil {
+			return nil, fmt.Errorf("operation %d of %s: %w", i+1, d, signui.Outside(err))
+		}
+		log = append(log, rec)
 	}
 	if len(log) == 0 {
 		return nil, fmt.Errorf("the directory has an empty log for %s", d)

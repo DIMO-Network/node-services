@@ -715,8 +715,9 @@ func TestOpSignQuotesWhatItShows(t *testing.T) {
 	r.refused([]string{"op", "sign", "--did", signuitest.Hostile, "--key-file", r.pqFile(1), r.file("op.json", op)}, "is no did:dimo DID")
 }
 
-// The state that the operation changes is the word of a directory, or of a file, and no
-// rule has looked at its strings.
+// The state in an --offline-head file is the word of whoever wrote it, and no rule has
+// looked at its strings. A directory can't show such a state: its log has to pass the
+// rules, and the refusal quotes what does not.
 func TestOpSignQuotesTheState(t *testing.T) {
 	r := newRig(t)
 	wallet := walletOf(t, 0x11)
@@ -732,11 +733,19 @@ func TestOpSignQuotesTheState(t *testing.T) {
 			at := r.now().Format(time.RFC3339)
 			op.Type, op.EffectiveAt, op.ControlCommitment, op.VerificationMethods = did.OpTypeTransfer, &at, commitTo(t, opening(d, 1, 1)), nil
 		}
-		offline := r.ok("op", "sign", "--key-file", key, "--yes", "--offline-head", r.file("head.json", genesis), r.file("op.json", op)).stderr
+		shown := r.ok("op", "sign", "--key-file", key, "--yes", "--offline-head", r.file("head.json", genesis), r.file("op.json", op)).stderr
+		for _, want := range []string{`removes  #"` + signuitest.Shown + `"`, `removes  #"` + signuitest.Shown + `"  "` + signuitest.Shown + `"  "` + signuitest.Shown + `"`,
+			`removes  "` + signuitest.Shown + `"`} {
+			assert.Contains(t, shown, want)
+		}
+		if genesis.ControlCommitment == nil {
+			assert.Contains(t, shown, `no valid key, "a\x1b[2J`, "a key")
+		}
+
 		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
 			switch {
 			case strings.HasSuffix(req.URL.Path, "/log/audit"):
-				_ = json.NewEncoder(w).Encode([]did.OpLine{{DID: d, CID: signuitest.Hostile, Operation: *genesis}})
+				_ = json.NewEncoder(w).Encode([]did.OpLine{{DID: d, CID: signuitest.Hostile, Operation: *genesis, CreatedAt: did.FormatCreatedAt(r.now())}})
 			case strings.HasSuffix(req.URL.Path, "/data"):
 				_ = json.NewEncoder(w).Encode(map[string]string{"cid": cid})
 			default:
@@ -745,16 +754,7 @@ func TestOpSignQuotesTheState(t *testing.T) {
 			return true
 		})
 		defer r.onRequest(nil)
-		online := r.ok("op", "sign", "--key-file", key, "--yes", "--did", d, r.file("op.json", op)).stderr
-		for _, shown := range []string{offline, online} {
-			for _, want := range []string{`#"` + signuitest.Shown + `"`, `removes  #"` + signuitest.Shown + `"  "` + signuitest.Shown + `"  "` + signuitest.Shown + `"`} {
-				assert.Contains(t, shown, want)
-			}
-		}
-		assert.Contains(t, online, `removes  "`+signuitest.Shown+`"`+"\n", "a commitment")
-		if genesis.ControlCommitment == nil {
-			assert.Contains(t, online, `no valid key, "a\x1b[2J`, "a key")
-		}
+		r.refused([]string{"op", "sign", "--key-file", key, "--yes", "--did", d, r.file("op.json", op)}, "Operation 1 breaks its rules")
 	}
 	key := r.path("wallet.json")
 	require.NoError(t, writeKey(key, "", wallet.key))
@@ -763,6 +763,48 @@ func TestOpSignQuotesTheState(t *testing.T) {
 		VerificationMethods: map[string]string{signuitest.Hostile: signuitest.Hostile}, Services: odd, PQCommits: []string{signuitest.Hostile}}, key)
 	sign(t, &did.Operation{Type: did.OpTypeCreate, Network: did.NetworkProd, RotationKeys: []string{wallet.DIDKey()}, AlsoKnownAs: []string{signuitest.Hostile},
 		VerificationMethods: map[string]string{signuitest.Hostile: wallet.DIDKey()}, Services: odd, ControlCommitment: &[]string{signuitest.Hostile}[0]}, key)
+}
+
+// A car's log can hold an operation that its controller signed. It is checked against the
+// keys that the controller had then, whatever it has now.
+func TestOpSignReplaysAControlReveal(t *testing.T) {
+	r := newRig(t)
+	controller := r.lockedPerson(pqKey(t, 1))
+	car, o := r.car(walletOf(t, 0x21), controller)
+	r.sunsetIn(time.Second)
+	r.wait(time.Minute)
+	r.ok("pq", "control-reveal", car, "--opening-file", r.file("o.json", o), "--key-file", r.pqFile(1), "--rotation-key", pqKey(t, 7).DIDKey(), "--yes")
+	newer := r.next(controller)
+	newer.RotationKeys = []string{pqKey(t, 2).DIDKey()}
+	r.submit(pqKey(t, 1), controller, newer)
+	op := r.next(car)
+	op.RotationKeys = append(op.RotationKeys, pqKey(t, 8).DIDKey())
+	r.ok(r.signOp(car, op, "--key-file", r.pqFile(7), "--yes")...)
+
+	// Not against those of somebody who is not in the controller's log at all.
+	forged := r.head(car)
+	reveal := *forged.Operation.ControlReveal
+	reveal.ControllerHead = r.head(car).CID
+	line := forged.Line()
+	line.Operation.ControlReveal = &reveal
+	optest.Sign(t, pqKey(t, 1), &line.Operation)
+	cid, err := did.ComputeCID(&line.Operation)
+	require.NoError(t, err)
+	log, err := r.st.GetLog(context.Background(), car)
+	require.NoError(t, err)
+	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+		switch req.URL.Path {
+		case "/" + car + "/log/audit":
+			_ = json.NewEncoder(w).Encode([]did.OpLine{log[0].Line(), line})
+		case "/" + car + "/data":
+			_ = json.NewEncoder(w).Encode(map[string]string{"cid": cid})
+		default:
+			return false
+		}
+		return true
+	})
+	op.Prev = &cid
+	assert.ErrorIs(t, r.refused(r.signOp(car, op, "--key-file", r.pqFile(7), "--yes"), "Operation 2 breaks its rules").err, did.ErrStaleControllerHead)
 }
 
 // The rules check many of these strings, and the text does not lean on that.

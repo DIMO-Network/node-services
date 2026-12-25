@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
@@ -660,7 +661,7 @@ func TestPQShowsNothingRaw(t *testing.T) {
 		_, _ = w.Write([]byte(text(map[string]string{"network": signuitest.Hostile, "pqSunset": "2027-01-01T00:00:00Z"})))
 		return true
 	})
-	r.refused(reveal(r.path(fmt.Sprintf("openings-%d.json", n))), `on "`+signuitest.Shown+`"`)
+	r.refused(reveal(r.path(fmt.Sprintf("openings-%d.json", n))), "wrong network", `FORGED \u202e\u200b\u2028\u009b1m\x7f`)
 	r.onRequest(nil)
 
 	// A salt that is damaged is no use, and still a secret: nobody is shown it.
@@ -673,6 +674,38 @@ func TestPQShowsNothingRaw(t *testing.T) {
 	assert.NotContains(t, res.err.Error(), salt)
 	res = r.refused(reveal(r.file("cut.json", string(raw[:len(raw)/2]))), "holds no openings")
 	assert.NotContains(t, res.err.Error(), salt)
+}
+
+// The opening shows who the car's controller is. What class that DID has is in its log,
+// which a directory can make up but for the signatures.
+func TestLockChecksTheSignaturesOfTheControllersLog(t *testing.T) {
+	r := newRig(t)
+	controller := r.person(walletOf(t, 0x11))
+	car, o := r.car(walletOf(t, 0x21), controller)
+	genesis := r.head(controller)
+	forged := r.next(controller)
+	forged.RotationKeys = []string{pqKey(t, 5).DIDKey(), pqKey(t, 6).DIDKey()}
+	optest.Sign(t, walletOf(t, 0x66), forged) // a key with no say
+	cid, err := did.ComputeCID(forged)
+	require.NoError(t, err)
+	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+		switch req.URL.Path {
+		case "/" + controller + "/log/audit":
+			line := genesis.Line()
+			line.Seq, line.CID, line.Operation = line.Seq+1, cid, *forged
+			_ = json.NewEncoder(w).Encode([]did.OpLine{genesis.Line(), line})
+		case "/" + controller + "/data":
+			_ = json.NewEncoder(w).Encode(map[string]string{"cid": cid})
+		default:
+			return false
+		}
+		return true
+	})
+	lock := []string{"pq", "lock", car, "--key-file", r.pqFile(1), "--key-file", r.pqFile(2), "--opening-file", r.file("o.json", o), "--yes"}
+	assert.ErrorIs(t, r.refused(lock, controller).err, did.ErrBadSignature)
+	assert.Equal(t, did.StateCommitted, r.state(car))
+	r.onRequest(nil)
+	r.refused(lock, "class C (classical)")
 }
 
 // Not even --controller-not-locked takes an opening that names no DID.
