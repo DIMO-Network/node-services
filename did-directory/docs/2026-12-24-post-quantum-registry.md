@@ -10,7 +10,7 @@ If something is wrong right now, start with the table below.
 |---|---|
 | Somebody can forge classical signatures, or it looks like it | [Freeze](#freeze-stop-classical-signatures-now). It takes seconds and needs nobody's approval: `kubectl -n NAMESPACE exec deploy/did-directory -- directory registry freeze --reason "why"` |
 | `registry apply` (the sync Job) failed | [When the Job fails](#when-the-job-fails) |
-| The registry answers 503 to writes, or is not ready | [When the registry takes no writes](#when-the-registry-takes-no-writes) |
+| The registry answers 503 to writes or on `/health`, or a pod of it does not become ready | [When the registry takes no writes](#when-the-registry-takes-no-writes) |
 | The registry's database is lost or damaged, or was restored from a backup | [When the database is lost](#when-the-database-is-lost), **before** you restore anything or empty a mirror |
 | The log has an entry that none of you made, or no pod's receipt key is in force and nobody rotated it | [A stolen root key that was used](#a-stolen-root-key-that-was-used) |
 | The receipt key may have leaked | [A stolen receipt key](#a-stolen-receipt-key) |
@@ -271,7 +271,7 @@ jq --slurpfile e signed.json '. + $e' entries.json > new.json && mv new.json ent
 entry 1 (receiptKey) stored at seq 1, createdAt 2026-12-24T22:35:30.594650Z
 ```
 
-Until then a pod answers 503, on `/health` and on `/ready`, with `the registry's entries are not all in place`.
+Until then a pod answers 503, on `/health` and on `/ready`, with `the registry's entries are not all in place`. A pod of the registry is not ready before it has been able to write once, so it gets no requests until then.
 
 **7. Check.** `GET /health` of the registry answers 200:
 
@@ -287,7 +287,9 @@ There is no chart for `did-directory` in this repository. Whoever writes one nee
 - **The Job.** `directory registry apply` as an ArgoCD `PreSync` hook, with the same `DATABASE_URL`, network, pins, list and receipt key as the pods, and the same service account, which may call `kms:Decrypt`. It writes to the database directly and needs no running pod. A hook runs before the sync changes anything else, so give it a ConfigMap of its own, as a `PreSync` hook in an earlier wave. Otherwise it reads the list of the last deployment.
 - **What the Job needs, before the first sync.** On the first sync of a new network nothing of the chart exists yet when the hook runs. A Job whose service account or secrets come with the same sync never starts, and the sync waits for it. Create them beforehand, outside of this chart. Do not make them hooks: ArgoCD deletes a hook and makes it again at each sync, and the running pods use them.
 - **A restart when the list, the pins or the receipt key change.** A pod reads them when it starts. A checksum of them in the pod's annotations does it.
-- **Probes.** Readiness on `GET /ready`, every 1 to 2 seconds. Liveness on `GET /ping`. Do not use `/health` for readiness: on a mirror it keeps answering 200, with the reason in its body, while the mirror refuses every read. When all mirrors behind a Service refuse reads, the Service is empty and dauth gets no answer. dauth takes that as "not known", never as "no sunset".
+- **Probes.** Readiness on `GET /ready`, every 1 to 2 seconds. Liveness on `GET /ping`. Do not use `/health` for either. On a mirror it keeps answering 200, with the reason in its body, while the mirror refuses every read. On the registry it answers 503 while writes are refused, and a registry that is taken out of service for that stops all its mirrors, and so all reads. When all mirrors behind a Service refuse reads, the Service is empty and dauth gets no answer. dauth takes that as "not known", never as "no sunset".
+- **What `/ready` means on the registry.** A pod becomes ready when it is able to write for the first time. So a rollout with wrong settings stops, and the old pods stay in service. Give the deployment the strategy `RollingUpdate` with `maxUnavailable: 0`, or some of them go all the same. Once a pod has been ready, `/ready` answers 503 only while the database does not answer. A pod that can no longer write goes on serving reads, and the mirrors go on copying the log.
+- **An alert on `/health`** of every pod of the registry, for any answer but 200. When writes are refused, no pod goes out of service, so besides the log nothing else shows it.
 - **Memory.** At least 1.5 GiB for a mirror. Checking the longest log that the registry allows takes about 0.5 GiB, and a mirror may check several logs at a time.
 - **One upstream for each mirror.** See [Running mirrors](#running-mirrors).
 - **Two AWS accounts for the root keys**, apart from the one that the registry runs in.
@@ -411,7 +413,7 @@ The Job stops at the first entry that it cannot store. The ones before it stay s
 
 ## Rotating the receipt key
 
-You do this as a routine, and as soon as somebody may have seen the key. The new key has to be authorized before a pod uses it, and the old one retired after the last pod has stopped using it. So it takes **three deployments, in this order**. A step done too early stops writes with a 503. It never damages the log.
+You do this as a routine, and as soon as somebody may have seen the key. The new key has to be authorized before a pod uses it, and the old one retired after the last pod has stopped using it. So it takes **three deployments, in this order**. A step done too early stops writes with a 503. It never damages the log, and it does not stop reads, unless you restart pods while it lasts ([why](#when-the-registry-takes-no-writes)).
 
 **1. Make the new key** as in [First start](#first-start), step 2, and get its `did:key` with `registry key` (step 3). Sign the entry that authorizes it:
 
@@ -429,7 +431,7 @@ of entry 2 must be by 7a1c-2f08-35e6-5d09-0328: run registry apply with that
 key.
 ```
 
-**2. Switch the pods.** Change `RECEIPT_KEY_KMS_CIPHERTEXT` to the new key and sync. During the rollout both keys are in force, so old and new pods write side by side. Wait until the rollout is complete and no old pod is left.
+**2. Switch the pods.** Change `RECEIPT_KEY_KMS_CIPHERTEXT` to the new key and sync. During the rollout both keys are in force, so old and new pods write side by side. A pod with a key that no entry has authorized never becomes ready, and the old pods stay. Wait until the rollout is complete and no old pod is left.
 
 **3. Retire the old key.** Read the last seq that it signed:
 
@@ -452,7 +454,7 @@ did-directory registry sign --entries entries.json --kind receiptKey --key "$OLD
 
 Add it to the list and sync.
 
-**4. Check** with `registry status` that the old key is `valid up to seq 5`. Every record that it signed up to there stays valid. A pod that still runs with it answers 503 with `the receipt key is not in force at the next seq`.
+**4. Check** with `registry status` that the old key is `valid up to seq 5`. Every record that it signed up to there stays valid. A pod that still runs with it answers each write, and `/health`, with a 503 and `the receipt key is not in force at the next seq`. It stays ready, for reads, so it goes on getting writes that it has to refuse. Ask `/health` of every pod, and delete one that says so. The pod in its place starts with the new key and can write.
 
 **5. Keep the old wrapped key**, and the KMS key that wraps it, for as long as you have backups of the database from before the retirement. After a restore from one of those you need it again. It is still a secret: whoever has it can vouch for false records up to its last seq, to a mirror that they can also cut off from the registry.
 
@@ -463,7 +465,7 @@ A key can never come back. Always make a new one.
 The key cannot change a DID. What a thief can do is stand between one mirror and the registry, and show that mirror records that the registry never stored. So act quickly, but in this order.
 
 1. **Close the way it leaked**, or the new key leaks the same way. If somebody could call `kms:Decrypt` with the wrapping key (CloudTrail shows who did), or could act as the registry's role, take that right away first. If you are not sure who has it, make a new wrapping key that nobody but the registry's role may use, and wrap the new receipt key with that one. If somebody got into a pod or into the namespace, close that first.
-2. **Rotate the key**, all three deployments as above, right away. The pods switch in the second, and the third ends the stolen key.
+2. **Rotate the key**, all three deployments as above, right away. The pods switch in the second, and the third ends the stolen key. If the third gets ahead of the second, the pods that still have the old key refuse writes and go on serving reads. Do not restart them by hand. Finish the second: the new pods can write at once.
 3. For the third, take the last seq from the registry's own database (`registry status`), never from a mirror.
 4. **Watch the mirrors.** One that took a false record notices when the honest log contradicts it: it refuses reads, and halts. [Empty its database](#emptying-a-database), but keep the copy that step 2 there makes. The false record is in it, with a receipt that only the thief can have signed.
 
@@ -664,7 +666,7 @@ With `do not fit this process's settings`, `n` or `hash` is wrong: `n` is the en
 
 ### A stolen root key that was used
 
-**What you see.** The registry's pods answer 503 with `the receipt key is not in force at the next seq`, and nobody rotated the key. The Job says `the database holds entry N, and the list ends at M`. And `registry status` lists entries that none of you made:
+**What you see.** The registry's pods answer every write, and `/health`, with a 503 and `the receipt key is not in force at the next seq`, and nobody rotated the key. Reads still work. The Job says `the database holds entry N, and the list ends at M`. And `registry status` lists entries that none of you made:
 
 ```text
 ENTRY  SEQ  CREATED AT                   KIND        HASH                                         WHAT IT DOES
@@ -677,9 +679,9 @@ ENTRY  SEQ  CREATED AT                   KIND        HASH                       
 
 If one of the entries is a sunset that has passed, that part is permanent. Tell the registry's owner, and go on.
 
-**1. Close the way in.** Take away the rights to the chart, to the Job and to the namespace from everybody who does not need them tonight. Delete every pod and Job that nobody recognises: one that is left picks up the new password when it restarts. Then change the password of the database, and end the connections that are open, which a new password does not do. Put the new one into the registry's secret and restart its pods: they start, and still take no writes. As long as the thief can write to the database, one more record of theirs makes each recovery void. The thief's first entry has a receipt by your key, so they had the use of it: do step 1 of [A stolen receipt key](#a-stolen-receipt-key), too, before you make a new one.
+**1. Close the way in.** Take away the rights to the chart, to the Job and to the namespace from everybody who does not need them tonight. Delete every pod and Job that nobody recognises: one that is left picks up the new password when it restarts. Then change the password of the database, and end the connections that are open, which a new password does not do. Put the new one into the registry's secret and restart its pods: they start, and still take no writes. **From this restart until the end of step 3 nobody can read either.** A pod that starts while writes are refused does not become ready, and the mirrors refuse reads soon after. Shutting the thief out is worth that, so do not wait. But call the holders of both roots before you do it. As long as the thief can write to the database, one more record of theirs makes each recovery void. The thief's first entry has a receipt by your key, so they had the use of it: do step 1 of [A stolen receipt key](#a-stolen-receipt-key), too, before you make a new one.
 
-**2. Get the whole list, the thief's entries included**, while a pod still runs. They are part of the log now, and the list has to hold them. No Service leads to pods that are not ready, so ask one directly (`kubectl -n NAMESPACE port-forward deploy/did-directory 8080:8080`, then `REGISTRY=http://localhost:8080`), or a mirror. This also checks that your own entries are still the first ones in it:
+**2. Get the whole list, the thief's entries included**, while a pod still runs. They are part of the log now, and the list has to hold them. After the restart no Service leads to the pods, because they are not ready, so ask one directly (`kubectl -n NAMESPACE port-forward deploy/did-directory 8080:8080`, then `REGISTRY=http://localhost:8080`), or a mirror. This also checks that your own entries are still the first ones in it:
 
 ```sh
 curl -s "$REGISTRY/registry/entries" | jq '[.[] | {entry, sigs}]' > full.json
@@ -1127,14 +1129,16 @@ Two other states mostly end by themselves: a pause, and an upstream that shows n
 
 ## When the registry takes no writes
 
-`POST` answers 503 with one of these, and the registry's log gives the details. Nothing was stored, and a client may try again later. For the first three, `/health` and `/ready` answer 503 with the same words. A freeze and a wrong clock do not take the pod out of service.
+`POST` answers 503 with one of these, and the registry's log gives the details. The request stored nothing, and a client may try again later. For the first three, `/health` answers 503 with the same words, and so does `/ready` in a pod that could not write since it started. A pod that could stays in service: its `/ready` answers 200, with the same words in the body, it goes on serving reads, and the mirrors go on copying the log. With a freeze or a wrong clock both answer 200.
+
+**Do not restart the registry's pods, and do not scale them down, while all of them refuse writes for one of the first three reasons.** A pod that starts then does not become ready, so it serves no reads until writes work again. When the last pod that was ready is gone, every mirror refuses reads after `MIRROR_MAX_LAG`, and nobody can read any DID. With the same settings a new pod could not write either. Put the cause right instead: the Job needs no running pod, and a deployment with the right settings replaces a pod only when the new one is ready. It is another matter if one pod alone is out of date and the others write, as after a rotation: delete that one.
 
 | Reason | What it means | What to do |
 |---|---|---|
 | `the registry's entries are not all in place` | The database lacks an entry of the list, or has not reached a pin's `toN`, or the list is empty. The log says which. | Run the Job. If that does not help, compare `registry status` with the pins. |
 | `the receipt key is not in force at the next seq` | The pod has a receipt key that was not authorized yet, or was retired. | If somebody is rotating the key: a step was skipped, or done too early ([Rotating the receipt key](#rotating-the-receipt-key)). **If nobody is**, look at the entries in `registry status`. If there is one that none of you made: [A stolen root key that was used](#a-stolen-root-key-that-was-used). |
 | `the stored registry entries do not fit this process's settings` | The database holds an entry that this pod's pins do not allow. Mostly a new root signed it, and the pod still has the old pins. | Give every pod the current pins. If they all have them, compare the pins and the network with the last deployment. |
-| `the registry takes no classical signature while it is frozen` | Somebody froze the registry. The pod is ready, and post-quantum writes go on. | `registry status` shows when and why. |
+| `the registry takes no classical signature while it is frozen` | Somebody froze the registry. Post-quantum writes go on. | `registry status` shows when and why. |
 | `the database clock and this process's differ` | One of the two clocks is wrong. | [After the clock was wrong](#after-the-clock-was-wrong). |
 | The pod does not start, and says that the entries `do not fit this process's settings` | The pins or the network are wrong, or the database is. | Compare them with the last deployment. |
 

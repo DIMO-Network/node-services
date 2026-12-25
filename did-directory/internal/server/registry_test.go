@@ -34,7 +34,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const sunset2029 = "2029-07-01T00:00:00Z"
+const (
+	sunset2029       = "2029-07-01T00:00:00Z"
+	sunsetBefore2029 = "2028-12-01T00:00:00Z"
+)
 
 // serve is a registry's server over st, with a small export page.
 func serve(t *testing.T, st store.Store) *flow {
@@ -354,15 +357,17 @@ func (s probedStore) Export(context.Context, int64, int) ([]did.Line, error) {
 	return nil, nil
 }
 
-// health is the answer to a probe, each field as its JSON text. A registry gives
-// /ready the same one.
+// health is the answer to a probe, each field as its JSON text. A registry says the
+// same on /ready, whatever the status is there (ready).
 func (f *flow) health() (int, map[string]string) {
 	f.t.Helper()
 	var fields map[string]json.RawMessage
 	status := f.get("/health", &fields)
 	if _, isMirror := fields["mode"]; !isMirror {
 		var ready map[string]json.RawMessage
-		assert.Equal(f.t, status, f.get("/ready", &ready))
+		if got := f.get("/ready", &ready); status == http.StatusOK {
+			assert.Equal(f.t, status, got)
+		}
 		assert.Equal(f.t, fields, ready)
 	}
 	out := map[string]string{}
@@ -370,6 +375,32 @@ func (f *flow) health() (int, map[string]string) {
 		out[k] = string(v)
 	}
 	return status, out
+}
+
+// ready checks the status of /ready.
+func (f *flow) ready(want int) {
+	f.t.Helper()
+	var body map[string]any
+	assert.Equal(f.t, want, f.get("/ready", &body), body)
+}
+
+// takesNoWrites checks a registry that refuses every write for reason: /health says so,
+// and it answers every read that it is sent. ready is the status of its /ready. head is
+// the head of d, whose key signs.
+func (f *flow) takesNoWrites(key didkey.Signer, d, head string, reason error, ready int) {
+	f.t.Helper()
+	status, got := f.health()
+	assert.Equal(f.t, http.StatusServiceUnavailable, status)
+	assert.Equal(f.t, map[string]string{"error": `"` + reason.Error() + `"`}, got)
+	f.ready(ready)
+	for _, path := range []string{"/ping", "/" + d, "/" + d + "/data", "/" + d + "/control", "/" + d + "/log/audit",
+		"/export", "/registry/entries"} {
+		status, _, body := f.raw(path)
+		assert.Equal(f.t, http.StatusOK, status, "%s: %s", path, body)
+	}
+	status, out := f.submit(d, optest.Sign(f.t, key, person(key.DIDKey(), head)))
+	assert.Equal(f.t, http.StatusServiceUnavailable, status)
+	assert.Equal(f.t, map[string]any{"error": reason.Error()}, out)
 }
 
 // /health says what is in force in the store now, whichever process put it
@@ -399,26 +430,18 @@ func TestHealthReportsSunsetAndFreeze(t *testing.T) {
 	})
 }
 
-// A registry that may not write is out of service, and says why. It still
-// answers every read it is sent, and it is back as soon as the store holds what
-// it waits for.
-func TestHealthFailsWhileTheWriteGateIsClosed(t *testing.T) {
+// A registry that could never write since it started gets no requests, so a rollout
+// with wrong settings goes no further and the pods before it stay. It says why. It is in
+// service as soon as the store holds what it waits for.
+func TestARegistryThatCouldNeverWriteIsNotReady(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
 		key, dk := optest.NewSigner(t)
 		d, head := serve(t, st).accept(key, "", person(dk, ""))
-		closed := func(f *flow, reason error) {
+		never := func(f *flow, reason error) {
 			t.Helper()
-			status, got := f.health()
-			assert.Equal(t, http.StatusServiceUnavailable, status)
-			assert.Equal(t, map[string]string{"error": `"` + reason.Error() + `"`}, got)
-			for _, path := range []string{"/ping", "/" + d, "/" + d + "/data", "/" + d + "/control", "/" + d + "/log/audit",
-				"/export", "/registry/entries"} {
-				status, _, body := f.raw(path)
-				assert.Equal(t, http.StatusOK, status, "%s: %s", path, body)
+			for range 2 {
+				f.takesNoWrites(key, d, head, reason, http.StatusServiceUnavailable)
 			}
-			status, out := f.submit(d, optest.Sign(t, key, person(dk, head)))
-			assert.Equal(t, http.StatusServiceUnavailable, status)
-			assert.Equal(t, map[string]any{"error": reason.Error()}, out)
 		}
 
 		// The list of a process that starts before its entries are applied.
@@ -426,19 +449,159 @@ func TestHealthFailsWhileTheWriteGateIsClosed(t *testing.T) {
 		opts := fx.Options()
 		opts.Required = []did.SignedEntry{fx.First, second}
 		waiting := serve(t, fx.Reopen(t, st, opts))
-		closed(waiting, store.ErrWriteGate)
+		never(waiting, store.ErrWriteGate)
 		applyEntry(t, st, second)
+		waiting.ready(http.StatusOK)
 		status, got := waiting.health()
 		assert.Equal(t, http.StatusOK, status, got)
 		_, head = waiting.accept(key, d, person(dk, head))
 
 		opts = fx.Options()
 		opts.Required = nil
-		closed(serve(t, fx.Reopen(t, st, opts)), store.ErrWriteGate)
+		never(serve(t, fx.Reopen(t, st, opts)), store.ErrWriteGate)
 		opts = fx.Options()
 		opts.ReceiptKey = fx.Receipt2
-		closed(serve(t, fx.Reopen(t, st, opts)), store.ErrReceiptKeyNotInForce)
+		never(serve(t, fx.Reopen(t, st, opts)), store.ErrReceiptKeyNotInForce)
+
+		// One that is starting while an entry comes that it cannot verify.
+		opts = fx.Options()
+		opts.Required = []did.SignedEntry{fx.First, second}
+		starting := serve(t, fx.Reopen(t, st, opts))
+		outOfDate(t, fx, st, sunsetBefore2029)
+		never(starting, store.ErrEntriesUnfit)
 	})
+}
+
+// Once a registry could write, it stays in service when it no longer can: reads need no
+// write, and without them every mirror would refuse its own. /health says what is wrong.
+// /ready says no only while the store does not answer.
+func TestARegistryThatCouldWriteGoesOnServingReads(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		reason error
+		breaks func(t *testing.T, fx *storetest.Fixture, st store.Store)
+	}{
+		"the receipt key is retired": {store.ErrReceiptKeyNotInForce, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+			retireReceipt(t, fx, st)
+		}},
+		"the entries stop fitting": {store.ErrEntriesUnfit, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+			outOfDate(t, fx, st, sunsetBefore2029)
+		}},
+		"the write gate closes": {store.ErrWriteGate, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+			if _, ok := st.(*store.PostgresStore); !ok {
+				t.Skip("nothing takes an entry out of a store in memory")
+			}
+			conn, err := pgx.Connect(ctx, fx.DSN)
+			require.NoError(t, err)
+			defer func() { _ = conn.Close(ctx) }()
+			_, err = conn.Exec(ctx, `DELETE FROM registry_entries WHERE n = 2`) // as a restore does
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+				second := fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil)
+				applyEntry(t, st, second)
+				opts := fx.Options()
+				opts.Required = []did.SignedEntry{fx.First, second}
+				pod := &goneStore{Store: fx.Reopen(t, st, opts)}
+				f := serve(t, pod)
+				key, dk := f.key()
+				d, head := f.accept(key, "", person(dk, ""))
+				f.ready(http.StatusOK)
+
+				c.breaks(t, fx, st)
+				for range 2 {
+					f.takesNoWrites(key, d, head, c.reason, http.StatusOK)
+				}
+				pod.down.Store(true)
+				f.ready(http.StatusServiceUnavailable)
+				status, got := f.health()
+				assert.Equal(t, http.StatusServiceUnavailable, status)
+				assert.Equal(t, `"`+unavailable+`"`, got["error"])
+				pod.down.Store(false)
+				f.takesNoWrites(key, d, head, c.reason, http.StatusOK)
+			})
+		})
+	}
+}
+
+// goneStore is a store that does not answer while down is set.
+type goneStore struct {
+	store.Store
+	down atomic.Bool
+}
+
+func (s *goneStore) Ping(ctx context.Context) error {
+	if s.down.Load() {
+		return io.ErrUnexpectedEOF
+	}
+	return s.Store.Ping(ctx)
+}
+
+// retireReceipt puts the second receipt key in the place of the first, as somebody does
+// who retires a key before every pod has left it, or a thief who has one root.
+func retireReceipt(t *testing.T, fx *storetest.Fixture, st store.Store) {
+	t.Helper()
+	applyEntry(t, st, fx.Sign(did.KindReceiptKey, nil, ptr(fx.Receipt2.DIDKey()), nil))
+	last, err := st.HeadSeq(context.Background())
+	require.NoError(t, err)
+	opts := fx.Options()
+	opts.ReceiptKey = fx.Receipt2
+	applyEntry(t, fx.Reopen(t, st, opts), fx.Sign(did.KindReceiptKey, nil, ptr(fx.Receipt.DIDKey()), &last))
+}
+
+// A Service sends requests only to pods that are ready. So a registry that took itself out
+// of service because it cannot write would also stop its mirrors: they could not poll it,
+// and would refuse every read after MIRROR_MAX_LAG.
+func TestAMirrorStaysFreshWhileItsRegistryCannotWrite(t *testing.T) {
+	fx := storetest.New(t)
+	st := fx.Memory(t)
+	registry := serve(t, st)
+	key, dk := registry.key()
+	d, head := registry.accept(key, "", person(dk, ""))
+	// The Service.
+	pod := adaptor.FiberApp(registry.app)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probe := httptest.NewRecorder()
+		pod(probe, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		if probe.Code != http.StatusOK {
+			http.Error(w, "no endpoints: "+probe.Body.String(), http.StatusServiceUnavailable)
+			return
+		}
+		pod(w, r)
+	}))
+	t.Cleanup(service.Close)
+
+	now := time.Now()
+	const maxLag = 5 * time.Second
+	own, err := store.NewMemoryStore(fx.MirrorOptions())
+	require.NoError(t, err)
+	m := mirror.New(own, mirror.Options{Network: did.NetworkProd, RootPins: fx.Pins, Upstream: service.URL, MaxLag: maxLag,
+		Now: func() time.Time { return now }}, zerolog.Nop())
+	require.NoError(t, m.Init(context.Background()))
+	reader := &flow{t: t, app: New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, own, zerolog.Nop(), WithMirror(m))}
+	fresh := func() {
+		t.Helper()
+		for caughtUp := false; !caughtUp; {
+			var err error
+			caughtUp, err = m.SyncPage(context.Background())
+			require.NoError(t, err)
+		}
+		reader.ready(http.StatusOK)
+		status, _, body := reader.raw("/" + d)
+		assert.Equal(t, http.StatusOK, status, body)
+	}
+	fresh()
+
+	retireReceipt(t, fx, st)
+	registry.takesNoWrites(key, d, head, store.ErrReceiptKeyNotInForce, http.StatusOK)
+	for range 3 {
+		now = now.Add(maxLag + time.Second)
+		reader.ready(http.StatusServiceUnavailable) // it goes by its last poll
+		fresh()
+	}
+	assert.Equal(t, int64(4), m.Applied(), "with the entry that retired the key")
 }
 
 // Before entry 1 there is nothing to read, and that is an answer too.
@@ -573,6 +736,15 @@ func (p *prober) refuses(reason string) {
 	assert.Equal(p.t, map[string]string{"error": `"` + reason + `"`}, got)
 }
 
+// ready checks the status of /ready.
+func (p *prober) ready(want int) {
+	p.t.Helper()
+	c := request(p.app.AcquireCtx)
+	defer p.app.ReleaseCtx(c)
+	assert.NoError(p.t, p.h.handleReady(c))
+	assert.Equal(p.t, want, c.Response().StatusCode(), string(c.Response().Body()))
+}
+
 // reports checks a 200 of a saturated registry, which leaves the seq out.
 func (p *prober) reports(sunset, entryN, frozen string) {
 	p.t.Helper()
@@ -589,7 +761,7 @@ func (p *prober) reportsUnknown() {
 	assert.Equal(p.t, map[string]string{"status": `"ok"`, "network": `"prod"`, "pqSunset": `"unknown"`}, got)
 }
 
-// The reasons to be out of service that /health has of its own.
+// The reasons to answer 503 that /health has of its own.
 const (
 	notRead     = "the registry's entries have not been read yet"
 	unfit       = "the stored registry entries do not fit this process's settings"
@@ -597,9 +769,9 @@ const (
 )
 
 // A probe that gets no connection in time knows what the last read said of the
-// write gate, and no more. A gate that was closed, or that nobody read yet, keeps
-// the registry out of service, and load alone does not: the probe then says that
-// it does not know the sunset, never that there is none.
+// write gate, and no more. Of a gate that was closed, or that nobody read yet, /health
+// says so again. Load alone is no 503: the probe then says that it does not know the
+// sunset, never that there is none.
 func TestHealthOfABusyRegistry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fx := storetest.New(t)
@@ -627,6 +799,42 @@ func TestHealthOfABusyRegistry(t *testing.T) {
 		p.st.noTurn()
 		p.reportsUnknown()
 		p.reportsUnknown()
+	})
+}
+
+// Load is no proof that a registry can write. One whose first probes meet a full pool is
+// not ready until a read says so. After that a full pool takes it out of service no more
+// than a closed gate does.
+func TestReadyOfABusyRegistry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := storetest.New(t)
+		st := fx.Memory(t)
+		p := newProber(t, st)
+		for range 2 {
+			p.st.noTurn()
+			p.ready(http.StatusServiceUnavailable)
+		}
+		p.st.stuck()
+		p.ready(http.StatusServiceUnavailable)
+
+		p.st.getsATurn()
+		p.ready(http.StatusOK)
+		p.st.noTurn()
+		p.ready(http.StatusOK)
+		p.st.getsATurn()
+		retireReceipt(t, fx, st)
+		p.logged.Reset()
+		p.ready(http.StatusOK)
+		p.refuses(store.ErrReceiptKeyNotInForce.Error())
+		assert.Equal(t, 1, strings.Count(p.logged.String(), "\n"), p.logged.String())
+		assert.Contains(t, p.logged.String(), `"level":"error"`, "nobody sees a pod go out of service")
+		assert.Contains(t, p.logged.String(), "takes no writes, and goes on serving reads")
+		p.st.noTurn()
+		p.ready(http.StatusOK)
+		p.refuses(store.ErrReceiptKeyNotInForce.Error())
+		p.st.stuck()
+		p.ready(http.StatusServiceUnavailable)
+		p.refuses(unavailable)
 	})
 }
 
@@ -772,9 +980,10 @@ func TestOverlappingProbesShareOneRead(t *testing.T) {
 	})
 }
 
-// outOfDate stores entry 2, signed by a root that fx does not pin. A process with fx's
-// pins that has st open cannot verify it.
-func outOfDate(t *testing.T, fx *storetest.Fixture, st store.Store) {
+// outOfDate stores the next entry, a sunset, signed by a root that fx does not pin. A
+// process with fx's pins that has st open cannot verify it. It returns the store of one
+// that can.
+func outOfDate(t *testing.T, fx *storetest.Fixture, st store.Store, sunset string) store.Store {
 	t.Helper()
 	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	require.NoError(t, err)
@@ -782,7 +991,9 @@ func outOfDate(t *testing.T, fx *storetest.Fixture, st store.Store) {
 	require.NoError(t, err)
 	opts := fx.Options()
 	opts.RootPins = append(slices.Clone(fx.Pins), did.RootPin{Key: root.DIDKey(), FromN: 2})
-	applyEntry(t, fx.Reopen(t, st, opts), fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil, root))
+	upToDate := fx.Reopen(t, st, opts)
+	applyEntry(t, upToDate, fx.Sign(did.KindSunset, &sunset, nil, nil, root))
+	return upToDate
 }
 
 // A process whose root keys are out of date cannot read the registry's entries.
@@ -793,7 +1004,7 @@ func TestHealthNamesEntriesThatDoNotFit(t *testing.T) {
 		p := newProber(t, st)
 		p.st.getsATurn()
 		p.reports("null", "1", "false")
-		outOfDate(t, fx, st)
+		outOfDate(t, fx, st, sunset2029)
 		p.refuses(unfit)
 		assert.Contains(t, p.logged.String(), "stored registry entry 2")
 		assert.Contains(t, p.logged.String(), "root keys")
@@ -815,7 +1026,7 @@ func TestWritesWhileTheEntriesDoNotFit(t *testing.T) {
 		key, dk := f.key()
 		alice, first := f.accept(key, "", person(dk, ""))
 		_, head := f.accept(key, alice, person(dk, first))
-		outOfDate(t, fx, st)
+		outOfDate(t, fx, st, sunset2029)
 		before, err := st.HeadSeq(context.Background())
 		require.NoError(t, err)
 		_, health := f.health()

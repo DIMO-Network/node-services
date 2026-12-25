@@ -50,8 +50,10 @@ type health struct {
 	// said nothing. A probe that reads nothing goes by it. That the store did not
 	// answer is no part of it.
 	gate error
-	// logged is what the log last said of this process: the reason it is out of
-	// service, sunsetUnknown, or "" if neither.
+	// couldWrite is whether a read has ever said nothing against it.
+	couldWrite bool
+	// logged is what the log last said of this process: the reason that /health is a
+	// 503, sunsetUnknown, or "" if neither.
 	logged string
 }
 
@@ -59,11 +61,11 @@ func newHealth(st store.Store, network string, m *mirror.Mirror, log zerolog.Log
 	return &health{st: st, network: network, mirror: m, log: log, gate: errNotRead}
 }
 
-// report is an answer to a probe. Several requests may send it, so nobody
-// changes it.
+// report is an answer to a probe, on /health and, but for a mirror, on /ready. Several
+// requests may send it, so nobody changes it.
 type report struct {
-	status int
-	body   fiber.Map
+	health, ready int
+	body          fiber.Map
 }
 
 // handle answers with the report of the probe under way, or of a new one. No
@@ -77,21 +79,29 @@ type report struct {
 // that there is no entry or no freeze.
 func (h *health) handle(c *fiber.Ctx) error {
 	r := h.report()
-	return c.Status(r.status).JSON(r.body)
+	return c.Status(r.health).JSON(r.body)
 }
 
-// handleReady answers GET /ready: whether the process should be sent requests. A
-// registry answers as it does /health. A mirror is healthy while it catches up, is
-// stale or has halted, and /health says how far it has come, but it is ready only
-// while it answers reads.
+// handleReady answers GET /ready: whether the process should be sent requests. The body
+// is that of /health, unless a mirror refuses reads and says why.
+//
+// A registry is not ready until it has been able to write once, so that a rollout with
+// wrong settings goes no further, and the pods before it stay. After that it is ready
+// whenever the store answers. One that can no longer write still serves reads and the
+// export. Were it out of service, every mirror would be stale within its MaxLag, and an
+// entry that is applied too early, or by a thief, would stop all reads and not only the
+// writes. /health is where that shows.
+//
+// A mirror is healthy while it catches up, is stale or has halted, and /health says how
+// far it has come, but it is ready only while it answers reads.
 func (h *health) handleReady(c *fiber.Ctx) error {
 	r := h.report()
-	if r.status == fiber.StatusOK && h.mirror != nil {
+	if r.ready == fiber.StatusOK && h.mirror != nil {
 		if reason := h.mirror.Ready(); reason != nil {
-			r = &report{fiber.StatusServiceUnavailable, fiber.Map{"error": reason.Error()}}
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": reason.Error()})
 		}
 	}
-	return c.Status(r.status).JSON(r.body)
+	return c.Status(r.ready).JSON(r.body)
 }
 
 func (h *health) report() *report {
@@ -107,7 +117,7 @@ func (h *health) guarded() (r *report) {
 			if h.changed(errPanicked.Error()) {
 				h.log.Error().Interface("panic", p).Bytes("stack", debug.Stack()).Msg("health check: panicked")
 			}
-			r = &report{fiber.StatusServiceUnavailable, fiber.Map{"error": errPanicked.Error()}}
+			r = h.failed(errPanicked)
 		}
 	}()
 	return h.probe()
@@ -153,8 +163,7 @@ func (h *health) probe() *report {
 		case h.gate != nil:
 			return h.unavailable(h.gate, err)
 		default:
-			// It got no connection in time. That is load, and no reason to be
-			// out of service.
+			// It got no connection in time. That is load, and nothing is wrong.
 			out["pqSunset"] = sunsetUnknown
 			h.available(sunsetUnknown, err)
 		}
@@ -166,7 +175,7 @@ func (h *health) probe() *report {
 			out["seq"] = seq
 		}
 	}
-	return &report{fiber.StatusOK, out}
+	return &report{fiber.StatusOK, fiber.StatusOK, out}
 }
 
 // addInForce adds what is in force on a registry to out: the sunset (null for
@@ -178,7 +187,7 @@ func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	if err := h.st.WriteReady(ctx); err != nil {
 		return err
 	}
-	h.gate = nil
+	h.gate, h.couldWrite = nil, true
 	registry, err := h.st.Registry(ctx)
 	if err != nil {
 		return err
@@ -193,16 +202,32 @@ func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	return nil
 }
 
-// unavailable is a 503 that gives reason. err, which it came from, is for the log.
-func (h *health) unavailable(reason, err error) *report {
-	if h.changed(reason.Error()) {
-		h.log.Warn().Err(err).Str("reason", reason.Error()).Msg("health check: not ready")
+// failed is a 503 on /health that gives reason, and the answer that goes with it on
+// /ready.
+func (h *health) failed(reason error) *report {
+	r := &report{fiber.StatusServiceUnavailable, fiber.StatusServiceUnavailable, fiber.Map{"error": reason.Error()}}
+	if h.couldWrite && !errors.Is(reason, errStoreUnavailable) {
+		r.ready = fiber.StatusOK
 	}
-	return &report{fiber.StatusServiceUnavailable, fiber.Map{"error": reason.Error()}}
+	return r
 }
 
-// available logs that the process is in service again, or, with sunsetUnknown,
-// that it is and cannot say what is in force, because of err.
+// unavailable is failed, and logs it. err is where reason came from.
+func (h *health) unavailable(reason, err error) *report {
+	r := h.failed(reason)
+	switch {
+	case !h.changed(reason.Error()):
+	case r.ready == fiber.StatusOK:
+		// Nothing takes the pod out of service, where somebody would see it.
+		h.log.Error().Err(err).Str("reason", reason.Error()).Msg("health check: the registry takes no writes, and goes on serving reads")
+	default:
+		h.log.Warn().Err(err).Str("reason", reason.Error()).Msg("health check: not ready")
+	}
+	return r
+}
+
+// available logs that nothing is wrong any more, or, with sunsetUnknown, that the
+// process cannot say what is in force, because of err.
 func (h *health) available(state string, err error) {
 	switch {
 	case !h.changed(state):

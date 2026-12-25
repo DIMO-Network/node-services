@@ -64,9 +64,9 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
-	// Health includes the store and, on a registry, whether it may write.
-	// Readiness is the same but for a mirror, which may refuse every read while it
-	// is healthy.
+	// Health includes the store and, on a registry, whether it may write. Readiness
+	// is whether to send it requests: a registry that cannot write any more still
+	// answers reads, and a mirror may refuse every read while it is healthy.
 	health := newHealth(st, cfg.RegistryNetwork, o.mirror, log)
 	app.Get("/health", health.handle)
 	app.Get("/ready", health.handleReady)
