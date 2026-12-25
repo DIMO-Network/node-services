@@ -311,6 +311,16 @@ func TestStore_GrantsUnseen(t *testing.T) {
 	assert.True(t, last.Since().After(first.Since()))
 	back("links", "grant_ok_at", 61*time.Minute)
 	assert.EqualValues(t, 1, stopped(), "that was once")
+
+	// Every pass comes late, and none sees the grant.
+	connect(t, s, link(1, "a"))
+	n := int64(0)
+	for range 3 {
+		back("links", "grant_ok_at", 61*time.Minute)
+		back("checks", "grants_ok_at", 61*time.Minute)
+		n += stopped()
+	}
+	assert.EqualValues(t, 1, n)
 }
 
 // When a vehicle last sent is about the node it sends to now.

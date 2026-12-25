@@ -309,10 +309,11 @@ func (s *Store) OwnersOK(ctx context.Context) error {
 // GrantsOK records a complete grant pass. Every link whose grant wasn't seen for limit
 // is one without a grant from now on, until it is seen again (GrantFound); stopped is
 // how many are new. When the pass before is longer ago than limit, nothing was sent for
-// want of a pass, and that time doesn't count: nobody could see a grant in it.
+// want of a pass, and nobody could see a grant: half of limit counts of all that time, so
+// that one unanswered question stops no link, and passes that are always late do.
 func (s *Store) GrantsOK(ctx context.Context, limit time.Duration) (stopped int64, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE links SET grant_ok_at = LEAST(now(), grant_ok_at + (now() - grants_ok_at))
+		if _, err := tx.Exec(ctx, `UPDATE links SET grant_ok_at = LEAST(now(), grant_ok_at + (now() - grants_ok_at - $1::interval / 2))
 			FROM checks WHERE state = 'linked' AND grants_ok_at < now() - $1::interval`, limit); err != nil {
 			return err
 		}

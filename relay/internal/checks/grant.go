@@ -205,7 +205,21 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 	}
 	pace := rate.NewLimiter(rate.Limit(perSecond), 1)
 	failed, doubted := 0, 0
-	all, unsure := map[string]int{}, map[string]int{} // by controller
+	of, unsure := map[string]int{}, map[string]int{} // by controller
+	for _, l := range linked {
+		of[l.Controller]++
+	}
+	sure := func() bool {
+		if 2*(failed+doubted) <= len(linked) {
+			return true
+		}
+		for c, n := range unsure {
+			if 2*(failed+doubted-n) < len(linked)-of[c] {
+				return true
+			}
+		}
+		return false
+	}
 	var first error
 	parts := (len(linked) + grantsAtOnce - 1) / grantsAtOnce
 	for i := range parts {
@@ -233,7 +247,6 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 		var seen []int64
 		for n, l := range some {
 			var err error
-			all[l.Controller]++
 			switch {
 			case errs[n] != nil:
 				unsure[l.Controller]++
@@ -257,16 +270,12 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 		if err := s.GrantsSeen(ctx, seen); err != nil {
 			return err
 		}
-		if 2*failed > len(linked) && !slices.Contains(errs, nil) {
+		if !slices.Contains(errs, nil) && !sure() {
 			return fmt.Errorf("grant pass: the org host doesn't answer, its first error: %w", first)
 		}
 	}
-	complete := 2*(failed+doubted) <= len(linked)
-	for c, n := range unsure {
-		complete = complete || 2*(failed+doubted-n) < len(linked)-all[c]
-	}
 	stopped := int64(0)
-	if complete {
+	if sure() {
 		if stopped, err = s.GrantsOK(ctx, links.MaxCheckAge); err != nil {
 			return err
 		}

@@ -255,6 +255,27 @@ func TestGrantPass_MostAreOfOneWhoCantBeAsked(t *testing.T) {
 	unseenFor(t, url, 61*time.Minute)
 	assert.True(t, complete(t, s, pass))
 	assert.Len(t, without(t, s), 60)
+
+	// Nor when they were given DIDs that are all asked about first.
+	w = worldtest.New(t)
+	s = newStore(t)
+	g = newGrants(t, w)
+	var all []string
+	for n := uint64(1); n <= 500; n++ {
+		all = append(all, carOf(n))
+	}
+	slices.Sort(all)
+	for n := uint64(1); n <= 500; n++ {
+		if slices.Index(all, carOf(n)) < 300 {
+			granted(t, w, s, did("fleet"), n, n)
+			w.Unread(carOf(n), true)
+		} else {
+			granted(t, w, s, did("person"+letters(n)), n, n)
+		}
+	}
+	assert.True(t, complete(t, s, func() {
+		require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "didn't answer about 300,")
+	}))
 }
 
 // Each question to an org host that is down can take its whole time.
