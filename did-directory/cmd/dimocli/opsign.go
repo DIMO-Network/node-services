@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
@@ -153,7 +154,7 @@ func notYours(ctx context.Context, p *proposal, err error) error {
 		return err
 	}
 	return explained{fmt.Sprintf("the key %s can't sign this operation. It takes one of these:\n  %s",
-		signui.DescribeKey(p.signer), strings.Join(keys(able), "\n  ")), err}
+		signui.DescribeKey(p.signer), strings.Join(each(able, signui.DescribeKey), "\n  ")), err}
 }
 
 // show writes the operation and what it does to stderr.
@@ -175,7 +176,7 @@ func (t *signTool) sign(ctx context.Context, p *proposal, signer opSigner) (*did
 	}
 	op, err := operation.Sign(ctx, signer, p.op)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	signed, err := op.SigningBytes()
 	if err != nil {
@@ -229,6 +230,9 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err := key.check(); err != nil {
 		return err
 	}
+	if *didFlag != "" && !did.CanExist(*didFlag) {
+		return fmt.Errorf("--did: %s is no did:dimo DID", signui.Quote(*didFlag))
+	}
 	if *out != "" {
 		if err := checkNoFile(*out); err != nil {
 			return fmt.Errorf("--out: %w", err)
@@ -262,17 +266,17 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 		return err
 	}
 	if *openingFile != "" && p.before == nil && p.after == nil {
-		return fmt.Errorf("--opening-file: the opening in %s fits neither the control commitment that the car has nor the one it gets", *openingFile)
+		return fmt.Errorf("--opening-file: the opening in %s fits neither the control commitment that the car has nor the one it gets", signui.Name(*openingFile))
 	}
 	if p.from = *offline; view.partial {
-		p.whose = fmt.Sprintf("not known: %s does not say whose operation it is", *offline)
+		p.whose = fmt.Sprintf("not known: %s does not say whose operation it is", signui.Name(*offline))
 		if *didFlag != "" {
-			p.whose = fmt.Sprintf("%s, as you say: %s does not tell", *didFlag, *offline)
+			p.whose = fmt.Sprintf("%s, as you say: %s does not tell", *didFlag, signui.Name(*offline))
 		}
 	}
 	if op.Alg != "" && op.Alg != signer.Algorithm() {
 		p.notes = append(p.notes, fmt.Sprintf("NOTE: %s names the algorithm %s. The key that signs is an %s one, so the operation will name that.",
-			path, quote(op.Alg), signer.Algorithm()))
+			signui.Name(path), signui.Quote(op.Alg), signer.Algorithm()))
 	}
 	if err := t.show(p); err != nil {
 		return err
@@ -288,6 +292,7 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	text = asciiJSON(text) // It may well go to the terminal.
 	if *out == "" {
 		t.note("Signed. Nothing was submitted.\n")
 		return t.say("%s\n", text)
@@ -295,8 +300,24 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err := createFile(*out, append(text, '\n')); err != nil {
 		return fmt.Errorf("--out: %w", err)
 	}
-	t.note("Signed, in %s. Nothing was submitted.\n", *out)
+	t.note("Signed, in %s. Nothing was submitted.\n", signui.Name(*out))
 	return nil
+}
+
+// asciiJSON escapes what is not printable ASCII in a JSON text, which then stands for the
+// same value.
+func asciiJSON(text []byte) []byte {
+	out := make([]byte, 0, len(text))
+	for _, c := range string(text) {
+		if c <= '~' {
+			out = append(out, byte(c))
+			continue
+		}
+		for _, unit := range utf16.AppendRune(nil, c) {
+			out = fmt.Appendf(out, `\u%04x`, unit)
+		}
+	}
+	return out
 }
 
 // readOperation reads the file with an operation, signed or not, as strictly as the
@@ -305,19 +326,19 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 func readOperation(path string) (*did.Operation, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxOpFile+1))
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	if len(data) > maxOpFile {
-		return nil, fmt.Errorf("%s: %w", path, did.ErrOperationTooLarge)
+		return nil, fmt.Errorf("%s: %w", signui.Name(path), did.ErrOperationTooLarge)
 	}
 	op, err := did.DecodeOperation(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s holds no operation that the registry would take: %w", path, err)
+		return nil, fmt.Errorf("%s holds no operation that the registry would take: %w", signui.Name(path), signui.Outside(err))
 	}
 	return op, nil
 }
@@ -376,7 +397,7 @@ func (t *signTool) subject(ctx context.Context, server, named, offline string, o
 	}
 	if *op.Prev != head.CID {
 		return nil, "", fmt.Errorf("the operation follows %s, and the latest one is %s: it was made for a state that the DID has left. Have it made again",
-			quote(*op.Prev), head.CID)
+			signui.Quote(*op.Prev), head.CID)
 	}
 	return view, named, nil
 }
@@ -391,18 +412,18 @@ func offlineView(path, named string) (*registryView, string, error) {
 	}
 	cid, err := did.ComputeCID(head)
 	if err != nil {
-		return nil, "", fmt.Errorf("--offline-head: %w", err)
+		return nil, "", fmt.Errorf("--offline-head: %w", signui.Outside(err))
 	}
 	if head.IsTombstone() {
-		return nil, "", fmt.Errorf("--offline-head: the operation in %s deactivates the DID, so nothing can follow it", path)
+		return nil, "", fmt.Errorf("--offline-head: the operation in %s deactivates the DID, so nothing can follow it", signui.Name(path))
 	}
 	d, log := unnamedDID, []store.OperationRecord{{CID: cid, Operation: *head}}
 	if head.IsGenesis() {
 		if d, err = did.DeriveFromGenesis(head); err != nil {
-			return nil, "", fmt.Errorf("--offline-head: %w", err)
+			return nil, "", fmt.Errorf("--offline-head: %w", signui.Outside(err))
 		}
 		if named != "" && named != d {
-			return nil, "", fmt.Errorf("--offline-head: the operation in %s is of %s, not of %s", path, d, named)
+			return nil, "", fmt.Errorf("--offline-head: the operation in %s is of %s, not of %s", signui.Name(path), d, named)
 		}
 	} else if head.IsControlled() {
 		// The rules ask in what era a car is, and only the whole log tells. With a
@@ -420,8 +441,14 @@ func offlineView(path, named string) (*registryView, string, error) {
 func openingsFor(d, path string) ([]control.Opening, error) {
 	if path == "" {
 		o, err := LoadOpening(d)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil // The car's controller is then not known, which is said.
+		}
+		if err == nil {
+			err = checkOpening(o)
+		}
 		if err != nil {
-			return nil, nil //nolint:nilerr // Without one the car's controller is not known, which is said.
+			return nil, fmt.Errorf("dimocli's own record of who controls the car, %s: %w", signui.Name(openingFilePath(d)), signui.Outside(err))
 		}
 		return []control.Opening{*o}, nil
 	}
@@ -437,11 +464,20 @@ func openingsFor(d, path string) ([]control.Opening, error) {
 func readOpening(path string) (*control.Opening, error) {
 	data, err := readSecretFile(path)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	var o control.Opening
 	if err := json.Unmarshal(data, &o); err != nil || o.Controller == "" || o.Salt == "" {
-		return nil, fmt.Errorf("%s holds no opening of a control commitment", path)
+		return nil, fmt.Errorf("%s holds no opening of a control commitment", signui.Name(path))
 	}
-	return &o, nil
+	return &o, checkOpening(&o)
+}
+
+// checkOpening refuses an opening whose controller is no DID. It can come from somebody
+// else, and the registry never sees it: a commitment can be to anything.
+func checkOpening(o *control.Opening) error {
+	if !did.CanExist(o.Controller) {
+		return fmt.Errorf("the opening names %s as the car's controller, which is no did:dimo DID", signui.Quote(o.Controller))
+	}
+	return nil
 }

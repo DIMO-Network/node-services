@@ -9,6 +9,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
@@ -33,7 +34,7 @@ type registryView struct {
 func viewRegistry(ctx context.Context, c *client.Client) (*registryView, error) {
 	network, err := c.Network(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading the directory's network: %w", err)
+		return nil, fmt.Errorf("reading the directory's network: %w", signui.Outside(err))
 	}
 	s, err := readSunset(ctx, c)
 	if err != nil {
@@ -71,7 +72,7 @@ func (r *registryView) log(ctx context.Context, d string) ([]store.OperationReco
 func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.OperationRecord, error) {
 	raw, err := c.AuditLog(ctx, d)
 	if err != nil {
-		return nil, fmt.Errorf("reading the log of %s: %w", d, err)
+		return nil, fmt.Errorf("reading the log of %s: %w", d, signui.Outside(err))
 	}
 	log := make([]store.OperationRecord, 0, len(raw))
 	for i, text := range raw {
@@ -80,12 +81,12 @@ func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.Operatio
 			err = errors.New("it is a registry entry")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("operation %d of %s is not one this dimocli can read: %w", i+1, d, err)
+			return nil, fmt.Errorf("operation %d of %s is not one this dimocli can read: %w", i+1, d, signui.Outside(err))
 		}
 		op := &line.Op.Operation
 		cid, err := did.ComputeCID(op)
 		if err != nil {
-			return nil, fmt.Errorf("operation %d of %s: %w", i+1, d, err)
+			return nil, fmt.Errorf("operation %d of %s: %w", i+1, d, signui.Outside(err))
 		}
 		if i == 0 {
 			if of, err := did.DeriveFromGenesis(op); err != nil || of != d {
@@ -106,7 +107,7 @@ func fetchLog(ctx context.Context, c *client.Client, d string) ([]store.Operatio
 	// The log can be a mirror's copy. This asks past that, and says what the head is now.
 	now, err := c.Data(ctx, d)
 	if err != nil {
-		return nil, fmt.Errorf("reading the state of %s: %w", d, err)
+		return nil, fmt.Errorf("reading the state of %s: %w", d, signui.Outside(err))
 	}
 	if now.CID != head.CID {
 		return nil, fmt.Errorf("the directory's log of %s is behind: it has just changed. Run it again in a moment", d)
@@ -126,7 +127,7 @@ func (r *registryView) head(ctx context.Context, d string) (*store.OperationReco
 // live is head for a DID that a command is to change.
 func (r *registryView) live(ctx context.Context, d string) (*store.OperationRecord, error) {
 	if !did.CanExist(d) {
-		return nil, fmt.Errorf("%q is no did:dimo DID", d)
+		return nil, fmt.Errorf("%s is no did:dimo DID", signui.Quote(d))
 	}
 	head, err := r.head(ctx, d)
 	switch {
@@ -214,7 +215,7 @@ func (e explained) Unwrap() error { return e.err }
 // status.
 func refusal(err error) error {
 	if rej, ok := handlers.IsRejection(err); ok {
-		return explained{fmt.Sprintf("the registry would refuse this operation: %v", rej.Body["error"]), err}
+		return explained{signui.Line(fmt.Sprintf("the registry would refuse this operation: %v", rej.Body["error"])), err}
 	}
 	return err
 }
@@ -233,7 +234,7 @@ func readSunset(ctx context.Context, c *client.Client) (sunset, error) {
 		return sunset{unknown: err}, nil
 	}
 	if err != nil {
-		return sunset{}, fmt.Errorf("reading the sunset: %w", err)
+		return sunset{}, fmt.Errorf("reading the sunset: %w", signui.Outside(err))
 	}
 	return sunset{at: at}, nil
 }

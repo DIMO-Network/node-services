@@ -25,6 +25,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/server"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
@@ -122,7 +123,8 @@ func (r *rig) sunsetIn(d time.Duration) string {
 	return value
 }
 
-// run runs `dimocli <args>` and checks that it prints no secret.
+// run runs `dimocli <args>` and checks that it prints no secret, and nothing that a
+// terminal would take for more than text.
 func (r *rig) run(args ...string) ran {
 	r.t.Helper()
 	var out, errOut bytes.Buffer
@@ -130,7 +132,7 @@ func (r *rig) run(args ...string) ran {
 		stdout: &out, stderr: &errOut, now: r.now,
 		kms: func(_ context.Context, region string) (kmssigner.API, error) {
 			r.kms.regions = append(r.kms.regions, region)
-			return r.kms, nil
+			return r.kms, r.kms.openErr
 		}}
 	var err error
 	switch args[0] {
@@ -141,9 +143,13 @@ func (r *rig) run(args ...string) ran {
 	}
 	res := ran{out.String(), errOut.String(), err}
 	all := res.stdout + res.stderr
+	shown := res.stderr
 	if err != nil {
 		all += err.Error()
+		shown += err.Error()
 	}
+	signuitest.Check(r.t, shown)
+	signuitest.Check(r.t, res.stdout)
 	for _, s := range r.secrets {
 		for _, form := range []string{hex.EncodeToString(s), base64.StdEncoding.EncodeToString(s), base64.RawURLEncoding.EncodeToString(s), string(s)} {
 			require.NotContains(r.t, all, form, "%v prints a secret", args)
@@ -300,6 +306,8 @@ func (r *rig) next(d string) *did.Operation {
 // else for such a key.
 type fakeKMS struct {
 	keys    map[string]*mldsa.PrivateKey
+	openErr error // of the client itself
+	keyErr  error // GetPublicKey's
 	signErr error
 
 	regions []string
@@ -323,6 +331,9 @@ func (r *rig) kmsKey(b byte) string {
 
 func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
 	key, ok := f.keys[*in.KeyId]
+	if f.keyErr != nil {
+		return nil, f.keyErr
+	}
 	if !ok {
 		return nil, &types.NotFoundException{}
 	}

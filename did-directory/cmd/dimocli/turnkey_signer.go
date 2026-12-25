@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"golang.org/x/crypto/sha3"
@@ -48,7 +49,7 @@ type ErrConsensusNeeded struct {
 }
 
 func (e *ErrConsensusNeeded) Error() string {
-	return fmt.Sprintf("waiting for approval: %s (activity %s)", e.Fingerprint, e.ActivityID)
+	return fmt.Sprintf("waiting for approval: %s (activity %s)", signui.Name(e.Fingerprint), signui.Name(e.ActivityID))
 }
 
 // turnkeySigner signs with one wallet account.

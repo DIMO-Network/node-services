@@ -67,13 +67,15 @@ func Fingerprint(key string) string {
 // DescribeKey is a key's fingerprint, its algorithm, and enough of the did:key to
 // find it in a file.
 func DescribeKey(key string) string {
-	alg := "no valid key"
-	if pub, err := didkey.Decode(key); err == nil {
-		alg = pub.Algorithm()
-	}
 	short := key
 	if len(key) > 40 {
 		short = key[:16] + "..." + key[len(key)-12:]
+	}
+	alg := "no valid key"
+	if pub, err := didkey.Decode(key); err == nil {
+		alg = pub.Algorithm()
+	} else {
+		short = Quote(short)
 	}
 	return fmt.Sprintf("%s  (%s, %s)", Fingerprint(key), alg, short)
 }

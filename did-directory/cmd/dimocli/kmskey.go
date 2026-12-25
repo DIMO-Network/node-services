@@ -32,6 +32,12 @@ type heldKey struct {
 	seed []byte // an ML-DSA key's from a file, nil for any other
 }
 
+// SignDomain is the Signer's. What KMS says when it does not sign is not dimocli's text.
+func (k *heldKey) SignDomain(ctx context.Context, domain string, msg []byte) (string, error) {
+	sig, err := k.Signer.SignDomain(ctx, domain, msg)
+	return sig, signui.Outside(err)
+}
+
 // signerFlags name the one key that a command signs with.
 type signerFlags struct{ file, kms string }
 
@@ -69,7 +75,7 @@ func (t *signTool) openPQ(ctx context.Context, f *signerFlags) (*heldKey, error)
 func fileKey(path string) (*heldKey, error) {
 	s, err := readSigner(path)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	return &heldKey{Signer: s, seed: s.seed}, nil
 }
@@ -85,11 +91,11 @@ func (t *signTool) kmsKey(ctx context.Context, ref string) (*heldKey, error) {
 	}
 	api, err := t.kms(ctx, region)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	s, err := kmssigner.New(ctx, api, ref)
 	if err != nil {
-		return nil, err
+		return nil, signui.Outside(err)
 	}
 	return &heldKey{Signer: s}, nil
 }
@@ -98,7 +104,7 @@ func (t *signTool) kmsKey(ctx context.Context, ref string) (*heldKey, error) {
 func checkPQ(key string) error {
 	pub, err := didkey.Decode(key)
 	if err != nil {
-		return fmt.Errorf("%s is no did:key: %w", signui.DescribeKey(key), err)
+		return fmt.Errorf("%s is no did:key: %w", signui.DescribeKey(key), signui.Outside(err))
 	}
 	if !pub.IsPostQuantum() {
 		return fmt.Errorf("%s is a classical key: this takes an ML-DSA-65 or an ML-DSA-87 one", signui.DescribeKey(key))

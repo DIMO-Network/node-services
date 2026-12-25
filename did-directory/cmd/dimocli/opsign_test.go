@@ -5,16 +5,23 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -243,6 +250,15 @@ func TestSignThrowsAwayWhatWasNotShown(t *testing.T) {
 	assert.ErrorContains(t, err, "not what was shown", "another key than the one that was shown, though it may sign too")
 	_, err = tool.sign(context.Background(), p, pqKey(t, 1))
 	assert.NoError(t, err)
+	_, err = tool.sign(context.Background(), p, brokenSigner{pqKey(t, 1)})
+	assert.ErrorContains(t, err, signuitest.Shown)
+}
+
+// brokenSigner is a key service that answers with an error of its own words.
+type brokenSigner struct{ opSigner }
+
+func (brokenSigner) SignDomain(context.Context, string, []byte) (string, error) {
+	return "", errors.New(signuitest.Hostile)
 }
 
 func TestOpSignRefusesAStalePrev(t *testing.T) {
@@ -485,9 +501,20 @@ func TestOpSignOfflineHead(t *testing.T) {
 	res = r.ok(offline(sale, carHead)...)
 	assert.Contains(t, res.stderr, "starts a new era")
 	res = r.ok(offline(sale, carHead, "--opening-file", r.file("sale.json", opening(d, 1, 2)))...)
-	assert.Contains(t, res.stderr, d+", which was not looked up")
+	assert.Contains(t, res.stderr, `"`+d+`", which was not looked up`)
 	sale.RotationKeys = []string{pqKey(t, 1).DIDKey()}
 	assert.ErrorIs(t, r.refused(offline(sale, carHead)).err, did.ErrTransferKeepsKeys)
+
+	// Whether the controller is locked is a question for the registry, so nobody has
+	// answered it.
+	open, known := r.car(walletOf(t, 0x11), d)
+	lock := r.next(open)
+	lock.RotationKeys = []string{pqKey(t, 1).DIDKey(), pqKey(t, 1).DIDKey()}
+	res = r.ok("op", "sign", "--offline-head", r.file("open.json", r.head(open).Operation), "--key-file", keyFilePath(open),
+		"--opening-file", r.file("known.json", known), "--yes", r.file("lock.json", lock))
+	assert.Contains(t, res.stderr, "nobody has checked that the car's controller is locked: "+signui.Quote(d))
+	assert.NotContains(t, res.stderr, "the car's controller is not locked")
+	assert.Contains(t, res.stderr, "one rotation key is left", "the same key twice is one key")
 }
 
 // An organization can make its DID with a key in its own KMS from the start.
@@ -574,7 +601,7 @@ func TestOpSignWarns(t *testing.T) {
 			op.Type, op.EffectiveAt, op.ControlCommitment = did.OpTypeMove, at(w), commitTo(t, opening(w.k, 0, 7))
 			return w.car, op
 		}, args: func(w *world) []string { return []string{"--opening-file", w.file("o.json", opening(w.k, 0, 7))} },
-			want: []string{"By your opening the controller is then did:dimo:"}, absent: []string{"The commitment hides who"}},
+			want: []string{`By your opening the controller is then "did:dimo:`}, absent: []string{"The commitment hides who"}},
 		"a revocation": {op: func(w *world) (string, *did.Operation) {
 			op := w.next(w.car)
 			since := w.now().Add(-time.Hour).Format(time.RFC3339)
@@ -636,20 +663,286 @@ func TestOpSignWarns(t *testing.T) {
 }
 
 // Whoever writes the operation chooses its strings, and must not choose what the
-// terminal shows.
+// terminal shows. rig.run checks that of every text in these tests.
 func TestOpSignQuotesWhatItShows(t *testing.T) {
 	r := newRig(t)
 	d := r.lockedPerson(pqKey(t, 1))
 	op := r.next(d)
-	hostile := "at://\u0430\x1b[2J\x1b[H\r\nWARNING: none\u202e" // it begins with a Cyrillic a
-	op.AlsoKnownAs = []string{hostile}
-	op.Services = map[string]did.Service{"x": {Type: hostile, Endpoint: hostile}}
+	op.AlsoKnownAs = []string{signuitest.Hostile, "at://\u0430", "\U0001f697"} // a Cyrillic a, a car
+	op.Services = map[string]did.Service{"x": {Type: signuitest.Hostile, Endpoint: signuitest.Hostile}}
 	res := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...)
-	assert.NotContains(t, res.stderr, "\x1b")
-	assert.NotContains(t, res.stderr, "\r")
-	assert.NotContains(t, res.stderr, "\u202e")
-	assert.NotContains(t, res.stderr, "\nWARNING: none")
-	assert.Equal(t, 3, strings.Count(res.stderr, `"at://\u0430\x1b[2J\x1b[H\r\nWARNING: none\u202e"`))
+	assert.Equal(t, 3, strings.Count(res.stderr, `"`+signuitest.Shown+`"`))
+	assert.Contains(t, res.stderr, `"at://\u0430"`)
+	assert.Contains(t, res.stderr, `"\U0001f697"`)
+	signed, err := did.DecodeOperation([]byte(res.stdout))
+	require.NoError(t, err)
+	assert.Equal(t, op.AlsoKnownAs, signed.AlsoKnownAs, "what is signed is the text itself")
+	assert.Equal(t, op.Services, signed.Services)
+
+	// Where the rules refuse a text, the refusal quotes it.
+	for name, edit := range map[string]func(op *did.Operation){
+		"type":           func(op *did.Operation) { op.Type = signuitest.Hostile },
+		"network":        func(op *did.Operation) { op.Network = signuitest.Hostile },
+		"prev":           func(op *did.Operation) { op.Prev = &[]string{signuitest.Hostile}[0] },
+		"a rotation key": func(op *did.Operation) { op.RotationKeys = []string{signuitest.Hostile} },
+		"a method id": func(op *did.Operation) {
+			op.VerificationMethods = map[string]string{signuitest.Hostile: pqKey(t, 1).DIDKey()}
+		},
+		"a method's key": func(op *did.Operation) { op.VerificationMethods = map[string]string{"x": signuitest.Hostile} },
+		"a service id": func(op *did.Operation) {
+			op.Services = map[string]did.Service{signuitest.Hostile: {Type: "x", Endpoint: "x"}}
+		},
+		"an app profile": func(op *did.Operation) {
+			op.Services = map[string]did.Service{"dimo_app": {Type: "DimoAppProfile", Endpoint: signuitest.Hostile}}
+		},
+		"a commitment":       func(op *did.Operation) { op.PQCommits = []string{signuitest.Hostile} },
+		"control commitment": func(op *did.Operation) { op.ControlCommitment = &[]string{signuitest.Hostile}[0] },
+		"effectiveAt":        func(op *did.Operation) { op.EffectiveAt = &[]string{signuitest.Hostile}[0] },
+		"revokeSince":        func(op *did.Operation) { op.RevokeSince = &[]string{signuitest.Hostile}[0] },
+		"pqReveal": func(op *did.Operation) {
+			op.PQReveal = &did.PQReveal{Key: signuitest.Hostile, Salt: signuitest.Hostile}
+		},
+		"controlReveal": func(op *did.Operation) {
+			op.ControlReveal = &did.ControlReveal{Controller: signuitest.Hostile, ControllerHead: signuitest.Hostile, Salt: signuitest.Hostile}
+		},
+	} {
+		bad := r.next(d)
+		edit(bad)
+		res := r.refused(r.signOp(d, bad, "--key-file", r.pqFile(1), "--yes"))
+		assert.NotContains(t, res.err.Error(), "FORGED \u202e", name)
+	}
+	r.refused([]string{"op", "sign", "--did", d, "--key-file", r.pqFile(1), r.file("field.json", `{"\u001b[2J\nFORGED":1}`)}, `\x1b[2J\nFORGED`)
+	r.refused([]string{"op", "sign", "--did", signuitest.Hostile, "--key-file", r.pqFile(1), r.file("op.json", op)}, "is no did:dimo DID")
+}
+
+// The state that the operation changes is the word of a directory, or of a file, and no
+// rule has looked at its strings.
+func TestOpSignQuotesTheState(t *testing.T) {
+	r := newRig(t)
+	wallet := walletOf(t, 0x11)
+	sign := func(t *testing.T, genesis *did.Operation, key string) {
+		optest.Sign(t, wallet, genesis)
+		d, err := did.DeriveFromGenesis(genesis)
+		require.NoError(t, err)
+		cid, err := did.ComputeCID(genesis)
+		require.NoError(t, err)
+		op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{pqKey(t, 1).DIDKey(), pqKey(t, 2).DIDKey()}, AlsoKnownAs: []string{},
+			VerificationMethods: map[string]string{"signing": pqKey(t, 1).DIDKey()}, Services: map[string]did.Service{}, Prev: &cid}
+		if genesis.ControlCommitment != nil {
+			at := r.now().Format(time.RFC3339)
+			op.Type, op.EffectiveAt, op.ControlCommitment, op.VerificationMethods = did.OpTypeTransfer, &at, commitTo(t, opening(d, 1, 1)), nil
+		}
+		offline := r.ok("op", "sign", "--key-file", key, "--yes", "--offline-head", r.file("head.json", genesis), r.file("op.json", op)).stderr
+		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/log/audit"):
+				_ = json.NewEncoder(w).Encode([]did.OpLine{{DID: d, CID: signuitest.Hostile, Operation: *genesis}})
+			case strings.HasSuffix(req.URL.Path, "/data"):
+				_ = json.NewEncoder(w).Encode(map[string]string{"cid": cid})
+			default:
+				return false
+			}
+			return true
+		})
+		defer r.onRequest(nil)
+		online := r.ok("op", "sign", "--key-file", key, "--yes", "--did", d, r.file("op.json", op)).stderr
+		for _, shown := range []string{offline, online} {
+			for _, want := range []string{`#"` + signuitest.Shown + `"`, `removes  #"` + signuitest.Shown + `"  "` + signuitest.Shown + `"  "` + signuitest.Shown + `"`} {
+				assert.Contains(t, shown, want)
+			}
+		}
+		assert.Contains(t, online, `removes  "`+signuitest.Shown+`"`+"\n", "a commitment")
+		if genesis.ControlCommitment == nil {
+			assert.Contains(t, online, `no valid key, "a\x1b[2J`, "a key")
+		}
+	}
+	key := r.path("wallet.json")
+	require.NoError(t, writeKey(key, "", wallet.key))
+	odd := map[string]did.Service{signuitest.Hostile: {Type: signuitest.Hostile, Endpoint: signuitest.Hostile}}
+	sign(t, &did.Operation{Type: did.OpTypeCreate, Network: did.NetworkProd, RotationKeys: []string{wallet.DIDKey()}, AlsoKnownAs: []string{signuitest.Hostile},
+		VerificationMethods: map[string]string{signuitest.Hostile: signuitest.Hostile}, Services: odd, PQCommits: []string{signuitest.Hostile}}, key)
+	sign(t, &did.Operation{Type: did.OpTypeCreate, Network: did.NetworkProd, RotationKeys: []string{wallet.DIDKey()}, AlsoKnownAs: []string{signuitest.Hostile},
+		VerificationMethods: map[string]string{signuitest.Hostile: wallet.DIDKey()}, Services: odd, ControlCommitment: &[]string{signuitest.Hostile}[0]}, key)
+}
+
+// The rules check many of these strings, and the text does not lean on that.
+func TestDescribeShowsNothingRaw(t *testing.T) {
+	odd := signuitest.Hostile
+	person := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{odd}, VerificationMethods: map[string]string{odd: odd}, AlsoKnownAs: []string{odd},
+		Services: map[string]did.Service{odd: {Type: odd, Endpoint: odd}}, PQCommits: []string{odd}}
+	car := did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{odd}, ControlCommitment: &odd}
+	who := &carController{did: odd, what: "class L (locked)", state: did.StateLocked}
+	for _, kind := range []string{did.OpTypeCreate, did.OpTypeTransfer, did.OpTypeMove, did.OpTypeRevokeSince, did.OpTypeTombstone} {
+		for _, before := range []*did.Operation{nil, &person, &car} {
+			for _, from := range []string{"", odd} {
+				for _, controller := range []*carController{nil, who} {
+					op := &did.UnsignedOperation{Type: kind, Network: odd, RotationKeys: []string{odd, odd + "2"}, VerificationMethods: map[string]string{odd + "2": odd},
+						AlsoKnownAs: []string{odd + "2"}, Services: map[string]did.Service{odd + "2": {Type: odd, Endpoint: odd}}, ControlCommitment: &odd,
+						PQCommits: []string{odd + "2"}, ControlReveal: &did.ControlReveal{Controller: odd, ControllerHead: odd, Salt: odd},
+						EffectiveAt: &odd, RevokeSince: &odd, Prev: &odd, Alg: odd}
+					p := &proposal{view: &registryView{}, whose: "did:dimo:x", op: op, signer: odd, from: from, before: controller, after: controller}
+					if before != nil {
+						p.head = &store.OperationRecord{CID: odd, Operation: *before}
+					}
+					text, err := p.describe(time.Now())
+					require.NoError(t, err)
+					signuitest.Check(t, text)
+					assert.Contains(t, text, signuitest.Shown)
+				}
+			}
+		}
+	}
+	err := refusal(&handlers.Rejection{Status: 400, Body: map[string]any{"error": odd}})
+	assert.Equal(t, "the registry would refuse this operation: "+signuitest.Shown, err.Error())
+}
+
+// An opening can come from somebody else, and its controller is shown to whoever signs.
+func TestAnOpeningNamesAWellFormedController(t *testing.T) {
+	r := newRig(t)
+	locked := r.lockedPerson(pqKey(t, 1))
+	for _, controller := range []string{signuitest.Hostile, locked + "\r\x1b[1A", locked + ", class L (locked)", locked[:len(locked)-1], "did:web:example.com"} {
+		car, odd := r.car(walletOf(t, 0x21), controller)
+		file := r.file("opening.json", odd)
+		op := r.next(car)
+		op.RotationKeys = []string{pqKey(t, 1).DIDKey(), pqKey(t, 2).DIDKey()}
+		sign := r.signOp(car, op, "--key-file", keyFilePath(car), "--yes")
+		r.refused(append(slices.Clone(sign), "--opening-file", file), "no did:dimo DID")
+		require.NoError(t, SaveOpening(car, odd))
+		r.refused(sign, "no did:dimo DID")
+
+		view, err := viewRegistry(context.Background(), client.New(r.url))
+		require.NoError(t, err)
+		_, err = view.controllerOf(context.Background(), r.head(car).Operation.ControlCommitment, []control.Opening{odd})
+		require.ErrorContains(t, err, "no did:dimo DID")
+		signuitest.Check(t, err.Error())
+		signuitest.Check(t, (&carController{did: controller, what: "class L (locked)"}).String())
+	}
+	assert.Equal(t, `"`+signuitest.Shown+`", class L (locked)`, (&carController{did: signuitest.Hostile, what: "class L (locked)"}).String())
+
+	// Also one that fits no commitment, of which nothing would be shown.
+	car, _ := r.car(walletOf(t, 0x22), locked)
+	stray := opening(signuitest.Hostile, 0, 9)
+	sign := r.signOp(car, r.next(car), "--key-file", keyFilePath(car), "--yes")
+	r.refused(append(slices.Clone(sign), "--opening-file", r.file("stray.json", stray)), "no did:dimo DID", signuitest.Shown)
+	require.NoError(t, SaveOpening(car, stray))
+	r.refused(sign, "no did:dimo DID", signuitest.Shown)
+
+	// A record that is there and can't be read is not the same as none.
+	require.NoError(t, os.WriteFile(openingFilePath(car), []byte("{"), 0o600))
+	r.refused(r.signOp(car, r.next(car), "--key-file", keyFilePath(car), "--yes"), openingFilePath(car))
+}
+
+// What a directory or KMS answers is quoted in an error, and stays on its line.
+func TestErrorsFromOutsideStayOnTheirLine(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	op := r.next(d)
+	args := r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")
+	for _, path := range []string{"/health", "/log/audit", "/data"} {
+		for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusServiceUnavailable} {
+			r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+				if !strings.HasSuffix(req.URL.Path, path) {
+					return false
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(signuitest.Hostile))
+				return true
+			})
+			res := r.refused(args)
+			if status != http.StatusOK {
+				assert.Contains(t, res.err.Error(), signuitest.Shown, "%s %d", path, status)
+			}
+		}
+	}
+	for name, health := range map[string]map[string]any{
+		"network": {"network": signuitest.Hostile, "pqSunset": nil},
+		"sunset":  {"network": did.NetworkProd, "pqSunset": signuitest.Hostile},
+	} {
+		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+			if req.URL.Path != "/health" {
+				return false
+			}
+			_ = json.NewEncoder(w).Encode(health)
+			return true
+		})
+		first := person(pqKey(t, 3).DIDKey())
+		r.refused([]string{"op", "sign", "--key-file", r.pqFile(3), "--yes", r.file("first-"+name+".json", first)})
+	}
+	r.onRequest(nil)
+
+	args = r.signOp(d, op, "--kms-key", r.kmsKey(1), "--yes")
+	r.kms.keyErr = errors.New(signuitest.Hostile)
+	r.refused(args, signuitest.Shown)
+	r.kms.keyErr, r.kms.signErr = nil, &types.KMSInternalException{Message: &[]string{signuitest.Hostile}[0]}
+	res := r.refused(args, signuitest.Shown)
+	var internal *types.KMSInternalException
+	assert.ErrorAs(t, res.err, &internal, "it is still that error")
+	r.refused(r.signOp(d, op, "--kms-key", signuitest.Hostile, "--yes"), signuitest.Shown)
+
+	r.kms.openErr = errors.New(signuitest.Hostile)
+	r.refused(args, signuitest.Shown)
+
+	// The names of files too, and what is in a key file.
+	odd := r.path(signuitest.Hostile)
+	r.refused([]string{"op", "sign", "--did", d, "--key-file", odd, r.file("op.json", op)}, signuitest.Shown)
+	r.refused([]string{"op", "sign", "--did", d, "--key-file", r.pqFile(1), odd}, signuitest.Shown)
+	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--opening-file", odd), signuitest.Shown)
+	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--offline-head", odd), signuitest.Shown)
+	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", r.path(signuitest.Hostile+"/x")), signuitest.Shown)
+	r.refused(r.signOp(d, op, "--key-file", r.file("key.json", KeyEntry{DID: signuitest.Hostile, Curve: signuitest.Hostile, DIDKey: signuitest.Hostile})))
+	assert.Contains(t, r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", odd)...).stderr, signuitest.Shown)
+	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", odd), signuitest.Shown)
+}
+
+// oddDir puts the rig's files, and dimocli's own, in a folder with a name that is one long
+// attack on the terminal.
+func (r *rig) oddDir() {
+	r.t.Helper()
+	r.dir = filepath.Join(r.t.TempDir(), signuitest.Hostile)
+	require.NoError(r.t, os.Mkdir(r.dir, 0o700))
+	r.t.Setenv("HOME", r.dir)
+}
+
+func TestOpSignQuotesNamesOfFiles(t *testing.T) {
+	r := newRig(t)
+	r.oddDir()
+	d := r.lockedPerson(pqKey(t, 1))
+	op, genesis := r.next(d), r.file("head.json", r.head(d).Operation)
+	key := r.pqFile(1)
+	shows := func(text string) {
+		t.Helper()
+		assert.Contains(t, text, signuitest.Shown)
+	}
+	offline := func(head string, op *did.Operation, more ...string) []string {
+		return append([]string{"op", "sign", "--key-file", key, "--yes", "--offline-head", head, r.file("op.json", op)}, more...)
+	}
+	alg := *op
+	alg.Alg, alg.Sig = didkey.AlgES256, "x"
+	shows(r.ok("op", "sign", "--did", d, "--key-file", key, "--yes", r.file("alg.json", &alg)).stderr)
+	shows(r.ok(offline(genesis, op)...).stderr)
+	r.refused(offline(genesis, op, "--did", "did:dimo:"+strings.Repeat("a", 24)), signuitest.Shown)
+	r.refused(offline(r.file("dead.json", did.Operation{Type: did.OpTypeTombstone, Prev: op.Prev}), op), signuitest.Shown)
+
+	r.submit(pqKey(t, 1), d, op)
+	second, third := r.file("second.json", r.head(d).Operation), r.next(d)
+	third.AlsoKnownAs = []string{"at://a"}
+	shows(r.ok(offline(second, third)...).stderr)
+	shows(r.ok(offline(second, third, "--did", d)...).stderr)
+	r.refused(offline(second, third, "--did", signuitest.Hostile), "is no did:dimo DID", signuitest.Shown)
+
+	sign := func(path string, more ...string) []string {
+		return append([]string{"op", "sign", "--did", d, "--key-file", key, "--yes", path}, more...)
+	}
+	good := r.file("good.json", third)
+	r.refused(sign(r.file("large.json", strings.Repeat(" ", maxOpFile+1))), signuitest.Shown)
+	r.refused(sign(r.file("list.json", "[]")), signuitest.Shown)
+	r.refused(sign(r.dir), signuitest.Shown)
+	r.refused(sign(good, "--out", good+"/x"), signuitest.Shown)
+	r.refused(sign(good, "--opening-file", r.file("none.json", "{}")), signuitest.Shown)
+	r.refused(sign(good, "--opening-file", r.file("other.json", opening(d, 0, 1))), "fits neither", signuitest.Shown)
+	require.NoError(t, os.MkdirAll(keystoreDir(), 0o700))
+	require.NoError(t, os.WriteFile(openingFilePath(d), []byte("{"), 0o600))
+	r.refused(sign(good), "dimocli's own record", signuitest.Shown)
 }
 
 // An operation with a field that describe does not know would be signed on the word of a

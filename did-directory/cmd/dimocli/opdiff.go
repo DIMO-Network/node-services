@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +56,9 @@ func (r *registryView) controllerOf(ctx context.Context, commitment *string, ope
 	if i < 0 {
 		return nil, nil //nolint:nilnil // not knowing is no error
 	}
+	if err := checkOpening(&openings[i]); err != nil {
+		return nil, err
+	}
 	c := &carController{did: openings[i].Controller, era: openings[i].Era}
 	if r.c == nil {
 		c.unasked, c.what = true, "which was not looked up"
@@ -77,20 +79,19 @@ func (r *registryView) controllerOf(ctx context.Context, commitment *string, ope
 	return c, nil
 }
 
-func (c *carController) String() string { return fmt.Sprintf("%s, %s", c.did, c.what) }
+func (c *carController) String() string { return signui.Quote(c.did) + ", " + c.what }
 
 func className(s did.State) string {
 	return map[did.State]string{did.StateClassical: "C (classical)", did.StateCommitted: "K (committed)",
 		did.StateLocked: "L (locked)", did.StateTombstone: "T (deactivated)"}[s]
 }
 
-// quote shows a string of the operation's own. It can be anything, so whoever wrote it
-// could otherwise move the cursor and hide the lines that matter.
-func quote(s string) string { return strconv.QuoteToASCII(s) }
-
 // describe says in words what the operation does. Every field of it is there, and one
 // whose type it does not know is an error: nobody may sign what they were shown a part
 // of.
+//
+// No string of the operation is shown but through signui, and none of the state before it,
+// which no rule has looked at.
 func (p *proposal) describe(now time.Time) (string, error) {
 	what, err := p.kind()
 	if err != nil {
@@ -109,21 +110,21 @@ func (p *proposal) describe(now time.Time) (string, error) {
 	row("DID", "%s", p.whose)
 	row("type", "%s: %s", op.Type, what)
 	if op.Network != "" {
-		row("network", "%s", op.Network)
+		row("network", "%s", signui.Name(op.Network))
 	}
 	switch {
 	case p.head == nil:
 		row("follows", "nothing: it is the first one")
 	case p.from != "":
-		row("follows", "%s, which is in %s", p.head.CID, p.from)
+		row("follows", "%s, which is in %s", signui.Name(p.head.CID), signui.Name(p.from))
 	default:
-		row("follows", "%s, the DID's latest one", p.head.CID)
+		row("follows", "%s, the DID's latest one", signui.Name(p.head.CID))
 	}
 	if op.EffectiveAt != nil {
-		row("effective", "%s", *op.EffectiveAt)
+		row("effective", "%s", signui.Name(*op.EffectiveAt))
 	}
 	if op.RevokeSince != nil {
-		row("revokes", "what was granted since %s", *op.RevokeSince)
+		row("revokes", "what was granted since %s", signui.Name(*op.RevokeSince))
 	}
 	row("signs now", "%s", signui.DescribeKey(p.signer))
 	switch was, is := did.StateOf(before), did.StateOf(op); {
@@ -145,7 +146,7 @@ func (p *proposal) describe(now time.Time) (string, error) {
 	}
 	if r := op.ControlReveal; r != nil {
 		fmt.Fprintf(&b, "\nReveals who controls the car, and the salt that opens the commitment to them\n  %s, in era %d, by the keys of its operation %s\n",
-			r.Controller, r.Era, r.ControllerHead)
+			signui.Quote(r.Controller), r.Era, signui.Name(r.ControllerHead))
 	}
 
 	var none []string
@@ -173,15 +174,15 @@ func (p *proposal) describe(now time.Time) (string, error) {
 		b.WriteString("\nThe DID ends with it: its keys, names, services and commitments count for nothing after it\n")
 		section("How the car is deleted", "delete marker", nil, services(op))
 	} else {
-		section("Rotation keys, which can change the DID", "rotation keys", keys(before.RotationKeys), keys(op.RotationKeys))
-		section("Commitments to post-quantum keys, which can take the DID over after the sunset", "commitments", before.PQCommits, op.PQCommits)
+		section("Rotation keys, which can change the DID", "rotation keys", each(before.RotationKeys, signui.DescribeKey), each(op.RotationKeys, signui.DescribeKey))
+		section("Commitments to post-quantum keys, which can take the DID over after the sunset", "commitments", each(before.PQCommits, signui.Name), each(op.PQCommits, signui.Name))
 		if op.IsControlled() || before.IsControlled() {
 			section("Control commitment, which hides who controls the car", "control commitment",
 				commitment(before.ControlCommitment, p.before), commitment(op.ControlCommitment, p.after))
 		}
 		section("Verification methods, which sign in and sign data as the DID", "verification methods", methods(before), methods(op))
 		section("Services", "services", services(before), services(op))
-		section("Also known as", "other names", quoted(before.AlsoKnownAs), quoted(op.AlsoKnownAs))
+		section("Also known as", "other names", each(before.AlsoKnownAs, signui.Quote), each(op.AlsoKnownAs, signui.Quote))
 	}
 	if none != nil {
 		fmt.Fprintf(&b, "\nNone, before it or after: %s\n", strings.Join(none, ", "))
@@ -213,22 +214,15 @@ func (p *proposal) kind() (string, error) {
 	case did.OpTypeTombstone:
 		return "deactivates the DID", nil
 	default:
-		return "", fmt.Errorf("this dimocli does not know what an operation of the type %s does, so nobody can sign it here", quote(p.op.Type))
+		return "", fmt.Errorf("this dimocli does not know what an operation of the type %s does, so nobody can sign it here", signui.Quote(p.op.Type))
 	}
 }
 
-func keys(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, k := range list {
-		out = append(out, signui.DescribeKey(k))
-	}
-	return out
-}
-
-func quoted(list []string) []string {
+// each returns the strings of list as show shows them.
+func each(list []string, show func(string) string) []string {
 	out := make([]string, 0, len(list))
 	for _, s := range list {
-		out = append(out, quote(s))
+		out = append(out, show(s))
 	}
 	return out
 }
@@ -238,16 +232,16 @@ func commitment(c *string, who *carController) []string {
 	case c == nil:
 		return nil
 	case who == nil:
-		return []string{*c}
+		return []string{signui.Name(*c)}
 	default:
-		return []string{fmt.Sprintf("%s\n           which your opening shows to be %s", *c, who)}
+		return []string{fmt.Sprintf("%s\n           which your opening shows to be %s", signui.Name(*c), who)}
 	}
 }
 
 func methods(op *did.Operation) []string {
 	out := make([]string, 0, len(op.VerificationMethods))
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
-		out = append(out, fmt.Sprintf("#%s  %s", id, signui.DescribeKey(op.VerificationMethods[id])))
+		out = append(out, fmt.Sprintf("#%s  %s", signui.Name(id), signui.DescribeKey(op.VerificationMethods[id])))
 	}
 	return out
 }
@@ -256,7 +250,7 @@ func services(op *did.Operation) []string {
 	out := make([]string, 0, len(op.Services))
 	for _, id := range slices.Sorted(maps.Keys(op.Services)) {
 		s := op.Services[id]
-		out = append(out, fmt.Sprintf("#%s  %s  %s", id, quote(s.Type), quote(s.Endpoint)))
+		out = append(out, fmt.Sprintf("#%s  %s  %s", signui.Name(id), signui.Quote(s.Type), signui.Quote(s.Endpoint)))
 	}
 	return out
 }
@@ -320,7 +314,7 @@ func (p *proposal) warnings(now time.Time) []string {
 
 	switch op.Type {
 	case did.OpTypeTransfer:
-		warn("this changes who controls the car, from %s on.\n%s", *op.EffectiveAt, p.newController())
+		warn("this changes who controls the car, from %s on.\n%s", signui.Name(*op.EffectiveAt), p.newController())
 		if op.Services[control.PriorEraServiceID].Endpoint == control.PriorEraErasable {
 			warn("it lets the new controller erase the car's history from before the transfer.")
 		}
@@ -330,7 +324,7 @@ func (p *proposal) warnings(now time.Time) []string {
 		warn("this replaces the car's control commitment. It should be to the same controller as before.\n%s", p.newController())
 	}
 	if r := op.ControlReveal; r != nil {
-		warn("this makes public, for good, that %s controls this car.", r.Controller)
+		warn("this makes public, for good, that %s controls this car.", signui.Quote(r.Controller))
 	}
 	if signsIn(before) && !op.IsTombstone() && !signsIn(op) {
 		note("none of the verification methods is a rotation key any more. dauth gives the scope approve only to a\n" +
@@ -435,5 +429,5 @@ func (p *proposal) unasked() string {
 	return fmt.Sprintf("NOT CHECKED against the registry, because of --offline-head:\n"+
 		"  - whether the operation in %s is still the DID's latest%s\n"+
 		"  - whether the sunset has passed, after which a classical signature counts for nothing\n"+
-		"  - what the DID was before that operation: its earlier eras and commitments", p.from, whose)
+		"  - what the DID was before that operation: its earlier eras and commitments", signui.Name(p.from), whose)
 }

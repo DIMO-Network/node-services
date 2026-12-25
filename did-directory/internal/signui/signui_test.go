@@ -1,0 +1,46 @@
+package signui
+
+import (
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestNothingRawIsShown(t *testing.T) {
+	for in, quoted := range map[string]string{
+		"":                   `""`,
+		"two words":          `"two words"`,
+		"a\nb\r\tc":          `"a\nb\r\tc"`,
+		"\x1b[2J\x07\x00":    `"\x1b[2J\a\x00"`,
+		"\u009b1m\x7f":       `"\u009b1m\x7f"`, // a control sequence without ESC, and DEL
+		"\u202e\u2066":       `"\u202e\u2066"`, // which way the text runs
+		"\u200b\u2060\ufeff": `"\u200b\u2060\ufeff"`,
+		"\u2028\u00a0\u3164": `"\u2028\u00a0\u3164"`, // a line break, and two blanks that are no space
+		"\u0430dmin":         `"\u0430dmin"`,         // a Cyrillic a
+		"\xff\xc3":           `"\xff\xc3"`,           // no UTF-8
+		`say "x" \n`:         `"say \"x\" \\n"`,
+	} {
+		assert.Equal(t, quoted, Quote(in))
+		assert.Equal(t, quoted, Name(in))
+	}
+	for _, name := range []string{"did:dimo:lpjao45dwyfgdtucfimfuxc7", "sha256:ikBc1236XHgcEg5lNUPfYGgpmygL-Go10hv1-_JG67o", "2027-03-01T12:00:00+01:00",
+		"arn:aws:kms:eu-central-1:111122223333:key/mrk-1", "/home/a.b/x~1/op.json", "https://h.example:8080"} {
+		assert.Equal(t, name, Name(name))
+		assert.Equal(t, `"`+name+`"`, Quote(name))
+	}
+
+	assert.Equal(t, `it says "no" \ to x\r\nFORGED \u202e\x1b[1A\xff, 1 of 2`, Line("it says \"no\" \\ to x\r\nFORGED \u202e\x1b[1A\xff, 1 of 2"))
+}
+
+func TestOutside(t *testing.T) {
+	assert.NoError(t, Outside(nil))
+	err := Outside(&os.PathError{Op: "open", Path: "a\nFORGED", Err: os.ErrNotExist})
+	assert.Equal(t, `open a\nFORGED: file does not exist`, err.Error())
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestDescribeKeyOfNoKey(t *testing.T) {
+	assert.Contains(t, DescribeKey("\x1b[2J"), `(no valid key, "\x1b[2J")`)
+	assert.Contains(t, DescribeKey("\x1b[2J\nFORGED--------------------------------------\u202e"), `(no valid key, "\x1b[2J\nFORGED-----...---------\u202e")`)
+}
