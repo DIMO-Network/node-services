@@ -219,14 +219,6 @@ func (s *Store) GrantsSeen(ctx context.Context, tokens []int64) error {
 	return err
 }
 
-// GrantsUnseen treats every link whose grant wasn't seen for limit as one without a
-// grant, until it is seen again (GrantFound), and returns how many are new.
-func (s *Store) GrantsUnseen(ctx context.Context, limit time.Duration) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = now(), updated_at = now()
-		WHERE state = 'linked' AND refused_since IS NULL AND grant_ok_at < now() - $1::interval`, limit)
-	return tag.RowsAffected(), err
-}
-
 // Delivered records that a node took the vehicle's events.
 func (s *Store) Delivered(ctx context.Context, node string, vehicleDIDs []string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE links SET last_sent_at = now() WHERE node_id = $1 AND vehicle_did = ANY($2)`, node, vehicleDIDs)
@@ -314,10 +306,26 @@ func (s *Store) OwnersOK(ctx context.Context) error {
 	return err
 }
 
-// GrantsOK records a complete grant pass.
-func (s *Store) GrantsOK(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `UPDATE checks SET grants_ok_at = now()`)
-	return err
+// GrantsOK records a complete grant pass. Every link whose grant wasn't seen for limit
+// is one without a grant from now on, until it is seen again (GrantFound); stopped is
+// how many are new. When the pass before is longer ago than limit, nothing was sent for
+// want of a pass, and that time doesn't count: nobody could see a grant in it.
+func (s *Store) GrantsOK(ctx context.Context, limit time.Duration) (stopped int64, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE links SET grant_ok_at = LEAST(now(), grant_ok_at + (now() - grants_ok_at))
+			FROM checks WHERE state = 'linked' AND grants_ok_at < now() - $1::interval`, limit); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE links SET refused_since = now(), updated_at = now()
+			WHERE state = 'linked' AND refused_since IS NULL AND grant_ok_at < now() - $1::interval`, limit)
+		if err != nil {
+			return err
+		}
+		stopped = tag.RowsAffected()
+		_, err = tx.Exec(ctx, `UPDATE checks SET grants_ok_at = now()`)
+		return err
+	})
+	return stopped, err
 }
 
 // AddressesOK records that every address is as the directory has it.

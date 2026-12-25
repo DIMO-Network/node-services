@@ -259,6 +259,60 @@ func TestStore_ConnectWithoutAGrantStartsFromNow(t *testing.T) {
 	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "that is over")
 }
 
+// A link whose grant nobody saw for an hour is one without a grant, unless it was
+// connected or seen meanwhile, or nobody could look.
+func TestStore_GrantsUnseen(t *testing.T) {
+	s := newStore(t)
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	back := func(table, column string, d time.Duration) {
+		t.Helper()
+		_, err := s.pool.Exec(t.Context(), `UPDATE `+table+` SET `+column+` = `+column+` - $1::interval`, d)
+		require.NoError(t, err)
+	}
+	stopped := func() int64 {
+		t.Helper()
+		n, err := s.GrantsOK(t.Context(), time.Hour)
+		require.NoError(t, err)
+		return n
+	}
+	link1 := func() Link {
+		t.Helper()
+		l, ok := get(t, s, 1)
+		require.True(t, ok)
+		return l
+	}
+	first := connect(t, s, link(1, "a"))
+	back("links", "grant_ok_at", 59*time.Minute)
+	assert.Zero(t, stopped())
+	back("links", "grant_ok_at", 2*time.Minute)
+	assert.EqualValues(t, 1, stopped())
+	since := link1().RefusedSince
+	require.NotNil(t, since)
+	assert.Zero(t, stopped())
+	assert.Equal(t, since, link1().RefusedSince, "else a day without a grant never ends")
+
+	// Seen again, or connected again: another hour.
+	require.NoError(t, s.GrantFound(t.Context(), link1()))
+	assert.Zero(t, stopped())
+	assert.Nil(t, link1().RefusedSince)
+	back("links", "grant_ok_at", 2*time.Hour)
+	connect(t, s, link(1, "a"))
+	assert.Zero(t, stopped())
+	back("links", "grant_ok_at", 2*time.Hour)
+	require.NoError(t, s.GrantsSeen(t.Context(), []int64{1}))
+	assert.Zero(t, stopped())
+
+	// Nobody looked for a day, and nothing was sent.
+	last := link1()
+	back("links", "grant_ok_at", 24*time.Hour)
+	back("checks", "grants_ok_at", 24*time.Hour)
+	assert.Zero(t, stopped())
+	assert.Equal(t, last.Since(), link1().Since())
+	assert.True(t, last.Since().After(first.Since()))
+	back("links", "grant_ok_at", 61*time.Minute)
+	assert.EqualValues(t, 1, stopped(), "that was once")
+}
+
 // When a vehicle last sent is about the node it sends to now.
 func TestStore_LastSentIsThisNodes(t *testing.T) {
 	s := newStore(t)
@@ -426,7 +480,7 @@ func TestSet_ChecksBeforeItSends(t *testing.T) {
 	for column, check := range map[string]func(s *Store) error{
 		"owners_ok_at":  func(s *Store) error { return s.OwnersOK(t.Context()) },
 		"address_ok_at": func(s *Store) error { return s.AddressesOK(t.Context()) },
-		"grants_ok_at":  func(s *Store) error { return s.GrantsOK(t.Context()) },
+		"grants_ok_at":  func(s *Store) error { _, err := s.GrantsOK(t.Context(), MaxCheckAge); return err },
 	} {
 		t.Run(column, func(t *testing.T) {
 			w, s := worldtest.New(t), newStore(t)
@@ -544,7 +598,8 @@ func TestLinks_ReloadFailureStopsSending(t *testing.T) {
 		assert.Error(t, set.Fresh(), column)
 		require.NoError(t, s.OwnersOK(t.Context()))
 		require.NoError(t, s.AddressesOK(t.Context()))
-		require.NoError(t, s.GrantsOK(t.Context()))
+		_, err = s.GrantsOK(t.Context(), MaxCheckAge)
+		require.NoError(t, err)
 		require.NoError(t, set.Reload(t.Context()))
 		assert.NoError(t, set.Fresh())
 	}

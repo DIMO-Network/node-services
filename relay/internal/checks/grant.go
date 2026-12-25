@@ -183,9 +183,10 @@ const askTime = 10 * time.Second
 // doubt: it holds the grant and says that it is over, or most vehicles of all other
 // controllers still have theirs.
 //
-// The pass is complete when it is sure of half of all vehicles or more: what a few
-// drivers write, or no longer write, must not stop all the others. It then stops those
-// alone whose grant was last seen over links.MaxCheckAge ago, until it is seen again.
+// The pass is complete when it is sure of half of all vehicles or more, or of most of
+// those that one controller doesn't have: what some drivers write, or no longer write,
+// must not stop all the others. It then stops those alone whose grant was last seen over
+// links.MaxCheckAge ago, until it is seen again.
 func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time.Duration) error {
 	c, _, err := s.Checks(ctx)
 	if err != nil {
@@ -204,6 +205,7 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 	}
 	pace := rate.NewLimiter(rate.Limit(perSecond), 1)
 	failed, doubted := 0, 0
+	all, unsure := map[string]int{}, map[string]int{} // by controller
 	var first error
 	parts := (len(linked) + grantsAtOnce - 1) / grantsAtOnce
 	for i := range parts {
@@ -231,8 +233,10 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 		var seen []int64
 		for n, l := range some {
 			var err error
+			all[l.Controller]++
 			switch {
 			case errs[n] != nil:
+				unsure[l.Controller]++
 				if failed++; first == nil {
 					first = errs[n]
 				}
@@ -243,6 +247,7 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 			case words[n].over || believed(l.Controller):
 				err = s.GrantMissing(ctx, l, limit)
 			default:
+				unsure[l.Controller]++
 				doubted++
 			}
 			if err != nil {
@@ -252,28 +257,31 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 		if err := s.GrantsSeen(ctx, seen); err != nil {
 			return err
 		}
-		if 2*failed > len(linked) {
-			break // the org host is down, and each question waits for it
+		if 2*failed > len(linked) && !slices.Contains(errs, nil) {
+			return fmt.Errorf("grant pass: the org host doesn't answer, its first error: %w", first)
+		}
+	}
+	complete := 2*(failed+doubted) <= len(linked)
+	for c, n := range unsure {
+		complete = complete || 2*(failed+doubted-n) < len(linked)-all[c]
+	}
+	stopped := int64(0)
+	if complete {
+		if stopped, err = s.GrantsOK(ctx, links.MaxCheckAge); err != nil {
+			return err
 		}
 	}
 	if failed+doubted == 0 {
-		return s.GrantsOK(ctx)
+		return nil
 	}
-	unsure := fmt.Errorf("grant pass: of %d vehicles, the org host didn't answer about %d, and finds no grant for %d, too many at once to believe it", len(linked), failed, doubted)
+	err = fmt.Errorf("grant pass: of %d vehicles, the org host didn't answer about %d, and finds no grant for %d, too many at once to believe it", len(linked), failed, doubted)
 	if first != nil {
-		unsure = fmt.Errorf("%w; its first error: %w", unsure, first)
-	}
-	if 2*(failed+doubted) > len(linked) {
-		return unsure
-	}
-	stopped, err := s.GrantsUnseen(ctx, links.MaxCheckAge)
-	if err != nil {
-		return err
+		err = fmt.Errorf("%w; its first error: %w", err, first)
 	}
 	if stopped > 0 {
-		unsure = fmt.Errorf("%w; %d are stopped now, as their grant wasn't seen for too long", unsure, stopped)
+		err = fmt.Errorf("%w; %d are stopped now, as their grant wasn't seen for too long", err, stopped)
 	}
-	return errors.Join(unsure, s.GrantsOK(ctx))
+	return err
 }
 
 // believe is of which controllers' vehicles the org host is believed when it finds no

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,6 +236,42 @@ func TestGrantPass_OneThatCantBeAsked(t *testing.T) {
 	w.SetGrants(carOf(4))
 	assert.False(t, complete(t, s, pass), "that is the org host")
 	assert.Equal(t, []uint64{4}, without(t, s))
+}
+
+// One customer has most of the vehicles, and the org host can't read any of them.
+func TestGrantPass_MostAreOfOneWhoCantBeAsked(t *testing.T) {
+	w := worldtest.New(t)
+	s, url := newStoreAt(t)
+	g := newGrants(t, w)
+	granted(t, w, s, did("fleet"), 1, 60)
+	for n := uint64(61); n <= 100; n++ {
+		granted(t, w, s, did("person"+letters(n)), n, n)
+	}
+	for n := uint64(1); n <= 60; n++ {
+		w.Unread(carOf(n), true)
+	}
+	pass := func() { require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "didn't answer about 60,") }
+	assert.True(t, complete(t, s, pass))
+	unseenFor(t, url, 61*time.Minute)
+	assert.True(t, complete(t, s, pass))
+	assert.Len(t, without(t, s), 60)
+}
+
+// Each question to an org host that is down can take its whole time.
+func TestGrantPass_OrgHostIsDown(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	g := newGrants(t, w)
+	granted(t, w, s, did("fleet"), 1, 400)
+	var asked atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		rw.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	g.OrgHost = srv.URL
+	assert.False(t, complete(t, s, func() { require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "doesn't answer") }))
+	assert.EqualValues(t, 300, asked.Load(), "no more than it takes to be sure")
+	assert.Empty(t, without(t, s))
 }
 
 // The driver grants and connects again while the pass has the answer from before.
