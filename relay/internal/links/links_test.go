@@ -368,6 +368,59 @@ func TestStore_GrantsUnseenAfterAGap(t *testing.T) {
 	assert.EqualValues(t, 1, n)
 }
 
+// The day that a link without a grant has begins with the org host's first no. That
+// nobody could answer about it before is no such word.
+func TestStore_UnansweredIsNoDayWithoutAGrant(t *testing.T) {
+	s := newStore(t)
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	back := func(column string, d time.Duration) {
+		t.Helper()
+		_, err := s.pool.Exec(t.Context(), `UPDATE links SET `+column+` = `+column+` - $1::interval`, d)
+		require.NoError(t, err)
+	}
+	now := func() Link { t.Helper(); out, _ := get(t, s, 1); return out }
+	l := connect(t, s, link(1, "a"))
+	back("grant_ok_at", 61*time.Minute)
+	n, err := s.GrantsOK(t.Context(), time.Hour)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	back("refused_since", 25*time.Hour)
+	unanswered := now().RefusedSince
+	require.NotNil(t, unanswered)
+
+	require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+	first := now()
+	assert.Equal(t, Linked, first.State, "the first no")
+	assert.Equal(t, unanswered, first.RefusedSince, "nothing was sent since then, and nothing is")
+	require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+	assert.Equal(t, Linked, now().State, "a minute later")
+	back("no_since", 25*time.Hour)
+	require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+	assert.Equal(t, Stopped, now().State, "a day of it")
+	assert.Equal(t, NoGrant, now().Reason)
+
+	// A grant in between ends the day, and so does connecting again.
+	for _, again := range []func(){
+		func() { require.NoError(t, s.GrantFound(t.Context(), now())) },
+		func() { l = connect(t, s, link(1, "a")) },
+	} {
+		l = connect(t, s, link(1, "a"))
+		require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+		back("no_since", 25*time.Hour)
+		again()
+		require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+		assert.Equal(t, Linked, now().State)
+	}
+	// A no alone is as it was: at once nothing is sent, and after the day it is over.
+	l = connect(t, s, link(1, "a"))
+	require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+	require.NotNil(t, now().RefusedSince)
+	back("refused_since", 25*time.Hour)
+	back("no_since", 25*time.Hour)
+	require.NoError(t, s.GrantMissing(t.Context(), l, 24*time.Hour))
+	assert.Equal(t, Stopped, now().State)
+}
+
 // When a vehicle last sent is about the node it sends to now.
 func TestStore_LastSentIsThisNodes(t *testing.T) {
 	s := newStore(t)

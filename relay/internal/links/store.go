@@ -136,7 +136,7 @@ func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err 
 				created_at = CASE WHEN l.controller_did = EXCLUDED.controller_did THEN l.created_at ELSE now() END,
 				vehicle_did = EXCLUDED.vehicle_did, node_id = EXCLUDED.node_id, address = EXCLUDED.address, version = l.version + 1,
 				controller_did = EXCLUDED.controller_did, owner_address = EXCLUDED.owner_address, state = 'linked', reason = '',
-				connected_at = now(), grant_ok_at = now(), refused_since = NULL, owner_checked = now(), updated_at = now()
+				connected_at = now(), grant_ok_at = now(), refused_since = NULL, no_since = NULL, owner_checked = now(), updated_at = now()
 			RETURNING `+columns, int64(l.TokenID), l.VehicleDID, l.NodeID, l.Address, l.Controller, l.Owner)
 		if err != nil {
 			return err
@@ -195,11 +195,12 @@ const stopDeleted = `UPDATE links SET state = 'stopped', reason = $2, address = 
 
 // GrantMissing records that the org host finds no grant for l, and stops the link
 // once that has lasted for limit. Not when l was connected again since it was read:
-// there was a grant then.
+// there was a grant then. limit counts from the org host's first no (no_since), not
+// from when nobody could answer about l (GrantsOK): nothing is sent from either on.
 func (s *Store) GrantMissing(ctx context.Context, l Link, limit time.Duration) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = COALESCE(refused_since, now()), updated_at = now(),
-			state = CASE WHEN refused_since < now() - $3::interval THEN 'stopped' ELSE state END,
-			reason = CASE WHEN refused_since < now() - $3::interval THEN $4 ELSE reason END
+	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = COALESCE(refused_since, now()), no_since = COALESCE(no_since, now()), updated_at = now(),
+			state = CASE WHEN no_since < now() - $3::interval THEN 'stopped' ELSE state END,
+			reason = CASE WHEN no_since < now() - $3::interval THEN $4 ELSE reason END
 		WHERE token_id = $1 AND connected_at = $2 AND state = 'linked'`, int64(l.TokenID), l.ConnectedAt, limit, NoGrant)
 	return err
 }
@@ -208,7 +209,7 @@ func (s *Store) GrantMissing(ctx context.Context, l Link, limit time.Duration) e
 // ever sent, so the choice counts from now. l is as it was read before the org host
 // was asked: a refusal since then stays.
 func (s *Store) GrantFound(ctx context.Context, l Link) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = NULL, grant_ok_at = now(), linked_at = now(), updated_at = now()
+	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = NULL, no_since = NULL, grant_ok_at = now(), linked_at = now(), updated_at = now()
 		WHERE token_id = $1 AND refused_since = $2 AND state = 'linked'`, int64(l.TokenID), l.RefusedSince)
 	return err
 }

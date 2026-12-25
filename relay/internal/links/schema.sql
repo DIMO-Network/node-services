@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS links (
   connected_at   timestamptz NOT NULL DEFAULT now(), -- when the vehicle was last connected, also to where it was: there was a grant then
   grant_ok_at    timestamptz NOT NULL DEFAULT now(), -- when there was last seen to be a grant
   refused_since  timestamptz,                -- since when there is no grant, or none was seen for too long; only while it is null is anything sent
+  no_since       timestamptz,                -- since when the org host says that there is none; after a day of that the link is stopped
   last_sent_at   timestamptz,
   owner_checked  timestamptz NOT NULL,       -- orders the next owner pass
   created_at     timestamptz NOT NULL DEFAULT now(),
