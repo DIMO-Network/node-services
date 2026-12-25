@@ -186,8 +186,8 @@ func runCreate(args []string) {
 	}
 }
 
-// executeCreate builds, signs and submits the genesis operation, then keeps
-// what the CLI has to keep: the keystore key when signer is a fileSigner
+// executeCreate builds and signs the genesis operation, keeps what the CLI has to
+// keep, and then submits it: the keystore key when signer is a fileSigner
 // (a Turnkey key is never copied out of Turnkey), the control opening, and a
 // generated #dimo_org key. It returns the new DID.
 func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer opSigner, out io.Writer) (string, error) {
@@ -205,26 +205,47 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 		return "", fmt.Errorf("deriving DID: %w", err)
 	}
 
+	// All of it is on the disk before the DID exists: a run that stops while the directory
+	// answers would leave one that nobody has the key of. The key is last, as a key without
+	// an opening beside it looks like a controller's.
+	kept := false
+	if plan.Opening != nil {
+		kept = true
+		if err := SaveOpening(derivedDID, *plan.Opening); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the control opening: %w", err)
+		}
+	}
+	if plan.OrgKey != nil {
+		kept = true
+		if err := SaveOrgKey(derivedDID, plan.OrgKey); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the org key: %w", err)
+		}
+	}
+	if fsg, ok := signer.(*fileSigner); ok {
+		kept = true
+		if err := saveSigner(derivedDID, fsg); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the key: %w", err)
+		}
+	}
+
 	resp, err := c.Submit(ctx, derivedDID, op)
 	if err != nil {
-		return "", fmt.Errorf("submitting operation: %w", err)
+		err = fmt.Errorf("submitting operation: %w", err)
+		if kept { // a lost answer may be a yes
+			err = fmt.Errorf("%w; %s may have been created all the same, so what belongs to it stays in %s. If dimocli resolve doesn't find it, those files can go", err, derivedDID, keystoreDir())
+		}
+		return "", err
 	}
 
 	fmt.Fprintf(out, "DID created: %s\n", resp.DID)
 	fmt.Fprintf(out, "CID: %s\n", resp.CID)
-	if fsg, ok := signer.(*fileSigner); ok {
-		if err := saveSigner(derivedDID, fsg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save key: %v\n", err)
-		}
+	if _, ok := signer.(*fileSigner); ok {
 		fmt.Fprintf(out, "Key stored at: %s\n", keyFilePath(derivedDID))
 	} else {
 		fmt.Fprintf(out, "Key held in Turnkey: %s\n", signer.DIDKey())
 	}
 
 	if plan.Opening != nil {
-		if err := SaveOpening(derivedDID, *plan.Opening); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
-		}
 		fmt.Fprintf(out, "Controller of record: %s (era 0, not published)\n", plan.Opening.Controller)
 		fmt.Fprintf(out, "Control commitment: %s\n", *plan.Op.ControlCommitment)
 		fmt.Fprintf(out, "Control opening stored at: %s\n", openingFilePath(derivedDID))
@@ -233,9 +254,6 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 	if orgDIDKey, ok := plan.Op.VerificationMethods[OrgKeyID]; ok {
 		fmt.Fprintf(out, "Org commit key (#%s): %s\n", OrgKeyID, orgDIDKey)
 		if plan.OrgKey != nil {
-			if err := SaveOrgKey(derivedDID, plan.OrgKey); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to save org key: %v\n", err)
-			}
 			fmt.Fprintf(out, "Org key stored at: %s\n", orgKeyFilePath(derivedDID))
 		}
 	}

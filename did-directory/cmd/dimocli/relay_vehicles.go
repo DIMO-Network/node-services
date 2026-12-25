@@ -447,9 +447,6 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 		if err != nil {
 			return "", nil, fmt.Errorf("make its DID: %w", err)
 		}
-		if _, err := loadSigner(car); err != nil {
-			return "", nil, fmt.Errorf("the key of %s was not stored: %w", car, err)
-		}
 	}
 	if f.book[token].DID != car {
 		if err := f.note(token, booked{DID: car}); err != nil {
