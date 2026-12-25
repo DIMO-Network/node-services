@@ -385,7 +385,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Connected vehicles",
-      "description": "waiting-address: linked, and no node published yet. elsewhere: the vehicle's document names another node.",
+      "description": "waiting-address: linked, and no node published yet. elsewhere: the vehicle's document names another node. no-grant: the org host finds no permission for the relay.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

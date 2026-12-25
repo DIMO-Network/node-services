@@ -61,12 +61,12 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping is whether the database answers.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, connected_at, created_at, last_sent_at`
+const columns = `token_id, vehicle_did, node_id, address, address_at, version, controller_did, owner_address, state, reason, linked_at, connected_at, created_at, last_sent_at, refused_since`
 
 func scan(row pgx.CollectableRow) (Link, error) {
 	var l Link
 	var tok int64
-	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.ConnectedAt, &l.CreatedAt, &l.LastSentAt)
+	err := row.Scan(&tok, &l.VehicleDID, &l.NodeID, &l.Address, &l.AddressAt, &l.Version, &l.Controller, &l.Owner, &l.State, &l.Reason, &l.LinkedAt, &l.ConnectedAt, &l.CreatedAt, &l.LastSentAt, &l.RefusedSince)
 	l.TokenID = uint64(tok)
 	return l, err
 }
@@ -94,9 +94,9 @@ func (s *Store) Of(ctx context.Context, controller, owner string) ([]Link, error
 
 // Connect writes l's choice: its token, DID, node, controller, owner and the
 // address its document publishes now. A row the same person already had for the
-// same node goes on where it is, so calling again loses nothing, unless the node
-// refuses the vehicle for want of a grant: then this is the choice with a new
-// one, and starts from now like any other change. known is whether the DID had a row with this address
+// same node goes on where it is, so calling again loses nothing, unless there was
+// no grant: then this is the choice with a new one, and starts from now like any
+// other change. known is whether the DID had a row with this address
 // already, which the feed then kept.
 func (s *Store) Connect(ctx context.Context, l Link) (out Link, known bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -193,19 +193,29 @@ func (s *Store) StopDeleted(ctx context.Context, vehicleDID string) error {
 const stopDeleted = `UPDATE links SET state = 'stopped', reason = $2, address = '', address_at = now(), version = version + 1, updated_at = now()
 	WHERE vehicle_did = $1 AND state = 'linked'`
 
-// GrantRefused records that a node found no grant for the vehicle, and stops
-// the link once that has lasted for limit.
-func (s *Store) GrantRefused(ctx context.Context, node, vehicleDID string, limit time.Duration) error {
+// GrantMissing records that the org host finds no grant for l, and stops the link
+// once that has lasted for limit. Not when l was connected again since it was read:
+// there was a grant then.
+func (s *Store) GrantMissing(ctx context.Context, l Link, limit time.Duration) error {
 	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = COALESCE(refused_since, now()), updated_at = now(),
 			state = CASE WHEN refused_since < now() - $3::interval THEN 'stopped' ELSE state END,
 			reason = CASE WHEN refused_since < now() - $3::interval THEN $4 ELSE reason END
-		WHERE vehicle_did = $1 AND node_id = $2 AND state = 'linked'`, vehicleDID, node, limit, NoGrant)
+		WHERE token_id = $1 AND connected_at = $2 AND state = 'linked'`, int64(l.TokenID), l.ConnectedAt, limit, NoGrant)
+	return err
+}
+
+// GrantFound records that l has a grant again. Nothing from the time without one is
+// ever sent, so the choice counts from now. l is as it was read before the org host
+// was asked: a refusal since then stays.
+func (s *Store) GrantFound(ctx context.Context, l Link) error {
+	_, err := s.pool.Exec(ctx, `UPDATE links SET refused_since = NULL, linked_at = now(), updated_at = now()
+		WHERE token_id = $1 AND refused_since = $2 AND state = 'linked'`, int64(l.TokenID), l.RefusedSince)
 	return err
 }
 
 // Delivered records that a node took the vehicle's events.
 func (s *Store) Delivered(ctx context.Context, node string, vehicleDIDs []string) error {
-	_, err := s.pool.Exec(ctx, `UPDATE links SET last_sent_at = now(), refused_since = NULL WHERE node_id = $1 AND vehicle_did = ANY($2)`, node, vehicleDIDs)
+	_, err := s.pool.Exec(ctx, `UPDATE links SET last_sent_at = now() WHERE node_id = $1 AND vehicle_did = ANY($2)`, node, vehicleDIDs)
 	return err
 }
 
@@ -261,31 +271,38 @@ func (s *Store) KeptNodes(ctx context.Context) (list []byte, age time.Duration, 
 
 // Checks is how the relay's checks stand, by the database's clock.
 type Checks struct {
-	FeedSeq              int64
-	OwnerAge, AddressAge time.Duration
+	FeedSeq                        int64
+	OwnerAge, AddressAge, GrantAge time.Duration
 }
 
 // Checks reads them; ok is false before StartFeed.
 func (s *Store) Checks(ctx context.Context) (c Checks, ok bool, err error) {
-	var owner, address float64
-	err = s.pool.QueryRow(ctx, `SELECT feed_seq, extract(epoch FROM now() - owners_ok_at)::float8, extract(epoch FROM now() - address_ok_at)::float8 FROM checks`).
-		Scan(&c.FeedSeq, &owner, &address)
+	var owner, address, grant float64
+	err = s.pool.QueryRow(ctx, `SELECT feed_seq, extract(epoch FROM now() - owners_ok_at)::float8, extract(epoch FROM now() - address_ok_at)::float8, extract(epoch FROM now() - grants_ok_at)::float8 FROM checks`).
+		Scan(&c.FeedSeq, &owner, &address, &grant)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, false, nil
 	}
-	c.OwnerAge, c.AddressAge = time.Duration(owner*float64(time.Second)), time.Duration(address*float64(time.Second))
+	age := func(seconds float64) time.Duration { return time.Duration(seconds * float64(time.Second)) }
+	c.OwnerAge, c.AddressAge, c.GrantAge = age(owner), age(address), age(grant)
 	return c, err == nil, err
 }
 
-// StartFeed sets the first cursor, and starts both checks' clocks.
+// StartFeed sets the first cursor, and starts the checks' clocks.
 func (s *Store) StartFeed(ctx context.Context, seq int64) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO checks (feed_seq, address_ok_at, owners_ok_at) VALUES ($1, now(), now()) ON CONFLICT DO NOTHING`, seq)
+	_, err := s.pool.Exec(ctx, `INSERT INTO checks (feed_seq, address_ok_at, owners_ok_at, grants_ok_at) VALUES ($1, now(), now(), now()) ON CONFLICT DO NOTHING`, seq)
 	return err
 }
 
 // OwnersOK records a complete owner pass.
 func (s *Store) OwnersOK(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `UPDATE checks SET owners_ok_at = now()`)
+	return err
+}
+
+// GrantsOK records a complete grant pass.
+func (s *Store) GrantsOK(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `UPDATE checks SET grants_ok_at = now()`)
 	return err
 }
 

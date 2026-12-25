@@ -349,7 +349,7 @@ func (b *bed) worker(node string, url string) *Worker {
 	d := &Din{URL: url, Client: &http.Client{Timeout: 2 * time.Second}}
 	return &Worker{
 		NodeID: node, RelayDID: testRelay, ChainID: 137, Contract: testContract, Defs: defs, Routes: b.routes, Signer: signer,
-		Din: func() (*Din, error) { return d, nil }, Delivered: func(string) {}, Refused: func(string) {},
+		Din: func() (*Din, error) { return d, nil }, Delivered: func(string) {},
 		Backoff: func(int) time.Duration { return 10 * time.Millisecond }, Limits: DefaultLimits, GrantHold: time.Minute, GiveUp: 72 * time.Hour, Now: time.Now,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}

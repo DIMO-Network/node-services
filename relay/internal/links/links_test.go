@@ -34,6 +34,7 @@ func TestSendable(t *testing.T) {
 		"another node's address":           {NodeID: "acme", Address: "https://b.example", State: Linked},
 		"another node's code":              {NodeID: "b", Address: acme, State: Linked},
 		"stopped":                          {NodeID: "acme", Address: acme, State: Stopped},
+		"without a grant":                  {NodeID: "acme", Address: acme, State: Linked, RefusedSince: new(time.Time)},
 		"a node that took over a hostname": {NodeID: "acme-old", Address: acme, State: Linked},
 	} {
 		assert.False(t, Sendable(l, node), name)
@@ -58,6 +59,7 @@ func TestShown(t *testing.T) {
 		{Link{NodeID: "a", State: Linked}, true, "waiting-address", ""},
 		{Link{NodeID: "a", Address: "https://b.example", State: Linked}, true, "elsewhere", ""},
 		{Link{NodeID: "a", State: Stopped, Reason: NoGrant}, true, "stopped", NoGrant},
+		{Link{NodeID: "a", Address: acme, State: Linked, RefusedSince: new(time.Time)}, true, "stopped", NoGrant},
 		{Link{NodeID: "a", Address: acme, State: Linked}, false, "stopped", NodeGone},
 	} {
 		n := node
@@ -205,68 +207,76 @@ func TestStore_SetAddressLosesToANewerWrite(t *testing.T) {
 	assert.True(t, l.AddressAt.After(old.AddressAt))
 }
 
-func TestStore_GrantRefusedForADayStops(t *testing.T) {
+func TestStore_WithoutAGrantForADayStops(t *testing.T) {
 	s := newStore(t)
 	l := connect(t, s, link(1, "a"))
-	refused := func(limit time.Duration) Link {
-		require.NoError(t, s.GrantRefused(t.Context(), "a", l.VehicleDID, limit))
-		out, _ := get(t, s, 1)
-		return out
+	now := func() Link { t.Helper(); out, _ := get(t, s, 1); return out }
+	missing := func(limit time.Duration) Link {
+		t.Helper()
+		require.NoError(t, s.GrantMissing(t.Context(), l, limit))
+		return now()
 	}
-	assert.Equal(t, Linked, refused(0).State, "the first refusal never stops")
-	assert.Equal(t, Linked, refused(time.Hour).State)
+	first := missing(0)
+	assert.Equal(t, Linked, first.State, "the first time never stops")
+	require.NotNil(t, first.RefusedSince)
+	// The node took what was on the way. That says nothing about the grant.
 	require.NoError(t, s.Delivered(t.Context(), "a", []string{l.VehicleDID}))
-	assert.Equal(t, Linked, refused(0).State, "taken in between")
+	assert.Equal(t, first.RefusedSince, missing(time.Hour).RefusedSince)
+	assert.NotNil(t, now().LastSentAt)
+
+	// Given again: it counts from now, and the day starts anew.
+	require.NoError(t, s.GrantFound(t.Context(), first))
+	again := now()
+	assert.Nil(t, again.RefusedSince)
+	assert.True(t, again.Since().After(l.Since()))
+	second := missing(0)
+	assert.Equal(t, Linked, second.State)
+	require.NoError(t, s.GrantFound(t.Context(), first))
+	assert.Equal(t, second.RefusedSince, now().RefusedSince, "asked before it was taken back")
 	time.Sleep(2 * time.Millisecond)
-	require.NoError(t, s.GrantRefused(t.Context(), "b", l.VehicleDID, 0))
-	got, _ := get(t, s, 1)
-	assert.Equal(t, Linked, got.State, "another node's word doesn't count")
-	got = refused(0)
+	got := missing(0)
 	assert.Equal(t, Stopped, got.State)
 	assert.Equal(t, NoGrant, got.Reason)
-	assert.NotNil(t, got.LastSentAt)
-}
+	require.NoError(t, s.GrantFound(t.Context(), second))
+	assert.Equal(t, Stopped, now().State)
 
-// Whoever connects again has a grant again, so the refusals from before don't count:
-// the next one starts a new day.
-func TestStore_ConnectForgetsRefusals(t *testing.T) {
-	s := newStore(t)
-	l := connect(t, s, link(1, "a"))
-	refuse := func() State {
-		require.NoError(t, s.GrantRefused(t.Context(), "a", l.VehicleDID, 0))
-		got, _ := get(t, s, 1)
-		return got.State
-	}
-	require.Equal(t, Linked, refuse())
-	time.Sleep(2 * time.Millisecond)
-	require.Equal(t, Stopped, refuse())
+	// Whoever connects again has a grant: what was asked before says nothing.
 	connect(t, s, link(1, "a"))
-	assert.Equal(t, Linked, refuse(), "the first refusal of the new connection")
+	assert.Nil(t, missing(0).RefusedSince)
+	l = now()
+	assert.Equal(t, Linked, missing(0).State, "and the day starts anew")
 }
 
-// The node refuses the vehicle for want of a grant, and the worker leaves it out
-// until a newer choice: connecting again is one, for the same node too.
-func TestStore_ConnectAfterARefusalStartsFromNow(t *testing.T) {
+// There was no grant, and nothing is sent until a newer choice: connecting again is
+// one, for the same node too.
+func TestStore_ConnectWithoutAGrantStartsFromNow(t *testing.T) {
 	s := newStore(t)
 	first := connect(t, s, link(1, "a"))
-	require.NoError(t, s.GrantRefused(t.Context(), "a", first.VehicleDID, time.Hour))
+	require.NoError(t, s.GrantMissing(t.Context(), first, time.Hour))
 	again := connect(t, s, link(1, "a"))
+	assert.Nil(t, again.RefusedSince)
 	assert.True(t, again.Since().After(first.Since()))
-	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "the refusal is over")
+	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "that is over")
 }
 
-// A database from before connected_at.
-func TestOpen_AddsConnectedAt(t *testing.T) {
+// A database from before connected_at and grants_ok_at.
+func TestOpen_AddsColumns(t *testing.T) {
 	url := pgtest.URL(t)
 	s := open(t, url, Limits{PerNode: 1, Total: 1})
 	l := connect(t, s, link(1, "a"))
-	_, err := s.pool.Exec(t.Context(), `ALTER TABLE links DROP COLUMN connected_at`)
+	require.NoError(t, s.StartFeed(t.Context(), 7))
+	_, err := s.pool.Exec(t.Context(), `ALTER TABLE links DROP COLUMN connected_at; ALTER TABLE checks DROP COLUMN grants_ok_at`)
 	require.NoError(t, err)
 	s = open(t, url, Limits{PerNode: 1, Total: 1})
 	got, ok := get(t, s, 1)
 	require.True(t, ok)
 	assert.Equal(t, l.Since(), got.Since())
 	assert.False(t, got.ConnectedAt.IsZero())
+	c, ok, err := s.Checks(t.Context())
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.EqualValues(t, 7, c.FeedSeq)
+	assert.Less(t, c.GrantAge, time.Minute)
 }
 
 // When a vehicle last sent is about the node it sends to now.
@@ -436,6 +446,7 @@ func TestSet_ChecksBeforeItSends(t *testing.T) {
 	for column, check := range map[string]func(s *Store) error{
 		"owners_ok_at":  func(s *Store) error { return s.OwnersOK(t.Context()) },
 		"address_ok_at": func(s *Store) error { return s.AddressesOK(t.Context()) },
+		"grants_ok_at":  func(s *Store) error { return s.GrantsOK(t.Context()) },
 	} {
 		t.Run(column, func(t *testing.T) {
 			w, s := worldtest.New(t), newStore(t)
@@ -546,13 +557,14 @@ func TestLinks_ReloadFailureStopsSending(t *testing.T) {
 	require.NoError(t, set.Reload(t.Context()))
 	require.NoError(t, <-resumed)
 
-	for _, column := range []string{"owners_ok_at", "address_ok_at"} {
+	for _, column := range []string{"owners_ok_at", "address_ok_at", "grants_ok_at"} {
 		_, err := s.pool.Exec(t.Context(), `UPDATE checks SET `+column+` = now() - interval '61 minutes'`)
 		require.NoError(t, err)
 		require.NoError(t, set.Reload(t.Context()))
 		assert.Error(t, set.Fresh(), column)
 		require.NoError(t, s.OwnersOK(t.Context()))
 		require.NoError(t, s.AddressesOK(t.Context()))
+		require.NoError(t, s.GrantsOK(t.Context()))
 		require.NoError(t, set.Reload(t.Context()))
 		assert.NoError(t, set.Fresh())
 	}

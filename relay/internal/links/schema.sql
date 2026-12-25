@@ -9,9 +9,9 @@ CREATE TABLE IF NOT EXISTS links (
   owner_address  text NOT NULL,              -- lower case
   state          text NOT NULL CHECK (state IN ('linked','stopped')),
   reason         text NOT NULL DEFAULT '',   -- owner-changed | no-grant | node-gone | vehicle-deleted
-  linked_at      timestamptz NOT NULL DEFAULT now(), -- when this choice of node was made; nothing older is sent
+  linked_at      timestamptz NOT NULL DEFAULT now(), -- when this choice of node was made, or there was a grant for it again; nothing older is sent
   connected_at   timestamptz NOT NULL DEFAULT now(), -- when the vehicle was last connected, also to where it was: there was a grant then
-  refused_since  timestamptz,                -- since when the node finds no grant; null while it takes events
+  refused_since  timestamptz,                -- since when the org host finds no grant; null while it does, and only then is anything sent
   last_sent_at   timestamptz,
   owner_checked  timestamptz NOT NULL,       -- orders the next owner pass
   created_at     timestamptz NOT NULL DEFAULT now(),
@@ -25,8 +25,10 @@ CREATE TABLE IF NOT EXISTS checks (
   id            bool PRIMARY KEY DEFAULT true CHECK (id),
   feed_seq      bigint NOT NULL,
   address_ok_at timestamptz NOT NULL,
-  owners_ok_at  timestamptz NOT NULL
+  owners_ok_at  timestamptz NOT NULL,
+  grants_ok_at  timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE checks ADD COLUMN IF NOT EXISTS grants_ok_at timestamptz NOT NULL DEFAULT now(); -- tables from before it
 CREATE TABLE IF NOT EXISTS proofs ( -- DPoP proofs already used, so that no pod takes one twice
   jkt     text NOT NULL,
   jti     text NOT NULL,

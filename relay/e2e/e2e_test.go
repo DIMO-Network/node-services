@@ -213,16 +213,20 @@ func newRigOf(t *testing.T, c *customer) *rig {
 
 	log := &output{}
 	ctx, cancel := context.WithCancel(context.Background())
+	opts := []app.Option{app.WithConn(func(i nodes.Info, id relaycert.Identity) *nodes.Conn {
+		c := nodes.NewConn(i.Hostname, id, slog.New(slog.NewTextHandler(log, nil)))
+		c.HTTP = r.node.client
+		return c
+	})}
+	if c != nil && c.relayAsks > 0 {
+		opts = append(opts, app.WithGrantsEvery(c.relayAsks))
+	}
 	a, err := app.New(ctx, app.Settings{
 		BaseURL: r.api, RelayDID: r.relay.DID, SigningKey: keyPEM(r.relay.Key), DatabaseURL: db, KafkaBrokers: cluster.ListenAddrs(),
 		SignalsTopic: signals, EventsTopic: events, NodeControlURL: r.w.NodeControl.URL, IdentityURL: r.w.Identity.URL, DirectoryURL: r.directory,
 		OrgHostURL: r.orgHost, DauthURL: r.dauth, SessionIssuer: r.dex.URL, SessionJWKSURL: r.dex.URL, SessionClient: "node-relay",
 		ChainID: 137, VehicleAddress: contract, MaxPerNode: 10, MaxTotal: 10,
-	}, slog.New(slog.NewTextHandler(log, nil)), app.WithConn(func(i nodes.Info, id relaycert.Identity) *nodes.Conn {
-		c := nodes.NewConn(i.Hostname, id, slog.New(slog.NewTextHandler(log, nil)))
-		c.HTTP = r.node.client
-		return c
-	}))
+	}, slog.New(slog.NewTextHandler(log, nil)), opts...)
 	require.NoError(t, err)
 	r.ops = a.Ops
 	listener.Config.Handler = a.API

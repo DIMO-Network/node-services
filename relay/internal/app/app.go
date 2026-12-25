@@ -42,6 +42,7 @@ type App struct {
 	store     *links.Store
 	directory *links.Directory
 	identity  *checks.Identity
+	grants    *checks.Grants
 	recorder  *links.Recorder
 	log       *slog.Logger
 	every     intervals
@@ -50,14 +51,14 @@ type App struct {
 }
 
 // intervals are how often the leader does each of its jobs.
-type intervals struct{ feed, sweep, owners, tidy, lead, retry time.Duration }
+type intervals struct{ feed, sweep, owners, grants, tidy, lead, retry time.Duration }
 
 // production's feed is how long a vehicle's data can still go to the node that its
 // driver left, and be missing at the next: that, and links.ReloadEvery on top.
-var production = intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}
+var production = intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, grants: 5 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}
 
 const (
-	noGrantLimit = 24 * time.Hour      // refusals for this long stop a link
+	noGrantLimit = 24 * time.Hour      // without a grant for this long, a link is stopped
 	goneAfter    = 24 * time.Hour      // off node-control's list for this long, a node is gone
 	keepStopped  = 30 * 24 * time.Hour // a stopped link is deleted after this
 )
@@ -70,6 +71,9 @@ type Option func(*App)
 func WithConn(f func(nodes.Info, relaycert.Identity) *nodes.Conn) Option {
 	return func(a *App) { a.conn = f }
 }
+
+// WithGrantsEvery changes how often the org host is asked for every vehicle's grant.
+func WithGrantsEvery(d time.Duration) Option { return func(a *App) { a.every.grants = d } }
 
 // New connects to the database and puts the relay together. ctx is the relay's life.
 func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*App, error) {
@@ -97,13 +101,14 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 	kafka := []kgo.Opt{kgo.SeedBrokers(s.KafkaBrokers...), kgo.ClientID("node-relay")}
 	list := &nodes.List{URL: s.NodeControlURL + "/internal/relay/nodes", HTTP: hc, Now: time.Now, Kept: store}
 	set := &links.Set{Store: store, Nodes: list}
-	recorder := &links.Recorder{Store: store, NoGrantLimit: noGrantLimit}
+	recorder := &links.Recorder{Store: store}
 	collector := &metrics.Collector{Ages: ages{set, list, time.Now()}}
 	a := &App{
 		set: set, store: store, recorder: recorder, log: log, every: production, groups: deliver.Groups{Kafka: kafka},
 		conn:      func(n nodes.Info, id relaycert.Identity) *nodes.Conn { return nodes.NewConn(n.Hostname, id, log) },
 		directory: &links.Directory{URL: s.DirectoryURL, HTTP: hc, Store: store, Log: log},
 		identity:  &checks.Identity{URL: s.IdentityURL, HTTP: hc},
+		grants:    &checks.Grants{OrgHost: s.OrgHostURL, HTTP: hc, Token: orgHostToken.Token, Key: dkey},
 		manager: &nodes.Manager{
 			Nodes: list, Routes: set, Metrics: collector, Log: log,
 			Kafka:  kafka,
@@ -113,7 +118,6 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 					NodeID: node, RelayDID: s.RelayDID, ChainID: s.ChainID, Contract: s.VehicleAddress, Defs: defs, Routes: set,
 					Signer:    provenance.Signer{Key: key, KID: s.RelayDID + "#signing"},
 					Delivered: func(did string) { recorder.Delivered(node, did) },
-					Refused:   func(did string) { recorder.Refused(node, did) },
 					Backoff:   deliver.Backoff, Limits: deliver.DefaultLimits, GrantHold: 5 * time.Minute, GiveUp: 72 * time.Hour,
 					Now: time.Now, Log: log,
 				}
@@ -124,13 +128,12 @@ func New(ctx context.Context, s Settings, log *slog.Logger, opts ...Option) (*Ap
 		o(a)
 	}
 	a.manager.Conn = func(n nodes.Info) *nodes.Conn { return a.conn(n, relaycert.Identity{DID: s.RelayDID, Key: key}) }
-	grants := &checks.Grants{OrgHost: s.OrgHostURL, HTTP: hc, Token: orgHostToken.Token, Key: dkey}
 	a.API = (&api.Server{
 		Auth: &api.Auth{
 			BaseURL: s.BaseURL, Issuer: s.DauthIssuer, Keys: signInKeys(s.DauthJWKSURL, log),
 			SessionIssuer: s.SessionIssuer, SessionKeys: signInKeys(s.SessionJWKSURL, log), SessionClient: s.SessionClient, UseProof: store.UseProof,
 		},
-		RelayDID: s.RelayDID, Nodes: list, Store: store, Reload: set.Reload, Given: grants.Given,
+		RelayDID: s.RelayDID, Nodes: list, Store: store, Reload: set.Reload, Given: a.grants.Given,
 		Owner:   func(ctx context.Context, token uint64) (string, error) { return a.identity.OwnerNow(ctx, store, token) },
 		Address: a.directory.Address, Origins: s.Origins, Log: log,
 	}).Handler()
@@ -238,6 +241,15 @@ func (a *App) lead(ctx context.Context) {
 			job("following the directory", a.every.feed, min(a.every.retry, 5*time.Second), a.directory.Follow)
 			job("reading every document", a.every.sweep, a.every.retry, a.directory.Sweep)
 			job("checking the owners", a.every.owners, a.every.retry, func(ctx context.Context) error { return checks.OwnerPass(ctx, a.store, a.identity) })
+			// It takes a while itself, and the next one begins grants after this one did.
+			job("asking for the grants", 0, a.every.retry, func(ctx context.Context) error {
+				next := time.Now().Add(a.every.grants)
+				if err := checks.GrantPass(ctx, a.store, a.grants, a.every.grants, noGrantLimit); err != nil {
+					return err
+				}
+				sleep(ctx, time.Until(next))
+				return nil
+			})
 			job("tidying up", a.every.tidy, a.every.retry, func(ctx context.Context) error {
 				return errors.Join(gone.stop(ctx, a.store), a.store.Purge(ctx, keepStopped), a.store.ForgetProofs(ctx))
 			})

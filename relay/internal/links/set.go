@@ -13,10 +13,10 @@ import (
 
 // How old what the relay knows may be before it stops sending altogether.
 const (
-	MaxCheckAge  = 60 * time.Minute // the last complete owner pass or address check
+	MaxCheckAge  = 60 * time.Minute // the last complete owner pass, address check or grant pass
 	MaxReloadAge = 5 * time.Minute  // the last time this pod read the links
 	// StartCheckAge is the same for a pod that starts: longer than from one check to
-	// the next. After a time without any pod it sends nothing until both are done.
+	// the next. After a time without any pod it sends nothing until all are done.
 	StartCheckAge = 15 * time.Minute
 )
 
@@ -32,7 +32,7 @@ type Set struct {
 	byNode   map[string][]Link // linked only
 	checks   Checks
 	checked  bool      // checks were ever started
-	started  bool      // both were as recent as StartCheckAge once
+	started  bool      // all were as recent as StartCheckAge once
 	loadedAt time.Time // zero before the first load
 	// load numbers the reloads as they start, and stored is the newest one kept,
 	// so that a slow one never undoes a later one.
@@ -70,7 +70,7 @@ func (s *Set) Reload(ctx context.Context) error {
 		return err
 	}
 	byToken, byNode := make(map[uint64]Link, len(all)), map[string][]Link{}
-	states := map[string]int{"sending": 0, "waiting-address": 0, "elsewhere": 0, "stopped": 0, unlisted: 0}
+	states := map[string]int{"sending": 0, "waiting-address": 0, "elsewhere": 0, "stopped": 0, unlisted: 0, NoGrant: 0}
 	off := map[string]bool{} // the nodes that are not on the list
 	for _, l := range all {
 		byToken[l.TokenID] = l
@@ -81,6 +81,8 @@ func (s *Set) Reload(ctx context.Context) error {
 		state, _ := Shown(l, node, known)
 		if l.State == Linked && !known {
 			state, off[l.NodeID] = unlisted, true
+		} else if l.State == Linked && l.RefusedSince != nil {
+			state = NoGrant
 		}
 		states[state]++
 	}
@@ -91,7 +93,7 @@ func (s *Set) Reload(ctx context.Context) error {
 	}
 	before := s.byNode
 	s.byToken, s.byNode, s.checks, s.checked, s.loadedAt, s.stored = byToken, byNode, checks, ok, at, n
-	s.started = s.started || ok && max(checks.OwnerAge, checks.AddressAge) < StartCheckAge
+	s.started = s.started || ok && max(checks.OwnerAge, checks.AddressAge, checks.GrantAge) < StartCheckAge
 	if !s.Nodes.Loaded() { // which nodes there are is not known yet
 		return nil
 	}
@@ -183,13 +185,13 @@ func (s *Set) Earliest(node string) (first time.Time, ok bool) {
 	return first, ok
 }
 
-// CheckAges is how long ago the last complete owner pass and address check
-// ended; ok is false while this pod doesn't know.
-func (s *Set) CheckAges() (owner, address time.Duration, ok bool) {
+// CheckAges is how long ago the last complete owner pass, address check and grant
+// pass ended; ok is false while this pod doesn't know.
+func (s *Set) CheckAges() (owner, address, grant time.Duration, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	since := s.now().Sub(s.loadedAt)
-	return s.checks.OwnerAge + since, s.checks.AddressAge + since, s.checked && !s.loadedAt.IsZero()
+	return s.checks.OwnerAge + since, s.checks.AddressAge + since, s.checks.GrantAge + since, s.checked && !s.loadedAt.IsZero()
 }
 
 // Why the relay can't tell what to send.
@@ -198,11 +200,11 @@ var errBlind = errors.New("the links or their checks are too old to go by")
 // Fresh is nil while the relay knows enough to send. Otherwise nothing is sent
 // and nothing is skipped: Kafka keeps the data.
 func (s *Set) Fresh() error {
-	owner, address, ok := s.CheckAges()
+	owner, address, grant, ok := s.CheckAges()
 	s.mu.RLock()
 	reload, started := s.now().Sub(s.loadedAt), s.started
 	s.mu.RUnlock()
-	if !ok || !started || owner > MaxCheckAge || address > MaxCheckAge || reload > MaxReloadAge || !s.Nodes.Loaded() {
+	if !ok || !started || max(owner, address, grant) > MaxCheckAge || reload > MaxReloadAge || !s.Nodes.Loaded() {
 		return errBlind
 	}
 	return nil

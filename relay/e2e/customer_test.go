@@ -42,6 +42,8 @@ type customer struct {
 	rps, burst int    // the node's rate at the org host
 	grantTTL   string // how long its din remembers a grant
 
+	relayAsks time.Duration // how often the relay asks for each grant; 0 is as in production
+
 	web   *minica.CA // the public CA
 	roots string     // its root, in a file
 	dauth string     // where the node's dauth listens
@@ -345,6 +347,43 @@ func TestCustomerNode(t *testing.T) {
 	for _, who := range []string{person, renter.DID, friend.DID, r.relay.DID} {
 		assert.Regexp(t, `"node":"acme".*"caller":"`+who+`"`, customer.log.String(), "the org host says which node asked about whom")
 	}
+}
+
+// A customer's node goes on taking a car's events after its driver took the
+// permission back: its din remembers a yes for a day. The relay asks by itself, stops,
+// and goes on when the permission is given again, without what the car sent meanwhile.
+func TestNodeThatDoesNotAsk(t *testing.T) {
+	customer := newCustomer(t, 20, 40, "24h")
+	customer.relayAsks = time.Second
+	r := newRigOf(t, customer)
+	c := &cli{t: t, d: r.dimo, home: t.TempDir()}
+	person := c.create("--org-host", r.orgHost)
+	cars := r.connect(c, person, 2)
+	before := r.dropped() // by the tests before this one
+	produceFor(t, r.kafka, token, 1)
+	produceFor(t, r.kafka, token+1, 2)
+	r.arrives(cars[0], 1)
+	r.arrives(cars[1], 2)
+
+	c.must(person, r.orgHost, http.MethodDelete, "/orgs/"+person+"/network.dimo.delegation/relay-1", nil, nil, http.StatusOK)
+	require.Eventually(t, func() bool {
+		_, body := c.call(person, r.api, "read", http.MethodGet, "/v1/vehicles", nil, nil)
+		return strings.Contains(body, `"state":"stopped","reason":"no-grant"`) && strings.Contains(body, `"state":"sending"`)
+	}, 30*time.Second, 200*time.Millisecond)
+	time.Sleep(2 * time.Second)
+	produceFor(t, r.kafka, token, 3)
+	produceFor(t, r.kafka, token+1, 4)
+	r.arrives(cars[0], 1, 3)
+
+	c.must(person, r.orgHost, http.MethodPut, "/orgs/"+person+"/network.dimo.delegation/relay-again", grantOf(t, person, r.relay.DID, cars[1], "telemetry:write"), nil, http.StatusCreated)
+	require.Eventually(t, func() bool {
+		_, body := c.call(person, r.api, "read", http.MethodGet, "/v1/vehicles", nil, nil)
+		return strings.Count(body, `"state":"sending"`) == 2
+	}, 30*time.Second, 200*time.Millisecond)
+	time.Sleep(2 * time.Second)
+	produceFor(t, r.kafka, token+1, 5)
+	r.arrives(cars[1], 2, 5)
+	assert.Equal(t, before, r.dropped(), "the node never said that there is no grant")
 }
 
 // A customer's node with more cars than its rate at the org host lets it ask about

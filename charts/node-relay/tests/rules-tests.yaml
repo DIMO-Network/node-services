@@ -112,6 +112,26 @@ tests:
               summary: The relay's certificate for node acme runs out in 2d 22h 0m 0s and is not being renewed.
               runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring
               description: "The relay's certificate for node acme runs out in 2d 22h 0m 0s and is not being renewed.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring"
+  # The org host can't be asked, or finds no grant for most vehicles at once.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="owner",pod="a"}'
+        values: '300x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="address",pod="a"}'
+        values: '5x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="grant",pod="a"}'
+        values: '300x10 360+60x50'
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: NodeRelayCheckBlind
+      - eval_time: 42m
+        alertname: NodeRelayCheckBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, check: grant}
+            exp_annotations:
+              summary: No complete check of the vehicles' grant for 37m 0s. After an hour the relay stops sending.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+              description: "No complete check of the vehicles' grant for 37m 0s. After an hour the relay stops sending.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind"
   # The owners are not checked any more; the addresses are.
   - interval: 1m
     input_series:

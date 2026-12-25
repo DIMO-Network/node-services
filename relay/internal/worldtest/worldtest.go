@@ -45,6 +45,7 @@ type World struct {
 	docs    map[string]*line
 	owners  map[uint64]string
 	grants  map[string][]map[string]any // vehicle: entries of /me/delegations
+	unread  map[string]bool             // vehicles with records that are too much to read
 	nodes   []Node
 	down    map[string]bool
 	onRead  func(did string)
@@ -66,7 +67,7 @@ type line struct {
 // New starts a World.
 func New(t *testing.T) *World {
 	t.Helper()
-	w := &World{docs: map[string]*line{}, owners: map[uint64]string{}, grants: map[string][]map[string]any{}, down: map[string]bool{}}
+	w := &World{docs: map[string]*line{}, owners: map[uint64]string{}, grants: map[string][]map[string]any{}, unread: map[string]bool{}, down: map[string]bool{}}
 	serve := func(name string, h http.HandlerFunc) *httptest.Server {
 		s := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 			w.mu.Lock()
@@ -225,6 +226,21 @@ func Grant(from, vehicle string) map[string]any {
 	}
 }
 
+// Revoked is Grant once from took it back.
+func Revoked(from, vehicle string) map[string]any {
+	e := Grant(from, vehicle)
+	delete(e, "coverage")
+	e["tombstone"], e["refused"] = map[string]any{"at": "2026-01-01T00:00:00Z"}, "revoked"
+	return e
+}
+
+// Unread makes the org host fail for vehicle alone, or answer again.
+func (w *World) Unread(vehicle string, v bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unread[vehicle] = v
+}
+
 // SetGrants is what the org host tells the relay about vehicle.
 func (w *World) SetGrants(vehicle string, entries ...map[string]any) {
 	w.mu.Lock()
@@ -237,6 +253,10 @@ func (w *World) orgHost(rw http.ResponseWriter, r *http.Request) {
 	defer w.mu.Unlock()
 	w.headers, w.asked = r.Header.Clone(), r.URL.Query()
 	v := r.URL.Query().Get("vehicle")
+	if w.unread[v] {
+		http.Error(rw, `{"code":"too_much"}`, http.StatusInternalServerError)
+		return
+	}
 	_ = json.NewEncoder(rw).Encode(map[string]any{"at": "2026-01-01T00:00:00Z", "delegations": append([]map[string]any{}, w.grants[v]...), "vehicle": v})
 }
 

@@ -47,12 +47,14 @@ type Link struct {
 	ConnectedAt time.Time
 	CreatedAt   time.Time
 	LastSentAt  *time.Time
+	// RefusedSince is since when the org host finds no grant, nil while it does.
+	RefusedSince *time.Time
 }
 
 // Sendable says whether l's vehicle goes to node now. Everything that decides
 // where data goes asks this, and nothing else.
 func Sendable(l Link, node nodes.Info) bool {
-	return l.State != Stopped && node.ID != "" && l.NodeID == node.ID && l.Address == node.Address()
+	return l.State != Stopped && l.RefusedSince == nil && node.ID != "" && l.NodeID == node.ID && l.Address == node.Address()
 }
 
 // Since is when l's choice was complete: nothing produced before it is sent.
@@ -92,6 +94,8 @@ func Shown(l Link, node nodes.Info, known bool) (state, reason string) {
 		return "stopped", l.Reason
 	case !known:
 		return "stopped", NodeGone
+	case l.RefusedSince != nil:
+		return "stopped", NoGrant
 	case Sendable(l, node):
 		return "sending", ""
 	case l.Address == "":

@@ -54,7 +54,7 @@ var (
 		Help: "When Kafka last gave this pod a record, for any node; when its first delivery began if it never did."})
 	// Links counts connections by state.
 	Links = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_links",
-		Help: "Connected vehicles by state. The node of a node-unlisted one is not on node-control's list: nothing is sent, and after a day it is stopped."}, []string{"state"})
+		Help: "Connected vehicles by state. The node of a node-unlisted one is not on node-control's list: nothing is sent, and after a day it is stopped. The same goes for a no-grant one, which the org host finds no grant for."}, []string{"state"})
 	// Linked counts what the limit of one node counts.
 	Linked = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "node_relay_linked_vehicles",
 		Help: "Vehicles connected to a node, whether they send or not. MAX_VEHICLES_PER_NODE is the most that it may have."}, []string{"node"})
@@ -86,7 +86,7 @@ type Source interface {
 
 // Ages says how old each of the relay's checks is; ok is false before the first.
 type Ages interface {
-	CheckAges() (owner, address time.Duration, ok bool)
+	CheckAges() (owner, address, grant time.Duration, ok bool)
 	NodeListAge() (time.Duration, bool)
 }
 
@@ -106,7 +106,7 @@ var (
 	lagDesc      = prometheus.NewDesc("node_relay_lag_records", "Records the node's group has not finished, over this pod's partitions, as of its last fetch.", []string{"node"}, nil)
 	certDesc     = prometheus.NewDesc("node_relay_certificate_not_after_seconds", "When the relay's certificate for the node expires, as a Unix time.", []string{"node"}, nil)
 	refusesDesc  = prometheus.NewDesc("node_relay_node_refuses_relay", "1 when the node refuses the relay itself: not on its list, or a bad DID or key.", []string{"node"}, nil)
-	checkDesc    = prometheus.NewDesc("node_relay_check_age_seconds", "Time since the last complete owner or address check.", []string{"check"}, nil)
+	checkDesc    = prometheus.NewDesc("node_relay_check_age_seconds", "Time since the last complete check of the owners, the addresses or the grants.", []string{"check"}, nil)
 	listDesc     = prometheus.NewDesc("node_relay_node_list_age_seconds", "Time since node-control last answered with the node list.", nil, nil)
 )
 
@@ -166,9 +166,10 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	if c.Ages == nil {
 		return
 	}
-	if owner, address, ok := c.Ages.CheckAges(); ok {
+	if owner, address, grant, ok := c.Ages.CheckAges(); ok {
 		gauge(checkDesc, owner.Seconds(), "owner")
 		gauge(checkDesc, address.Seconds(), "address")
+		gauge(checkDesc, grant.Seconds(), "grant")
 	}
 	if age, ok := c.Ages.NodeListAge(); ok {
 		gauge(listDesc, age.Seconds())

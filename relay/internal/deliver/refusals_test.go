@@ -160,10 +160,7 @@ func TestWorker_ManyCarsWithoutAGrant(t *testing.T) {
 			b.many(recs...)
 			w := b.worker("a", n.URL)
 			w.Backoff = Backoff
-			var mu sync.Mutex
-			refused := map[string]bool{}
-			w.Refused = func(c string) { mu.Lock(); defer mu.Unlock(); refused[c] = true }
-			b.run(w)
+			stop := b.run(w)
 			// The bound counts from the first request: signing 500 events before it
 			// takes this machine's time, not the node's.
 			require.Eventually(t, func() bool { return n.requests() > 0 }, time.Minute, time.Millisecond)
@@ -172,9 +169,8 @@ func TestWorker_ManyCarsWithoutAGrant(t *testing.T) {
 			require.Eventually(t, func() bool { return committed(b, "a") == 500 }, 5*time.Second, 5*time.Millisecond)
 			assert.Len(t, n.taken(), 400, "each once")
 			assert.LessOrEqual(t, n.requests(), 12)
-			mu.Lock()
-			defer mu.Unlock()
-			assert.Len(t, refused, 20)
+			stop()
+			assert.Len(t, w.held, 20)
 		})
 	}
 }
@@ -983,8 +979,7 @@ func TestWorker_GrantHold(t *testing.T) {
 	var ahead atomic.Int64
 	w.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
 	var mu sync.Mutex
-	var refused, delivered []string
-	w.Refused = func(v string) { mu.Lock(); defer mu.Unlock(); refused = append(refused, v) }
+	var delivered []string
 	w.Delivered = func(v string) { mu.Lock(); defer mu.Unlock(); delivered = append(delivered, v) }
 	b.many(b.reading(1, 1, time.Now()), b.reading(2, 1, time.Now()))
 	b.run(w)
@@ -1003,9 +998,6 @@ func TestWorker_GrantHold(t *testing.T) {
 	eventually(t, []string{car(1) + "/1", car(2) + "/3"}, n)
 	// The worker hears of it only once it has read the node's answer.
 	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return slices.Contains(delivered, car(2)) }, 5*time.Second, 5*time.Millisecond)
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, []string{car(2)}, refused)
 }
 
 // Connecting again, now with a grant, ends the hold. The node remembers for a

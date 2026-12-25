@@ -29,6 +29,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/DIMO-Network/node-services/internal/pgtest"
 
@@ -78,7 +79,9 @@ func newRelayed(t *testing.T) *relayed {
 	require.NoError(t, list.Refresh(t.Context()))
 	r.a = &App{store: store, log: log, set: &links.Set{Store: store, Nodes: list, Now: r.clock.now},
 		directory: &links.Directory{URL: r.w.Directory.URL, HTTP: http.DefaultClient, Store: store, Log: log},
-		identity:  &checks.Identity{URL: r.w.Identity.URL, HTTP: http.DefaultClient}}
+		identity:  &checks.Identity{URL: r.w.Identity.URL, HTTP: http.DefaultClient},
+		grants:    &checks.Grants{OrgHost: r.w.OrgHost.URL, HTTP: http.DefaultClient, Token: func(context.Context) (string, error) { return "tok", nil }, Key: must(dpop.GenerateKey())}}
+	r.w.SetGrants(did("car"), worldtest.Grant(did("me"), did("car")))
 	r.w.PublishAddress(did("car"), acme)
 	r.w.SetOwner(1, wallet(1))
 	require.NoError(t, r.a.directory.Follow(t.Context()))
@@ -116,7 +119,7 @@ func newRelayed(t *testing.T) *relayed {
 	d := &deliver.Din{URL: din.URL, Client: http.DefaultClient}
 	worker := &deliver.Worker{NodeID: "acme", RelayDID: did("relay"), ChainID: 137, Contract: contract, Defs: defs, Routes: r.a.set,
 		Signer: provenance.Signer{Key: key, KID: did("relay") + "#signing"}, Din: func() (*deliver.Din, error) { return d, nil },
-		Delivered: func(string) {}, Refused: func(string) {}, Backoff: func(int) time.Duration { return time.Millisecond },
+		Delivered: func(string) {}, Backoff: func(int) time.Duration { return time.Millisecond },
 		Limits: deliver.DefaultLimits, GrantHold: time.Minute, GiveUp: 72 * time.Hour, Now: time.Now, Log: log}
 	since, ok := r.a.set.Earliest("acme")
 	if !ok { // no owner pass or address check has to have run for that
@@ -131,6 +134,23 @@ func newRelayed(t *testing.T) *relayed {
 	r.stop = sync.OnceFunc(func() { cancel(); <-done; worker.Kafka.Close() })
 	t.Cleanup(r.stop)
 	return r
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// grantPass is what the leader does every five minutes, and what each pod does after
+// it.
+func (r *relayed) grantPass() error {
+	r.t.Helper()
+	err := checks.GrantPass(r.t.Context(), r.a.store, r.a.grants, time.Millisecond, noGrantLimit)
+	require.NoError(r.t, r.a.set.Reload(r.t.Context()))
+	time.Sleep(2 * time.Millisecond) // Kafka's times are whole milliseconds
+	return err
 }
 
 func (r *relayed) produce(speed float64) {
@@ -196,10 +216,10 @@ func TestNew_ProductionsLimits(t *testing.T) {
 	assert.Equal(t, 72*time.Hour, w.GiveUp, "as long as Kafka keeps it")
 	assert.Equal(t, 5*time.Minute, w.GrantHold)
 	assert.Equal(t, deliver.DefaultLimits, w.Limits)
-	assert.Equal(t, 24*time.Hour, a.recorder.NoGrantLimit)
+	assert.Equal(t, 24*time.Hour, noGrantLimit)
 	assert.Equal(t, uint64(137), w.ChainID)
 	assert.Equal(t, contract, w.Contract)
-	assert.Equal(t, intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
+	assert.Equal(t, intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, grants: 5 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
 	assert.Equal(t, 24*time.Hour, goneAfter)
 	assert.Equal(t, 30*24*time.Hour, keepStopped)
 }
@@ -255,7 +275,7 @@ func TestLead_TidiesUp(t *testing.T) {
 	log := &lines{}
 	var url string
 	a := builtWith(t, w, func(s *Settings) { url = s.DatabaseURL }, func(a *App) {
-		a.every = intervals{feed: never, sweep: never, owners: never, tidy: 20 * time.Millisecond, lead: 20 * time.Millisecond, retry: 20 * time.Millisecond}
+		a.every = intervals{feed: never, sweep: never, owners: never, grants: never, tidy: 20 * time.Millisecond, lead: 20 * time.Millisecond, retry: 20 * time.Millisecond}
 		a.log = slog.New(slog.NewTextHandler(log, nil))
 	})
 	require.NoError(t, a.manager.Nodes.Refresh(t.Context()))
@@ -292,19 +312,23 @@ func TestLead_DoesEachJob(t *testing.T) {
 		cause func(w *worldtest.World, s *links.Store)
 		want  func(l links.Link) bool
 	}{
-		"the owners": {intervals{feed: never, sweep: never, owners: soon, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.SetOwner(1, wallet(2)) },
+		"the owners": {intervals{feed: never, sweep: never, owners: soon, grants: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.SetOwner(1, wallet(2)) },
 			func(l links.Link) bool { return l.Reason == links.OwnerChanged }},
-		"the feed": {intervals{feed: soon, sweep: never, owners: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
+		"the feed": {intervals{feed: soon, sweep: never, owners: never, grants: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
 			func(l links.Link) bool { return l.Address == "" }},
-		"every document": {intervals{feed: never, sweep: soon, owners: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
+		"every document": {intervals{feed: never, sweep: soon, owners: never, grants: never, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.PublishAddress(did("car"), "") },
 			func(l links.Link) bool { return l.Address == "" }},
+		"the grants": {intervals{feed: never, sweep: never, owners: never, grants: soon, tidy: never}, func(w *worldtest.World, _ *links.Store) { w.SetGrants(did("car")) },
+			func(l links.Link) bool { return l.RefusedSince != nil }},
 	} {
 		t.Run(job, func(t *testing.T) {
 			w := worldtest.New(t)
 			w.PublishAddress(did("car"), acme)
 			w.SetOwner(1, wallet(1))
+			w.SetGrants(did("car"), worldtest.Grant(did("me"), did("car")))
 			c.every.lead, c.every.retry = soon, soon
 			a := built(t, w, func(a *App) { a.every = c.every })
+			a.grants.Token = func(context.Context) (string, error) { return "tok", nil }
 			require.NoError(t, a.directory.Follow(t.Context()))
 			_, _, err := a.store.Connect(t.Context(), links.Link{TokenID: 1, VehicleDID: did("car"), NodeID: "acme", Address: acme, Controller: did("me"), Owner: wallet(1)})
 			require.NoError(t, err)
@@ -325,12 +349,13 @@ func TestLead_DoesEachJob(t *testing.T) {
 	}
 }
 
-// identity-api, or the directory, is down for 61 minutes: nothing is sent, and
+// identity-api, the directory or the org host is down for 61 minutes: nothing is sent, and
 // nothing is skipped. When it is back everything arrives.
 func TestChecks_PauseWhenBlind(t *testing.T) {
 	for what, check := range map[string]func(r *relayed) error{
 		"identity":  func(r *relayed) error { return checks.OwnerPass(r.t.Context(), r.a.store, r.a.identity) },
 		"directory": func(r *relayed) error { return r.a.directory.Follow(r.t.Context()) },
+		"orghost":   func(r *relayed) error { return r.grantPass() },
 	} {
 		t.Run(what, func(t *testing.T) {
 			r := newRelayed(t)
@@ -363,6 +388,37 @@ func TestOwnerCheck_StopsOnSale(t *testing.T) {
 	r.produce(2)
 	time.Sleep(300 * time.Millisecond)
 	assert.Equal(t, []float64{1}, r.taken())
+}
+
+// The driver takes the permission back and changes nothing else, and the node goes on
+// taking whatever comes. The relay stops by itself, on each pod and after a restart
+// too. When the permission is given again the data comes again, less what was
+// recorded without it.
+func TestGrantPass_NodeThatDoesNotAsk(t *testing.T) {
+	r := newRelayed(t)
+	require.NoError(t, r.grantPass())
+	r.produce(1)
+	r.arrives(1)
+	r.w.SetGrants(did("car"), worldtest.Revoked(did("me"), did("car")))
+	require.NoError(t, r.grantPass())
+	r.produce(2)
+	time.Sleep(300 * time.Millisecond)
+	assert.Equal(t, []float64{1}, r.taken())
+
+	other := &links.Set{Store: r.a.store, Nodes: r.a.set.Nodes} // another pod, or this one started again
+	require.NoError(t, other.Reload(t.Context()))
+	_, ok := other.ByToken("acme", 1)
+	assert.False(t, ok)
+	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.Links.WithLabelValues("no-grant")))
+
+	r.down.Store(true) // so that what is recorded now is still in Kafka when there is a grant again
+	r.produce(3)
+	r.w.SetGrants(did("car"), worldtest.Revoked(did("me"), did("car")), worldtest.Grant(did("me"), did("car")))
+	require.NoError(t, r.grantPass())
+	r.down.Store(false)
+	r.produce(4)
+	r.arrives(1, 4)
+	assert.Zero(t, testutil.ToFloat64(metrics.Links.WithLabelValues("no-grant")))
 }
 
 // The node is off node-control's list for some seconds, until the manager looks: a

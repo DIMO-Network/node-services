@@ -184,9 +184,7 @@ func TestOwnerPass_NewOwnerTakesOver(t *testing.T) {
 
 func TestGiven(t *testing.T) {
 	w := worldtest.New(t)
-	key, err := dpop.GenerateKey()
-	require.NoError(t, err)
-	g := &Grants{OrgHost: w.OrgHost.URL, HTTP: http.DefaultClient, Token: func(context.Context) (string, error) { return "tok", nil }, Key: key}
+	g := newGrants(t, w)
 	car, me, other := did("car"), did("me"), did("other")
 	given := func() bool {
 		t.Helper()
@@ -203,7 +201,7 @@ func TestGiven(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.Header = w.OrgHostHeaders()
 	assert.Equal(t, "DPoP tok", r.Header.Get("Authorization"))
-	_, err = dpop.NewVerifier().Verify(r.Header.Get("DPoP"), http.MethodGet, w.OrgHost.URL+"/me/delegations", "tok")
+	_, err := dpop.NewVerifier().Verify(r.Header.Get("DPoP"), http.MethodGet, w.OrgHost.URL+"/me/delegations", "tok")
 	assert.NoError(t, err)
 
 	change := func(f func(e map[string]any)) map[string]any { e := worldtest.Grant(me, car); f(e); return e }

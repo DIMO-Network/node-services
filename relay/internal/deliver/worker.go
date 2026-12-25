@@ -83,11 +83,10 @@ type Worker struct {
 	// Din is the node now, or why it can't be reached yet.
 	Din   func() (*Din, error)
 	Kafka *kgo.Client
-	// Delivered hears every vehicle din took events of, and Refused every
-	// vehicle din has no grant for.
-	Delivered, Refused func(vehicleDID string)
-	Backoff            func(attempt int) time.Duration
-	Limits             Limits
+	// Delivered hears every vehicle din took events of.
+	Delivered func(vehicleDID string)
+	Backoff   func(attempt int) time.Duration
+	Limits    Limits
 	// GrantHold is how long a vehicle din refused for want of a grant is left
 	// out, so that it costs the node nothing.
 	GrantHold time.Duration
@@ -777,7 +776,6 @@ func (w *Worker) refused(events []Event, refused []ingest.Refused) []Event {
 			w.drop(metrics.NoGrant, car, len(w.forget(car)))
 		}
 		w.hold(car)
-		w.Refused(car)
 	}
 	return rest
 }
