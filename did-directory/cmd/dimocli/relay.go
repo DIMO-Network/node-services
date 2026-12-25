@@ -54,7 +54,7 @@ func runRelay(args []string) {
 // its key and the root to verify din by into dir. A failure leaves the files of
 // an earlier run as they were.
 func executeRelayCert(ctx context.Context, hc *http.Client, host, didStr, dir string, out io.Writer) error {
-	signer, err := loadSigner(didStr)
+	signer, err := loadSigner(ctx, nil, didStr)
 	if err != nil {
 		return err
 	}

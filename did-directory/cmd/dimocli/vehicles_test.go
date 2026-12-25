@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func (w *relayWorld) sell(car string, erasable bool) {
 	w.t.Helper()
 	head, ops, err := history(w.t.Context(), w.f.Directory, car)
 	require.NoError(w.t, err)
-	old, err := loadSigner(car)
+	old, err := loadSigner(context.Background(), nil, car)
 	require.NoError(w.t, err)
 	next, err := newFileSignerNew()
 	require.NoError(w.t, err)
@@ -131,7 +132,7 @@ func TestDelete_EarlierOwners(t *testing.T) {
 func TestDelete_Refuses(t *testing.T) {
 	w := newRelayWorld(t)
 	sold, away := w.car(), w.car()
-	old, err := loadSigner(sold)
+	old, err := loadSigner(context.Background(), nil, sold)
 	require.NoError(t, err)
 	w.sell(sold, false)
 	require.NoError(t, saveSigner(sold, old)) // the seller's keystore

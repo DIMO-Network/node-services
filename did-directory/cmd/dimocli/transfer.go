@@ -135,27 +135,27 @@ func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, a 
 	}
 	services, dropped := transferServices(currentOp.Services, a.Erasable)
 
-	custodySigner, err := resolveSigner(ctx, tk, a.Car, currentOp, purposeTransfer)
+	custodySigner, err := resolveSigner(ctx, c, tk, a.Car, currentOp, purposeTransfer)
 	if err != nil {
 		return err
 	}
-	newCustodyDIDKey, saveCustody := a.NewKey, func(string) error { return nil }
+	newCustodyDIDKey, kept := a.NewKey, successor{}
 	if a.NewKey == "" {
-		newCustodyDIDKey, saveCustody, err = newCustody(ctx, tk)
+		newCustodyDIDKey, kept.Signer, err = newCustody(ctx, tk)
 		if err != nil {
 			return err
 		}
 	}
 	// With the new controller's commitment the opening is theirs: nothing is
 	// made or stored here.
-	commitment, saveOpening := a.Commitment, func(string) error { return nil }
+	commitment := a.Commitment
 	if commitment == "" {
 		var opening control.Opening
 		opening, commitment, err = newCommitment(a.To, nextEra, a.Public)
 		if err != nil {
 			return fmt.Errorf("creating control commitment: %w", err)
 		}
-		saveOpening = func(d string) error { return SaveOpening(d, opening) }
+		kept.Opening = &opening
 	}
 	effectiveAt := effectiveAfter(cur.Start, time.Now())
 
@@ -172,16 +172,9 @@ func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, a 
 		return err
 	}
 
-	resp, err := c.Submit(ctx, a.Car, op)
+	resp, err := submitSuccessor(ctx, c, a.Car, op, kept)
 	if err != nil {
 		return fmt.Errorf("submitting transfer: %w", err)
-	}
-
-	if err := saveCustody(a.Car); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save new custody key: %v\n", err)
-	}
-	if err := saveOpening(a.Car); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
 	}
 
 	held := ""

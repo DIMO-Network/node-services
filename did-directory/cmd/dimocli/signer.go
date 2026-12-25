@@ -10,6 +10,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -208,9 +209,9 @@ func (t *turnkeyFlags) existingSigner(ctx context.Context, didKey string) (*turn
 
 // resolveSigner returns the signer for an existing DID's current rotation key:
 // a Turnkey account when Turnkey flags are set, else the keystore key.
-func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (opSigner, error) {
+func resolveSigner(ctx context.Context, c *client.Client, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (opSigner, error) {
 	if !tk.enabled() {
-		s, err := loadSigner(didStr)
+		s, err := loadSigner(ctx, c, didStr)
 		if err != nil {
 			return nil, fmt.Errorf("loading key: %w", err)
 		}
@@ -231,20 +232,20 @@ func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current
 }
 
 // newCustody provisions a custody key for a DID: Turnkey's next account, or a
-// fresh file key whose private half save writes to the keystore.
-func newCustody(ctx context.Context, tk *turnkeyFlags) (didKey string, save func(did string) error, err error) {
+// fresh one for the keystore, which is kept then (submitSuccessor).
+func newCustody(ctx context.Context, tk *turnkeyFlags) (didKey string, kept *fileSigner, err error) {
 	if tk.enabled() {
 		sg, err := tk.newSigner(ctx)
 		if err != nil {
 			return "", nil, err
 		}
-		return sg.DIDKey(), func(string) error { return nil }, nil
+		return sg.DIDKey(), nil, nil
 	}
-	key, didKey, err := newKey()
+	s, err := newFileSignerNew()
 	if err != nil {
 		return "", nil, err
 	}
-	return didKey, func(d string) error { return SaveKey(d, key) }, nil
+	return s.DIDKey(), s, nil
 }
 
 // fatal prints err and exits: code 3 when Turnkey is waiting for approval

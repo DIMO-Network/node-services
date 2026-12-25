@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +25,7 @@ func TestCreate_StoresTheKeyFirst(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		posts++
 		car := strings.TrimPrefix(r.URL.Path, "/")
-		signer, err := loadSigner(car)
+		signer, err := loadSigner(context.Background(), nil, car)
 		if assert.NoError(t, err) {
 			b, _ := io.ReadAll(r.Body)
 			assert.Contains(t, string(b), signer.DIDKey())
@@ -43,7 +44,7 @@ func TestCreate_StoresTheKeyFirst(t *testing.T) {
 	err := create()
 	assert.ErrorContains(t, err, "may have been created all the same")
 	car := regexp.MustCompile(`did:dimo:[a-z0-9]+ may`).FindString(err.Error())
-	_, err = loadSigner(strings.TrimSuffix(car, " may"))
+	_, err = loadSigner(context.Background(), nil, strings.TrimSuffix(car, " may"))
 	assert.NoError(t, err)
 	assert.Equal(t, 1, posts)
 

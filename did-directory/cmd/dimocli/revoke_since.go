@@ -58,17 +58,20 @@ func runRevokeSince(args []string) {
 
 	// The revocation ends the era, so control has to be re-committed. The
 	// controller does not change: only the era number and the salt do.
+	if err := settle(ctx, c, *didStr); err != nil {
+		fatal(err)
+	}
 	oldOpening, err := LoadOpening(*didStr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: no control opening available for %s: %v\n", *didStr, err)
 		os.Exit(1)
 	}
 
-	custodySigner, err := resolveSigner(ctx, tk, *didStr, currentOp, purposeRevoke)
+	custodySigner, err := resolveSigner(ctx, c, tk, *didStr, currentOp, purposeRevoke)
 	if err != nil {
 		fatal(err)
 	}
-	newCustodyDIDKey, saveCustody, err := newCustody(ctx, tk)
+	newCustodyDIDKey, kept, err := newCustody(ctx, tk)
 	if err != nil {
 		fatal(err)
 	}
@@ -85,17 +88,10 @@ func runRevokeSince(args []string) {
 		fatal(err)
 	}
 
-	resp, err := c.Submit(ctx, *didStr, op)
+	resp, err := submitSuccessor(ctx, c, *didStr, op, successor{Signer: kept, Opening: &newOpening})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error submitting revocation: %v\n", err)
 		os.Exit(1)
-	}
-
-	if err := saveCustody(*didStr); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save new custody key: %v\n", err)
-	}
-	if err := SaveOpening(*didStr, newOpening); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
 	}
 
 	fmt.Printf("Revocation window recorded: %s\n", resp.DID)

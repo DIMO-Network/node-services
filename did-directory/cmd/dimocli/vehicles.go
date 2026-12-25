@@ -224,7 +224,7 @@ func planDeletion(ctx context.Context, c *client.Client, car, mode string) (*del
 	if cur == nil {
 		return nil, errors.New("it is no vehicle: only a DID that another one controls can be deleted here")
 	}
-	signer, err := loadSigner(car)
+	signer, err := loadSigner(ctx, c, car)
 	if err != nil {
 		return nil, fmt.Errorf("its custody key: %w", err)
 	}

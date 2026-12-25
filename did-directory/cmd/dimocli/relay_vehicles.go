@@ -131,7 +131,8 @@ func newFleet(ctx context.Context, server, dauth, relay, orgHost, controller str
 	if !did.IsValidDID(controller) {
 		return nil, fmt.Errorf("invalid -controller: %s", controller)
 	}
-	signer, err := loadSigner(controller)
+	c := newDirectory(server)
+	signer, err := loadSigner(ctx, c, controller)
 	if err != nil {
 		return nil, fmt.Errorf("the key of %s: %w", controller, err)
 	}
@@ -160,7 +161,6 @@ func newFleet(ctx context.Context, server, dauth, relay, orgHost, controller str
 	if err != nil {
 		return nil, err
 	}
-	c := newDirectory(server)
 	return &fleet{
 		Controller: controller, Relay: strings.TrimRight(relay, "/"), OrgHost: strings.TrimRight(orgHost, "/"), Directory: c,
 		HTTP: &http.Client{Timeout: 90 * time.Second}, Out: out,
@@ -429,7 +429,7 @@ func (f *fleet) vehicle(ctx context.Context, token string, now connected) (strin
 	if car == "" && now.VehicleDID != "" {
 		// Connected from another machine, or in another way: ours to go on with
 		// only if its key is here.
-		if _, err := loadSigner(now.VehicleDID); err != nil {
+		if _, err := loadSigner(ctx, f.Directory, now.VehicleDID); err != nil {
 			return "", nil, fmt.Errorf("it is connected as %s, whose key is not in %s", now.VehicleDID, keystoreDir())
 		}
 		car = now.VehicleDID
@@ -498,6 +498,9 @@ func (f *fleet) controls(ctx context.Context, car string) (*time.Time, error) {
 	}
 	if recorded && opens(opening) {
 		return era.Start, nil
+	}
+	if err := settle(ctx, f.Directory, car); err != nil {
+		return nil, err
 	}
 	opening, err = LoadOpening(car)
 	if err != nil && (!recorded || !errors.Is(err, os.ErrNotExist)) {
@@ -584,7 +587,7 @@ func (f *fleet) publish(ctx context.Context, car, address, only string) error {
 	if (address != "" && ok && have == want) || (address == "" && (!ok || have.Endpoint != only)) {
 		return nil
 	}
-	signer, err := loadSigner(car)
+	signer, err := loadSigner(ctx, f.Directory, car)
 	if err != nil {
 		return fmt.Errorf("its custody key: %w", err)
 	}

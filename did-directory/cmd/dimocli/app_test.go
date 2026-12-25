@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,10 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 				return
 			}
 			require.NoError(t, err)
-			_, err = st.AppendAfter(r.Context(), d, acc.ExpectedHead, acc.CID, &op)
+			if _, err = st.AppendAfter(r.Context(), d, acc.ExpectedHead, acc.CID, &op); errors.Is(err, store.ErrHeadChanged) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			require.NoError(t, err)
 			_ = json.NewEncoder(w).Encode(map[string]string{"did": d, "cid": acc.CID})
 		default:

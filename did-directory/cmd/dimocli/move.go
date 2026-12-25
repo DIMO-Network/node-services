@@ -109,7 +109,7 @@ func executeMove(ctx context.Context, c *client.Client, tk *turnkeyFlags, a move
 		return fmt.Errorf("%s is not a controlled DID", a.Car)
 	}
 
-	custodySigner, err := resolveSigner(ctx, tk, a.Car, currentOp, purposeMove)
+	custodySigner, err := resolveSigner(ctx, c, tk, a.Car, currentOp, purposeMove)
 	if err != nil {
 		return err
 	}
