@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -55,6 +56,7 @@ type fakeKMS struct {
 	keys    map[string]*mldsa.PrivateKey
 	regions []string // of the clients asked for
 	signed  int
+	signErr error
 }
 
 func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
@@ -76,6 +78,9 @@ func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ .
 
 func (f *fakeKMS) Sign(_ context.Context, in *kms.SignInput, _ ...func(*kms.Options)) (*kms.SignOutput, error) {
 	f.signed++
+	if f.signErr != nil {
+		return nil, f.signErr
+	}
 	sig, err := f.keys[*in.KeyId].Sign(nil, in.Message, crypto.MLDSAMu)
 	return &kms.SignOutput{Signature: sig}, err
 }
@@ -133,6 +138,7 @@ func (c *cli) secret(path string) {
 func (c *cli) clean(r result) {
 	c.t.Helper()
 	out := r.stdout + r.stderr
+	signuitest.Check(c.t, out)
 	for _, seed := range c.secrets {
 		for _, form := range []string{hex.EncodeToString(seed), strings.ToUpper(hex.EncodeToString(seed)), string(seed),
 			base64.StdEncoding.EncodeToString(seed), base64.RawURLEncoding.EncodeToString(seed), strings.Trim(fmt.Sprintf("%d", seed), "[]")} {

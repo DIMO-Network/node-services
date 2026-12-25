@@ -177,13 +177,13 @@ func (t *registryTool) rootSigner(ctx context.Context, kmsKey, seedFile string) 
 		}
 		api, err := t.kms(ctx, region)
 		if err != nil {
-			return nil, err
+			return nil, signui.Outside(err)
 		}
 		if root, err = kmssigner.New(ctx, api, kmsKey); err != nil {
-			return nil, err
+			return nil, signui.Outside(err)
 		}
 	} else if root, err = rootFromSeed(seedFile); err != nil {
-		return nil, fmt.Errorf("--seed-file: %w", err)
+		return nil, fmt.Errorf("--seed-file: %w", signui.Outside(err))
 	}
 	if root.Algorithm() != didkey.AlgMLDSA87 {
 		return nil, fmt.Errorf("a root key is %s, this one is %s", didkey.AlgMLDSA87, root.Algorithm())

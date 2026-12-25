@@ -126,7 +126,7 @@ func (t *registryTool) sign(ctx context.Context, args []string) error {
 	}
 	listed, err := config.ReadEntries(f.entries)
 	if err != nil {
-		return fmt.Errorf("--entries: %w", err)
+		return fmt.Errorf("--entries: %w", signui.Outside(err))
 	}
 
 	log, err := t.readLog(ctx, cfg, listed)
@@ -160,7 +160,7 @@ func (t *registryTool) sign(ctx context.Context, args []string) error {
 	}
 	signed, err := did.SignEntry(ctx, entry.Entry, root)
 	if err != nil {
-		return err
+		return signui.Outside(err)
 	}
 	signed.Sigs = append(entry.Sigs, signed.Sigs...)
 	if len(signed.Sigs) == did.SignaturesNeeded(entry.Entry.Kind) {
@@ -225,16 +225,16 @@ func (f *signFlags) entry(log *signedLog) (*did.SignedEntry, error) {
 func readHalfSigned(path string) (*did.SignedEntry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("--cosign: %w", err)
+		return nil, fmt.Errorf("--cosign: %w", signui.Outside(err))
 	}
 	// Decoded as the list with this one entry, which is as strict as it gets.
 	list, err := did.DecodeSignedEntries(slices.Concat([]byte("["), data, []byte("]")))
 	if err != nil || len(list) != 1 {
-		return nil, fmt.Errorf("--cosign: %s does not hold one signed entry: %v", path, err)
+		return nil, fmt.Errorf("--cosign: %s does not hold one signed entry: %v", signui.Name(path), signui.Outside(err))
 	}
 	e := &list[0]
 	if did.SignaturesNeeded(e.Entry.Kind) != 2 {
-		return nil, fmt.Errorf("a %s takes one signature, and the entry has it", e.Entry.Kind)
+		return nil, fmt.Errorf("a %s takes one signature, and the entry has it", signui.Name(e.Entry.Kind))
 	}
 	if len(e.Sigs) != 1 {
 		return nil, fmt.Errorf("the entry has %d signatures: --cosign adds the second one", len(e.Sigs))
@@ -388,14 +388,14 @@ func (l *signedLog) judge(e *did.RegistryEntry, at string) error {
 // show writes what a person has to know before signing entry with root.
 func (t *registryTool) show(network, file string, log *signedLog, entry *did.SignedEntry, root didkey.Signer) {
 	e := &entry.Entry
-	t.note("Registry of the network %s. %s ends at entry %d\n", network, file, len(log.listed))
+	t.note("Registry of the network %s. %s ends at entry %d\n", network, signui.Name(file), len(log.listed))
 	if log.view != nil {
 		t.note("Judged against the database, whose log ends at seq %d\n", log.view.Head)
 	}
 	t.note("\nentry %d\n", e.N)
-	t.row("kind", "%s: %s", e.Kind, describeChange(e, log.before))
-	t.row("prev", "%s", orNone(e.Prev))
-	t.row("value", "%s", orNone(deref(e.Value)))
+	t.row("kind", "%s: %s", signui.Name(e.Kind), describeChange(e, log.before))
+	t.row("prev", "%s", signui.Name(orNone(e.Prev)))
+	t.row("value", "%s", signui.Name(orNone(deref(e.Value))))
 	if e.Key == nil {
 		t.row("key", "none")
 	} else {

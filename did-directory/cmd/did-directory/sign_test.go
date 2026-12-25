@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/mldsa"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -335,6 +338,51 @@ func TestSignRefusals(t *testing.T) {
 	c.refused("REGISTRY_NETWORK", c.signArgs("--kind", "pqSunset", "--value", future)...)
 }
 
+// An entry comes from somebody else, the holder of the other root or whoever keeps the
+// list. None of its texts reaches the terminal as it is, also where the entry is refused.
+// clean checks that of all output.
+func TestSignShowsNothingRaw(t *testing.T) {
+	c := newCLI(t)
+	key := seeded(t, mldsa.MLDSA87(), 0x44).DIDKey()
+	half := decodeSigned(t, c.ok(c.signArgs("--kind", "rootKey", "--key", key)...).stdout)
+	odd := signuitest.Hostile
+	for name, edit := range map[string]func(e *did.SignedEntry){
+		"kind":      func(e *did.SignedEntry) { e.Entry.Kind = odd },
+		"network":   func(e *did.SignedEntry) { e.Entry.Network = odd },
+		"prev":      func(e *did.SignedEntry) { e.Entry.Prev = odd },
+		"key":       func(e *did.SignedEntry) { e.Entry.Key = &odd },
+		"value":     func(e *did.SignedEntry) { e.Entry.Value = &odd },
+		"root":      func(e *did.SignedEntry) { e.Sigs[0].Root = odd },
+		"signature": func(e *did.SignedEntry) { e.Sigs[0].Sig = odd },
+		"the value of a recovery": func(e *did.SignedEntry) {
+			last := int64(1)
+			e.Entry.Kind, e.Entry.Value, e.Entry.LastSeq = did.KindReceiptRecovery, &odd, &last
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := did.SignedEntry{Entry: half.Entry, Sigs: slices.Clone(half.Sigs)}
+			edit(&e)
+			c.refused("registry sign: ", c.cosignArgs(c.file(string(marshal(t, e))))...)
+			list := c.file(string(marshal(t, append(c.entries(), e))))
+			c.refused("registry sign: ", "sign", "--entries", list, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future)
+		})
+	}
+	c.refused(signuitest.Shown, c.cosignArgs(c.file(string(marshal(t, map[string]any{"entry": map[string]any{signuitest.Hostile: 1}}))))...)
+
+	path := filepath.Join(t.TempDir(), signuitest.Hostile)
+	c.refused(signuitest.Shown, c.cosignArgs(path)...)
+	c.refused(signuitest.Shown, "sign", "--entries", path, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future)
+	c.refused(signuitest.Shown, "sign", "--entries", c.path("entries.json"), "--seed-file", path, "--yes", "--kind", "pqSunset", "--value", future)
+	raw, err := os.ReadFile(c.path("entries.json"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("[]"), 0o600))
+	c.refused(signuitest.Shown+"\" does not hold one signed entry", c.cosignArgs(path)...)
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
+	shown := c.ok("sign", "--entries", path, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future).stderr
+	assert.Contains(t, shown, signuitest.Shown)
+	c.refused(signuitest.Shown, "sign", "--entries", c.path("entries.json"), "--kms-key", signuitest.Hostile, "--yes", "--kind", "pqSunset", "--value", future)
+}
+
 func marshal(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -369,6 +417,9 @@ func TestSignOnProd(t *testing.T) {
 	for _, region := range c.kms.regions {
 		assert.Equal(t, "eu-west-3", region)
 	}
+	c.kms.signErr = errors.New(signuitest.Hostile)
+	c.refused(signuitest.Shown, append(args, "--kms-key", arn1)...)
+	c.kms.signErr, c.kms.signed = nil, c.kms.signed-1
 	c.refused("ML-DSA-87", append(args, "--kms-key", "arn:receipt")...)
 	c.refused("NotFound", append(args, "--kms-key", "arn:none")...)
 	assert.Equal(t, 1, c.kms.signed)
