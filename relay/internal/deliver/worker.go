@@ -654,6 +654,11 @@ const unnamed ingest.Code = "refused without a reason"
 func (w *Worker) send(ctx context.Context, batch []Event) error {
 	work := [][]Event{batch}
 	for attempt := 0; len(work) > 0; {
+		// The wait for the pace comes first: it can take seconds, and what is asked
+		// after it is as of the moment the request goes.
+		if err := w.pace.WaitN(ctx, min(len(work[0]), paceBurst)); err != nil {
+			return err
+		}
 		if err := w.Routes.Wait(ctx); err != nil {
 			return err
 		}
@@ -710,11 +715,8 @@ func (w *Worker) send(ctx context.Context, batch []Event) error {
 	return nil
 }
 
-// post is one request to the node, at the relay's pace.
+// post is one request to the node.
 func (w *Worker) post(ctx context.Context, events []Event) ([]ingest.Refused, error) {
-	if err := w.pace.WaitN(ctx, min(len(events), paceBurst)); err != nil {
-		return nil, err
-	}
 	din, err := w.Din()
 	if err == nil {
 		start := time.Now()

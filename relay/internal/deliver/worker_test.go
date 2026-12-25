@@ -513,6 +513,25 @@ func TestWorker_StopsWithdrawnBacklog(t *testing.T) {
 	eventually(t, []string{car(2) + "/1", car(2) + "/3"}, n)
 }
 
+// Withdrawn while the next request waits for its turn at the relay's pace: that one
+// doesn't go either.
+func TestWorker_WithdrawnWhileItWaitsForThePace(t *testing.T) {
+	b, n := newBedOf(t, 1), newFakeNode(t)
+	b.route("a", 1)
+	var recs []*kgo.Record
+	for i := range paceBurst + 2*DefaultLimits.MaxEvents {
+		recs = append(recs, b.reading(1, float64(i), time.Now()))
+	}
+	b.many(recs...)
+	b.run(b.worker("a", n.URL))
+	require.Eventually(t, func() bool { return len(n.taken()) >= paceBurst }, 20*time.Second, time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // the next one waits for 2 s
+	b.routes.drop("a", 1)
+	had := len(n.taken())
+	b.finished("a")
+	assert.Len(t, n.taken(), had)
+}
+
 // Killed between the node's 200 and the commit, the relay sends again, and the
 // node can tell by the id.
 func TestWorker_CommitsOnlyAfter200(t *testing.T) {
