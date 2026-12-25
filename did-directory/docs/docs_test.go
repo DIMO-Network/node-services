@@ -2,15 +2,25 @@
 package docs_test
 
 import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/operation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
+	"github.com/multiformats/go-multibase"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -141,7 +151,8 @@ var sentinels = map[string]error{
 	"ErrTooManyPQKeys": operation.ErrTooManyPQKeys, "ErrOperationTooLarge": operation.ErrOperationTooLarge,
 	"ErrClassicalFrozen": operation.ErrClassicalFrozen, "ErrWriteGate": operation.ErrWriteGate,
 	"ErrReceiptKeyNotInForce": operation.ErrReceiptKeyNotInForce, "ErrClockSkew": operation.ErrClockSkew,
-	"ErrReceipt": operation.ErrReceipt, "ErrReceiptRevoked": operation.ErrReceiptRevoked,
+	"ErrEntriesUnfit": operation.ErrEntriesUnfit,
+	"ErrReceipt":      operation.ErrReceipt, "ErrReceiptRevoked": operation.ErrReceiptRevoked,
 	"ErrCreatedAtOrder": operation.ErrCreatedAtOrder, "ErrCreatedAtFormat": operation.ErrCreatedAtFormat,
 	"ErrCreatedAtFuture": operation.ErrCreatedAtFuture, "ErrRegistryEntry": operation.ErrRegistryEntry,
 	"ErrSunsetChange": operation.ErrSunsetChange,
@@ -182,4 +193,204 @@ func TestTheErrorsAreAllThereWithTheirTexts(t *testing.T) {
 		want[name] = err.Error()
 	}
 	assert.Equal(t, want, texts)
+}
+
+// hash64 is a hash as the log has it: SHA-256 in base64url without padding.
+func hash64(data []byte) string {
+	h := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(h[:])
+}
+
+// signedText is a block with what a key of the registry signs, for a record of the case
+// that the line before it names: the text of a receipt, or the JSON of an entry.
+var signedText = regexp.MustCompile("(?m)^.*`(pq-replay\\.json)#([^`]+)`.*\n\n```text\n((?:seq=|\\{\"n\":)(?s:.+?))```$")
+
+// A verifier's author has only the document to learn from what a receipt and a root sign.
+// So each block is the text itself: the signature in the vector verifies over it. The
+// hashes are made here as the document says, from the text of the lines.
+func TestTheSignedTextsAreTheVectors(t *testing.T) {
+	var f struct {
+		Keys map[string]struct {
+			DIDKey string `json:"didKey"`
+		} `json:"keys"`
+	}
+	raw, err := os.ReadFile(vectorsDir + "pq-replay.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &f))
+	verify := func(key, domain, text, sig string) {
+		t.Helper()
+		pub, err := didkey.Decode(key)
+		require.NoError(t, err)
+		assert.NoError(t, pub.VerifyDomain(domain, []byte(text), sig), text)
+	}
+	receipt := regexp.MustCompile(`,"receipt":"[^"]*"\}$`)
+	entryOf := func(line string) string {
+		_, rest, ok := strings.Cut(line, `"entry":`)
+		require.True(t, ok)
+		entry, _, ok := strings.Cut(rest, `,"sigs":`)
+		require.True(t, ok)
+		return entry
+	}
+
+	var operations, entries, roots int
+	for _, m := range signedText.FindAllStringSubmatch(integrators(t), -1) {
+		var c struct {
+			Lines []string `json:"lines"`
+		}
+		vector, ok := vectorCases(t, m[1])[m[2]]
+		require.True(t, ok, "no such vector")
+		require.NoError(t, json.Unmarshal(vector, &c))
+		text := m[3]
+		for i, line := range c.Lines {
+			var l struct {
+				Seq       int64  `json:"seq"`
+				Receipt   string `json:"receipt"`
+				Operation *struct {
+					Sig string `json:"sig"`
+				} `json:"operation"`
+				Sigs []struct {
+					Root string `json:"root"`
+					Sig  string `json:"sig"`
+				} `json:"sigs"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &l))
+			switch {
+			case strings.HasPrefix(text, fmt.Sprintf("seq=%d\n", l.Seq)):
+				verify(f.Keys["PQ-R"].DIDKey, didkey.DomainReceipt, text, l.Receipt)
+				if l.Operation == nil {
+					entries++
+					assert.Contains(t, text, "\nhash="+hash64([]byte(receipt.ReplaceAllString(line, "}")))+"\n")
+					continue
+				}
+				operations++
+				sig, err := base64.RawURLEncoding.DecodeString(l.Operation.Sig)
+				require.NoError(t, err)
+				assert.Contains(t, text, "\nsig="+hash64(sig)+"\n")
+			case l.Operation == nil && entryOf(line)+"\n" == text:
+				roots++
+				for _, s := range l.Sigs {
+					verify(s.Root, didkey.DomainRegistry, entryOf(line), s.Sig)
+				}
+				require.NotZero(t, i, "show one with a prev")
+				assert.Contains(t, text, `"prev":"`+hash64([]byte(entryOf(c.Lines[i-1])))+`"`)
+			}
+		}
+	}
+	assert.Equal(t, []int{1, 1, 1}, []int{operations, entries, roots}, "blocks for an operation's receipt, an entry's and a root")
+}
+
+// cborOf writes a JSON value as the document says that an operation is written for its CID.
+func cborOf(t *testing.T, v any) []byte {
+	t.Helper()
+	head := func(major byte, n int) []byte {
+		switch {
+		case n < 24:
+			return []byte{major<<5 | byte(n)}
+		case n < 1<<8:
+			return []byte{major<<5 | 24, byte(n)}
+		default:
+			require.Less(t, n, 1<<16)
+			return []byte{major<<5 | 25, byte(n >> 8), byte(n)}
+		}
+	}
+	switch v := v.(type) {
+	case nil:
+		return []byte{0xf6}
+	case string:
+		return append(head(3, len(v)), v...)
+	case json.Number:
+		n, err := strconv.Atoi(v.String())
+		require.NoError(t, err)
+		return head(0, n)
+	case []any:
+		out := head(4, len(v))
+		for _, item := range v {
+			out = append(out, cborOf(t, item)...)
+		}
+		return out
+	case map[string]any:
+		keys := slices.SortedFunc(maps.Keys(v), func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) })
+		out := head(5, len(v))
+		for _, k := range keys {
+			out = append(append(out, cborOf(t, k)...), cborOf(t, v[k])...)
+		}
+		return out
+	default:
+		t.Fatalf("an operation has no %T", v)
+		return nil
+	}
+}
+
+// The CID and the DID of every operation of the vectors, made as the document says and
+// with nothing of this module.
+func TestTheCIDIsMadeAsItSays(t *testing.T) {
+	half := integrators(t)
+	check := func(name string, op map[string]any, cid, d string) {
+		delete(op, "sig")
+		hash := sha256.Sum256(cborOf(t, op))
+		b58, err := multibase.Encode(multibase.Base58BTC, append([]byte{0x12, 0x20}, hash[:]...))
+		require.NoError(t, err)
+		assert.Equal(t, "z"+cid, b58, name) // multibase says which base it is, and a CID does not
+		if op["prev"] == nil {
+			assert.Equal(t, d, "did:dimo:"+strings.ToLower(base32.StdEncoding.EncodeToString(hash[:]))[:24], name)
+		}
+	}
+	decode := func(raw json.RawMessage) map[string]any {
+		var op map[string]any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		require.NoError(t, dec.Decode(&op))
+		return op
+	}
+	for name, raw := range vectorCases(t, "did-ops.json") {
+		var c struct {
+			Unsigned json.RawMessage `json:"unsigned"`
+			CID      string          `json:"cid"`
+			DID      string          `json:"did"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &c))
+		check(name, decode(c.Unsigned), c.CID, c.DID)
+		if name == "genesis-wallet-only" {
+			assert.Contains(t, half, "For `did-ops.json#"+name+"` they are `"+c.CID+"` and `"+c.DID+"`.")
+		}
+	}
+	n := 0
+	for name, raw := range vectorCases(t, "pq-ops.json") {
+		var c struct {
+			Log []struct {
+				Op  json.RawMessage `json:"op"`
+				CID string          `json:"cid"`
+				DID string          `json:"did"`
+			} `json:"log"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &c))
+		for _, r := range c.Log {
+			if op := decode(r.Op); op["raw"] == nil { // not one that does not decode
+				check(name, op, r.CID, r.DID)
+				n++
+			}
+		}
+	}
+	assert.Greater(t, n, 200)
+}
+
+// A verifier that wants every seq passes all the streams there are, so the document has to
+// warn of it.
+func TestNoStreamOfTheVectorsSkipsASeq(t *testing.T) {
+	half := integrators(t)
+	assert.Contains(t, half, "`seq` may skip numbers")
+	assert.Contains(t, half, "A `seq` that skips numbers in the export is refused.")
+	for name, raw := range vectorCases(t, "pq-replay.json") {
+		var c struct {
+			Lines []string `json:"lines"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &c))
+		for i, line := range c.Lines {
+			var l struct {
+				Seq int `json:"seq"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &l))
+			assert.Equal(t, i+1, l.Seq, "%s skips a seq: take the warning out of the document", name)
+		}
+	}
 }

@@ -201,6 +201,7 @@ A registry:
 | `RECEIPT_KEY_KMS_CIPHERTEXT` | The receipt key, wrapped by KMS, in base64. KMS unwraps it when the process starts. |
 | `RECEIPT_KEY_SEED_FILE` | Instead of the one above, on networks other than `prod`: a file with the key's 32-byte seed in hex. |
 | `TRUSTED_PROXIES` | The addresses of the ingress. Without it all clients behind the ingress count as one, and share one rate limit. |
+| `MAX_OPERATIONS_PER_DID` | How many operations one DID can have. Default 1000. If you raise it, raise it on every mirror first ([Running mirrors](#running-mirrors)). |
 
 A mirror takes `UPSTREAM_URL`, `REGISTRY_NETWORK`, the same pins, its own `DATABASE_URL`, and neither entries nor a receipt key. [Running mirrors](#running-mirrors) has the rest.
 
@@ -1091,7 +1092,9 @@ If you forget one: a mirror or registry whose database still has the old log doe
 | `UPSTREAM_URL` | Where the mirror copies the log from: the registry, or another mirror. |
 | `MIRROR_POLL_INTERVAL` | How often it asks for new records. Default 1 s. |
 | `MIRROR_MAX_LAG` | How long it may go without confirming that it has everything, before it refuses reads. Default 5 s. |
+| `MAX_OPERATIONS_PER_DID` | How many operations one DID can have. Default 1000, as on the registry. |
 
+- **`MAX_OPERATIONS_PER_DID` must be the registry's value, or more.** With less, the mirror takes the first operation above its own value for one that the rules do not allow, and halts, although the registry was right to store it.
 - **Keep `MIRROR_POLL_INTERVAL` under a third of `MIRROR_MAX_LAG`.** A poll that brings nothing for a third of the lag is dropped and tried again. With a longer interval, one lost connection is enough to make the mirror refuse reads for a moment.
 - **Point a mirror at one upstream**, or at replicas that share one database. If it is a load balancer in front of mirrors that each have their own database, one of them is often a poll behind the other. Each time the mirror lands there it refuses reads until the upstream has caught up, and it halts if that lasts for `MIRROR_MAX_LAG`.
 - **In a chain of mirrors, the `MIRROR_MAX_LAG` of the upstream one must be no longer than that of the ones that follow it.** A mirror that has lost its own upstream goes on answering for its `MIRROR_MAX_LAG`, and one that follows it cannot tell. A DID that was made a moment ago can be a 503 at the end of the chain for one poll.
@@ -1115,21 +1118,25 @@ Look at `/health`. It answers 200 as long as the process works, and says in its 
 | `"halted"`, reason `no root in force at entry N` | The mirror's pins are out of date. | Get the current pins from DIMO, over a channel that you trust. Set them and restart. |
 | `"halted"`, reason `the rootKey it retires is not in force` | A pin's `toN` is one entry too early. | Correct the pin ([A stolen root key](#a-stolen-root-key), steps 2 and 3) and restart. |
 | `"halted"`, reason `the upstream has another record at seq N` or `the upstream's head seq ... has been below` | The registry's log was restored or reset after the mirror copied it. | At DIMO, first see [When the database is lost](#when-the-database-is-lost): this mirror may have what the registry lost. Everybody else: ask DIMO whether it was so. If it was, [empty the mirror's database](#emptying-a-database). |
+| `"halted"`, reason `operation log is full` | The mirror's `MAX_OPERATIONS_PER_DID` is less than the registry's. | Set it to the registry's value or more, and restart. |
 | `"halted"`, any other reason | The upstream sent a record that the rules do not allow. | Tell DIMO: it may be an attack, and the mirror's log and database are evidence. Save the log first, since a restart ends it. Then [empty the database](#emptying-a-database), with the copy that step 2 there makes. If the mirror halts again at the same record, that record is in the upstream itself. |
 
 A halted mirror does not start again by itself, and a restart does not help as long as the cause is there.
 
+Two other states mostly end by themselves: a pause, and an upstream that shows no record where the mirror's log ends (`the upstream shows no record at seq N`). The mirror logs them as warnings, and as errors once they have lasted for 15 minutes. By then somebody has to look at it.
+
 ## When the registry takes no writes
 
-`POST` answers 503 with one of these, and the registry's log gives the details. Nothing was stored, and a client may try again later. For the first two, `/health` and `/ready` answer 503 with the same words. A freeze and a wrong clock do not take the pod out of service.
+`POST` answers 503 with one of these, and the registry's log gives the details. Nothing was stored, and a client may try again later. For the first three, `/health` and `/ready` answer 503 with the same words. A freeze and a wrong clock do not take the pod out of service.
 
 | Reason | What it means | What to do |
 |---|---|---|
 | `the registry's entries are not all in place` | The database lacks an entry of the list, or has not reached a pin's `toN`, or the list is empty. The log says which. | Run the Job. If that does not help, compare `registry status` with the pins. |
 | `the receipt key is not in force at the next seq` | The pod has a receipt key that was not authorized yet, or was retired. | If somebody is rotating the key: a step was skipped, or done too early ([Rotating the receipt key](#rotating-the-receipt-key)). **If nobody is**, look at the entries in `registry status`. If there is one that none of you made: [A stolen root key that was used](#a-stolen-root-key-that-was-used). |
+| `the stored registry entries do not fit this process's settings` | The database holds an entry that this pod's pins do not allow. Mostly a new root signed it, and the pod still has the old pins. | Give every pod the current pins. If they all have them, compare the pins and the network with the last deployment. |
 | `the registry takes no classical signature while it is frozen` | Somebody froze the registry. The pod is ready, and post-quantum writes go on. | `registry status` shows when and why. |
 | `the database clock and this process's differ` | One of the two clocks is wrong. | [After the clock was wrong](#after-the-clock-was-wrong). |
-| The pod does not start: `the stored registry entries do not fit this process's settings` | The pins or the network are wrong, or the database is. | Compare them with the last deployment. |
+| The pod does not start, and says that the entries `do not fit this process's settings` | The pins or the network are wrong, or the database is. | Compare them with the last deployment. |
 
 **Reading `/health` of a registry:** `pqSunset` is a time, `null` for "there is none", or `"unknown"`. If `entryN` or `classicalFrozen` is missing, it is **not known** right now, usually because all database connections are busy. It does not mean zero or false. A mirror reports `"unknown"` as its sunset while it is stale, catching up or halted.
 
@@ -1145,7 +1152,7 @@ These hold until signed checkpoints exist (chapter 5 of the program):
 
 This half is for an engineer who writes something that uses the registry: a client that changes DIDs, a service that checks signatures, or a verifier. The first five sections are for everybody. After them, read the one of your service.
 
-The Go packages named here are in `did-directory/pkg`. For any other language the contract is the test vectors in `did-directory/testdata/vectors`. Here `pq-ops.json#update-c-to-l-pre` means the case of that name in that file. A test in this folder checks that each case named here exists, that the examples are what the case holds, and that the error texts are the real ones.
+The Go packages named here are in `did-directory/pkg`. For any other language the contract is the test vectors in `did-directory/testdata/vectors`. Here `pq-ops.json#update-c-to-l-pre` means the case of that name in that file. A test in this folder checks that each case named here exists, that the examples are what the case holds, that the signatures in the vectors are over the texts shown here, and that the error texts are the real ones.
 
 Some of what the design asks of you has nothing to call yet. [What is not there yet](#what-is-not-there-yet) lists it.
 
@@ -1160,9 +1167,9 @@ Some of what the design asks of you has nothing to call yet. [What is not there 
 
 - No field holds the state. Work it out from `rotationKeys`, `pqCommits` and `controlCommitment` of `GET /<did>/data`. Rotation keys are all classical or all ML-DSA, never both.
 - **A lock protects at once. A commitment protects only from the sunset on.** Before that, whoever can forge the classical key of a K DID can replace its commitments, or lock it to a key of their own.
-- A locked DID can go back to classical keys, but only by its ML-DSA key and only before the sunset: `pq-ops.json#update-l-to-c-pre`, `pq-ops.json#l-to-c-post`.
+- **A lock can be taken off again**, by whoever can change the locked DID: with one of its ML-DSA keys, or for a car after the sunset with one of its controller's. Before the sunset the DID can go back to C or K (`pq-ops.json#update-l-to-c-pre`). From the sunset on it can still get classical keys, but only as K: with `pqCommits` (`pq-ops.json#update-l-to-k-post`), or for a car with its `controlCommitment`. C is refused then (`pq-ops.json#l-to-c-post`).
 - After the sunset a new DID starts as K or L.
-- These rules are about operations. The verification methods, which sign in and sign data, can be of any kind in every state. A DID can have at most 4 ML-DSA ones.
+- These rules are about operations. The verification methods, which sign in and sign data, can be of any kind in every state, and at most 4 of them can be ML-DSA ones. A car has no verification methods.
 
 ### What a signature covers
 
@@ -1183,7 +1190,7 @@ Each signature names what it is for, its **context**, so that none can be used f
 | `did:dimo/repo/v1` | `didkey.DomainRepo` | A commit of an org's repository, as canonical JSON without `sig` | The org's `#dimo_org` |
 | `did:dimo/keyproof/v1` | `didkey.DomainKeyProof` | The 32 bytes of a nonce | A key whose holder has to show that they have it |
 | `did:dimo/custody/v1` | `didkey.DomainCustody` | The text of a custody acceptance | The car's new custody key |
-| `did:dimo/receipt/v1`, `did:dimo/registry/v1` | `didkey.DomainReceipt`, `didkey.DomainRegistry` | Receipts and registry entries | The registry's own keys, never yours |
+| `did:dimo/receipt/v1`, `did:dimo/registry/v1` | `didkey.DomainReceipt`, `didkey.DomainRegistry` | Receipts and registry entries: [Checking the log yourself](#checking-the-log-yourself) | The registry's own keys, never yours |
 | `did:dimo/checkpoint/v1` | `didkey.DomainCheckpoint` | Nothing yet | |
 
 A **JWS** is the exception: a DPoP proof, a client assertion, the signature on an event. It has no context. An ECDSA one covers the bare signing input, and an ML-DSA one has an empty context (RFC 9964). `Verify` in `didkey` is for a JWS alone. Check everything else with `VerifyDomain`, which also refuses second spellings.
@@ -1279,25 +1286,37 @@ What a reveal shows is public from then on. A `controlReveal` tells everybody wh
 |---|---|---|
 | A time | The time | Classical signatures end then, or have ended. At exactly that time they no longer count. |
 | `null` | `nil`, no error | None is set. |
-| `"unknown"`, or it is missing | `ErrSunsetUnknown` | The mirror is not up to date. |
+| `"unknown"`, or it is missing | `ErrSunsetUnknown` | The mirror is not up to date. If you asked the registry itself: it has no database connection free. |
 | No answer | Another error | The same: you do not know. |
 
-**Never treat "unknown" as "no sunset".** Whoever can keep your mirror from answering could then make you accept a forged classical signature. Ask again every 60 seconds at least, because the sunset can be brought forward at any time. While there is no good answer, go on with the last one that you had. If you never had one, refuse what depends on it. A sunset that has passed is final, so that one you can keep for good.
+**Never treat "unknown" as "no sunset", and do not trust an old answer either.** A sunset can be set or brought forward at any time. Whoever can keep your mirror from answering at that moment could otherwise make you accept a forged classical signature. So whoever decides something by the sunset goes by this:
 
-`classicalFrozen: true` in the same answer means that the registry refuses classical signatures right now, whatever the sunset is.
+- **A sunset that has passed is final.** Remember it for good.
+- **`null`, or a time that is still to come, counts for 60 seconds.** Ask again within that time.
+- **Without a good answer after that, refuse what depends on the sunset**, as if it had passed, until you have one again. The same goes if you never had one.
+
+`classicalFrozen` is in the registry's own answer, never in a mirror's. `true` means that the registry refuses classical signatures right now, whatever the sunset is. If the registry leaves it out, it does not know.
 
 ### What an error means
 
-The registry answers with a status and `{"error": "..."}`. Over HTTP there is no code, only the text, and it can stand after a prefix such as `invalid update operation: `. So look for the text inside it. In Go, errors that you get from the packages themselves match the names below with `errors.Is`, and `client.Submit` gives you a `*client.StatusError` with the body.
+The registry answers with a status and `{"error": "..."}`. Only a body of more than 256 KiB gets a 413 in plain text. Over HTTP there is no code, only the text, and it can stand after a prefix such as `invalid update operation: `. So look for the text inside it. In Go, errors that you get from the packages themselves match the names below with `errors.Is`, and `client.Submit` gives you a `*client.StatusError` with the body.
 
 | Status | What happened | What to do |
 |---|---|---|
-| 400, 413 | The operation breaks a rule. Nothing was stored. | Do not send it again as it is. |
-| 409 | Another operation came first. `expected` is the CID of the latest one. | If that is the CID of the one that you sent, yours is stored and only the answer was lost. If not, read the DID again and decide again, because you may be undoing somebody's change. |
+| 400, 413 | The operation breaks a rule. This request stored nothing. | Do not send it again as it is. If you had sent it before, see below. |
+| 409 | Another operation came first. `expected` is the CID of the latest one at that moment. | If that is the CID of the one that you sent, yours is stored and only the answer was lost. If it is another one, or is missing, read the DID again and decide again, because you may be undoing somebody's change. |
 | 422 | The DID's log is full. Only a tombstone still fits. | |
 | 429 | Too many requests. | Wait as long as `Retry-After` says. |
 | 503 | The registry takes no writes now, or none of this kind. | See the second table below. |
 | Any other 5xx, or no answer | It may be stored all the same. | Read the DID before you do anything else. |
+
+**Read the DID before you throw a key or a salt away.** A refusal is about the request that it answers. If you sent the same operation before and got no answer, or if something on the way sent it twice, the first one may be stored. The registry then judges the second by what the first has made of the DID:
+
+- A genesis that is stored already gets a 400: `update operation must reference a previous CID` on prod, `wrong network` on any other network. If both came at the same time, it is a 409 with `DID already exists`.
+- A tombstone gets a 400: `DID has been deactivated`.
+- Any other operation gets a 409.
+
+`GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
 
 These are refusals with a 400, or a 413 for the last one:
 
@@ -1312,7 +1331,7 @@ These are refusals with a 400, or a 413 for the last one:
 | `ErrMixedRotationKeys` | `rotation keys must be all classical or all post-quantum` | |
 | `ErrTooManyPQKeys` | `too many post-quantum verification methods` | At most 4. |
 | `ErrBadID` | `malformed id` | The name of a verification method or a service has 1 to 64 characters: letters, digits, `.`, `_` and `-`. |
-| `ErrNetwork` | `wrong network` | The genesis was made for another network. `client.Network` says which one this is. Or a later operation has a `network`, which only a genesis has. |
+| `ErrNetwork` | `wrong network` | The genesis was made for another network. `client.Network` says which one this is. Or an operation on a DID that exists has a `network`, which only a genesis has. |
 | `ErrTombstoneState` | `a tombstone carries no state` | |
 | `ErrTransferKeepsKeys` | `a transfer must replace every rotation key` | A seller keeps no key of the car. |
 | `ErrBadPQCommit` | `malformed pqCommits` | More than 3, not sorted, one twice, or one that is no commitment. |
@@ -1324,13 +1343,13 @@ These are refusals with a 400, or a 413 for the last one:
 | `ErrRevealBeforeSunset` | `a commitment opens only after the sunset` | Do not send reveals early. Nothing was stored, but the registry has seen the key and the salt. |
 | `ErrBadPQReveal` | `malformed reveal` | Both reveals at once, a classical key, a salt of the wrong length, or a controller or `controllerHead` that is none. |
 | `ErrRevealOnGenesis` | `a genesis has nothing to reveal` | |
-| `ErrNothingToReveal` | `the DID has no commitment this reveal could open` | A `pqReveal` on a car, or a `controlReveal` on a DID that is none. |
+| `ErrNothingToReveal` | `the DID has no commitment this reveal could open` | A `pqReveal` on a DID that has no `pqCommits`: a classical one without any, a locked one, or a car. Or a `controlReveal` on a DID that is no car. |
 | `ErrRevealMismatch` | `the reveal opens no commitment of the DID` | Wrong key, salt, controller or era. Or the commitments were replaced: compare them with yours. |
 | `ErrStaleControllerHead` | `controllerHead is not the controller's current head` | The controller changed in the meantime. Read it again and sign again. |
 | `ErrControllerNotLocked` | `the controller has no post-quantum rotation keys` | The controller is not L. If it is K, reveal there first. |
 | `ErrOperationTooLarge` | `operation too large` | More than 64 KiB. |
 
-And these come with a 503. Nothing was stored, and the same operation can be sent again later:
+And these come with a 503. Nothing was stored. The same operation can be sent again later, unless it has an `effectiveAt`, as a transfer, a move, a `revoke_since` and the tombstone of a car do. That time has to be within 5 minutes of the registry's clock, so after that make the operation again and sign it again.
 
 | Error | Text | What it means |
 |---|---|---|
@@ -1338,19 +1357,31 @@ And these come with a 503. Nothing was stored, and the same operation can be sen
 | `ErrWriteGate` | `the registry's entries are not all in place` | The registry is being set up or repaired. |
 | `ErrReceiptKeyNotInForce` | `the receipt key is not in force at the next seq` | The same. |
 | `ErrClockSkew` | `the database clock and this process's differ` | The same. |
+| `ErrEntriesUnfit` | `the stored registry entries do not fit this process's settings` | The same. |
 
 A 503 with any other text can come from something in between, which knows nothing about what was stored.
 
 ### dauth and signing in
 
-**To sign in from Go**, call `signin.SignIn`. `Request.Signer` can hold a key of any of the four algorithms. A `Signer` also needs a `DPoPKey`, because DPoP proofs are always P-256. It refuses to sign a text that is not the challenge it asked for (`ErrInvalidChallenge`). A client in another language has to check that too, before it signs under `did:dimo/signin/v1`.
+**To sign in from Go**, call `signin.SignIn`. `Request.Signer` can hold a key of any of the four algorithms. A `Signer` also needs a `DPoPKey`, because DPoP proofs are always P-256. It refuses to sign a text that is not the challenge it asked for (`ErrInvalidChallenge`).
+
+A client in another language has to check that too, before it signs under `did:dimo/signin/v1`. Otherwise a false dauth could have it sign the challenge of somebody else's sign-in. The first line has to end with ` wants you to sign in as`, and the second has to be your DID. Then there have to be these lines, each with exactly what belongs to your request:
+
+| Line | What it has to hold |
+|---|---|
+| `Key: ` | The thumbprint of your DPoP key (RFC 7638), the `jkt` that you sent |
+| `Nonce: ` | The `nonce` that came with the challenge |
+| `Scope: ` | The scopes that you asked for, in the order `read write approve` |
+| `For: ` | The audiences that you asked for, joined by `, `. If you asked for none, dauth's own is there. |
+
+What to know about dauth:
 
 - dauth answers 401 `invalid_grant` when the signature or the key is wrong, and the challenge is then used up. It answers 403 `key_not_allowed` when `approve` was asked for with a key that is no rotation key.
 - A lock changes the rotation keys and leaves the verification methods as they are. The person still signs in with their classical key, but gets no `approve` with it any more. For that, the ML-DSA rotation key has to be a verification method as well.
-- dauth still takes ECDSA signatures over the bare text, from clients that do not frame yet. That will end. ML-DSA was never accepted like that.
+- dauth still takes ECDSA signatures over the bare text, with no context, from clients that do not frame yet. The plan for the services that use the registry (the consumers plan) removes that, once the SDK frames. Until then an ECDSA signature does not have to say that it is for a sign-in. Nothing else that these keys sign for DIMO looks like a challenge, so that alone opens nothing. But a tool that has somebody's classical key sign any text it is given can be used to sign in as them, which a context would prevent. So do not build one. ML-DSA was never accepted like that.
 - `/signin/token` takes a body of up to 16 KiB. The longest signature, of ML-DSA-87, is 6,170 characters.
 
-**To work on dauth:** `Verifier.VerifySignIn` does the above. Three things are left. `approve` for a classical rotation key has to end at the sunset, with the rules of [When the sunset is](#when-the-sunset-is): with an unknown sunset and no earlier value, refuse. Client assertions are ES256 only, and dauth compares the `alg` of the header with that name and not with the kind of the key: it has to be the key's `Algorithm()`. And the bare form of the sign-in has to go once the SDK signs with the context.
+**To work on dauth:** `Verifier.VerifySignIn` does the above. Three things are left. `approve` for a classical rotation key has to end at the sunset, by the rules of [When the sunset is](#when-the-sunset-is): ask the mirror, keep `null` or a time to come for at most 60 seconds, remember a sunset that has passed for good, and after 60 seconds without a good answer refuse `approve` to classical keys. That costs little: a mirror that cannot answer refuses the reads that a sign-in needs, too. Client assertions are ES256 only, and dauth compares the `alg` of the header with that name and not with the kind of the key: it has to be the key's `Algorithm()`. And the bare form of the sign-in has to go once the SDK signs with the context.
 
 ### The org host
 
@@ -1378,10 +1409,17 @@ Go through every case of `did-ops.json` and `pq-ops.json`. A case has the steps 
 |---|---|
 | `payloadHex` | The message, which is the JSON without `sig`. The order of the fields is the one below. Map keys are sorted, there is no white space, and `<`, `>` and `&` are escaped as Go does it (`did-ops.json#genesis-services-escaping`). |
 | `framedHex` | The frame, for an ECDSA signature. A case with an ML-DSA one has none, because the library builds it. |
-| `cborHex` | What the CID and the DID are made from. |
+| `cborHex` | What the CID and the DID are made from: see below. |
 | `cid` | The CID, which the next operation has as `prev`. It does not cover the signature. |
 
 The order is `type`, `network`, `rotationKeys`, `verificationMethods`, `alsoKnownAs`, `services`, `controlCommitment`, `pqCommits`, `pqReveal`, `controlReveal`, `effectiveAt`, `revokeSince`, `prev`, `alg`, `sig`. An empty field is left out, but for `rotationKeys`, `verificationMethods`, `alsoKnownAs`, `services` and `prev`.
+
+**The CID and the DID** are hashes of the operation without `sig`, written as canonical CBOR (RFC 7049, section 3.9). It is a map with the same fields and values as the JSON, and what the JSON leaves out it leaves out too. In every map the shorter keys come first, and keys of the same length are in the order of their bytes. A string is a text string, `null` is null, `era` is an integer. Take the SHA-256 of that:
+
+- The CID is the base58 (Bitcoin's alphabet) of `0x12 0x20` and the hash.
+- The DID is `did:dimo:` and the first 24 characters of the hash of the genesis in base32 (RFC 4648), in lower case.
+
+For `did-ops.json#genesis-wallet-only` they are `QmfWeMj5T3oQP4sWeYYENHjpgJFfFUiLGZYD9u6nhVgUme` and `did:dimo:74tbnknaqzo5x3cxpctgikfb`.
 
 - Compare ECDSA signatures by their bytes if yours are deterministic (RFC 6979). ML-DSA signatures differ each time, so verify yours instead.
 - Your ML-DSA library needs a context string, and keys from a 32-byte seed. Test it with the FIPS 204 vectors too.
@@ -1405,9 +1443,49 @@ If you do write a verifier:
 
 - The records are in `GET /export`, and those of one DID in `GET /<did>/log/audit`. A single DID's log can't be checked alone: you need the registry's entries (`GET /registry/entries`) as well, and for a `controlReveal` the controller's log.
 - Get the root keys from DIMO over a channel that you trust. Never take them from the registry that you check.
+- Both `seq` and `createdAt` rise from each record to the next. But `seq` may skip numbers, on an honest log too. So do not wait for the missing ones, and do not stop there.
 - Judge a record by its own `createdAt` and the sunset in force at its `seq`, not by your clock.
 - For an operation, check the receipt first and then the rules. For a registry entry, the rules first and then the receipt. `pq-replay.json#x/entry-rule-and-receipt-bad` shows it.
 - After the first record that fails, take nothing more. Do not skip it.
+- The CID in an operation's line has to be the operation's own. [An SDK in another language](#an-sdk-in-another-language) says how it is made.
+
+**What a receipt signs.** It is an ML-DSA signature with the context `did:dimo/receipt/v1` over a text. Each line of the text ends with a line break, the last one too. For an operation, the values are the ones in the line of the log, but for `sig`: that is the SHA-256, in base64url, of the bytes that `sig` of the operation decodes to. If there is no sunset, the last line is `pqSunset=none`. This is the text for seq 4 of `pq-replay.json#receipt-valid`:
+
+```text
+seq=4
+did=did:dimo:3sbzcav6yg6p3ftxi3aqgoud
+cid=QmVEbgqFQUj9UafrXWYuA6HgmuFhPC15hnfz2v4n2rtB7L
+sig=egLHu2aJxyMhY1lAbUXXzZI__0XB3BgXrVAW9T-W8Mc
+createdAt=2027-03-01T12:00:00.000000Z
+pqSunset=2029-07-01T00:00:00Z
+```
+
+For a registry entry, `entry` is its number `n`, and `hash` is the SHA-256, in base64url, of the whole line of the log as it is without the field `receipt`. The signatures of the roots are part of that. This is the text for seq 2 of `pq-replay.json#receipt-valid`:
+
+```text
+seq=2
+entry=2
+hash=sTDaKb3EgUHJkgAqlmgU4xwtLA-GfZIUbdjTsOmkrFo
+createdAt=2027-01-01T00:00:00.000001Z
+```
+
+**What a root signs** is the JSON of the field `entry`, just as it stands in the line, with the context `did:dimo/registry/v1`. All seven fields are always there. This is what is signed of the same entry, seq 2 of `pq-replay.json#receipt-valid`, without the line break:
+
+```text
+{"n":2,"network":"prod","prev":"d7tuTHWirfBi6glELzaph-acOJ6DM0JVCEhf5Nci-A0","kind":"pqSunset","value":"2029-07-01T00:00:00Z","key":null,"lastSeq":null}
+```
+
+The SHA-256 of that text, in base64url, is **the hash of the entry**. The next entry has it as `prev`, and a pin as `hashAtToN`. In entry 1 `prev` is `""`.
+
+For all of these, take the text of the line without white space between the tokens. A line is always the exact text that the registry writes, so there is nothing to put in order.
+
+**Whose key it has to be:**
+
+- The receipt of an operation is by a receipt key that an earlier entry authorized. If an entry has retired that key, its `lastSeq` must not be below the `seq` of the operation. A `receiptRecovery` retires every receipt key that was in force.
+- The receipt of an entry is by a receipt key that is in force before the entry and after it. Entry 1 and a `receiptRecovery` are the exceptions: they have a receipt by the very key that they authorize.
+- An entry takes one signature, by a root that may sign it: a pin says so, or an earlier `rootKey` entry ([Root keys](#root-keys)). `rootKey` and `receiptRecovery` take two, by different roots.
+
+The rest of the rules for entries is in `did-directory/internal/did/registry.go`, with the reasons.
 
 | Error | Text | What it means |
 |---|---|---|
@@ -1419,14 +1497,14 @@ If you do write a verifier:
 | `ErrRegistryEntry` | `invalid registry entry` | Wrong root signatures, network, number, `prev`, pin or key. |
 | `ErrSunsetChange` | `a sunset that has passed cannot be loosened` | |
 
-`pq-replay.json#receipt-missing` has `"receipt": ""`. A line without the field is not canonical, as with `alg`.
+`pq-replay.json#receipt-missing` is an operation with `"receipt": ""`. If its line does not have the field at all, that is `ErrReceipt` as well, unlike a line without `alg`. For a registry entry only the line without the field is `ErrReceipt`, and `"receipt": ""` is `not canonical`.
 
 **Passing `pq-replay.json` is not enough.** A verifier with one of these mistakes passes all of its cases, so write tests of your own for them:
 
 - *Entries:* one of another network is accepted. One that sets the sunset it already has is accepted. `checkpointKey` entries are refused as unknown. One root's two signatures count as two. A change leaves fewer than two roots. A sunset that has not passed yet can't be loosened.
 - *Pins:* `fromN` is ignored. A root signs entries after the `toN` of its pin.
 - *Receipt keys:* any key may sign the receipt of entry 1. An ML-DSA-87 key is refused. One that was named before is accepted again, in an authorization or in a recovery. The last one can be retired. `lastSeq` of a retirement is not compared with the entry's own `seq`. The receipt of the entry that retires a key may be by that key. A recovery is accepted although there are records after its `lastSeq`.
-- *Lines:* `seq` need not rise. The `cid` is not compared with the operation. A line that is not the exact text is accepted.
+- *Lines:* `seq` need not rise. A `seq` that skips numbers in the export is refused. The `cid` is not compared with the operation. A line that is not the exact text is accepted.
 
 ### Signing with your own KMS
 
@@ -1484,7 +1562,7 @@ Services
   adds     #dimo_org_host  "DimoOrgHost"  "https://orghost.acme.example"
 ```
 
-Read it. The rows that begin with `adds`, `removes`, `changes` or `first` are what you agree to. Rows with `keeps` stay as they are. Below them are warnings, if there is something to warn of. If all of it is what you expect, type `yes`. Nothing is sent to the registry. The signed operation is in `signed.json`, and you give it back to DIMO or send it yourself:
+Read it. The rows that begin with `adds`, `removes`, `changes` or `first`, and the row `the order changes`, are what you agree to. Rows with `keeps` stay as they are. Below them are warnings, if there is something to warn of. If all of it is what you expect, type `yes`. Nothing is sent to the registry. The signed operation is in `signed.json`, and you give it back to DIMO or send it yourself:
 
 ```sh
 curl -X POST -H 'Content-Type: application/json' --data-binary @signed.json "$DIRECTORY_URL/did:dimo:mzii2gbxxmvdhmusn3clqjsc"
@@ -1503,7 +1581,7 @@ If `op sign` says that the operation `was made for a state that the DID has left
 | What | How it is today | What the design says |
 |---|---|---|
 | Checkpoints (chapter 5) | A mirror can't tell that its upstream holds back the newest records. See [What is not guaranteed yet](#what-is-not-guaranteed-yet). | Checkpoints under `did:dimo/checkpoint/v1`, by a key that a `checkpointKey` entry names. |
-| dauth | `approve` ignores the sunset. Client assertions are ES256 only. | `approve` only for ML-DSA rotation keys from the sunset on. `alg` compared with the key. |
+| dauth | `approve` ignores the sunset. Client assertions are ES256 only. An ECDSA sign-in need not have the context. | `approve` only for ML-DSA rotation keys from the sunset on, and while the sunset is not known. `alg` compared with the key. No sign-in without the context. |
 | Org host | Org keys are P-256. No export of the openings. No check of a car's rotation keys. | `#dimo_org` keys of ML-DSA-65 in KMS, an export for admins, and the check when control is proven. |
 | din, `pkg/provenance` | ES256 and ES256K only. | ML-DSA as a JWS (RFC 9964), with `didkey.Signer`. |
 | SDK in TypeScript (`account-sdk`) | It signs without a context and without `alg`, so the registry refuses its operations. | The contracts above, ML-DSA, and calls to commit, lock and reveal. |
