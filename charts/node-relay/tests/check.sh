@@ -70,6 +70,15 @@ for env in dev prod; do
   check "$env: the signing key comes from Secrets Manager" test "$(grep -A3 'secretKey: SIGNING_KEY' "$WORK/$env" | grep -cE "key: $env/node-relay|property: did/signing-key")" = 2
   check "$env: every setting is a string" bash -c "! sed -n '/^kind: ConfigMap/,/^---/p' '$WORK/$env' | sed -n '/^data:/,/^---/p' | grep -E '^  [A-Z_]+: [^\"]'"
 done
+# Traefik drops a route whose Middleware has two types, and the HTTPRoute still says Accepted.
+middlewares() { # middlewares FILE: each Middleware's name with its types, and the names that the route's filters refer to
+  awk '/^---/{k=""} /^kind: /{k=$2} k=="Middleware" && /^  name: /{n=$2} k=="Middleware" && /^  [a-zA-Z]+:$/ && s{print n, $1} {s = k=="Middleware" && (/^spec:/ || s && /^  /)}
+    k=="HTTPRoute" && /^ +kind: Middleware$/{getline; print "ref", $2}' "$WORK/$1" | sort
+}
+render "${prod[@]}" --set route.rateLimit.inFlight=10 >"$WORK/inflight"
+check "a limit on requests at once is a Middleware of its own, and the route has both" test "$(middlewares inflight)" = \
+  "$(printf '%s\n' 'node-relay-prod-inflight inFlightReq:' 'node-relay-prod-ratelimit rateLimit:' 'ref node-relay-prod-inflight' 'ref node-relay-prod-ratelimit')"
+check "without it there is one" test "$(middlewares prod)" = "$(printf '%s\n' 'node-relay-prod-ratelimit rateLimit:' 'ref node-relay-prod-ratelimit')"
 check "prod: two replicas, or none while it is stopped on purpose" has prod '^  replicas: [02]$'
 check "prod: one always stays" has prod '^  minAvailable: 1$'
 check "prod: Polygon's vehicles" test "$(setting prod CHAIN_ID) $(setting prod VEHICLE_NFT_ADDRESS)" = "137 0xbA5738a18d83D41847dfFbDC6101d37C69c9B0cF"
