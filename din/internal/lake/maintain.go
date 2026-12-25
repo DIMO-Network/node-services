@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/stall"
+	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 )
@@ -545,8 +546,11 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 			return ctx.Err()
 		}
 		exec := m.execCount
-		if step.name == "expire_snapshots" {
+		switch step.name {
+		case "expire_snapshots":
 			exec = m.expire
+		case "cleanup_old_files":
+			exec = m.cleanup
 		}
 		_, err := m.runStepWith(ctx, step, exec)
 		recordErr(step.name, err)
@@ -917,6 +921,46 @@ func (m *Maintainer) expire(ctx context.Context, call string) (int, error) {
 		return n, err
 	}
 	return n, m.dateReleasedFiles(ctx)
+}
+
+// cleanup runs call, a cleanup_old_files. On Google's storage it does so again when it
+// failed, without the files that are gone already. DuckLake takes no file off its list
+// unless it could delete all of them, and a storage that calls a missing file an error
+// would fail it in every cycle from then on. S3 doesn't, and nobody has seen yet what
+// Google answers.
+func (m *Maintainer) cleanup(ctx context.Context, call string) (int, error) {
+	n, err := m.execCount(ctx, call)
+	if err == nil {
+		return n, nil
+	}
+	forgotten, ferr := m.lake.forgetMissingFiles(ctx)
+	if ferr != nil {
+		return n, errors.Join(err, ferr)
+	}
+	if forgotten == 0 {
+		return n, err
+	}
+	m.log.Warn().Err(err).Int64("files", forgotten).Msg("cleanup failed; the files that are gone already are off the list, and it runs again")
+	return m.execCount(ctx, call)
+}
+
+// forgetMissingFiles takes the files that aren't in the storage any more off the list of
+// those that wait for their deletion, and returns how many. It does nothing outside of
+// Google's storage. Names are unique (ducklake-<uuid>), so they are compared without
+// their folders. Where the list of the storage has no file at all, the data path is
+// wrong and not empty.
+func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
+	if !gcsauth.IsGCSPath(l.dataPath) {
+		return 0, nil
+	}
+	res, err := l.db.ExecContext(ctx, fmt.Sprintf(`
+		WITH there AS MATERIALIZED (SELECT parse_filename(file) AS name FROM glob(%s))
+		DELETE FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
+		WHERE parse_filename(path) NOT IN (SELECT name FROM there) AND EXISTS (SELECT 1 FROM there)`, sqlString(strings.TrimSuffix(l.dataPath, "/")+"/**")))
+	if err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 // noteReplacedFiles writes down when each file that only older snapshots need was

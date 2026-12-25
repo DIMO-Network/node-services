@@ -8,7 +8,9 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +207,112 @@ func TestGCSBearer_ErasureOutlivesItsToken(t *testing.T) {
 	require.NoError(t, err)
 	t.Logf("%d requests refused", proxy.Denied())
 	assert.Len(t, replaced, 2*days, "the file of each day and its delete file")
+}
+
+// Nobody knows yet how Google's storage answers a delete of several objects when one of
+// them is gone already, as after a crash between the deletion and its commit, or after
+// the database went back. In the worst case it calls that an error. din must get over it
+// by itself: DuckLake takes no file off its list then, and would fail in every cycle.
+func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
+	const bucket = "din-gcs-gone"
+	ctx := t.Context()
+	endpoint := s3test.Start(t, bucket)
+	proxy := gcsauthtest.StartProxy(t, endpoint)
+	tokens := gcsauthtest.NewTokens("tok")
+	proxy.Allow("tok")
+	client := s3test.Client(endpoint)
+	pass := httputil.NewSingleHostReverseProxy(must(url.Parse(proxy.URL)))
+	var complaints atomic.Int32
+	remove := func(key string) bool {
+		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
+			complaints.Add(1)
+			return false
+		}
+		_, err := client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		return err == nil
+	}
+	const noSuchKey = "<Code>NoSuchKey</Code><Message>The specified key does not exist.</Message>"
+	strict := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete:
+			if !remove(strings.TrimPrefix(r.URL.Path, "/"+bucket+"/")) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, "<Error>"+noSuchKey+"</Error>")
+			}
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			var in struct {
+				Object []struct{ Key string }
+			}
+			if err := xml.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><DeleteResult>`)
+			for _, o := range in.Object {
+				if remove(o.Key) {
+					_, _ = io.WriteString(w, "<Deleted><Key>"+o.Key+"</Key></Deleted>")
+				} else {
+					_, _ = io.WriteString(w, "<Error><Key>"+o.Key+"</Key>"+noSuchKey+"</Error>")
+				}
+			}
+			_, _ = io.WriteString(w, "</DeleteResult>")
+		default:
+			pass.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(strict.Close)
+
+	lk, err := lake.Open(ctx, lake.Config{CatalogDSN: filepath.Join(t.TempDir(), "meta.ducklake"), DataPath: "gs://" + bucket + "/lake/",
+		GCSTokenSource: tokens, GCSEndpoint: strict.URL})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lk.Close() })
+	w, err := lk.NewWriter(ctx, lake.RawTable)
+	require.NoError(t, err)
+	for i := range 4 {
+		require.NoError(t, w.WriteBundle(ctx, gcsBundle(fmt.Sprint("a", i), 3000, time.Now().UTC().Truncate(24*time.Hour))))
+	}
+	require.NoError(t, w.Close())
+	cycle := func(grace time.Duration) error {
+		return lake.NewMaintainer(lk, lake.MaintConfig{FileCleanupGrace: grace}, zerolog.New(zerolog.NewTestWriter(t))).Cycle(ctx)
+	}
+	require.NoError(t, cycle(time.Hour)) // merges the four, and keeps them
+	waiting := func() (paths []string) {
+		rows, err := lk.DB().QueryContext(ctx, "SELECT path FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion")
+		require.NoError(t, err)
+		defer rows.Close() //nolint:errcheck
+		for rows.Next() {
+			var p string
+			require.NoError(t, rows.Scan(&p))
+			paths = append(paths, p[strings.LastIndex(p, "/")+1:])
+		}
+		require.NoError(t, rows.Err())
+		return paths
+	}
+	objects := func() (keys []string) {
+		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+		require.NoError(t, err)
+		for _, o := range out.Contents {
+			keys = append(keys, aws.ToString(o.Key))
+		}
+		return keys
+	}
+	old := waiting()
+	require.Len(t, old, 4)
+	for _, k := range objects() {
+		if strings.HasSuffix(k, old[0]) {
+			require.True(t, remove(k))
+		}
+	}
+	require.NoError(t, cycle(-1))
+	assert.Positive(t, complaints.Load(), "the storage was asked for the file that is gone")
+	assert.Empty(t, waiting())
+	assert.Len(t, objects(), 1, "the merged file")
+	assert.Equal(t, 12000, countRaw(t, lk))
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

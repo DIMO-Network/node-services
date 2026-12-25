@@ -161,6 +161,8 @@ const DefaultDuckLakeVersion = "1.0"
 // Lake is one embedded DuckDB instance with the catalog attached as "lake".
 type Lake struct {
 	db *sql.DB
+	// dataPath is Config.DataPath, which may override the catalog's.
+	dataPath string
 	// encrypted records whether the catalog was attached ENCRYPTED, so paths like
 	// backfill can warn when they register data that won't be encrypted at rest.
 	encrypted bool
@@ -224,7 +226,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 	// never reaps one mid-use.
 	db.SetConnMaxLifetime(lakeConnMaxLifetime)
 
-	l := &Lake{db: db, encrypted: cfg.Encrypted, pgCatalog: pgdsn.Is(cfg.CatalogDSN)}
+	l := &Lake{db: db, dataPath: cfg.DataPath, encrypted: cfg.Encrypted, pgCatalog: pgdsn.Is(cfg.CatalogDSN)}
 	if err := l.bootstrap(ctx, cfg); err != nil {
 		_ = l.Close() // also stops a GCS token refresher bootstrap started
 		return nil, err
