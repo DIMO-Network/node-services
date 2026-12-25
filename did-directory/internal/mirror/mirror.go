@@ -84,8 +84,9 @@ const (
 	// interval if that is longer. While the upstream is away the mirror refuses
 	// reads, so it must notice soon that it is back.
 	maxBackoff = 2 * time.Second
-	// pauseAlert is how long a pause lasts before it is logged as an error.
-	pauseAlert = 15 * time.Minute
+	// alertAfter is how long what may end by itself lasts before it is logged as an
+	// error: a pause, or an upstream that does not show the store's last record.
+	alertAfter = 15 * time.Minute
 )
 
 // Options configures a Mirror.
@@ -186,6 +187,9 @@ type Mirror struct {
 	// zero if it is not.
 	shown int64
 	less  time.Time
+	// hidden is since when the upstream shows no record where the store ends, zero if
+	// it shows one.
+	hidden time.Time
 }
 
 // confirmation is a moment at which the store held everything the upstream held.
@@ -303,15 +307,21 @@ func (m *Mirror) Run(ctx context.Context) {
 	}
 }
 
-// logRetry logs why a page failed. A pause is an error after a while: nothing is
-// applied as long as it lasts, and time alone may not end it.
+// logRetry logs why a page failed. A pause, and an upstream that does not show the
+// store's last record, are errors after a while: nothing is applied as long as they
+// last, and time alone may not end them.
 func (m *Mirror) logRetry(err error, backoff time.Duration) {
-	ev, msg := m.log.Warn(), "Mirror sync failed"
-	if errors.Is(err, did.ErrCreatedAtFuture) {
+	msg, since := "Mirror sync failed", (*time.Time)(nil)
+	switch {
+	case errors.Is(err, did.ErrCreatedAtFuture):
 		msg = "Mirror paused: the next record is dated too far ahead of this clock. Either this clock is behind, or the central registry's log runs ahead"
-		if since := m.pausedSince.Load(); since != nil && m.opts.Now().Sub(*since) >= pauseAlert {
-			ev = m.log.Error()
-		}
+		since = m.pausedSince.Load()
+	case errors.Is(err, errHidden):
+		since = &m.hidden
+	}
+	ev := m.log.Warn()
+	if since != nil && m.opts.Now().Sub(*since) >= alertAfter {
+		ev = m.log.Error()
 	}
 	ev.Err(err).Dur("retryIn", backoff).Msg(msg)
 }
@@ -406,7 +416,7 @@ func (m *Mirror) SyncPage(ctx context.Context) (caughtUp bool, err error) {
 		return false, fmt.Errorf("read export: %w", err)
 	}
 	if !compared {
-		return false, errNoRecord(last)
+		return false, m.showsNone(last)
 	}
 
 	applied := m.applied.Load()
@@ -460,13 +470,22 @@ func (m *Mirror) showsLess(head int64) error {
 		head, m.shown, now.Sub(m.less)))
 }
 
-func errNoRecord(last int64) error {
-	return fmt.Errorf("the upstream shows no record at seq %d, the last one of this mirror's store", last)
+// errHidden is what showsNone comes to.
+var errHidden = errors.New("the upstream shows no record")
+
+// showsNone is what a poll comes to that shows no record at last, where the store ends.
+// The upstream may only be behind.
+func (m *Mirror) showsNone(last int64) error {
+	if m.hidden.IsZero() {
+		m.hidden = m.opts.Now()
+	}
+	return fmt.Errorf("%w at seq %d, the last one of this mirror's store", errHidden, last)
 }
 
 // compare checks that raw, the first line of a page, is the record at seq last, where
 // the store ends. The registry writes a record in one way only, so the texts are
-// compared, receipt and all.
+// compared, receipt and all. Only white space between the tokens is no difference, as it
+// is none when a line is applied (did.DecodeLine).
 func (m *Mirror) compare(ctx context.Context, last int64, raw []byte) error {
 	var rec exportLine
 	switch err := json.Unmarshal(raw, &rec); {
@@ -475,7 +494,7 @@ func (m *Mirror) compare(ctx context.Context, last int64, raw []byte) error {
 	case rec.Seq == 0:
 		return m.stop(&rec, noSeq)
 	case rec.Seq > last:
-		return errNoRecord(last)
+		return m.showsNone(last)
 	case rec.Seq < last:
 		return m.stop(&rec, fmt.Sprintf("seq %d is not above %d, after which it was asked for", rec.Seq, last-1))
 	}
@@ -490,13 +509,17 @@ func (m *Mirror) compare(ctx context.Context, last int64, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(raw, text) {
+	var got bytes.Buffer
+	if err := json.Compact(&got, raw); err != nil {
+		return err
+	}
+	if !bytes.Equal(got.Bytes(), text) {
 		// What the store holds there is in no log any more.
 		m.confirmed.Store(nil)
 		return m.stop(&rec, fmt.Sprintf(
 			"the upstream has another record at seq %d than this mirror's store: its log was rewritten after the mirror copied it; reset this mirror's store to follow it", last))
 	}
-	m.shown = last
+	m.shown, m.hidden = last, time.Time{}
 	return nil
 }
 

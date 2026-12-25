@@ -1,6 +1,7 @@
 package mirror_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -86,17 +87,17 @@ func TestRewrittenLogHaltsTheMirror(t *testing.T) {
 	})
 }
 
-// The record is compared as the registry writes it. Whatever differs, it isn't the
-// one that the mirror holds.
+// The record is compared as the registry writes it. Whatever differs but white space
+// between the tokens, it isn't the one that the mirror holds.
 func TestLastRecordIsComparedAsText(t *testing.T) {
 	log := storetest.New(t).Log(t, hourAgo())
 	last := person(t, log)
 	resigned := last
 	resigned.Receipt = storetest.Seal(t, log.Key, did.Line{Op: &last}).Op.Receipt
 	for name, text := range map[string]func(string) string{
-		"a blank":         func(s string) string { return strings.Replace(s, `"seq":`, `"seq": `, 1) },
-		"another field":   func(s string) string { return strings.Replace(s, `{`, `{"x":1,`, 1) },
-		"another receipt": func(s string) string { return strings.Replace(s, last.Receipt, resigned.Receipt, 1) },
+		"a blank in a text": func(s string) string { return strings.Replace(s, `"did":"`, `"did":" `, 1) },
+		"another field":     func(s string) string { return strings.Replace(s, `{`, `{"x":1,`, 1) },
+		"another receipt":   func(s string) string { return strings.Replace(s, last.Receipt, resigned.Receipt, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFeed(t, slices.Clone(log.Lines))
@@ -112,6 +113,28 @@ func TestLastRecordIsComparedAsText(t *testing.T) {
 			mi.halts(last.Seq, "another record at seq 2")
 		})
 	}
+}
+
+// An upstream may write white space between the tokens of a line. The mirror takes such a
+// line, so it must take it for the same record when it asks for it again.
+func TestWhiteSpaceIsNoOtherRecord(t *testing.T) {
+	log := storetest.New(t).Log(t, hourAgo())
+	f := newFeed(t, slices.Clone(log.Lines))
+	mi := newMirror(t, f.srv.URL, nil)
+	for range 3 {
+		var wide bytes.Buffer
+		require.NoError(t, json.Indent(&wide, []byte(exportText(t, log.Lines[len(log.Lines)-1])), " ", "\t"))
+		f.mu.Lock()
+		f.text[int64(len(log.Lines))] = strings.ReplaceAll(wide.String(), "\n", "\r")
+		f.mu.Unlock()
+		f.serve(slices.Clone(log.Lines))
+		for range 3 {
+			mi.sync()
+		}
+		assert.Equal(t, int64(len(log.Lines)), mi.head())
+		person(t, log)
+	}
+	assert.Nil(t, mi.m.Halted())
 }
 
 func exportText(t *testing.T, l did.Line) string {
@@ -169,6 +192,46 @@ func TestNothingAtTheLastRecordIsRetried(t *testing.T) {
 			assert.Equal(t, http.StatusOK, mi.get("/"+held).status)
 		})
 	}
+}
+
+// That it is only behind is no longer likely after a while, and then time does not put it
+// right. So it is logged as an error, as a long pause is. The time starts again once the
+// upstream has shown the record.
+func TestNothingAtTheLastRecordIsAnErrorAfterAWhile(t *testing.T) {
+	log := storetest.New(t).Log(t, hourAgo())
+	person(t, log)
+	person(t, log)
+	whole, skips := slices.Clone(log.Lines), slices.Delete(slices.Clone(log.Lines), 1, 2)
+	f := newFeed(t, whole[:2])
+	clk, logged := newClock(), &logBuffer{}
+	m := mirror.New(mirrorStore(t), mirror.Options{Network: did.NetworkProd, RootPins: storetest.New(t).Pins, Upstream: f.srv.URL,
+		PollInterval: time.Millisecond, MaxLag: time.Second, Now: clk.now}, zerolog.New(logged))
+	require.NoError(t, m.Init(context.Background()))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.Run(ctx)
+
+	const warned, failed, serves = `"level":"warn","component":"mirror"`, `"level":"error"`, "serving reads"
+	until := func(text string, more int) {
+		t.Helper()
+		n := logged.count(text) + more
+		require.Eventually(t, func() bool { return logged.count(text) >= n }, 5*time.Second, time.Millisecond)
+	}
+	require.Eventually(t, func() bool { return logged.count(serves) == 1 }, 5*time.Second, time.Millisecond)
+	for i := range 2 {
+		f.serve(skips)
+		until("no record at seq 2", 2)
+		clk.add(15*time.Minute - time.Second)
+		until(warned, 2)
+		assert.Zero(t, logged.count(failed))
+		if i == 0 {
+			f.serve(whole[:2])
+			require.Eventually(t, func() bool { return logged.count(serves) == 2 }, 5*time.Second, time.Millisecond)
+		}
+	}
+	clk.add(time.Second)
+	until(failed, 1)
+	assert.Nil(t, m.Halted())
 }
 
 // Seqs skip where the registry recovered from a restore. The mirror asks for what
