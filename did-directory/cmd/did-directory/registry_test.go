@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -481,6 +482,68 @@ func TestStatus(t *testing.T) {
 	c.writeEntries(c.entries()[:2])
 	t.Setenv("REGISTRY_ENTRIES_FILE", c.path("entries.json"))
 	assert.Contains(t, c.ok("status").stdout, "the database holds entry 3")
+}
+
+// Whoever is on call runs status to find an entry that nobody made as they should. No rule
+// has looked at one that somebody wrote into the database, so any field can be missing.
+func TestStatusShowsAnEntryThatLacksAField(t *testing.T) {
+	c := newCLI(t)
+	dsn := c.database()
+	c.ok("apply")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	_, err = conn.Exec(ctx, `INSERT INTO registry_entries (seq, n, entry, created_at, receipt, receipt_key_n) VALUES (2, 2, '{}', now(), '', 1)`)
+	require.NoError(t, err)
+
+	key := seeded(t, mldsa.MLDSA65(), 0x41).DIDKey()
+	lacks := func(kind, field string, null bool) string {
+		t.Helper()
+		e := map[string]any{"n": 2, "network": "local", "prev": c.entries()[0].Entry.Hash(), "kind": kind, "value": future, "key": key, "lastSeq": 1}
+		signed := map[string]any{"entry": e, "sigs": []any{map[string]any{"root": key, "sig": "AAAA"}}}
+		of := e
+		if _, ok := e[field]; !ok {
+			of = signed
+		}
+		if delete(of, field); null {
+			of[field] = nil
+		}
+		raw, err := json.Marshal(signed)
+		require.NoError(t, err)
+		_, err = conn.Exec(ctx, `UPDATE registry_entries SET entry = $1 WHERE seq = 2`, string(raw))
+		require.NoError(t, err)
+		r := c.run("status")
+		assert.Equal(t, 1, r.code)
+		assert.Contains(t, r.stderr, "do not fit")
+		assert.NotContains(t, r.stdout, signui.Fingerprint(""), "no key is no key with a fingerprint")
+		row := regexp.MustCompile(`(?m)^\d+ +2 +20\S+Z .*$`).FindString(r.stdout)
+		require.NotEmpty(t, row, r.stdout)
+		assert.Contains(t, r.stdout, "RECEIPT KEY", "all of it is there")
+		return row
+	}
+	shown := signui.Fingerprint(key)
+	for kind, says := range map[string]map[string]string{
+		did.KindSunset:          {"": "sunset " + future, "value": "sunset none"},
+		did.KindReceiptKey:      {"": "retires " + shown + " at seq 1", "key": "retires no key at seq 1", "lastSeq": "authorizes " + shown},
+		did.KindCheckpointKey:   {"": "retires " + shown + " at seq 1", "key": "retires no key at seq 1", "lastSeq": "authorizes " + shown},
+		did.KindRootKey:         {"": "retires " + shown + " at seq 1", "key": "retires no key at seq 1", "lastSeq": "authorizes " + shown},
+		did.KindReceiptRecovery: {"": "retires every receipt key at seq 1, authorizes " + shown, "key": "at seq 1, authorizes no key", "lastSeq": "retires every receipt key at no seq, authorizes " + shown},
+		"other":                 {"": "unknown kind"},
+	} {
+		for _, field := range []string{"n", "network", "prev", "kind", "value", "key", "lastSeq", "entry", "sigs"} {
+			want, ok := says[field]
+			switch {
+			case field == "kind" || field == "entry":
+				want = "unknown kind"
+			case !ok:
+				want = says[""]
+			}
+			for _, null := range []bool{false, true} {
+				assert.Contains(t, lacks(kind, field, null), want, "%s without %s, null: %v", kind, field, null)
+			}
+		}
+	}
 }
 
 // Whoever sets a freeze, or edits the list of entries, chooses a text that somebody else

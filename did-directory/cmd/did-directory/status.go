@@ -218,7 +218,7 @@ func (t *registryTool) status(ctx context.Context, args []string) error {
 	} else {
 		for _, rec := range v.Entries {
 			if signed, ok := v.Signed[rec.Entry.Entry.N]; ok {
-				row(signui.Fingerprint(deref(rec.Entry.Entry.Key)), fmt.Sprintf("entry %d", rec.Entry.Entry.N), "not known", fmt.Sprint(signed))
+				row(keyName(rec.Entry.Entry.Key), fmt.Sprintf("entry %d", rec.Entry.Entry.N), "not known", fmt.Sprint(signed))
 			}
 		}
 	}
@@ -271,16 +271,32 @@ func describeWrites(cfg *config.Settings, v *store.View, key string) string {
 	}
 }
 
-// summary is what an entry does, in a line without the state it did it to.
+// summary is what an entry does, in a line without the state it did it to. No rule may
+// have looked at the entry, so any field of it can be missing.
 func summary(e *did.RegistryEntry) string {
-	switch {
-	case e.Kind == did.KindSunset:
-		return "sunset " + orNone(deref(e.Value))
-	case e.Kind == did.KindReceiptRecovery:
-		return fmt.Sprintf("retires every receipt key at seq %d, authorizes %s", *e.LastSeq, signui.Fingerprint(deref(e.Key)))
-	case e.LastSeq != nil:
-		return fmt.Sprintf("retires %s at seq %d", signui.Fingerprint(deref(e.Key)), *e.LastSeq)
-	default:
-		return "authorizes " + signui.Fingerprint(deref(e.Key))
+	key, seq := keyName(e.Key), "no seq"
+	if e.LastSeq != nil {
+		seq = fmt.Sprintf("seq %d", *e.LastSeq)
 	}
+	switch e.Kind {
+	case did.KindSunset:
+		return "sunset " + orNone(deref(e.Value))
+	case did.KindReceiptRecovery:
+		return fmt.Sprintf("retires every receipt key at %s, authorizes %s", seq, key)
+	case did.KindReceiptKey, did.KindCheckpointKey, did.KindRootKey:
+		if e.LastSeq != nil {
+			return fmt.Sprintf("retires %s at %s", key, seq)
+		}
+		return "authorizes " + key
+	default:
+		return "unknown kind"
+	}
+}
+
+// keyName is the fingerprint of a key that an entry names. One that is not there has none.
+func keyName(key *string) string {
+	if deref(key) == "" {
+		return "no key"
+	}
+	return signui.Fingerprint(*key)
 }
