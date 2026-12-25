@@ -13,6 +13,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -102,9 +103,9 @@ const future = "2099-01-01T00:00:00Z"
 func TestSignShowsWhatChanges(t *testing.T) {
 	c := newCLI(t)
 	first := c.entries()[0].Entry
-	k1 := fingerprint(*first.Key)
-	root1 := fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", c.path("root-1.seed")).stdout))
-	root2 := fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", c.path("root-2.seed")).stdout))
+	k1 := signui.Fingerprint(*first.Key)
+	root1 := signui.Fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", c.path("root-1.seed")).stdout))
+	root2 := signui.Fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", c.path("root-2.seed")).stdout))
 	next, _ := c.newReceiptKey(0x22)
 
 	show := func(args ...string) (string, did.SignedEntry) {
@@ -123,14 +124,14 @@ func TestSignShowsWhatChanges(t *testing.T) {
 	}
 
 	text, e := show("--kind", "receiptKey", "--key", next)
-	for _, want := range []string{"local", "entry 2", "receiptKey", first.Hash(), fingerprint(next), "ML-DSA-65", "lastSeq", root1} {
+	for _, want := range []string{"local", "entry 2", "receiptKey", first.Hash(), signui.Fingerprint(next), "ML-DSA-65", "lastSeq", root1} {
 		assert.Contains(t, text, want)
 	}
 	before, after := sections(text)
 	assert.Contains(t, before, k1)
-	assert.NotContains(t, before, fingerprint(next))
+	assert.NotContains(t, before, signui.Fingerprint(next))
 	assert.Contains(t, after, k1)
-	assert.Contains(t, after, fingerprint(next))
+	assert.Contains(t, after, signui.Fingerprint(next))
 	assert.Contains(t, after, root2)
 	assert.Regexp(t, `(?m)^\* +receipt keys`, after)
 	assert.NotRegexp(t, `(?m)^\* +(pqSunset|root keys|checkpoint keys)`, after)
@@ -150,7 +151,7 @@ func TestSignShowsWhatChanges(t *testing.T) {
 	assert.Contains(t, before, k1)
 	assert.Contains(t, before, future)
 	assert.NotContains(t, after, k1)
-	assert.Contains(t, after, fingerprint(next))
+	assert.Contains(t, after, signui.Fingerprint(next))
 	assert.Contains(t, text, "41")
 	assert.Equal(t, int64(4), e.Entry.N)
 	assert.Equal(t, int64(41), *e.Entry.LastSeq)
@@ -164,7 +165,7 @@ func TestSignShowsWhatChanges(t *testing.T) {
 	checkpoint := seeded(t, mldsa.MLDSA65(), 0x33).DIDKey()
 	text, _ = show("--kind", "checkpointKey", "--key", checkpoint)
 	_, after = sections(text)
-	assert.Regexp(t, `(?m)^\* +checkpoint keys +`+fingerprint(checkpoint), after)
+	assert.Regexp(t, `(?m)^\* +checkpoint keys +`+signui.Fingerprint(checkpoint), after)
 
 	// Without the store there are things that nobody has checked.
 	for _, args := range [][]string{{"--kind", "receiptKey", "--key", *first.Key, "--last-seq", "41"}, {"--kind", "pqSunset", "--clear"}} {
@@ -313,7 +314,7 @@ func TestSignRefusals(t *testing.T) {
 
 	// A key that is no root signs nothing, and its name is told.
 	_, stranger := c.newReceiptKey(0x23)
-	name := fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", stranger).stdout))
+	name := signui.Fingerprint(strings.TrimSpace(c.ok("key", "--seed-file", stranger).stdout))
 	args := []string{"sign", "--entries", c.path("entries.json"), "--seed-file", stranger, "--yes", "--kind", "pqSunset", "--value", future}
 	for _, what := range [][]string{args, append(args[:len(args)-4:len(args)-4], "--kind", "rootKey", "--key", seeded(t, mldsa.MLDSA87(), 0x44).DIDKey())} {
 		r := c.refused("no root in force", what...)
@@ -385,8 +386,8 @@ func TestSignCosign(t *testing.T) {
 	path := c.file(r.stdout)
 
 	r = c.ok(c.cosignArgs(path)...)
-	assert.Contains(t, r.stderr, fingerprint(root3))
-	assert.Contains(t, r.stderr, fingerprint(half.Sigs[0].Root))
+	assert.Contains(t, r.stderr, signui.Fingerprint(root3))
+	assert.Contains(t, r.stderr, signui.Fingerprint(half.Sigs[0].Root))
 	assert.Contains(t, r.stderr, "In force after")
 	whole := decodeSigned(t, r.stdout)
 	assert.Equal(t, half.Entry, whole.Entry)
@@ -415,7 +416,7 @@ func TestSignCosign(t *testing.T) {
 	c.refused("number 2, the next one is 3", c.cosignArgs(path)...)
 	// The new root signs from here on.
 	stateAfter := c.ok(c.signArgs("--kind", "pqSunset", "--value", future)...).stderr
-	assert.Contains(t, stateAfter, fingerprint(root3))
+	assert.Contains(t, stateAfter, signui.Fingerprint(root3))
 }
 
 // A recovery says itself when it was signed and for which end of the log.
@@ -434,7 +435,7 @@ func TestSignRecovery(t *testing.T) {
 	assert.Contains(t, r.stderr, "stopped")
 	assert.Contains(t, r.stderr, *e.Entry.Value)
 	assert.Contains(t, r.stderr, "57")
-	assert.Contains(t, r.stderr, fingerprint(*c.entries()[0].Entry.Key))
+	assert.Contains(t, r.stderr, signui.Fingerprint(*c.entries()[0].Entry.Key))
 	r = c.ok(c.cosignArgs(c.file(r.stdout))...)
 	assert.Contains(t, r.stderr, "stopped")
 	c.list(r.stdout)

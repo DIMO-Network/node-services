@@ -86,6 +86,21 @@ func Frame(domain string, msg []byte) []byte {
 	return append(out, msg...)
 }
 
+// SignatureSize returns how many bytes a signature of alg has, before base64url:
+// ErrUnknownAlg if there is no such algorithm.
+func SignatureSize(alg string) (int, error) {
+	switch alg {
+	case AlgES256, AlgES256K:
+		return 2 * coordSize, nil
+	case AlgMLDSA65:
+		return mldsa.MLDSA65().SignatureSize(), nil
+	case AlgMLDSA87:
+		return mldsa.MLDSA87().SignatureSize(), nil
+	default:
+		return 0, fmt.Errorf("%w: %q", ErrUnknownAlg, alg)
+	}
+}
+
 // CheckSignature checks everything about a signature that needs no key: the
 // algorithm is known (ErrUnknownAlg), sig is canonical base64url
 // (ErrNonCanonical), it has the algorithm's length (ErrBadSignature), and an
@@ -96,16 +111,9 @@ func Frame(domain string, msg []byte) []byte {
 // could turn a stored signature into another valid one, and an operation into
 // another with a different CID.
 func CheckSignature(alg, sig string) ([]byte, error) {
-	var size int
-	switch alg {
-	case AlgES256, AlgES256K:
-		size = 2 * coordSize
-	case AlgMLDSA65:
-		size = mldsa.MLDSA65().SignatureSize()
-	case AlgMLDSA87:
-		size = mldsa.MLDSA87().SignatureSize()
-	default:
-		return nil, fmt.Errorf("%w: %q", ErrUnknownAlg, alg)
+	size, err := SignatureSize(alg)
+	if err != nil {
+		return nil, err
 	}
 	raw, err := b64url.Decode(sig)
 	if err != nil {

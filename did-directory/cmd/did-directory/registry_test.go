@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -110,7 +111,7 @@ func TestApplyRefusals(t *testing.T) {
 	_, other := c.newReceiptKey(0x22)
 	t.Setenv("RECEIPT_KEY_SEED_FILE", other)
 	r := c.refused("entry 1", "apply")
-	assert.Contains(t, r.stderr, fingerprint(*list[0].Entry.Key), "the key that it takes")
+	assert.Contains(t, r.stderr, signui.Fingerprint(*list[0].Entry.Key), "the key that it takes")
 	t.Setenv("RECEIPT_KEY_SEED_FILE", c.path("receipt.seed"))
 
 	t.Setenv("UPSTREAM_URL", "http://directory.example")
@@ -445,10 +446,10 @@ func TestStatus(t *testing.T) {
 	r = c.ok("status")
 	assert.Contains(t, r.stdout, "takes writes")
 	assert.Contains(t, r.stdout, c.entries()[1].Entry.Hash(), "the hashAtToN of a pin")
-	assert.Regexp(t, fingerprint(k1)+` +entry 1 +in force +`+strconv.FormatInt(last, 10)+`\b`, r.stdout, "the lastSeq of a retire")
-	assert.Regexp(t, fingerprint(next)+` +entry 2 +in force +`+strconv.FormatInt(head, 10)+`\b`, r.stdout)
-	assert.Regexp(t, `this process signs with +`+fingerprint(next), r.stdout)
-	assert.Contains(t, r.stdout, fingerprint(c.entries()[0].Sigs[0].Root))
+	assert.Regexp(t, signui.Fingerprint(k1)+` +entry 1 +in force +`+strconv.FormatInt(last, 10)+`\b`, r.stdout, "the lastSeq of a retire")
+	assert.Regexp(t, signui.Fingerprint(next)+` +entry 2 +in force +`+strconv.FormatInt(head, 10)+`\b`, r.stdout)
+	assert.Regexp(t, `this process signs with +`+signui.Fingerprint(next), r.stdout)
+	assert.Contains(t, r.stdout, signui.Fingerprint(c.entries()[0].Sigs[0].Root))
 
 	assert.Regexp(t, `CHECKPOINT KEY +AUTHORIZED BY +VALIDITY\nnone\n`, r.stdout)
 
@@ -461,8 +462,8 @@ func TestStatus(t *testing.T) {
 	c.ok("apply")
 	c.ok("freeze", "--reason", "drill")
 	r = c.ok("status")
-	assert.Regexp(t, fingerprint(old)+` +entry 5 +valid up to seq 6\n`+fingerprint(checkpoint)+` +entry 7 +in force\n`, r.stdout)
-	assert.Regexp(t, fingerprint(k1)+` +entry 1 +valid up to seq `+strconv.FormatInt(last, 10), r.stdout)
+	assert.Regexp(t, signui.Fingerprint(old)+` +entry 5 +valid up to seq 6\n`+signui.Fingerprint(checkpoint)+` +entry 7 +in force\n`, r.stdout)
+	assert.Regexp(t, signui.Fingerprint(k1)+` +entry 1 +valid up to seq `+strconv.FormatInt(last, 10), r.stdout)
 	assert.Regexp(t, `pqSunset +`+future, r.stdout)
 	assert.Regexp(t, `freeze +since .*drill`, r.stdout)
 

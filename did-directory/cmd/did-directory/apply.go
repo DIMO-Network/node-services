@@ -9,6 +9,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/rs/zerolog"
 )
@@ -107,7 +108,7 @@ func (t *registryTool) apply(ctx context.Context, args []string) error {
 	defer cancel()
 	if err := st.WriteReady(ctx); err != nil {
 		return fmt.Errorf("every entry of the list is stored, but a pod with these settings would take no writes: %w (this process signs with %s)",
-			err, fingerprint(key.DIDKey()))
+			err, signui.Fingerprint(key.DIDKey()))
 	}
 	return nil
 }
@@ -151,7 +152,7 @@ func (t *registryTool) hint(ctx context.Context, st store.Store, e *did.Registry
 	switch {
 	case errors.Is(refused, store.ErrReceiptKeyNotInForce):
 		return fmt.Sprintf("\nThis process signs with the receipt key %s. The receipt of entry %d must be by %s: run registry apply with that key.",
-			fingerprint(receiptKey), e.N, strings.Join(receiptKeysFor(e, state), " or "))
+			signui.Fingerprint(receiptKey), e.N, strings.Join(receiptKeysFor(e, state), " or "))
 	case errors.Is(refused, did.ErrSunsetChange):
 		return "\nNothing can undo a sunset that has passed. Take this entry out of the list, and sign those after it again."
 	case !errors.Is(refused, did.ErrRegistryEntry) || e.LastSeq == nil:
@@ -173,12 +174,12 @@ func (t *registryTool) hint(ctx context.Context, st store.Store, e *did.Registry
 // the entry after state.
 func receiptKeysFor(e *did.RegistryEntry, state *did.RegistryState) []string {
 	if e.SelfReceipted() {
-		return []string{fingerprint(*e.Key)}
+		return []string{signui.Fingerprint(*e.Key)}
 	}
 	var out []string
 	for _, k := range state.Keys() {
 		if k.Kind == did.KindReceiptKey && k.LastSeq == nil && (e.Key == nil || *e.Key != k.Key) {
-			out = append(out, fingerprint(k.Key))
+			out = append(out, signui.Fingerprint(k.Key))
 		}
 	}
 	return out

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,12 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/gofiber/fiber/v2"
 )
 
 // Validator decides whether the directory accepts an operation, without the
-// HTTP. It has two entry points, and every caller picks one:
+// HTTP. A process that stores operations picks one of two entry points:
 //
 //   - CheckSubmission is what POST /:did runs before it appends a new
 //     operation: every rule, the app profile (package app) and the car delete
@@ -129,7 +131,29 @@ func invalid(kind string, err error) *Rejection {
 // commitments open (did.CheckPQ). It returns a *Rejection for an operation the
 // directory refuses, and any other error for a store failure.
 func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time) (*Accepted, error) {
-	return v.check(ctx, didStr, op, at, sunset, true)
+	return v.check(ctx, didStr, op, at, sunset, true, did.Authorize)
+}
+
+// Preview says whether CheckSubmission would accept op once signer, a did:key, has
+// signed it: the same checks in the same order, all but the one of the signature
+// itself. A tool runs it before it signs. It returns only why not, and no Accepted:
+// nothing can be stored on the word of a preview.
+func (v *Validator) Preview(ctx context.Context, didStr string, op *did.UnsignedOperation, signer string, at time.Time, sunset *time.Time) error {
+	key, err := didkey.Decode(signer)
+	if err != nil {
+		return fmt.Errorf("the signer's key: %w", err)
+	}
+	size, err := didkey.SignatureSize(key.Algorithm())
+	if err != nil {
+		return err
+	}
+	// As long as the signature will be, and well formed. It verifies for no key.
+	blank := base64.RawURLEncoding.EncodeToString(make([]byte, size))
+	_, err = v.check(ctx, didStr, op.Signed(key.Algorithm(), blank), at, sunset, true,
+		func(ctx context.Context, heads did.HeadReader, head, op *did.Operation) (*did.Authorization, error) {
+			return did.AuthorizeSigner(ctx, heads, head, op, signer)
+		})
+	return err
 }
 
 // CheckReplay runs the checks stored history is held to on op, an operation
@@ -138,26 +162,30 @@ func (v *Validator) CheckSubmission(ctx context.Context, didStr string, op *did.
 // (did.ValidateAppProfile, did.ValidateDeleteMarker,
 // did.ValidateTransferMarker). Every post-quantum rule is in both.
 func (v *Validator) CheckReplay(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time) (*Accepted, error) {
-	return v.check(ctx, didStr, op, at, sunset, false)
+	return v.check(ctx, didStr, op, at, sunset, false, did.Authorize)
 }
 
+// authorizer finds out who signed an operation, and whether they may: did.Authorize,
+// but for a Preview.
+type authorizer func(ctx context.Context, heads did.HeadReader, head, op *did.Operation) (*did.Authorization, error)
+
 // check runs the checks; submission adds the rules for new operations.
-func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
+func (v *Validator) check(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool, signed authorizer) (*Accepted, error) {
 	exists, err := v.store.Exists(ctx, didStr)
 	if err != nil {
 		return nil, fmt.Errorf("check DID existence: %w", err)
 	}
 	if !exists {
-		return v.checkCreate(ctx, didStr, op, at, sunset, submission)
+		return v.checkCreate(ctx, didStr, op, at, sunset, submission, signed)
 	}
-	return v.checkUpdate(ctx, didStr, op, at, sunset, submission)
+	return v.checkUpdate(ctx, didStr, op, at, sunset, submission, signed)
 }
 
 // authorize checks that op's signer may make this change to head (nil for a
 // genesis) at the time at. It reads at most one row, the head of the controller
 // a controlReveal names.
-func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at time.Time, sunset *time.Time) (did.SignerClass, error) {
-	auth, err := did.Authorize(ctx, v.store, head, op)
+func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at time.Time, sunset *time.Time, signed authorizer) (did.SignerClass, error) {
+	auth, err := signed(ctx, v.store, head, op)
 	var unread *did.HeadError
 	if errors.As(err, &unread) {
 		return "", err
@@ -171,7 +199,7 @@ func (v *Validator) authorize(ctx context.Context, head, op *did.Operation, at t
 	return auth.Class, nil
 }
 
-func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
+func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool, signed authorizer) (*Accepted, error) {
 	if err := did.ValidateCreate(op, v.network); err != nil {
 		return nil, invalid("create", err)
 	}
@@ -197,7 +225,7 @@ func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Oper
 			"derived", derivedDID, "provided", didStr)
 	}
 
-	class, err := v.authorize(ctx, nil, op, at, sunset)
+	class, err := v.authorize(ctx, nil, op, at, sunset, signed)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +237,7 @@ func (v *Validator) checkCreate(ctx context.Context, didStr string, op *did.Oper
 	return &Accepted{Genesis: true, CID: cid, Class: class}, nil
 }
 
-func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool) (*Accepted, error) {
+func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Operation, at time.Time, sunset *time.Time, submission bool, signed authorizer) (*Accepted, error) {
 	if err := did.ValidateUpdate(op); err != nil {
 		return nil, invalid("update", err)
 	}
@@ -248,7 +276,7 @@ func (v *Validator) checkUpdate(ctx context.Context, didStr string, op *did.Oper
 		return nil, reject(fiber.StatusConflict, "prev CID does not match current head", "expected", head.CID)
 	}
 
-	class, err := v.authorize(ctx, &head.Operation, op, at, sunset)
+	class, err := v.authorize(ctx, &head.Operation, op, at, sunset, signed)
 	if err != nil {
 		return nil, err
 	}

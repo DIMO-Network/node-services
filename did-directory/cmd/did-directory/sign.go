@@ -12,6 +12,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
@@ -147,7 +148,7 @@ func (t *registryTool) sign(ctx context.Context, args []string) error {
 		return err
 	}
 	if !slices.Contains(log.before.Roots(), root.DIDKey()) {
-		return fmt.Errorf("the key %s is no root in force at entry %d", describeKey(root.DIDKey()), entry.Entry.N)
+		return fmt.Errorf("the key %s is no root in force at entry %d", signui.DescribeKey(root.DIDKey()), entry.Entry.N)
 	}
 	if slices.ContainsFunc(entry.Sigs, func(s did.RootSig) bool { return s.Root == root.DIDKey() }) {
 		return errors.New("this root signed it already: the second signature is by the other one")
@@ -398,7 +399,7 @@ func (t *registryTool) show(network, file string, log *signedLog, entry *did.Sig
 	if e.Key == nil {
 		t.row("key", "none")
 	} else {
-		t.row("key", "%s", describeKey(*e.Key))
+		t.row("key", "%s", signui.DescribeKey(*e.Key))
 	}
 	if e.LastSeq == nil {
 		t.row("lastSeq", "none")
@@ -406,9 +407,9 @@ func (t *registryTool) show(network, file string, log *signedLog, entry *did.Sig
 		t.row("lastSeq", "%d", *e.LastSeq)
 	}
 	for _, s := range entry.Sigs {
-		t.row("signed by", "root %s", describeKey(s.Root))
+		t.row("signed by", "root %s", signui.DescribeKey(s.Root))
 	}
-	t.row("signs now", "root %s", describeKey(root.DIDKey()))
+	t.row("signs now", "root %s", signui.DescribeKey(root.DIDKey()))
 
 	before, after := inForce(log.before), inForce(log.after)
 	t.note("\nIn force before it\n")
@@ -477,7 +478,7 @@ func inForce(s *did.RegistryState) []inForceLine {
 	list := func(keys []string) string {
 		names := make([]string, 0, len(keys))
 		for _, k := range keys {
-			names = append(names, fingerprint(k))
+			names = append(names, signui.Fingerprint(k))
 		}
 		return orNone(strings.Join(names, "  "))
 	}

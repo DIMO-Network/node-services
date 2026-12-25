@@ -212,3 +212,35 @@ func TestFindSalt(t *testing.T) {
 	assert.Zero(t, i)
 	assert.Empty(t, salt)
 }
+
+func TestNextIndex(t *testing.T) {
+	seed := seq(0, 32)
+	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seed)
+	commits := func(indexes ...uint32) []string {
+		out := []string{goldenCommit}
+		for _, i := range indexes {
+			c, err := Commit(didKey, DeriveSalt(seed, i))
+			require.NoError(t, err)
+			out = append(out, c)
+		}
+		return out
+	}
+	next := func(want uint32, commits []string) {
+		t.Helper()
+		i, ok := NextIndex(seed, didKey, commits)
+		assert.True(t, ok)
+		assert.Equal(t, want, i)
+	}
+	next(0, nil)
+	next(0, commits())
+	next(1, commits(0))
+	next(5, commits(4, 0)) // the ones between may have been used too
+	next(65535, commits(65534))
+
+	// FindSalt would not find the one after the last.
+	_, ok := NextIndex(seed, didKey, commits(65535))
+	assert.False(t, ok)
+	// Nor is there one for a key that can't be committed to.
+	_, ok = NextIndex(seed, "did:key:zNone", nil)
+	assert.False(t, ok)
+}

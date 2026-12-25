@@ -1,20 +1,17 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/kmssigner"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -60,11 +57,9 @@ type registryTool struct {
 }
 
 func newRegistryTool() *registryTool {
-	// Not a pipe and not a file. /dev/null passes for a terminal and then gives no
-	// answer, which is a no.
-	info, err := os.Stdin.Stat()
+	prompt := signui.Stdin(os.Stderr)
 	return &registryTool{
-		stdin: os.Stdin, terminal: err == nil && info.Mode()&os.ModeCharDevice != 0,
+		stdin: prompt.In, terminal: prompt.Terminal,
 		stdout: os.Stdout, stderr: os.Stderr, now: time.Now,
 		kms: func(ctx context.Context, region string) (kmsAPI, error) { return awsKMS(ctx, region) },
 	}
@@ -164,51 +159,9 @@ func parse(fs *flag.FlagSet, args []string) (map[string]bool, error) {
 	return set, nil
 }
 
-// confirm has a person agree to what stands on stderr. yes is the --yes flag,
-// which stands for the answer where there is no terminal. A pipe does not: what it
-// sends may have been meant for something else.
+// confirm has a person agree to what stands on stderr. yes is the --yes flag.
 func (t *registryTool) confirm(yes bool, question string) error {
-	if yes {
-		return nil
-	}
-	if !t.terminal {
-		return errors.New("not confirmed, and nothing was done: run it on a terminal, or read the above and add --yes")
-	}
-	t.note("%s Type yes to go on: ", question)
-	answer, err := bufio.NewReader(t.stdin).ReadString('\n')
-	if err != nil {
-		t.note("\n") // Nobody pressed return.
-	}
-	switch strings.TrimSpace(answer) {
-	case "yes":
-		return nil
-	case "":
-		return errors.New("not confirmed, and nothing was done: where nobody can answer, read the above and add --yes")
-	default:
-		return errors.New("not confirmed, and nothing was done")
-	}
-}
-
-// fingerprint names a key in what a person reads and compares: the first 80 bits
-// of the SHA-256 of its did:key, which is thousands of characters long.
-func fingerprint(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	h := hex.EncodeToString(sum[:10])
-	return strings.Join([]string{h[:4], h[4:8], h[8:12], h[12:16], h[16:]}, "-")
-}
-
-// describeKey is a key's fingerprint, its algorithm, and enough of the did:key to
-// find it in a file.
-func describeKey(key string) string {
-	alg := "no valid key"
-	if pub, err := didkey.Decode(key); err == nil {
-		alg = pub.Algorithm()
-	}
-	short := key
-	if len(key) > 40 {
-		short = key[:16] + "..." + key[len(key)-12:]
-	}
-	return fmt.Sprintf("%s  (%s, %s)", fingerprint(key), alg, short)
+	return signui.Prompt{In: t.stdin, Terminal: t.terminal, Out: t.stderr}.Confirm(yes, question)
 }
 
 // rootSigner opens the root key that --kms-key or --seed-file names.
@@ -271,7 +224,7 @@ func (t *registryTool) key(ctx context.Context, args []string) error {
 			return errors.New("no key is named: give --kms-key or --seed-file, or set RECEIPT_KEY_KMS_CIPHERTEXT or RECEIPT_KEY_SEED_FILE")
 		}
 	}
-	t.note("%s, %s, fingerprint %s\n", what, key.Algorithm(), fingerprint(key.DIDKey()))
+	t.note("%s, %s, fingerprint %s\n", what, key.Algorithm(), signui.Fingerprint(key.DIDKey()))
 	_, err = fmt.Fprintln(t.stdout, key.DIDKey())
 	return err
 }

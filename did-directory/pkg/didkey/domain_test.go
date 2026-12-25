@@ -255,7 +255,12 @@ func TestCheckSignature(t *testing.T) {
 	}
 
 	sizes := map[string]int{AlgES256: 64, AlgES256K: 64, AlgMLDSA65: 3309, AlgMLDSA87: 4627}
+	_, err := SignatureSize("ML-DSA-44")
+	assert.ErrorIs(t, err, ErrUnknownAlg)
 	for alg, size := range sizes {
+		n, err := SignatureSize(alg)
+		require.NoError(t, err, alg)
+		assert.Equal(t, size, n, alg)
 		raw := make([]byte, size)
 		raw[0], raw[size-1] = 1, 1
 		got, err := CheckSignature(alg, encodeSig(raw))

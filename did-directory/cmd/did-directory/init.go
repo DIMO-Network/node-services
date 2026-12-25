@@ -15,6 +15,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
@@ -144,8 +145,8 @@ func (t *registryTool) makeRegistry(ctx context.Context, network, dir string) (e
   %-13s secret: receipt key %s, for RECEIPT_KEY_SEED_FILE
   %-13s both root keys, for REGISTRY_ROOT_KEYS_FILE
   %-13s entry 1, which authorizes the receipt key, for REGISTRY_ENTRIES_FILE
-`, network, dir, root1File, fingerprint(roots[0].DIDKey()), root2File, fingerprint(roots[1].DIDKey()),
-		receiptFile, fingerprint(receiptKey), rootsFile, entriesFile)
+`, network, dir, root1File, signui.Fingerprint(roots[0].DIDKey()), root2File, signui.Fingerprint(roots[1].DIDKey()),
+		receiptFile, signui.Fingerprint(receiptKey), rootsFile, entriesFile)
 }
 
 // writeNew writes a file that must not be there yet.

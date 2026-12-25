@@ -503,6 +503,48 @@ func (f *pqVectors) checkRecords(t *testing.T, c *pqVector) {
 var pqBadSignatures = []string{"alg-unknown", "alg-missing", "ecdsa-unframed", "mldsa-signin-context", "mldsa-empty-context",
 	"sig-length-wrong", "ecdsa-high-s", "sig-padding-bits", "sig-crlf"}
 
+// Preview says of an operation that nobody has signed yet just what a submission
+// comes to once that key has, whoever's key it is: for the last operation of every
+// case, and for its signer as well as for a classical and a post-quantum key that
+// often may not sign.
+func TestPreviewIsTheSubmissionsAnswer(t *testing.T) {
+	f := readPQVectors(t)
+	ctx := context.Background()
+	for i := range f.Cases {
+		c := &f.Cases[i]
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			s, r := f.submitted(t, c), c.last()
+			s.setClock(t, r.CreatedAt)
+			text, raw := r.text(t)
+			if raw {
+				return // Nobody could hand it to Preview.
+			}
+			op, err := did.DecodeOperation(text)
+			require.NoError(t, err)
+			registry, err := s.Registry(ctx)
+			require.NoError(t, err)
+			v := handlers.NewValidator(s, s.network, 0)
+			for _, name := range []string{r.Signer, "wallet", "PQ-B"} {
+				signer := f.signers[name]
+				signed, err := operation.Sign(ctx, signer, op.ToUnsigned())
+				require.NoError(t, err)
+				d := r.DID
+				if op.Prev == nil {
+					d, err = did.DeriveFromGenesis(signed) // It hashes the alg.
+					require.NoError(t, err)
+				}
+				_, submitted := v.CheckSubmission(ctx, d, signed, s.clock, registry.Sunset())
+				unsigned := op.ToUnsigned()
+				unsigned.AlsoKnownAs = signed.AlsoKnownAs // Sign writes null as [].
+				previewed := v.Preview(ctx, d, unsigned, signer.DIDKey(), s.clock, registry.Sunset())
+				assert.Equal(t, submitted == nil, previewed == nil, "%s: %v, and in the preview %v", name, submitted, previewed)
+				assert.Equal(t, namesOf(submitted), namesOf(previewed), "%s: %v, and in the preview %v", name, submitted, previewed)
+			}
+		})
+	}
+}
+
 // The committed file is what the generator writes (make vectors).
 func TestPQVectorsUpToDate(t *testing.T) {
 	want, err := os.ReadFile(pqVectorsPath)

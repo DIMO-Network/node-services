@@ -10,6 +10,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 )
 
@@ -189,7 +190,7 @@ func (t *registryTool) status(ctx context.Context, args []string) error {
 					continue
 				}
 				found = true
-				cells := []string{fingerprint(k.Key), fmt.Sprintf("entry %d", k.N), "in force"}
+				cells := []string{signui.Fingerprint(k.Key), fmt.Sprintf("entry %d", k.N), "in force"}
 				if k.LastSeq != nil {
 					cells[2] = fmt.Sprintf("valid up to seq %d", *k.LastSeq)
 				}
@@ -207,12 +208,12 @@ func (t *registryTool) status(ctx context.Context, args []string) error {
 		}
 		part(fmt.Sprintf("ROOT KEYS THAT MAY SIGN ENTRY %d", v.State.N()+1))
 		for _, root := range v.State.Roots() {
-			row(fingerprint(root))
+			row(signui.Fingerprint(root))
 		}
 	} else {
 		for _, rec := range v.Entries {
 			if signed, ok := v.Signed[rec.Entry.Entry.N]; ok {
-				row(fingerprint(deref(rec.Entry.Entry.Key)), fmt.Sprintf("entry %d", rec.Entry.Entry.N), "not known", fmt.Sprint(signed))
+				row(signui.Fingerprint(deref(rec.Entry.Entry.Key)), fmt.Sprintf("entry %d", rec.Entry.Entry.N), "not known", fmt.Sprint(signed))
 			}
 		}
 	}
@@ -243,9 +244,9 @@ func describeSigner(key string, state *did.RegistryState) string {
 	}
 	// A key is valid at every seq that is still to come, or at none.
 	if n, ok := state.ReceiptKeyN(key, math.MaxInt64); ok {
-		return fmt.Sprintf("%s, which entry %d authorized", fingerprint(key), n)
+		return fmt.Sprintf("%s, which entry %d authorized", signui.Fingerprint(key), n)
 	}
-	return fingerprint(key) + ", which is not in force"
+	return signui.Fingerprint(key) + ", which is not in force"
 }
 
 // describeWrites says whether a pod with cfg's settings writes to v.
@@ -271,10 +272,10 @@ func summary(e *did.RegistryEntry) string {
 	case e.Kind == did.KindSunset:
 		return "sunset " + orNone(deref(e.Value))
 	case e.Kind == did.KindReceiptRecovery:
-		return fmt.Sprintf("retires every receipt key at seq %d, authorizes %s", *e.LastSeq, fingerprint(deref(e.Key)))
+		return fmt.Sprintf("retires every receipt key at seq %d, authorizes %s", *e.LastSeq, signui.Fingerprint(deref(e.Key)))
 	case e.LastSeq != nil:
-		return fmt.Sprintf("retires %s at seq %d", fingerprint(deref(e.Key)), *e.LastSeq)
+		return fmt.Sprintf("retires %s at seq %d", signui.Fingerprint(deref(e.Key)), *e.LastSeq)
 	default:
-		return "authorizes " + fingerprint(deref(e.Key))
+		return "authorizes " + signui.Fingerprint(deref(e.Key))
 	}
 }

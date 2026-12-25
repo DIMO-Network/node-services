@@ -186,6 +186,32 @@ type Authorization struct {
 //
 // It says nothing about time: CheckPQ must accept the class as well.
 func Authorize(ctx context.Context, heads HeadReader, head, op *Operation) (*Authorization, error) {
+	return authorize(ctx, heads, head, op, func(keys []string) (*didkey.PublicKey, error) {
+		return VerifyOperationSignature(op, keys)
+	})
+}
+
+// AuthorizeSigner is what Authorize will say of op once signer, a did:key, has
+// signed it. op.Alg must be the signer's. It is for the tool that signs, which asks
+// before it does. That op has the signature is not checked, so nothing may be stored
+// on its word.
+func AuthorizeSigner(ctx context.Context, heads HeadReader, head, op *Operation, signer string) (*Authorization, error) {
+	return authorize(ctx, heads, head, op, func(keys []string) (*didkey.PublicKey, error) {
+		if slices.Contains(keys, signer) { // A did:key has one spelling.
+			return didkey.Decode(signer)
+		}
+		for _, key := range keys {
+			if k, err := didkey.Decode(key); err == nil && k.Algorithm() == op.Alg {
+				return nil, fmt.Errorf("the signer's is none of the authorized %s keys: %w", op.Alg, ErrBadSignature)
+			}
+		}
+		return nil, fmt.Errorf("%w: %s", ErrNoKeyForAlg, op.Alg)
+	})
+}
+
+// authorize is Authorize, with signed for finding the key that signed op among those
+// that may.
+func authorize(ctx context.Context, heads HeadReader, head, op *Operation, signed func(keys []string) (*didkey.PublicKey, error)) (*Authorization, error) {
 	keys, revealed, err := AuthorizedKeys(ctx, heads, head, op)
 	if err != nil {
 		return nil, err
@@ -195,7 +221,7 @@ func Authorize(ctx context.Context, heads HeadReader, head, op *Operation) (*Aut
 	if head != nil && !revealed && StateOf(head) == StateLocked && isClassicalAlg(op.Alg) {
 		return nil, ErrClassicalOnLocked
 	}
-	key, err := VerifyOperationSignature(op, keys)
+	key, err := signed(keys)
 	if err != nil {
 		return nil, err
 	}

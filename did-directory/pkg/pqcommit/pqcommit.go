@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 
 	"github.com/multiformats/go-multibase"
 	"github.com/multiformats/go-multihash"
@@ -41,7 +42,7 @@ const (
 	SaltLen = 32
 )
 
-// saltIndexes is how many derived salts FindSalt tries.
+// saltIndexes is how many derived salts FindSalt and NextIndex try.
 const saltIndexes = 1 << 16
 
 // ErrBadPQCommit means a pqCommits list is not one the registry accepts.
@@ -173,25 +174,49 @@ func DeriveSalt(seed []byte, i uint32) string {
 // FindSalt returns the first i from 0 to 65535 whose derived salt, with didKey,
 // opens one of commits, and that salt. ok is false when none does.
 func FindSalt(seed []byte, didKey string, commits []string) (i uint32, salt string, ok bool) {
-	// Decoded once: expanding an ML-DSA key 65,536 times would take seconds.
-	multikey, err := multikeyOf(didKey)
-	if err != nil || len(commits) == 0 {
-		return 0, "", false
-	}
-	want := make(map[string]bool, len(commits))
-	for _, c := range commits {
-		want[c] = true
-	}
-	for i := range uint32(saltIndexes) {
-		salt := DeriveSalt(seed, i)
-		// DeriveSalt's own output always decodes.
-		raw, err := base64.RawURLEncoding.DecodeString(salt)
-		if err != nil {
-			panic("pqcommit: derived salt: " + err.Error())
-		}
-		if want[commit(multikey, raw)] {
-			return i, salt, true
-		}
+	for i, salt := range derived(seed, didKey, commits) {
+		return i, salt, true
 	}
 	return 0, "", false
+}
+
+// NextIndex returns the index for the seed's next commitment: the one after the last
+// from 0 to 65535 whose derived salt, with didKey, opens one of commits. Those must be
+// all that the DID has ever had, for a salt that is used twice makes the same
+// commitment again. ok is false when FindSalt would not find the next one.
+func NextIndex(seed []byte, didKey string, commits []string) (i uint32, ok bool) {
+	if _, err := multikeyOf(didKey); err != nil {
+		return 0, false
+	}
+	for used := range derived(seed, didKey, commits) {
+		i = used + 1
+	}
+	return i, i < saltIndexes
+}
+
+// derived ranges over the indexes from 0 to 65535, in order, whose derived salts open
+// one of commits with didKey, and over those salts.
+func derived(seed []byte, didKey string, commits []string) iter.Seq2[uint32, string] {
+	return func(yield func(uint32, string) bool) {
+		// Decoded once: expanding an ML-DSA key 65,536 times would take seconds.
+		multikey, err := multikeyOf(didKey)
+		if err != nil || len(commits) == 0 {
+			return
+		}
+		want := make(map[string]bool, len(commits))
+		for _, c := range commits {
+			want[c] = true
+		}
+		for i := range uint32(saltIndexes) {
+			salt := DeriveSalt(seed, i)
+			// DeriveSalt's own output always decodes.
+			raw, err := base64.RawURLEncoding.DecodeString(salt)
+			if err != nil {
+				panic("pqcommit: derived salt: " + err.Error())
+			}
+			if want[commit(multikey, raw)] && !yield(i, salt) {
+				return
+			}
+		}
+	}
 }
