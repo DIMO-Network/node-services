@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/multiformats/go-multicodec"
 )
 
@@ -34,16 +31,6 @@ func newFileSignerK1() (*fileSigner, error) {
 		return nil, fmt.Errorf("generate key: %w", err)
 	}
 	return newK1FileSigner(k), nil
-}
-
-// signSecp256k1 is dimocrypto.SignOperation for a secp256k1 key: base64url r||s
-// over the SHA-256 of data, each half 32 bytes.
-func signSecp256k1(k *secp256k1.PrivateKey, data []byte) string {
-	h := sha256.Sum256(data)
-	sig := dcrecdsa.Sign(k, h[:])
-	r, s := sig.R(), sig.S()
-	rb, sb := r.Bytes(), s.Bytes()
-	return base64.RawURLEncoding.EncodeToString(append(rb[:], sb[:]...))
 }
 
 // saveSigner stores a keystore signer's key as the DID's key.

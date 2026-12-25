@@ -112,8 +112,8 @@ func Sign(ctx context.Context, s didkey.Signer, u *Unsigned) (*Operation, error)
 func Decode(data []byte) (*Operation, error) { return did.DecodeOperation(data) }
 
 // SignBytes signs data as a JWS does: ECDSA over its SHA-256, base64url r||s,
-// with no domain. It is for ES256 JWS signing inputs and today's sign-in
-// challenges. An operation is signed by Sign.
+// with no domain. It is for ES256 JWS signing inputs. An operation is signed by
+// Sign, and a sign-in challenge by package signin, each under its own domain.
 func SignBytes(key *ecdsa.PrivateKey, data []byte) (string, error) {
 	return dimocrypto.SignOperation(key, data)
 }

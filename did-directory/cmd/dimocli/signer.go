@@ -8,24 +8,15 @@ import (
 	"fmt"
 	"os"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// opSigner signs DID operations and custody acceptances. The file keystore and
-// Turnkey both implement it, so a command doesn't care where the key lives.
+// opSigner signs DID operations, custody acceptances and dauth's sign-in
+// challenges. The file keystore and Turnkey both implement it, so a command
+// doesn't care where the key lives.
 type opSigner = didkey.Signer
-
-// rootSigner is an opSigner that can also sign in to dauth with the key.
-type rootSigner interface {
-	opSigner
-	// SignChallenge signs dauth's challenge: base64url r||s over the SHA-256 of
-	// text itself. Package signin names no domain, so SignDomain can't make
-	// this signature.
-	SignChallenge(ctx context.Context, text []byte) (string, error)
-}
 
 // fileSigner signs with a key from the local keystore: key, a P-256 key, or
 // k1, a secp256k1 org root.
@@ -54,13 +45,6 @@ func newFileSignerNew() (*fileSigner, error) {
 		return nil, err
 	}
 	return newFileSigner(key)
-}
-
-func (s *fileSigner) SignChallenge(_ context.Context, text []byte) (string, error) {
-	if s.k1 != nil {
-		return signSecp256k1(s.k1, text), nil
-	}
-	return dimocrypto.SignOperation(s.key, text)
 }
 
 // signPurpose is what a resolved signer is about to authorize.
@@ -214,7 +198,7 @@ func (t *turnkeyFlags) existingSigner(ctx context.Context, didKey string) (*turn
 
 // resolveSigner returns the signer for an existing DID's current rotation key:
 // a Turnkey account when Turnkey flags are set, else the keystore key.
-func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (rootSigner, error) {
+func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current *did.Operation, purpose signPurpose) (opSigner, error) {
 	if !tk.enabled() {
 		s, err := loadSigner(didStr)
 		if err != nil {

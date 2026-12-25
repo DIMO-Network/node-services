@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,6 +62,21 @@ func TestCustodyAcceptanceV2_RoundTrip(t *testing.T) {
 	assert.Error(t, verifyCustodyProofV2(key, v1, carDID, "did:dimo:second", 4, custodyKindMove, commitment))
 }
 
+// signBare signs text itself, with no domain, as acceptances once were.
+func signBare(t *testing.T, s *fileSigner, text []byte) string {
+	t.Helper()
+	if s.k1 != nil {
+		h := sha256.Sum256(text)
+		sig := dcrecdsa.Sign(s.k1, h[:])
+		r, v := sig.R(), sig.S()
+		rb, sb := r.Bytes(), v.Bytes()
+		return base64.RawURLEncoding.EncodeToString(append(rb[:], sb[:]...))
+	}
+	sig, err := dimocrypto.SignOperation(s.key, text)
+	require.NoError(t, err)
+	return sig
+}
+
 // Both acceptances are signatures under did:dimo/custody/v1 over their text,
 // which stays as it was. One over the bare text, or under another purpose, is
 // refused, on a P-256 and on a secp256k1 key.
@@ -89,8 +108,7 @@ func TestCustodyProofsAreFramed(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, c.check(framed))
 
-			bare, err := s.SignChallenge(context.Background(), c.text)
-			require.NoError(t, err)
+			bare := signBare(t, s, c.text)
 			require.NoError(t, pub.Verify(c.text, bare), "a good signature, over the bare text")
 			assert.Error(t, c.check(bare), s.Algorithm())
 			asOp, err := s.SignDomain(context.Background(), didkey.DomainOp, c.text)

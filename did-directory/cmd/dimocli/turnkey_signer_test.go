@@ -277,14 +277,10 @@ func TestTurnkeyPayloadIsHexOfTheFrame(t *testing.T) {
 	require.NoError(t, err, "the high s came out low")
 	verifyOp(t, sg.DIDKey(), op)
 
-	// A sign-in is over the text itself until package signin frames it.
 	text := []byte("dauth.test wants you to sign in")
-	sig, err := sg.SignChallenge(context.Background(), text)
+	_, err = sg.SignDomain(context.Background(), didkey.DomainSignIn, text)
 	require.NoError(t, err)
-	assert.Equal(t, hex.EncodeToString(text), sent["payload"])
-	pub, err := didkey.Decode(sg.DIDKey())
-	require.NoError(t, err)
-	assert.NoError(t, pub.Verify(text, sig))
+	assert.Equal(t, "0012"+hex.EncodeToString([]byte("did:dimo/signin/v1"))+hex.EncodeToString(text), sent["payload"])
 
 	_, err = sg.SignDomain(context.Background(), "", text)
 	assert.Error(t, err, "an empty domain is no domain")
@@ -298,8 +294,6 @@ func TestTurnkeySigner_ChecksTheAnswer(t *testing.T) {
 	require.NoError(t, err)
 	f.keys[f.accounts[0].Address] = f.keys[f.accounts[1].Address]
 	_, err = sg.SignDomain(context.Background(), didkey.DomainOp, []byte("{}"))
-	assert.ErrorIs(t, err, didkey.ErrBadSignature)
-	_, err = sg.SignChallenge(context.Background(), []byte("text"))
 	assert.ErrorIs(t, err, didkey.ErrBadSignature)
 }
 

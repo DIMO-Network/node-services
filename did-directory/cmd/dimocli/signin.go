@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
@@ -116,7 +115,7 @@ func signInKeystore(ctx context.Context, dauth, didStr, key string, aud []string
 // storing one on the first sign-in; it returns that key with the token. Every
 // token is bound to the same key, so dimocli dpop proves any of them, as it
 // does for a keystore P-256 root.
-func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, signer didkey.Signer) (string, int, *ecdsa.PrivateKey, error) {
+func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, signer opSigner) (string, int, *ecdsa.PrivateKey, error) {
 	dpopKey, err := LoadDPoPKey(didStr)
 	fresh := errors.Is(err, os.ErrNotExist)
 	switch {

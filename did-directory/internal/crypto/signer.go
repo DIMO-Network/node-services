@@ -11,8 +11,8 @@ import (
 // SignOperation signs the given data bytes with the private key using ECDSA-SHA256.
 // Returns a base64url-encoded signature (r || s, each 32 bytes zero-padded).
 //
-// This is the form of a JWS, a sign-in challenge and a repository commit, with
-// no domain. A DID operation is signed by operation.Sign instead.
+// This is the form of an ES256 JWS, with no domain. Everything else a DID's key
+// signs is signed by a didkey.Signer, under a domain that says what it is for.
 func SignOperation(key *ecdsa.PrivateKey, data []byte) (string, error) {
 	hash := sha256.Sum256(data)
 

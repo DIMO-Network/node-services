@@ -80,19 +80,7 @@ func (s *turnkeySigner) SignDomain(ctx context.Context, domain string, msg []byt
 	if err := didkey.CheckDomain(domain); err != nil {
 		return "", err
 	}
-	return s.sign(ctx, didkey.Frame(domain, msg), func(pub *didkey.PublicKey, sig string) error {
-		return pub.VerifyDomain(domain, msg, sig)
-	})
-}
-
-func (s *turnkeySigner) SignChallenge(ctx context.Context, text []byte) (string, error) {
-	return s.sign(ctx, text, func(pub *didkey.PublicKey, sig string) error { return pub.Verify(text, sig) })
-}
-
-// sign has Turnkey sign the SHA-256 of payload, puts the answer in the low-S
-// form the directory takes, and runs verify on it with the account's key.
-func (s *turnkeySigner) sign(ctx context.Context, payload []byte, verify func(*didkey.PublicKey, string) error) (string, error) {
-	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, payload)
+	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, didkey.Frame(domain, msg))
 	if err != nil {
 		return "", err
 	}
@@ -100,6 +88,7 @@ func (s *turnkeySigner) sign(ctx context.Context, payload []byte, verify func(*d
 	if err != nil {
 		return "", err
 	}
+	// Turnkey may answer with either s, and a verifier takes only the low one.
 	if raw, err = didkey.NormalizeLowS(didkey.AlgES256K, raw); err != nil {
 		return "", err
 	}
@@ -108,7 +97,7 @@ func (s *turnkeySigner) sign(ctx context.Context, payload []byte, verify func(*d
 	if err != nil {
 		return "", err
 	}
-	if err := verify(pub, sig); err != nil {
+	if err := pub.VerifyDomain(domain, msg, sig); err != nil {
 		return "", fmt.Errorf("Turnkey signature failed verification against %s: %w", s.didKey, err)
 	}
 	return sig, nil
