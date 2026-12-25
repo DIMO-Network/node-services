@@ -42,7 +42,7 @@ func (r *fakeFailureRepo) ResetTriggerFailureCounts(context.Context, []*models.T
 	return nil
 }
 
-func (r *fakeFailureRepo) IncrementTriggerFailureCount(context.Context, *models.Trigger, time.Time, error, int) error {
+func (r *fakeFailureRepo) IncrementTriggerFailureCount(context.Context, *models.Trigger, error, int) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.increments++

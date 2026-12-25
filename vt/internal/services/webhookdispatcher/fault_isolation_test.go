@@ -153,7 +153,7 @@ func (s pathSender) SendWebhookBody(_ context.Context, t *models.Trigger, _ []by
 type failureRepo struct{ failed map[string]int }
 
 func (r *failureRepo) ResetTriggerFailureCounts(context.Context, []*models.Trigger) error { return nil }
-func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ time.Time, _ error, _ int) error {
+func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ error, _ int) error {
 	r.failed[t.ID]++
 	return nil
 }

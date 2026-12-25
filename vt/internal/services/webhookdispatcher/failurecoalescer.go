@@ -34,22 +34,17 @@ type failureCoalescer struct {
 	log           zerolog.Logger
 
 	mu      sync.Mutex
-	pending map[string]*pendingFailure
+	pending map[string]*pendingFailure // by GateKey: the repository counts no failure from before a change
 
 	stop chan struct{}
 	done chan struct{}
 }
 
-// pendingKey keeps the outcomes at a webhook's old target URL apart from those
-// at its new one: the repository writes only the latter.
-func pendingKey(trigger *models.Trigger) string { return trigger.ID + " " + trigger.TargetURI }
-
 type pendingFailure struct {
 	trigger *models.Trigger
-	// reset: a delivery succeeded, and failed is when those began that failed
-	// after it.
+	// reset: a delivery succeeded, and failed is how many failed after it.
 	reset  bool
-	failed []time.Time
+	failed int
 	reason error
 }
 
@@ -104,18 +99,18 @@ func (c *failureCoalescer) Close() {
 // retained as "most recent" for the eventual UPDATE; older reasons in the
 // same window are discarded. This keeps the in-memory map tiny while still
 // surfacing the latest failure cause when the circuit eventually opens.
-func (c *failureCoalescer) Record(trigger *models.Trigger, began time.Time, reason error) {
+func (c *failureCoalescer) Record(trigger *models.Trigger, reason error) {
 	if trigger == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p, ok := c.pending[pendingKey(trigger)]
+	p, ok := c.pending[GateKey(trigger)]
 	if !ok {
 		p = &pendingFailure{trigger: trigger}
-		c.pending[pendingKey(trigger)] = p
+		c.pending[GateKey(trigger)] = p
 	}
-	p.failed = append(p.failed, began)
+	p.failed++
 	p.reason = reason
 }
 
@@ -125,7 +120,7 @@ func (c *failureCoalescer) Record(trigger *models.Trigger, began time.Time, reas
 func (c *failureCoalescer) RecordSuccess(trigger *models.Trigger) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.pending[pendingKey(trigger)] = &pendingFailure{trigger: trigger, reset: true}
+	c.pending[GateKey(trigger)] = &pendingFailure{trigger: trigger, reset: true}
 }
 
 func (c *failureCoalescer) flush(ctx context.Context) {
@@ -157,8 +152,8 @@ func (c *failureCoalescer) flush(ctx context.Context) {
 		// and amortise the row-lock contention. A future optimisation
 		// could add a repo method that takes a delta and applies it in
 		// one statement; for now we keep the existing interface.
-		for _, began := range p.failed {
-			if err := c.repo.IncrementTriggerFailureCount(ctx, p.trigger, began, p.reason, c.maxFailures); err != nil {
+		for range p.failed {
+			if err := c.repo.IncrementTriggerFailureCount(ctx, p.trigger, p.reason, c.maxFailures); err != nil {
 				c.log.Error().Err(err).Str("triggerId", p.trigger.ID).Msg("failurecoalescer: increment failed")
 				break
 			}

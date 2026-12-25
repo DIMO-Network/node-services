@@ -33,6 +33,6 @@ func TestAnOwnerThatIsBusy(t *testing.T) {
 			require.Equal(t, http.StatusTooManyRequests, rich.Code, name)
 		}
 		// What became of a delivery is written all the same.
-		return repo.IncrementTriggerFailureCount(ctx, hook, time.Now(), errors.New("down"), 5)
+		return repo.IncrementTriggerFailureCount(ctx, hook, errors.New("down"), 5)
 	}))
 }

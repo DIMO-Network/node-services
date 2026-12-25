@@ -337,7 +337,7 @@ PUT /v1/webhooks/{webhookId}
 {"status": "enabled"}
 ```
 
-What the vehicles sent while it was off is not delivered afterwards: read it from the node's query service. **vt tells nobody that a webhook is off.** `GET /v1/webhooks` shows the `status` and `failureCount` of each of yours, so an app that depends on its webhooks asks for them regularly. A `PUT` without `status` changes what it names, but leaves a webhook that is off as it is. Calls that began before a `PUT` no longer count when they fail.
+What the vehicles sent while it was off is not delivered afterwards: read it from the node's query service. **vt tells nobody that a webhook is off.** `GET /v1/webhooks` shows the `status` and `failureCount` of each of yours, so an app that depends on its webhooks asks for them regularly. A `PUT` without `status` changes what it names, but leaves a webhook that is off as it is. Calls that still went by the webhook as it was before a change, as some do for a few seconds after it, don't count when they fail.
 
 ### Checking the Signature
 

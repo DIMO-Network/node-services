@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/aarondl/sqlboiler/v4/queries/qm"
@@ -69,12 +68,13 @@ func (r *Repository) ResetTriggerFailureCounts(ctx context.Context, triggers []*
 // FailureCount; once failed, the trigger is dropped from the cache on the
 // next refresh.
 //
-// A delivery that began before the owner last changed the webhook isn't counted: it
-// says nothing about what is there now.
-func (r *Repository) IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, began time.Time, failureReason error, maxFailureCount int) error {
+// A delivery that went by the webhook as it was before its owner last changed it isn't
+// counted, whenever it began: it says nothing about what is there now. A replica goes
+// by the old row for some seconds after a change, and signs with the old secret.
+func (r *Repository) IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, failureReason error, maxFailureCount int) error {
 	failed := false
 	err := r.updateTrigger(ctx, trigger.ID, trigger.OwnerDid, func(row *models.Trigger) bool {
-		if row.TargetURI != trigger.TargetURI || row.Status != StatusEnabled || began.Before(row.UpdatedAt) {
+		if !row.UpdatedAt.Equal(trigger.UpdatedAt) || row.Status != StatusEnabled {
 			return false
 		}
 		row.FailureCount++

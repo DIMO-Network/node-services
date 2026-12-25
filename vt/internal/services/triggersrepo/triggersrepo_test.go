@@ -1668,7 +1668,7 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 	t.Run("successful failure increment", func(t *testing.T) {
 		trigger := createTestTriggerWithFailures(t, repo, ctx, 2, StatusEnabled)
 
-		err := repo.IncrementTriggerFailureCount(ctx, trigger, time.Now(), errors.New("webhook timeout"), 5)
+		err := repo.IncrementTriggerFailureCount(ctx, trigger, errors.New("webhook timeout"), 5)
 		require.NoError(t, err)
 
 		// Verify failure count incremented
@@ -1681,7 +1681,7 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 	t.Run("disable webhook when reaching failure threshold", func(t *testing.T) {
 		trigger := createTestTriggerWithFailures(t, repo, ctx, 4, StatusEnabled)
 
-		err := repo.IncrementTriggerFailureCount(ctx, trigger, time.Now(), errors.New("webhook error"), 5)
+		err := repo.IncrementTriggerFailureCount(ctx, trigger, errors.New("webhook error"), 5)
 		require.NoError(t, err)
 
 		// Verify webhook was disabled
@@ -1695,7 +1695,7 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 		for _, status := range []string{StatusDisabled, StatusFailed} {
 			trigger := createTestTriggerWithFailures(t, repo, ctx, 5, status)
 
-			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, trigger, time.Now(), errors.New("webhook error"), 5))
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, trigger, errors.New("webhook error"), 5))
 
 			updatedTrigger, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, trigger.OwnerDid)
 			require.NoError(t, err)
@@ -1815,7 +1815,7 @@ func TestRepository_LateDeliveryOutcomes(t *testing.T) {
 		change(t, repo, sent, func(row *models.Trigger) { row.Status, row.FailureCount = StatusDisabled, 0 })
 
 		for range 5 {
-			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, time.Now(), errors.New("webhook error"), 5))
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
 		}
 		assert.Equal(t, StatusDisabled, after(t, sent).Status)
 		for _, failures := range []int{0, 2} {
@@ -1829,7 +1829,7 @@ func TestRepository_LateDeliveryOutcomes(t *testing.T) {
 		sent := createTestTriggerWithFailures(t, repo, ctx, 4, StatusEnabled)
 		change(t, repo, sent, func(row *models.Trigger) { row.TargetURI, row.FailureCount = "https://example.com/new", 0 })
 
-		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, time.Now(), errors.New("webhook error"), 1))
+		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 1))
 		assert.Equal(t, StatusEnabled, after(t, sent).Status, "the old endpoint's failures switch off the new one")
 		assert.Zero(t, after(t, sent).FailureCount)
 
@@ -1838,21 +1838,33 @@ func TestRepository_LateDeliveryOutcomes(t *testing.T) {
 		assert.Equal(t, StatusFailed, after(t, sent).Status, "the old endpoint's success switches on the new one")
 	})
 
-	t.Run("changed after the delivery began", func(t *testing.T) {
+	t.Run("changed since", func(t *testing.T) {
 		sent := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
-		began := time.Now()
 		change(t, repo, sent, func(row *models.Trigger) { row.CooldownPeriod = 99 })
-		changed := after(t, sent).UpdatedAt
+		changed := after(t, sent)
 
-		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, began, errors.New("webhook error"), 5))
+		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
 		assert.Zero(t, after(t, sent).FailureCount)
-		// A failure is no change of the owner's: those that began before it count too.
-		began = time.Now()
+		// A failure is no change of the owner's: those that went by the row from before
+		// it count too.
 		for want := range 3 {
-			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, began, errors.New("webhook error"), 5))
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, changed, errors.New("webhook error"), 5))
 			assert.Equal(t, want+1, after(t, sent).FailureCount)
 		}
-		assert.Equal(t, changed, after(t, sent).UpdatedAt)
+		assert.Equal(t, changed.UpdatedAt, after(t, sent).UpdatedAt)
+	})
+
+	// Its endpoint takes the new secret only, and a replica signs with the old one until
+	// it reads the row again.
+	t.Run("given another secret", func(t *testing.T) {
+		cached := after(t, createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled))
+		_, err := repo.RotateSigningSecret(ctx, cached.ID, cached.OwnerDid)
+		require.NoError(t, err)
+		for range 5 {
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, cached, errors.New("401"), 5))
+		}
+		assert.Equal(t, StatusEnabled, after(t, cached).Status)
+		assert.Zero(t, after(t, cached).FailureCount)
 	})
 
 	t.Run("several succeeded", func(t *testing.T) {
@@ -1891,7 +1903,7 @@ func TestRepository_LateDeliveryOutcomes(t *testing.T) {
 		single := NewRepository(db)
 		for range 3 {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			require.NoError(t, single.IncrementTriggerFailureCount(ctx, sent, time.Now(), errors.New("webhook error"), 5))
+			require.NoError(t, single.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
 			require.NoError(t, single.ResetTriggerFailureCount(ctx, sent))
 			cancel()
 		}

@@ -86,8 +86,7 @@ type FailureRepo interface {
 	// ResetTriggerFailureCounts is told of every webhook with a delivery that
 	// succeeded, and has to look which of them have failures.
 	ResetTriggerFailureCounts(ctx context.Context, triggers []*models.Trigger) error
-	// began is when the delivery did.
-	IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, began time.Time, failureReason error, maxFailureCount int) error
+	IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, failureReason error, maxFailureCount int) error
 }
 
 // Job is the unit of work flowing through the dispatcher.
@@ -506,7 +505,7 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	// failure with the usual bookkeeping.
 	body, err := json.Marshal(j.Payload)
 	if err != nil {
-		d.onFailure(ctx, j, start, fmt.Errorf("failed to marshal webhook payload: %w", err))
+		d.onFailure(ctx, j, fmt.Errorf("failed to marshal webhook payload: %w", err))
 		deliveryTotal.WithLabelValues("error").Inc()
 		deliveryLatency.WithLabelValues("error").Observe(time.Since(start).Seconds())
 		return
@@ -591,7 +590,7 @@ retryLoop:
 		deliveryLatency.WithLabelValues("rate_limited").Observe(time.Since(start).Seconds())
 		return
 	}
-	d.onFailure(ctx, j, start, lastErr)
+	d.onFailure(ctx, j, lastErr)
 	deliveryTotal.WithLabelValues("error").Inc()
 	deliveryLatency.WithLabelValues("error").Observe(time.Since(start).Seconds())
 }
@@ -649,7 +648,7 @@ func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	d.publishAudit(j, body)
 }
 
-func (d *Dispatcher) onFailure(ctx context.Context, j Job, began time.Time, err error) {
+func (d *Dispatcher) onFailure(ctx context.Context, j Job, err error) {
 	d.log.Warn().Err(err).Str("triggerId", j.Trigger.ID).Msg("webhook delivery failed")
 	richError, isWebhookFailure := richerrors.AsRichError(err)
 	isWebhookFailure = isWebhookFailure && richError.Code == webhooksender.WebhookFailureCode
@@ -668,10 +667,10 @@ func (d *Dispatcher) onFailure(ctx context.Context, j Job, began time.Time, err 
 		// doesn't fan one UPDATE per worker per delivery at Postgres.
 		// Without it (tests, sync mode), call the repo directly.
 		if d.coalescer != nil {
-			d.coalescer.Record(j.Trigger, began, err)
+			d.coalescer.Record(j.Trigger, err)
 			return
 		}
-		if failErr := d.repo.IncrementTriggerFailureCount(ctx, j.Trigger, began, err, d.cfg.MaxFailureCount); failErr != nil {
+		if failErr := d.repo.IncrementTriggerFailureCount(ctx, j.Trigger, err, d.cfg.MaxFailureCount); failErr != nil {
 			d.log.Error().Err(failErr).Str("triggerId", j.Trigger.ID).Msg("failed to handle webhook failure")
 		}
 	}
