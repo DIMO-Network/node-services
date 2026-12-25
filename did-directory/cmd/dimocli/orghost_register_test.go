@@ -243,9 +243,9 @@ func noWait(t *testing.T) *[]time.Duration {
 	return &waits
 }
 
-// Fix round 1, item 4: a 503 from the host (a KMS register to retry) is
-// retried once, after its Retry-After, with a fresh proof.
-func TestRegisterOnHost_RetriesOnceOn503(t *testing.T) {
+// A 503 from the host (a KMS register to retry) is waited out as any busy service is,
+// with a fresh proof each time.
+func TestRegisterOnHost_WaitsOn503(t *testing.T) {
 	sg, err := newFileSignerK1()
 	require.NoError(t, err)
 	pub, err := didkey.Decode(sg.DIDKey())
@@ -262,13 +262,13 @@ func TestRegisterOnHost_RetriesOnceOn503(t *testing.T) {
 	assert.Equal(t, 2, host.posts)
 	assert.Equal(t, []time.Duration{2 * time.Second}, *waits)
 
-	// Only once.
+	// Not for ever.
 	host = newFakeOrgHost(t)
-	host.unavailable = 2
+	host.unavailable = maxTries
 	_, err = registerOnHost(context.Background(), dauth.url, host.url, "did:dimo:retry2", sg)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "503")
-	assert.Equal(t, 2, host.posts)
+	assert.Equal(t, maxTries, host.posts)
 }
 
 // Fix round 1, item 4: an org already on the host (a run whose publish failed)

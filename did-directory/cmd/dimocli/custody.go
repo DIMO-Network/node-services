@@ -315,8 +315,7 @@ func runCustodyProof(args []string) {
 		}
 		req.Era = &n
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	r, err := makeCustodyProof(context.Background(), c, req)
 	if err != nil {
 		fatal(err)

@@ -120,20 +120,31 @@ func didsIn(file []byte) (out []string, err error) {
 	return out, nil
 }
 
+// everyVehicles is after how many vehicles a long run says how far it is.
+const everyVehicles = 50
+
+// progress says how far a run over all vehicles is, now and then.
+func progress(out io.Writer, done, all int, what string) {
+	if done%everyVehicles == 0 && done < all {
+		fmt.Fprintf(out, "-- %d of %d %s\n", done, all, what)
+	}
+}
+
 // eachVehicle runs do for every vehicle and prints one line each. It reports how
 // many failed.
 func eachVehicle(ctx context.Context, out io.Writer, vehicles []string, do func(vehicle string) (string, error)) error {
 	failed := 0
-	for _, v := range vehicles {
+	for i, v := range vehicles {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		line, err := do(v)
 		if err != nil {
 			failed++
-			line = "FAILED: " + strings.ReplaceAll(err.Error(), "\n", "; ")
+			line = "FAILED: " + strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", "; ")
 		}
 		fmt.Fprintf(out, "%-12s %s\n", v, line)
+		progress(out, i+1, len(vehicles), "vehicles done")
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d of %d vehicles failed; run the same command again to go on with them", failed, len(vehicles))
@@ -218,7 +229,7 @@ func planDeletion(ctx context.Context, c *client.Client, car, mode string) (*del
 		return nil, fmt.Errorf("its custody key: %w", err)
 	}
 	if !slices.Contains(last.RotationKeys, signer.DIDKey()) {
-		return nil, fmt.Errorf("the key in %s is no longer its custody key: it was sold, moved or given a new key", keystoreDir())
+		return nil, fmt.Errorf("the key in %s is no longer its custody key: it was sold, moved or given a new key", keyFilePath(car))
 	}
 	d := &deletion{head: head, start: cur.Start, signer: signer}
 	then := tombstone(head, mode, cur.Start, time.Now())
@@ -247,7 +258,8 @@ func deleteAll(ctx context.Context, c *client.Client, cars []string, mode string
 	if len(cars) > 1 {
 		fmt.Fprintf(out, "Looking up %s...\n", vehicles(len(cars)))
 	}
-	for _, car := range cars {
+	for i, car := range cars {
+		progress(out, i, len(cars), "looked up")
 		p, err := planDeletion(ctx, c, car, mode)
 		if err != nil {
 			problems[car] = err
@@ -347,8 +359,7 @@ func runDelete(args []string) error {
 	if *erase {
 		mode = control.DeleteModeHard
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	return deleteAll(context.Background(), c, cars, mode, asker(*yes), os.Stdout)
 }
 

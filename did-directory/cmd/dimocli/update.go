@@ -127,8 +127,7 @@ func runUpdate(args []string) {
 		fatal(err)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	ctx := context.Background()
 
 	// Get the latest CID from audit log.

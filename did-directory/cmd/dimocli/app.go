@@ -331,8 +331,7 @@ func runAppCreate(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if _, err := executeCreate(context.Background(), c, opts, signer, os.Stdout); err != nil {
 		fatal(err)
 	}
@@ -359,8 +358,7 @@ func runAppSet(args []string) {
 		fatal(err)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if err := executeAppSet(context.Background(), c, tk, didStr, name, redirects, *clearRedirects, os.Stdout); err != nil {
 		fatal(err)
 	}

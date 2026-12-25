@@ -51,8 +51,7 @@ func runSignin(args []string) {
 	if *audience != "" {
 		aud = strings.Split(*audience, ",")
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	token, expiresIn, err := executeSignin(context.Background(), *dauth, *didFlag, *key, aud, *scope, tk, c)
 	if err != nil {
 		fatal(err)

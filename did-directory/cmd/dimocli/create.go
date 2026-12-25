@@ -180,8 +180,7 @@ func runCreate(args []string) {
 		signer = sg
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if _, err := executeCreate(ctx, c, opts, signer, os.Stdout); err != nil {
 		fatal(err)
 	}
@@ -291,28 +290,13 @@ func finishRegistration(ctx context.Context, c *client.Client, dauth, org string
 	return nil
 }
 
-// maxRegisterRetryWait caps how long a 503's Retry-After is honoured.
-const maxRegisterRetryWait = 30 * time.Second
-
-// retryWait sleeps d or until ctx ends; tests replace it.
-var retryWait = func(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // registerOnHost signs in to dauth as the org, for host with scopes read and
 // approve, and registers the org there with no key of its own: the host makes
 // the #dimo_org key (in KMS, or sealed under its master key) and returns its
-// did:key. A 503 (a register the host asks to retry) is retried once after its
-// Retry-After. A 409, an org already registered by an earlier run, reads the
-// key back with GET /orgs/:org. The token is bound to a fresh P-256 key,
-// whatever the root is, and every request carries a fresh proof from it.
+// did:key. A host that is busy is waited for. A 409, an org already registered by
+// an earlier run, reads the key back with GET /orgs/:org. The token is bound to a
+// fresh P-256 key, whatever the root is, and every request carries a fresh proof
+// from it.
 func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigner) (string, error) {
 	dpopKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -349,22 +333,20 @@ func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigne
 		return resp.StatusCode, resp.Header, data, err
 	}
 
-	status, header, data, err := call(http.MethodPost, []byte("{}"))
-	if err == nil && status == http.StatusServiceUnavailable {
-		wait := time.Second
-		if n, perr := strconv.Atoi(header.Get("Retry-After")); perr == nil && n > 0 {
-			wait = time.Duration(n) * time.Second
+	patient := func(method string, body []byte) (int, []byte, error) {
+		for try := 1; ; try++ {
+			status, header, data, err := call(method, body)
+			if err != nil {
+				return 0, nil, err
+			}
+			if again, err := waitBusy(ctx, host, try, status, header); err != nil || !again {
+				return status, data, err
+			}
 		}
-		if wait > maxRegisterRetryWait {
-			wait = maxRegisterRetryWait
-		}
-		if err := retryWait(ctx, wait); err != nil {
-			return "", err
-		}
-		status, _, data, err = call(http.MethodPost, []byte("{}"))
 	}
+	status, data, err := patient(http.MethodPost, []byte("{}"))
 	if err == nil && status == http.StatusConflict {
-		status, _, data, err = call(http.MethodGet, nil)
+		status, data, err = patient(http.MethodGet, nil)
 	}
 	if err != nil {
 		return "", fmt.Errorf("register on %s: %w", host, err)
@@ -422,8 +404,7 @@ func runRegister(args []string) {
 	if err := tk.validate(); err != nil {
 		fatal(err)
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if err := executeRegister(context.Background(), c, tk, *didStr, *dauth, os.Stdout); err != nil {
 		fatal(err)
 	}

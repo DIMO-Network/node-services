@@ -47,8 +47,7 @@ func runMove(args []string) {
 		os.Exit(1)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	a := moveArgs{Car: *car, To: *to, NewKey: *newCustodyKey, Proof: *proof, Commitment: *commitment}
 	if err := executeMove(context.Background(), c, tk, a, os.Stdout); err != nil {
 		fatal(err)

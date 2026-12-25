@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 // runRevokeSince records a compromise window for a controlled DID, ends the
@@ -38,8 +37,7 @@ func runRevokeSince(args []string) {
 		os.Exit(1)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	ctx := context.Background()
 
 	prevCID, currentOp, err := getLatestCIDAndOp(ctx, c, *didStr)

@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 func runRotate(args []string) {
@@ -29,8 +28,7 @@ func runRotate(args []string) {
 		fatal(fmt.Errorf("--to-turnkey needs --turnkey-org, --turnkey-wallet and a Turnkey credential"))
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	ctx := context.Background()
 
 	// Get the latest CID and operation.

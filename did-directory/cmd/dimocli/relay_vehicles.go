@@ -160,8 +160,7 @@ func newFleet(ctx context.Context, server, dauth, relay, orgHost, controller str
 	if err != nil {
 		return nil, err
 	}
-	c := client.New(server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(server)
 	return &fleet{
 		Controller: controller, Relay: strings.TrimRight(relay, "/"), OrgHost: strings.TrimRight(orgHost, "/"), Directory: c,
 		HTTP: &http.Client{Timeout: 90 * time.Second}, Out: out,
@@ -206,13 +205,10 @@ func (r *refusal) Error() string {
 	return fmt.Sprintf("%s (%s)", r.Message, r.Code)
 }
 
-const (
-	maxAnswer = 8 << 20
-	maxTries  = 5
-)
+const maxAnswer = 8 << 20
 
 // call sends one request to base as the controller, and reads its answer into
-// out. A 429 or a 503 is waited out, up to a minute, a few times.
+// out. A service that is busy is waited for (waitBusy).
 func (f *fleet) call(ctx context.Context, base, method, path string, query url.Values, body, out any, headers map[string]string) error {
 	tc := f.tokens[base]
 	if tc == nil {
@@ -271,11 +267,9 @@ func (f *fleet) call(ctx context.Context, base, method, path string, query url.V
 			}
 			return json.Unmarshal(data, out)
 		}
-		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && try < maxTries {
-			seconds, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 16)
-			if err := retryWait(ctx, min(time.Minute, max(time.Second, time.Duration(seconds)*time.Second))); err != nil {
-				return err
-			}
+		if again, err := waitBusy(ctx, base, try, resp.StatusCode, resp.Header); err != nil {
+			return err
+		} else if again {
 			continue
 		}
 		var r struct{ Error, Code, Message string }

@@ -50,8 +50,7 @@ func runTransfer(args []string) {
 		os.Exit(1)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	req := transferArgs{Car: *didStr, To: *to, NewKey: *newCustodyKey, Proof: *newCustodyProof,
 		Commitment: *commitment, Public: *publicOpening, Erasable: *erasable}
 	if err := executeTransfer(context.Background(), c, tk, req, os.Stdout); err != nil {
