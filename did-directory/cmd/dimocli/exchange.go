@@ -144,7 +144,7 @@ func mintAccessToken(dauth string, req exchangeRequest) (*accessToken, error) {
 // and URL: ES256, typ dpop+jwt, the public key in the header as a JWK, and
 // jti, htm, htu and iat as claims, plus ath, the hash of accessToken, when the
 // request presents one. The signature is the JWS form of ECDSA, r||s over
-// SHA-256, which is the encoding SignOperation already produces.
+// SHA-256, which is what SignJWSInput makes.
 func dpopProof(key *ecdsa.PrivateKey, method, url, accessToken string, now time.Time) (string, error) {
 	jwk, err := publicJWK(&key.PublicKey)
 	if err != nil {
@@ -212,7 +212,7 @@ func newJTI() (string, error) {
 }
 
 // signES256 assembles a compact JWS. The signature is the JWS form of ECDSA,
-// r||s over SHA-256, which is the encoding SignOperation already produces.
+// r||s over SHA-256, which is what SignJWSInput makes.
 func signES256(key *ecdsa.PrivateKey, header, claims map[string]any) (string, error) {
 	if key.Curve != elliptic.P256() {
 		return "", errors.New("ES256 needs a P-256 key")
@@ -227,7 +227,7 @@ func signES256(key *ecdsa.PrivateKey, header, claims map[string]any) (string, er
 		return "", err
 	}
 	signingInput := b64(h) + "." + b64(c)
-	sig, err := dimocrypto.SignOperation(key, []byte(signingInput))
+	sig, err := dimocrypto.SignJWSInput(key, []byte(signingInput))
 	if err != nil {
 		return "", err
 	}

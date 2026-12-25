@@ -45,7 +45,7 @@ func orgKeys(t *testing.T) map[string]orgKey {
 	s, err := didkey.NewECDSASigner(p256)
 	require.NoError(t, err)
 	keys[didkey.AlgES256] = orgKey{s, func(data []byte) string {
-		sig, err := dimocrypto.SignOperation(p256, data)
+		sig, err := dimocrypto.SignJWSInput(p256, data)
 		require.NoError(t, err)
 		return lowS(didkey.AlgES256, sig)
 	}}

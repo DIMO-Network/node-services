@@ -306,8 +306,12 @@ func newOpening(k newPQKey, log []store.OperationRecord, random bool) (*pqOpenin
 		if !ok {
 			return nil, fmt.Errorf("the seed of %s has no salt left: make a new key", signui.DescribeKey(k.did))
 		}
-		o.SeedIndex, o.Salt = &i, pqcommit.DeriveSalt(k.held.seed, i)
-	} else if o.Salt, err = pqcommit.NewSalt(); err != nil {
+		o.SeedIndex = &i
+		o.Salt, err = pqcommit.DeriveSalt(k.held.seed, i)
+	} else {
+		o.Salt, err = pqcommit.NewSalt()
+	}
+	if err != nil {
 		return nil, err
 	}
 	o.Commitment, err = pqcommit.Commit(o.Key, o.Salt)

@@ -55,8 +55,7 @@ func TestTypedErrors(t *testing.T) {
 	}
 }
 
-// Network reads the directory's /health. One that names none would leave a
-// genesis on the wrong network, so that is an error.
+// Whoever wants to know why an operation was refused gets all that the directory says.
 func TestSubmitGivesTheWholeRefusal(t *testing.T) {
 	body := strings.Repeat("x", 2000)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -71,6 +70,8 @@ func TestSubmitGivesTheWholeRefusal(t *testing.T) {
 	assert.Equal(t, StatusError{Status: http.StatusConflict, Body: body}, *se)
 }
 
+// Network reads the directory's /health. One that names none would leave a
+// genesis on the wrong network, so that is an error.
 func TestNetwork(t *testing.T) {
 	status, body := 200, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

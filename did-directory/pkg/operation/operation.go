@@ -112,11 +112,13 @@ func Sign(ctx context.Context, s didkey.Signer, u *Unsigned) (*Operation, error)
 // encoding/json, which would drop the field.
 func Decode(data []byte) (*Operation, error) { return did.DecodeOperation(data) }
 
-// SignBytes signs data as a JWS does: ECDSA over its SHA-256, base64url r||s,
-// with no domain. It is for ES256 JWS signing inputs. An operation is signed by
-// Sign, and a sign-in challenge by package signin, each under its own domain.
+// SignBytes signs data as the signing input of an ES256 JWS: ECDSA over its SHA-256,
+// base64url r||s, with no domain. It is for that alone, such as a DPoP proof or a client
+// assertion. It makes no operation signature: the registry refuses an operation that is
+// signed with it. Sign signs an operation and package signin a sign-in challenge, each
+// under its own domain.
 func SignBytes(key *ecdsa.PrivateKey, data []byte) (string, error) {
-	return dimocrypto.SignOperation(key, data)
+	return dimocrypto.SignJWSInput(key, data)
 }
 
 // DID derives the DID a genesis operation creates.

@@ -730,7 +730,7 @@ func TestVerifyOperationSignatureKeys(t *testing.T) {
 	op := sign(t, p256, body())
 	m, err := op.SigningBytes()
 	require.NoError(t, err)
-	unframed, err := dimocrypto.SignOperation(raw, m)
+	unframed, err := dimocrypto.SignJWSInput(raw, m)
 	require.NoError(t, err)
 	if _, err := didkey.CheckSignature(didkey.AlgES256, unframed); err != nil {
 		unframed = flipS(t, unframed) // Low-S, so that only the framing is wrong.

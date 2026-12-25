@@ -72,7 +72,7 @@ func signBare(t *testing.T, s *fileSigner, text []byte) string {
 		rb, sb := r.Bytes(), v.Bytes()
 		return base64.RawURLEncoding.EncodeToString(append(rb[:], sb[:]...))
 	}
-	sig, err := dimocrypto.SignOperation(s.key, text)
+	sig, err := dimocrypto.SignJWSInput(s.key, text)
 	require.NoError(t, err)
 	return sig
 }

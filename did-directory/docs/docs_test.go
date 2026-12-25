@@ -162,7 +162,9 @@ func TestTheConstantsAreTheCodes(t *testing.T) {
 	for i := range seed {
 		seed[i] = byte(i)
 	}
-	assert.Contains(t, half, "salt 0 is `"+pqcommit.DeriveSalt(seed, 0)+"`")
+	salt, err := pqcommit.DeriveSalt(seed, 0)
+	require.NoError(t, err)
+	assert.Contains(t, half, "salt 0 is `"+salt+"`")
 	assert.Contains(t, half, "`SHA-256(\""+pqcommit.Tag+"\" |")
 }
 

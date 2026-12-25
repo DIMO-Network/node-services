@@ -130,7 +130,9 @@ func TestLifeOfAPerson(t *testing.T) {
 	other := f.Openings[slices.IndexFunc(f.Openings, func(o pqOpening) bool { return o.Key == bare.DIDKey() })]
 	require.NotNil(t, first.SeedIndex)
 	assert.Zero(t, *first.SeedIndex)
-	assert.Equal(t, pqcommit.DeriveSalt(slices.Repeat([]byte{0x01}, 32), 0), first.Salt)
+	salt, err := pqcommit.DeriveSalt(slices.Repeat([]byte{0x01}, 32), 0)
+	require.NoError(t, err)
+	assert.Equal(t, salt, first.Salt)
 	assert.Nil(t, other.SeedIndex, "nothing to derive a salt from")
 
 	// Not before the sunset, and it says why not.

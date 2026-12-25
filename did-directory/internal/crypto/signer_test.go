@@ -18,7 +18,7 @@ func TestSignAndVerify_P256(t *testing.T) {
 
 	data := []byte(`{"type":"plc_operation","rotationKeys":["did:key:z..."]}`)
 
-	sig, err := SignOperation(key, data)
+	sig, err := SignJWSInput(key, data)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 
@@ -37,7 +37,7 @@ func TestSignAndVerify_Secp256k1(t *testing.T) {
 
 	data := []byte(`{"type":"plc_operation","rotationKeys":["did:key:z..."]}`)
 
-	sig, err := SignOperation(ecdsaKey, data)
+	sig, err := SignJWSInput(ecdsaKey, data)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 
@@ -62,7 +62,7 @@ func TestVerify_WrongData(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("original data")
-	sig, err := SignOperation(key, data)
+	sig, err := SignJWSInput(key, data)
 	require.NoError(t, err)
 
 	// Verify with different data should fail.
@@ -80,7 +80,7 @@ func TestVerify_WrongKey(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("test data")
-	sig, err := SignOperation(key1, data)
+	sig, err := SignJWSInput(key1, data)
 	require.NoError(t, err)
 
 	// Verify with wrong key should fail.

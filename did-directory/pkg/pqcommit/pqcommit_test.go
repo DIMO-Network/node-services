@@ -3,6 +3,7 @@ package pqcommit
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
@@ -179,16 +180,48 @@ func TestNewSalt(t *testing.T) {
 	assert.Len(t, raw, SaltLen)
 }
 
+// derive is DeriveSalt for a seed that is one.
+func derive(t *testing.T, seed []byte, i uint32) string {
+	t.Helper()
+	salt, err := DeriveSalt(seed, i)
+	require.NoError(t, err)
+	return salt
+}
+
 func TestDeriveSaltGolden(t *testing.T) {
-	assert.Equal(t, "BcSlc3WHo3rdyiGlB_5cLrFCChp6D23tGZrdoPtzGW0", DeriveSalt(seq(0, 32), 0))
-	assert.Equal(t, "ptEPTWagFL_kFvAUwXy4d9qpytiQVIHSbfLBNC6b5RE", DeriveSalt(seq(0, 32), 1))
+	assert.Equal(t, "BcSlc3WHo3rdyiGlB_5cLrFCChp6D23tGZrdoPtzGW0", derive(t, seq(0, 32), 0))
+	assert.Equal(t, "ptEPTWagFL_kFvAUwXy4d9qpytiQVIHSbfLBNC6b5RE", derive(t, seq(0, 32), 1))
+}
+
+// Anybody can derive the salts of a seed that is missing or cut short. Then the
+// commitments hide nothing, and nobody would notice, so there are no such salts.
+func TestASeedIs32Bytes(t *testing.T) {
+	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seq(0, 32))
+	for _, n := range []int{0, 1, 31, 33, 64} {
+		seed := seq(0, n)
+		salt, err := DeriveSalt(seed, 0)
+		assert.ErrorContains(t, err, "not 32", n)
+		assert.Empty(t, salt, n)
+
+		// The commitment that the salt would have made.
+		mac := hmac.New(sha256.New, seed)
+		mac.Write(append([]byte(SaltTag), 0, 0, 0, 0))
+		c, err := Commit(didKey, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+		require.NoError(t, err)
+		_, _, ok := FindSalt(seed, didKey, []string{c})
+		assert.False(t, ok, n)
+		for _, commits := range [][]string{nil, {goldenCommit}} {
+			_, ok = NextIndex(seed, didKey, commits)
+			assert.False(t, ok, n)
+		}
+	}
 }
 
 func TestFindSalt(t *testing.T) {
 	seed := seq(0, 32)
 	didKey := mldsaDIDKey(t, mldsa.MLDSA65(), seed)
 	commit := func(i uint32) []string {
-		c, err := Commit(didKey, DeriveSalt(seed, i))
+		c, err := Commit(didKey, derive(t, seed, i))
 		require.NoError(t, err)
 		return []string{goldenCommit, c}
 	}
@@ -197,7 +230,7 @@ func TestFindSalt(t *testing.T) {
 		i, salt, ok := FindSalt(seed, didKey, commit(want))
 		require.True(t, ok, want)
 		assert.Equal(t, want, i)
-		assert.Equal(t, DeriveSalt(seed, want), salt)
+		assert.Equal(t, derive(t, seed, want), salt)
 	}
 
 	// Past the last index scanned.
@@ -205,7 +238,7 @@ func TestFindSalt(t *testing.T) {
 	assert.False(t, ok)
 
 	// A stranger's commitment, made with another seed.
-	stranger, err := Commit(didKey, DeriveSalt(seq(1, 32), 0))
+	stranger, err := Commit(didKey, derive(t, seq(1, 32), 0))
 	require.NoError(t, err)
 	i, salt, ok := FindSalt(seed, didKey, []string{stranger})
 	assert.False(t, ok)
@@ -219,7 +252,7 @@ func TestNextIndex(t *testing.T) {
 	commits := func(indexes ...uint32) []string {
 		out := []string{goldenCommit}
 		for _, i := range indexes {
-			c, err := Commit(didKey, DeriveSalt(seed, i))
+			c, err := Commit(didKey, derive(t, seed, i))
 			require.NoError(t, err)
 			out = append(out, c)
 		}

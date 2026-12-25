@@ -40,6 +40,8 @@ const (
 	Len = 47
 	// SaltLen is the length of a salt, in bytes before base64url.
 	SaltLen = 32
+	// SeedLen is the length of an ML-DSA key's seed, in bytes.
+	SeedLen = 32
 )
 
 // saltIndexes is how many derived salts FindSalt and NextIndex try.
@@ -165,14 +167,25 @@ func NewSalt() (string, error) {
 // HMAC-SHA256(key = seed, SaltTag ‖ u32be(i)), as base64url. The seed alone
 // reopens every commitment made with these salts. Each new commitment takes the
 // next unused i.
-func DeriveSalt(seed []byte, i uint32) string {
+//
+// The seed must be the key's own, SeedLen bytes that nobody else has. Whoever has it can
+// derive the salts too, so one of another length, which may be missing or cut short, is
+// refused.
+func DeriveSalt(seed []byte, i uint32) (string, error) {
+	if len(seed) != SeedLen {
+		return "", fmt.Errorf("the seed is %d bytes, not %d", len(seed), SeedLen)
+	}
+	return base64.RawURLEncoding.EncodeToString(deriveSalt(seed, i)), nil
+}
+
+func deriveSalt(seed []byte, i uint32) []byte {
 	mac := hmac.New(sha256.New, seed)
 	mac.Write(binary.BigEndian.AppendUint32([]byte(SaltTag), i))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return mac.Sum(nil)
 }
 
 // FindSalt returns the first i from 0 to 65535 whose derived salt, with didKey,
-// opens one of commits, and that salt. ok is false when none does.
+// opens one of commits, and that salt. ok is false when none does, or the seed is none.
 func FindSalt(seed []byte, didKey string, commits []string) (i uint32, salt string, ok bool) {
 	for i, salt := range derived(seed, didKey, commits) {
 		return i, salt, true
@@ -185,7 +198,7 @@ func FindSalt(seed []byte, didKey string, commits []string) (i uint32, salt stri
 // all that the DID has ever had, for a salt that is used twice makes the same
 // commitment again. ok is false when FindSalt would not find the next one.
 func NextIndex(seed []byte, didKey string, commits []string) (i uint32, ok bool) {
-	if _, err := multikeyOf(didKey); err != nil {
+	if _, err := multikeyOf(didKey); err != nil || len(seed) != SeedLen {
 		return 0, false
 	}
 	for used := range derived(seed, didKey, commits) {
@@ -200,7 +213,7 @@ func derived(seed []byte, didKey string, commits []string) iter.Seq2[uint32, str
 	return func(yield func(uint32, string) bool) {
 		// Decoded once: expanding an ML-DSA key 65,536 times would take seconds.
 		multikey, err := multikeyOf(didKey)
-		if err != nil || len(commits) == 0 {
+		if err != nil || len(commits) == 0 || len(seed) != SeedLen {
 			return
 		}
 		want := make(map[string]bool, len(commits))
@@ -208,13 +221,8 @@ func derived(seed []byte, didKey string, commits []string) iter.Seq2[uint32, str
 			want[c] = true
 		}
 		for i := range uint32(saltIndexes) {
-			salt := DeriveSalt(seed, i)
-			// DeriveSalt's own output always decodes.
-			raw, err := base64.RawURLEncoding.DecodeString(salt)
-			if err != nil {
-				panic("pqcommit: derived salt: " + err.Error())
-			}
-			if want[commit(multikey, raw)] && !yield(i, salt) {
+			salt := deriveSalt(seed, i)
+			if want[commit(multikey, salt)] && !yield(i, base64.RawURLEncoding.EncodeToString(salt)) {
 				return
 			}
 		}
