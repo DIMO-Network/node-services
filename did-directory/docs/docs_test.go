@@ -4,9 +4,11 @@ package docs_test
 import (
 	"bytes"
 	"cmp"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -372,6 +374,87 @@ func TestTheCIDIsMadeAsItSays(t *testing.T) {
 		}
 	}
 	assert.Greater(t, n, 200)
+}
+
+// didKeyRow is a row of the table that says how a did:key holds a key: the algorithm, the
+// two bytes of the codec, and how long the public key after them is.
+var didKeyRow = regexp.MustCompile("(?m)^\\| (ES256|ES256K|ML-DSA-65|ML-DSA-87) \\| `0x([0-9a-f]{2}) 0x([0-9a-f]{2})` \\| ([0-9,]+) bytes")
+
+// The did:key of every key of the vectors, made as the document says. That of an ML-DSA key
+// is made from its seed, and the commitment to one from what is in the did:key.
+func TestADIDKeyIsMadeAsItSays(t *testing.T) {
+	type form struct {
+		codec []byte
+		size  int
+	}
+	forms := map[string]form{}
+	for _, m := range didKeyRow.FindAllStringSubmatch(integrators(t), -1) {
+		codec, err := hex.DecodeString(m[2] + m[3])
+		require.NoError(t, err)
+		size, err := strconv.Atoi(strings.ReplaceAll(m[4], ",", ""))
+		require.NoError(t, err)
+		forms[m[1]] = form{codec, size}
+	}
+	require.Len(t, forms, 4)
+
+	var f struct {
+		Keys map[string]struct {
+			Alg     string `json:"alg"`
+			Private string `json:"private"`
+			DIDKey  string `json:"didKey"`
+		} `json:"keys"`
+	}
+	raw, err := os.ReadFile(vectorsDir + "pq-ops.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &f))
+	bytesOf := func(didKey string) []byte {
+		b58, ok := strings.CutPrefix(didKey, "did:key:")
+		require.True(t, ok)
+		base, held, err := multibase.Decode(b58)
+		require.NoError(t, err)
+		require.Equal(t, multibase.Encoding(multibase.Base58BTC), base)
+		return held
+	}
+	seen := map[string]bool{}
+	for name, k := range f.Keys {
+		held := bytesOf(k.DIDKey)
+		require.Len(t, held, 2+forms[k.Alg].size, name)
+		assert.Equal(t, forms[k.Alg].codec, held[:2], name)
+		seen[k.Alg] = true
+		params, ok := map[string]mldsa.Parameters{"ML-DSA-65": mldsa.MLDSA65(), "ML-DSA-87": mldsa.MLDSA87()}[k.Alg]
+		if !ok {
+			continue
+		}
+		seed, err := hex.DecodeString(k.Private)
+		require.NoError(t, err)
+		key, err := mldsa.NewPrivateKey(params, seed)
+		require.NoError(t, err)
+		b58, err := multibase.Encode(multibase.Base58BTC, append(slices.Clone(forms[k.Alg].codec), key.PublicKey().Bytes()...))
+		require.NoError(t, err)
+		assert.Equal(t, k.DIDKey, "did:key:"+b58, name)
+	}
+	assert.Len(t, seen, 4)
+
+	var c struct {
+		Log []struct {
+			Op struct {
+				PQCommits []string `json:"pqCommits"`
+				PQReveal  *struct {
+					Key  string `json:"key"`
+					Salt string `json:"salt"`
+				} `json:"pqReveal"`
+			} `json:"op"`
+		} `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal(vectorCases(t, "pq-ops.json")["m/update-uncontrolled/K/r/post"], &c))
+	reveal := c.Log[len(c.Log)-1].Op.PQReveal
+	require.NotNil(t, reveal)
+	salt, err := base64.RawURLEncoding.DecodeString(reveal.Salt)
+	require.NoError(t, err)
+	hash := sha256.Sum256(slices.Concat([]byte(pqcommit.Tag), bytesOf(reveal.Key), salt))
+	commitment, err := multibase.Encode(multibase.Base58BTC, append([]byte{0x12, 0x20}, hash[:]...))
+	require.NoError(t, err)
+	assert.Contains(t, c.Log[len(c.Log)-2].Op.PQCommits, commitment)
 }
 
 // A verifier that wants every seq passes all the streams there are, so the document has to

@@ -1219,6 +1219,17 @@ printf %s "$PAYLOAD" | xxd -r -p | cat -v
 
 **Never sign a hash that somebody hands you, and never ask anybody to sign one.** Nobody can tell from a digest or a μ which operation it stands for. The tool that shows the operation to a person must be the one that computes the hash from it. So a service hands out operations, and its API has no field for a hash.
 
+**How a `did:key` holds a key.** After `did:key:` comes a `z`, and then the base58 (Bitcoin's alphabet) of two bytes, the codec, that say what kind of key it is, with the raw public key after them:
+
+| Algorithm | Codec | Public key |
+|---|---|---|
+| ML-DSA-65 | `0x91 0x24` | 1,952 bytes, as FIPS 204 encodes it |
+| ML-DSA-87 | `0x92 0x24` | 2,592 bytes, as FIPS 204 encodes it |
+| ES256 | `0x80 0x24` | 33 bytes, the compressed point (P-256) |
+| ES256K | `0xe7 0x01` | 33 bytes, the compressed point (secp256k1) |
+
+So a `did:key` of ML-DSA-65 begins with `did:key:z5Fb`, and one of ML-DSA-87 with `did:key:z5fh`. The keys in `pq-ops.json` have their seeds with them, to try it with.
+
 Mistakes that the vectors catch: `pq-ops.json#ecdsa-unframed`, `pq-ops.json#mldsa-empty-context`, `pq-ops.json#mldsa-signin-context`, `pq-ops.json#ecdsa-high-s`, `pq-ops.json#sig-padding-bits`.
 
 ### Changing a DID
@@ -1284,7 +1295,7 @@ For a car, its controller does it. The signer is an ML-DSA rotation key of the c
 
 What a reveal shows is public from then on. A `controlReveal` tells everybody who controlled that car.
 
-**Making a commitment.** `pqcommit.Commit(didKey, salt)` returns one. It is `z` and the base58 of `0x12 0x20` and `SHA-256("did:dimo/pqcommit/v1" | key as in its did:key, codec first | salt)`. The list is sorted by its bytes and has no value twice.
+**Making a commitment.** `pqcommit.Commit(didKey, salt)` returns one. It is `z` and the base58 of `0x12 0x20` and `SHA-256("did:dimo/pqcommit/v1" | key as in its did:key, codec first | salt)`: the two bytes of the codec and the public key ([the form of a `did:key`](#what-a-signature-covers)), not the text. The list is sorted by its bytes and has no value twice.
 
 - Each of up to three commitments is enough to take the DID. They are alternatives, not shares.
 - Keep the opening: the key and its 32-byte salt. Without the salt the commitment is worth nothing. For a key with a seed, `pqcommit.DeriveSalt` makes salts that `pqcommit.FindSalt` finds again from the seed alone, and `pqcommit.NextIndex` says which one is next. A key in KMS has no seed, so its salt (`pqcommit.NewSalt`) has to be stored.
@@ -1330,7 +1341,7 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 - A tombstone gets a 400: `DID has been deactivated`.
 - Any other operation gets a 409.
 
-A 503 does not judge the operation. It is the answer of one process of the registry at one moment. The first one can still be waiting in another process, and be stored after the second has got its 503. So right after a 503 a look at the DID proves nothing yet. Keep the key and the salt, and send the same operation again later: it is stored once at most, and a 409 whose `expected` is its CID says that it is there.
+A 503 does not judge the operation. It is the answer of one process of the registry at one moment. The first one can still be waiting in another process, and be stored after the second has got its 503. So right after a 503 a look at the DID proves nothing yet. Keep the key and the salt, and send the same operation again later: it is stored once at most, and a 409 whose `expected` is its CID, or one of the two 400s above, says that it is there.
 
 In every other case `GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
 
