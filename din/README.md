@@ -235,6 +235,7 @@ The attestation listener (:9442) serves only `POST /v2/documents`; every other p
 
 ```bash
 din maintain                          # run the lake maintenance service (ops server + loop)
+din replay                            # after the catalog was restored: store every event again that is still in the WAL
 din lake-backfill <source>            # register existing objects from a source into the lake
 din install-duckdb-extensions <dir>   # bake extensions into the image at build time
 ```

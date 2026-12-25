@@ -10,9 +10,11 @@ on, it IS the data:
 - `ducklake_data_file.encryption_key` holds the **only copy** of each parquet
   file's AES key. S3 holds ciphertext. **Catalog loss = permanent loss of the
   entire lake**, regardless of S3 durability.
-- The NATS WAL cannot replay lost writes: messages are acked once the DuckLake
-  commit lands, so anything committed after your last usable catalog state is
-  gone from the WAL too.
+- The NATS WAL can bring back **the last 48 hours, and no more**. It keeps every
+  event for 48 hours from when it came in, stored or not, and `din replay` stores
+  them again (below). What was committed after your last usable catalog state and
+  came in longer ago than that is gone. A WAL at `NATS_STREAM_MAX_BYTES` loses
+  nothing sooner: din refuses new events then, and the relays send them again.
 - The orphan sweep (`ducklake_delete_orphaned_files`, `LAKE_ORPHAN_RETENTION`,
   default 7d) **actively deletes** any S3 file the catalog doesn't reference.
   After a point-in-time restore to T−Δ, every file written in (T−Δ, T] is an
@@ -66,6 +68,10 @@ after the backup are younger than the catalog, like the leftovers of a crash, an
 
 ## Post-restore procedure (PITR to T−Δ)
 
+**The clock runs.** Every hour that din isn't back, the oldest hour of events leaves
+the WAL for good, also while din is stopped. Do steps 1, 2 and 4 to 6 first; the audit
+of step 3 can wait until after them.
+
 Order matters — step 1 before anything else:
 
 1. **Freeze the orphan sweep**: set `LAKE_ORPHAN_RETENTION=-1s` on the
@@ -82,9 +88,10 @@ Order matters — step 1 before anything else:
      path) after schema-compat check.
    - *Encrypted files whose keys are in the restored catalog* (written before
      T−Δ, orphaned for other reasons): already referenced or re-registrable.
-   - *Encrypted files written after T−Δ*: **unrecoverable** (keys lost).
-     Record the subject/time ranges from filenames/partitions for the gap
-     report; devices with retention may re-send.
+   - *Encrypted files written after T−Δ*: the files are **unrecoverable** (keys
+     lost). The events in them that came in during the last 48 hours come back from
+     the WAL in step 6. For the older ones, record the subject/time ranges from
+     filenames/partitions for the gap report.
    No file is missing if T−Δ is less than `LAKE_CLEANUP_GRACE` ago (default 72h):
    compaction replaces files all day, and each stays that long after it was replaced. A
    catalog restored to an older point names files that are gone, and a query that needs one
@@ -94,8 +101,37 @@ Order matters — step 1 before anything else:
    its T−Δ value — it will re-read from there; the insert anti-join dedups
    re-decoded rows. Verify `meta.din_consumer_progress` floor rows are sane.
 5. **Restart writers**, watch `din_lake_*` health gauges + dq decode lag.
-6. **Unfreeze the sweep**: restore `LAKE_ORPHAN_RETENTION` to its normal value
+6. **Bring back the events since T−Δ**, at once: `din replay` in one running din ingest
+   pod, with its environment. On a node:
+   `kubectl -n dimo exec deploy/din-<id> -c din -- /din replay`. It prints for each
+   partition how many events din stores again and when the oldest came in, and ends; the
+   sinks do the rest. By itself din goes on after the last event that the lost catalog
+   had. See [What `din replay` does](#what-din-replay-does).
+7. **Unfreeze the sweep**: restore `LAKE_ORPHAN_RETENTION` to its normal value
    only after re-registration is complete and the audit is clean.
+
+## What `din replay` does
+
+It moves the sinks' consumers back to the first message of the WAL (`parquet-sink` on
+`INGEST_RAW`, `parquet-sink-pNNN` on `INGEST_RAW_PNNN`), in one step on the NATS server,
+which must be 2.14 or later. It is a command and not a setting, so there is nothing to
+turn off again.
+
+- **Twice in the lake:** events that the restored catalog has already and that are still
+  in the WAL get a second raw row, at most 48 hours of them. Compaction doesn't take
+  these away. dq leaves them out: of answers and counts by the event's header, and of the
+  decoded tables when it decodes. Its count per event type follows within 15 minutes. Running it a second time is as harmless, and adds a
+  third row.
+- **Webhooks:** none is called again. The bridge that decodes for vt has a consumer of its
+  own, which stays where it is.
+- **Erased cars** stay erased. Their messages were purged from the WAL. A car that was
+  deleted while din was stopped is purged, and its rows deleted, by the eraser as usual.
+- **Sold cars:** an event keeps its time, and who may read it goes by that.
+- **Newer events wait** behind the old ones until the sinks are through
+  (`din_wal_pending_messages`), so `DinWALBacklogHigh` may fire. Reads are complete after
+  that.
+- **Embedded NATS** (`NATS_MODE=embedded`): it refuses. No other process reaches that
+  server.
 
 ## Ops notes
 

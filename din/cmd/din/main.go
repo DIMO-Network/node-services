@@ -164,9 +164,45 @@ func runSubcommand(args []string, log zerolog.Logger) error {
 			return errors.New("usage: din lake-backfill <s3://bucket/prefix/ | gs://bucket/prefix/ | /abs/dir>")
 		}
 		return lakeBackfill(args[1], log)
+	case "replay":
+		return replay(log)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
+}
+
+// replay has the running ingest process store every event again that is still in the
+// WAL. It is for the hour after the catalog's database was restored, see
+// docs/catalog-backup-restore.md. It is a command and not a setting, so that it can't
+// stay on.
+func replay(log zerolog.Logger) error {
+	settings, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if settings.NATSMode == "embedded" {
+		return errors.New("replay needs NATS_MODE=external: only din itself reaches its embedded NATS")
+	}
+	conn, err := nats.Connect(settings.NATSURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	done, err := stream.Replay(ctx, js, settings.NATSStreamPartitions)
+	for _, r := range done {
+		evt := log.Info().Str("stream", r.Stream).Uint64("events", r.Events)
+		if r.Events > 0 {
+			evt = evt.Time("oldest_came_in", r.Oldest)
+		}
+		evt.Msg("din stores the events of this stream again, the oldest first")
+	}
+	return err
 }
 
 // lakeBackfill lists parquet bundles under source and registers them into
@@ -615,10 +651,7 @@ func run(log zerolog.Logger) error {
 	// own writer connections; concurrent raw appends commit independently (a
 	// catalog snapshot collision is resolved by DuckLake's commit retry).
 	for i, rawStream := range rawStreams {
-		durable := "parquet-sink"
-		if len(rawStreams) > 1 {
-			durable = fmt.Sprintf("parquet-sink-p%03d", i)
-		}
+		durable := stream.SinkConsumer(i, len(rawStreams))
 		sinkConsumer, err := rawStream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 			Durable:       durable,
 			AckPolicy:     jetstream.AckExplicitPolicy,
