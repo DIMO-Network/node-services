@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
@@ -80,10 +81,7 @@ func Frame(domain string, msg []byte) []byte {
 	if err := CheckDomain(domain); err != nil {
 		panic("didkey: " + err.Error())
 	}
-	out := make([]byte, 0, 2+len(domain)+len(msg))
-	out = append(out, 0x00, byte(len(domain)))
-	out = append(out, domain...)
-	return append(out, msg...)
+	return slices.Concat([]byte{0x00, byte(len(domain))}, []byte(domain), msg)
 }
 
 // SignatureSize returns how many bytes a signature of alg has, before base64url:
