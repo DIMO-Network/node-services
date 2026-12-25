@@ -7,12 +7,14 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
+	"math/big"
 	"os"
 	"slices"
 	"strings"
@@ -525,11 +527,17 @@ func (f *pqVectors) checkRecords(t *testing.T, c *pqVector) {
 	if op.EffectiveAt != nil {
 		assert.Equal(t, r.CreatedAt[:len("2006-01-02T15:04:05")]+"Z", *op.EffectiveAt)
 	}
-	if c.Expect.Accept {
+	if !slices.Contains(pqBadSignatures, c.Name) {
 		_, err := did.VerifyOperationSignature(op, []string{f.Keys[r.Signer].DIDKey})
 		assert.NoError(t, err, "the named signer signed it")
 	}
 }
+
+// pqBadSignatures are the cases with something wrong about the alg or the sig
+// itself: R14 to R22 of spec §8.4. The operation of every other case is well
+// signed, by the signer it names, and refused for something else.
+var pqBadSignatures = []string{"alg-unknown", "alg-missing", "ecdsa-unframed", "mldsa-signin-context", "mldsa-empty-context",
+	"sig-length-wrong", "ecdsa-high-s", "sig-padding-bits", "sig-crlf"}
 
 // The committed file is what the generator writes (make vectors).
 func TestPQVectorsUpToDate(t *testing.T) {
@@ -738,6 +746,14 @@ func (f *pqVectors) checkTriple(t *testing.T, c *pqVector, row, state, signer, p
 	assert.Equal(t, []string{x.key(next)}, op.RotationKeys, c.Name)
 }
 
+// openTo is a car's commitment to the DID of record i of the log, in era 0.
+func (r *pqRepair) openTo(i int) string {
+	r.t.Helper()
+	c, err := control.Commit(control.Opening{Controller: r.log[i].DID, Era: 0, Salt: pqS2})
+	require.NoError(r.t, err)
+	return c
+}
+
 // checkOpens checks that op's commitment opens to the DID of record i of the
 // log, in an era.
 func (r *pqRepair) checkOpens(op *did.Operation, i int, era uint64, salt string) {
@@ -754,6 +770,7 @@ type pqRepair struct {
 	f      *pqVectors
 	log    []pqRecord
 	signer string
+	text   string // the operation's JSON, as it is submitted
 }
 
 func (r *pqRepair) key(name string) string { return r.f.Keys[name].DIDKey }
@@ -792,73 +809,314 @@ func (r *pqRepair) dropControllerChange() {
 	r.ControlReveal = r.controller()
 }
 
+// head is the operation that this one follows.
+func (r *pqRepair) head() *did.Operation {
+	r.t.Helper()
+	require.NotNil(r.t, r.Prev)
+	i := slices.IndexFunc(r.log, func(rec pqRecord) bool { return rec.CID == *r.Prev })
+	require.GreaterOrEqual(r.t, i, 0)
+	return r.log[i].operation(r.t)
+}
+
+// reveals reports whether the pqReveal is of a key and a salt.
+func (r *pqRepair) reveals(key, salt string) bool {
+	return r.PQReveal != nil && *r.PQReveal == did.PQReveal{Key: r.key(key), Salt: salt}
+}
+
+// names reports whether the controlReveal opens the car's commitment, but for the
+// era, and names the operation of record i as CTRL's head.
+func (r *pqRepair) names(i int, era uint64) bool {
+	want := *r.controller()
+	want.ControllerHead, want.Era = r.log[i].CID, era
+	return r.log[i].DID == r.log[0].DID && r.ControlReveal != nil && *r.ControlReveal == want
+}
+
+// signedUnder reports whether the signer's key verifies the sig over the
+// operation as it stands under a domain, or for "" as a JWS is signed.
+func (r *pqRepair) signedUnder(domain string) bool {
+	r.t.Helper()
+	pub, err := didkey.Decode(r.key(r.signer))
+	require.NoError(r.t, err)
+	m, err := r.SigningBytes()
+	require.NoError(r.t, err)
+	if domain == "" {
+		return pub.Verify(m, r.Sig) == nil
+	}
+	return pub.VerifyDomain(domain, m, r.Sig) == nil
+}
+
+// trueSig is the signer's signature over the operation as it stands. It is the
+// one the case's sig was made from, because these signers sign the same way every
+// time.
+func (r *pqRepair) trueSig() string {
+	r.t.Helper()
+	require.Equal(r.t, "wallet", r.signer)
+	op, err := operation.Sign(context.Background(), r.f.signers[r.signer], r.ToUnsigned())
+	require.NoError(r.t, err)
+	return op.Sig
+}
+
+// looseBytes are the bytes that Go's own decoder reads in base64url. It ignores
+// line breaks and the bits left over in the last character.
+func looseBytes(t *testing.T, s string) []byte {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	require.NoError(t, err)
+	return raw
+}
+
+// commitInput is what the hash of a commitment to a key covers (spec §3.4),
+// whatever kind of key it is.
+func (r *pqRepair) commitInput(key, salt string) []byte {
+	r.t.Helper()
+	_, multikey, err := multibase.Decode(strings.TrimPrefix(r.key(key), "did:key:"))
+	require.NoError(r.t, err)
+	return slices.Concat([]byte("did:dimo/pqcommit/v1"), multikey, looseBytes(r.t, salt))
+}
+
+// base58 writes bytes as a commitment has them: a z, then base58btc.
+func (r *pqRepair) base58(parts ...[]byte) string {
+	r.t.Helper()
+	s, err := multibase.Encode(multibase.Base58BTC, slices.Concat(parts...))
+	require.NoError(r.t, err)
+	return s
+}
+
+// commitsTo reports whether pqCommits is just these commitments, in this order.
+func (r *pqRepair) commitsTo(commits ...string) bool { return slices.Equal(r.PQCommits, commits) }
+
+// rotatesTo reports whether the rotation keys are just these.
+func (r *pqRepair) rotatesTo(names ...string) bool { return r.hasKeys(r.Operation, names...) }
+
+func (r *pqRepair) hasKeys(op *did.Operation, names ...string) bool {
+	return slices.EqualFunc(op.RotationKeys, names, func(key, name string) bool { return key == r.key(name) })
+}
+
 // signAnew is the repair of a defect in the signature or in the text: the test
 // signs and encodes every repaired operation as the format has it.
 func signAnew(*pqRepair) {}
 
 // specRefused are the refused cases, in the order of spec §8.4 and with its
-// errors, each with the repair of its defect. The repaired operation must be
-// accepted, or fail for the reason in then: so no case is refused for a second
-// reason that hides behind its own.
+// errors. defect says whether the operation has the defect that the spec names:
+// most of the errors have other causes too. repair undoes it. The repaired
+// operation must be accepted, or fail for the reason in then: so no case is
+// refused for a second reason that hides behind its own.
 var specRefused = []struct {
 	name, want string
+	defect     func(*pqRepair) bool
 	repair     func(*pqRepair)
 	then       string
 }{
-	{"reveal-wrong-salt", "ErrRevealMismatch", func(r *pqRepair) { r.PQReveal.Salt = pqS1 }, ""},
-	{"reveal-wrong-key", "ErrRevealMismatch", func(r *pqRepair) { r.PQReveal.Key, r.signer = r.key("PQ-A"), "PQ-A" }, ""},
-	{"reveal-signed-classical", "ErrNoKeyForAlg", func(r *pqRepair) { r.signer = "PQ-A" }, ""},
-	{"control-reveal-wrong-era", "ErrRevealMismatch", func(r *pqRepair) { r.ControlReveal.Era = 0 }, ""},
-	{"control-reveal-controller-committed", "ErrControllerNotLocked", func(r *pqRepair) { r.dropControllerChange(); r.signer = "PQ-B" }, ""},
-	{"control-reveal-controller-tombstoned", "ErrControllerNotLocked", (*pqRepair).dropControllerChange, ""},
-	{"control-reveal-wrong-signer", "ErrBadSignature", func(r *pqRepair) { r.signer = "PQ-B" }, ""},
-	{"pq-reveal-on-car", "ErrNothingToReveal", func(r *pqRepair) { r.PQReveal, r.ControlReveal, r.signer = nil, r.controller(), "PQ-B" }, ""},
-	{"control-reveal-on-uncontrolled", "ErrNothingToReveal", func(r *pqRepair) {
-		r.ControlReveal, r.PQReveal, r.signer = nil, &did.PQReveal{Key: r.key("PQ-A"), Salt: pqS1}, "PQ-A"
-	}, ""},
-	{"reveal-both", "ErrBadPQReveal", func(r *pqRepair) { r.ControlReveal = nil }, ""},
-	{"reveal-key-classical", "ErrBadPQReveal", func(r *pqRepair) { r.PQReveal.Key, r.signer = r.key("PQ-A"), "PQ-A" }, ""},
-	{"reveal-salt-short", "ErrBadPQReveal", func(r *pqRepair) { r.PQReveal.Salt = pqS1 }, ""},
-	{"pq-alg-wrong-param", "ErrNoKeyForAlg", func(r *pqRepair) { r.signer = "PQ-A" }, ""},
-	{"alg-unknown", "ErrUnknownAlg", signAnew, ""},
-	{"alg-missing", "ErrUnknownAlg", signAnew, ""},
-	{"ecdsa-unframed", "ErrBadSignature", signAnew, ""},
-	{"mldsa-signin-context", "ErrBadSignature", signAnew, ""},
-	{"mldsa-empty-context", "ErrBadSignature", signAnew, ""},
-	{"sig-length-wrong", "ErrBadSignature", signAnew, ""},
-	{"ecdsa-high-s", "ErrNonCanonical", signAnew, ""},
-	{"sig-padding-bits", "ErrNonCanonical", signAnew, ""},
-	{"sig-crlf", "ErrNonCanonical", signAnew, ""},
-	{"control-commitment-noncanonical", "ErrNonCanonical", func(r *pqRepair) {
-		c, err := control.Commit(control.Opening{Controller: r.log[0].DID, Era: 0, Salt: pqS2})
-		require.NoError(r.t, err)
-		require.Equal(r.t, c[:len(c)-1], (*r.ControlCommitment)[:len(c)-1])
-		r.ControlCommitment = &c
-	}, ""},
-	{"mixed-rotation-keys", "ErrMixedRotationKeys", func(r *pqRepair) { r.RotationKeys = []string{r.key("wallet")} }, ""},
-	{"commit-on-locked", "ErrCommitOnLockedDID", func(r *pqRepair) { r.PQCommits = nil }, ""},
-	{"commit-on-car", "ErrPQCommitOnControlled", func(r *pqRepair) { r.PQCommits = nil }, ""},
-	{"four-commitments", "ErrBadPQCommit", func(r *pqRepair) { r.PQCommits = r.PQCommits[:3] }, ""},
-	{"commitments-unsorted", "ErrBadPQCommit", func(r *pqRepair) { slices.Sort(r.PQCommits) }, ""},
-	{"commitments-duplicate", "ErrBadPQCommit", func(r *pqRepair) { r.PQCommits = slices.Compact(r.PQCommits) }, ""},
-	{"pqcommit-sha512", "ErrBadPQCommit", func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-A", pqS1)} }, ""},
-	{"pqcommit-prefix-u", "ErrBadPQCommit", func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-A", pqS1)} }, ""},
-	{"tombstone-with-state", "ErrTombstoneState", func(r *pqRepair) { r.RotationKeys, r.PQCommits = []string{}, nil }, ""},
-	{"bad-vm-id", "ErrBadID", func(r *pqRepair) {
-		r.VerificationMethods = map[string]string{"my-phone": r.VerificationMethods["my phone"]}
-	}, ""},
+	{"reveal-wrong-salt", "ErrRevealMismatch",
+		func(r *pqRepair) bool { return r.reveals("PQ-A", pqS2) },
+		func(r *pqRepair) { r.PQReveal.Salt = pqS1 }, ""},
+	{"reveal-wrong-key", "ErrRevealMismatch",
+		func(r *pqRepair) bool { return r.reveals("PQ-D", pqS1) && r.signer == "PQ-D" },
+		func(r *pqRepair) { r.PQReveal.Key, r.signer = r.key("PQ-A"), "PQ-A" }, ""},
+	{"reveal-signed-classical", "ErrNoKeyForAlg",
+		func(r *pqRepair) bool {
+			return r.reveals("PQ-A", pqS1) && r.Alg == "ES256K" && r.signer == "wallet" && r.hasKeys(r.head(), "wallet")
+		},
+		func(r *pqRepair) { r.signer = "PQ-A" }, ""},
+	{"control-reveal-wrong-era", "ErrRevealMismatch",
+		func(r *pqRepair) bool { return r.names(0, 1) },
+		func(r *pqRepair) { r.ControlReveal.Era = 0 }, ""},
+	// The controller is back at its wallet, which signs, and has a commitment.
+	{"control-reveal-controller-committed", "ErrControllerNotLocked",
+		func(r *pqRepair) bool {
+			ctrl := r.log[2].operation(r.t)
+			return r.names(2, 0) && did.StateOf(ctrl) == did.StateCommitted && r.hasKeys(ctrl, "wallet") && r.signer == "wallet"
+		},
+		func(r *pqRepair) { r.dropControllerChange(); r.signer = "PQ-B" }, ""},
+	{"control-reveal-controller-tombstoned", "ErrControllerNotLocked",
+		func(r *pqRepair) bool { return r.names(2, 0) && r.log[2].operation(r.t).IsTombstone() },
+		(*pqRepair).dropControllerChange, ""},
+	{"control-reveal-wrong-signer", "ErrBadSignature",
+		func(r *pqRepair) bool { return r.names(0, 0) && r.signer == "PQ-D" },
+		func(r *pqRepair) { r.signer = "PQ-B" }, ""},
+	{"pq-reveal-on-car", "ErrNothingToReveal",
+		func(r *pqRepair) bool {
+			return r.reveals("PQ-A", pqS1) && r.ControlReveal == nil && r.head().IsControlled() && r.signer == "PQ-A"
+		},
+		func(r *pqRepair) { r.PQReveal, r.ControlReveal, r.signer = nil, r.controller(), "PQ-B" }, ""},
+	{"control-reveal-on-uncontrolled", "ErrNothingToReveal",
+		func(r *pqRepair) bool {
+			return r.names(0, 0) && r.PQReveal == nil && !r.head().IsControlled() && r.signer == "PQ-B"
+		},
+		func(r *pqRepair) {
+			r.ControlReveal, r.PQReveal, r.signer = nil, &did.PQReveal{Key: r.key("PQ-A"), Salt: pqS1}, "PQ-A"
+		}, ""},
+	{"reveal-both", "ErrBadPQReveal",
+		func(r *pqRepair) bool { return r.reveals("PQ-A", pqS1) && r.names(0, 0) },
+		func(r *pqRepair) { r.ControlReveal = nil }, ""},
+	// The head holds a commitment to the classical key too, which the reveal does
+	// open.
+	{"reveal-key-classical", "ErrBadPQReveal",
+		func(r *pqRepair) bool {
+			digest := sha256.Sum256(r.commitInput("phone", pqS1))
+			return r.reveals("phone", pqS1) && r.signer == "phone" &&
+				slices.Contains(r.head().PQCommits, r.base58([]byte{0x12, 0x20}, digest[:]))
+		},
+		func(r *pqRepair) { r.PQReveal.Key, r.signer = r.key("PQ-A"), "PQ-A" }, ""},
+	{"reveal-salt-short", "ErrBadPQReveal",
+		func(r *pqRepair) bool {
+			return r.reveals("PQ-A", base64.RawURLEncoding.EncodeToString(looseBytes(r.t, pqS1)[:31]))
+		},
+		func(r *pqRepair) { r.PQReveal.Salt = pqS1 }, ""},
+	{"pq-alg-wrong-param", "ErrNoKeyForAlg",
+		func(r *pqRepair) bool {
+			return r.Alg == "ML-DSA-87" && r.signer == "PQ-C" && r.hasKeys(r.head(), "PQ-A")
+		},
+		func(r *pqRepair) { r.signer = "PQ-A" }, ""},
+	// The alg is part of what is signed, and the signature is good for it.
+	{"alg-unknown", "ErrUnknownAlg",
+		func(r *pqRepair) bool { return r.Alg == "ML-DSA-44" && r.signedUnder("did:dimo/op/v1") }, signAnew, ""},
+	{"alg-missing", "ErrUnknownAlg",
+		func(r *pqRepair) bool { return r.Alg == "" && r.signedUnder("did:dimo/op/v1") }, signAnew, ""},
+	// Over plain M, with nothing in front.
+	{"ecdsa-unframed", "ErrBadSignature",
+		func(r *pqRepair) bool { return r.Alg == "ES256K" && r.signedUnder("") }, signAnew, ""},
+	{"mldsa-signin-context", "ErrBadSignature",
+		func(r *pqRepair) bool { return r.Alg == "ML-DSA-65" && r.signedUnder("did:dimo/signin/v1") }, signAnew, ""},
+	{"mldsa-empty-context", "ErrBadSignature",
+		func(r *pqRepair) bool { return r.Alg == "ML-DSA-65" && r.signedUnder("") }, signAnew, ""},
+	// The true signature, and a byte after it.
+	{"sig-length-wrong", "ErrBadSignature",
+		func(r *pqRepair) bool {
+			raw := looseBytes(r.t, r.Sig)
+			return len(raw) == 65 && bytes.Equal(raw[:64], looseBytes(r.t, r.trueSig()))
+		}, signAnew, ""},
+	// The other s of the true signature, which is low.
+	{"ecdsa-high-s", "ErrNonCanonical",
+		func(r *pqRepair) bool {
+			raw, good := looseBytes(r.t, r.Sig), looseBytes(r.t, r.trueSig())
+			sum := new(big.Int).Add(new(big.Int).SetBytes(raw[32:]), new(big.Int).SetBytes(good[32:]))
+			return len(raw) == 64 && bytes.Equal(raw[:32], good[:32]) && sum.Cmp(secp256k1.Params().N) == 0
+		}, signAnew, ""},
+	{"sig-padding-bits", "ErrNonCanonical",
+		func(r *pqRepair) bool {
+			good := r.trueSig()
+			return r.Sig != good && len(r.Sig) == len(good) && r.Sig[:85] == good[:85] &&
+				bytes.Equal(looseBytes(r.t, r.Sig), looseBytes(r.t, good))
+		}, signAnew, ""},
+	{"sig-crlf", "ErrNonCanonical",
+		func(r *pqRepair) bool {
+			return strings.Count(r.Sig, "\r\n") == 1 && strings.Replace(r.Sig, "\r\n", "", 1) == r.trueSig()
+		}, signAnew, ""},
+	{"control-commitment-noncanonical", "ErrNonCanonical",
+		func(r *pqRepair) bool {
+			c, good := *r.ControlCommitment, r.openTo(0)
+			return c != good && len(c) == 50 && c[:49] == good[:49] &&
+				bytes.Equal(looseBytes(r.t, c[len("sha256:"):]), looseBytes(r.t, good[len("sha256:"):]))
+		},
+		func(r *pqRepair) { c := r.openTo(0); r.ControlCommitment = &c }, ""},
+	{"mixed-rotation-keys", "ErrMixedRotationKeys",
+		func(r *pqRepair) bool { return r.rotatesTo("wallet", "PQ-A") },
+		func(r *pqRepair) { r.RotationKeys = []string{r.key("wallet")} }, ""},
+	{"commit-on-locked", "ErrCommitOnLockedDID",
+		func(r *pqRepair) bool { return r.rotatesTo("PQ-A") && r.commitsTo(r.commit("PQ-B", pqS2)) },
+		func(r *pqRepair) { r.PQCommits = nil }, ""},
+	{"commit-on-car", "ErrPQCommitOnControlled",
+		func(r *pqRepair) bool { return r.IsControlled() && r.commitsTo(r.commit("PQ-A", pqS1)) },
+		func(r *pqRepair) { r.PQCommits = nil }, ""},
+	{"four-commitments", "ErrBadPQCommit",
+		func(r *pqRepair) bool {
+			four := []string{r.commit("PQ-A", pqS1), r.commit("PQ-B", pqS2), r.commit("PQ-C", pqS3), r.commit("PQ-D", pqS3)}
+			slices.Sort(four)
+			return r.commitsTo(four...)
+		},
+		func(r *pqRepair) { r.PQCommits = r.PQCommits[:3] }, ""},
+	{"commitments-unsorted", "ErrBadPQCommit",
+		func(r *pqRepair) bool {
+			a, b := r.commit("PQ-A", pqS1), r.commit("PQ-B", pqS2)
+			return r.commitsTo(max(a, b), min(a, b))
+		},
+		func(r *pqRepair) { slices.Sort(r.PQCommits) }, ""},
+	{"commitments-duplicate", "ErrBadPQCommit",
+		func(r *pqRepair) bool { return r.commitsTo(r.commit("PQ-A", pqS1), r.commit("PQ-A", pqS1)) },
+		func(r *pqRepair) { r.PQCommits = slices.Compact(r.PQCommits) }, ""},
+	{"pqcommit-sha512", "ErrBadPQCommit",
+		func(r *pqRepair) bool {
+			digest := sha512.Sum512(r.commitInput("PQ-A", pqS1))
+			return r.commitsTo(r.base58([]byte{0x13, 0x20}, digest[:32]))
+		},
+		func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-A", pqS1)} }, ""},
+	// The right multihash after a u, which is base64url.
+	{"pqcommit-prefix-u", "ErrBadPQCommit",
+		func(r *pqRepair) bool {
+			digest := sha256.Sum256(r.commitInput("PQ-A", pqS1))
+			return r.commitsTo("u" + base64.RawURLEncoding.EncodeToString(append([]byte{0x12, 0x20}, digest[:]...)))
+		},
+		func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-A", pqS1)} }, ""},
+	{"tombstone-with-state", "ErrTombstoneState",
+		func(r *pqRepair) bool {
+			return r.IsTombstone() && r.rotatesTo("wallet") && r.commitsTo(r.commit("PQ-A", pqS1))
+		},
+		func(r *pqRepair) { r.RotationKeys, r.PQCommits = []string{}, nil }, ""},
+	{"bad-vm-id", "ErrBadID",
+		func(r *pqRepair) bool {
+			return maps.Equal(r.VerificationMethods, map[string]string{"my phone": r.key("phone")})
+		},
+		func(r *pqRepair) {
+			r.VerificationMethods = map[string]string{"my-phone": r.VerificationMethods["my phone"]}
+		}, ""},
 	// Four of the methods are few enough to be decoded, and are no keys.
-	{"too-many-pq-vms", "ErrTooManyPQKeys", func(r *pqRepair) { delete(r.VerificationMethods, "pq-5") }, "ErrInvalidKey"},
-	{"op-too-large", "ErrOperationTooLarge", func(r *pqRepair) { r.AlsoKnownAs[0] = r.AlsoKnownAs[0][1:] }, ""},
-	{"mldsa44-key", "ErrInvalidKey", func(r *pqRepair) { r.RotationKeys = []string{r.key("PQ-A")} }, ""},
-	{"unknown-field", "ErrUnknownField", signAnew, ""},
-	{"wrong-case-field", "ErrUnknownField", signAnew, ""},
-	{"duplicate-key", "ErrUnknownField", signAnew, ""},
-	{"network-mismatch", "ErrNetwork", func(r *pqRepair) { r.Network = "" }, ""},
-	{"l-to-c-post", "ErrNoPQPath", func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-B", pqS2)} }, ""},
-	{"reveal-to-c-post", "ErrNoPQPath", func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-B", pqS2)} }, ""},
-	{"transfer-keeps-rotation-key", "ErrTransferKeepsKeys", func(r *pqRepair) { r.RotationKeys = []string{r.key("buyer")} }, ""},
-	{"control-reveal-stale-controller-head", "ErrStaleControllerHead", func(r *pqRepair) { r.ControlReveal.ControllerHead = r.log[2].CID }, ""},
+	{"too-many-pq-vms", "ErrTooManyPQKeys",
+		func(r *pqRepair) bool {
+			long := 0
+			for _, vm := range r.VerificationMethods {
+				if len(vm) == 3000 {
+					long++
+				}
+			}
+			return long == 5
+		},
+		func(r *pqRepair) { delete(r.VerificationMethods, "pq-5") }, "ErrInvalidKey"},
+	{"op-too-large", "ErrOperationTooLarge",
+		func(r *pqRepair) bool { return len(r.text) == 65537 },
+		func(r *pqRepair) { r.AlsoKnownAs[0] = r.AlsoKnownAs[0][1:] }, ""},
+	// A key of ML-DSA-44 under its own code, 0x1210.
+	{"mldsa44-key", "ErrInvalidKey",
+		func(r *pqRepair) bool {
+			key, ok := strings.CutPrefix(r.RotationKeys[0], "did:key:")
+			_, multikey, err := multibase.Decode(key)
+			return ok && err == nil && len(r.RotationKeys) == 1 && len(multikey) == 2+1312 && bytes.HasPrefix(multikey, []byte{0x90, 0x24})
+		},
+		func(r *pqRepair) { r.RotationKeys = []string{r.key("PQ-A")} }, ""},
+	{"unknown-field", "ErrUnknownField",
+		func(r *pqRepair) bool {
+			return strings.Count(r.text, `"pqcommitments":["`+r.commit("PQ-A", pqS1)+`"]`) == 1 && !strings.Contains(r.text, "pqCommits")
+		}, signAnew, ""},
+	{"wrong-case-field", "ErrUnknownField",
+		func(r *pqRepair) bool {
+			return strings.Count(r.text, `"PQCommits":["`+r.commit("PQ-A", pqS1)+`"]`) == 1 && !strings.Contains(r.text, "pqCommits")
+		}, signAnew, ""},
+	{"duplicate-key", "ErrUnknownField",
+		func(r *pqRepair) bool { return strings.Count(r.text, `"alg":"ES256K"`) == 2 }, signAnew, ""},
+	{"network-mismatch", "ErrNetwork",
+		func(r *pqRepair) bool { return r.Prev == nil && r.Network == "const1" },
+		func(r *pqRepair) { r.Network = "" }, ""},
+	{"l-to-c-post", "ErrNoPQPath",
+		func(r *pqRepair) bool {
+			return did.StateOf(r.head()) == did.StateLocked && did.StateOf(r.Operation) == did.StateClassical && r.PQReveal == nil
+		},
+		func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-B", pqS2)} }, ""},
+	{"reveal-to-c-post", "ErrNoPQPath",
+		func(r *pqRepair) bool {
+			return did.StateOf(r.head()) == did.StateCommitted && did.StateOf(r.Operation) == did.StateClassical && r.reveals("PQ-A", pqS1)
+		},
+		func(r *pqRepair) { r.PQCommits = []string{r.commit("PQ-B", pqS2)} }, ""},
+	{"transfer-keeps-rotation-key", "ErrTransferKeepsKeys",
+		func(r *pqRepair) bool {
+			return r.Type == did.OpTypeTransfer && r.hasKeys(r.head(), "custody") && r.rotatesTo("custody")
+		},
+		func(r *pqRepair) { r.RotationKeys = []string{r.key("buyer")} }, ""},
+	// CTRL's next operation is there, and PQ-B, who signs, is still a key of it.
+	{"control-reveal-stale-controller-head", "ErrStaleControllerHead",
+		func(r *pqRepair) bool {
+			return r.names(0, 0) && r.log[2].DID == r.log[0].DID && r.hasKeys(r.log[2].operation(r.t), "PQ-B", "PQ-A")
+		},
+		func(r *pqRepair) { r.ControlReveal.ControllerHead = r.log[2].CID }, ""},
 }
 
 func TestRefusedVectorsHaveOneDefect(t *testing.T) {
@@ -879,7 +1137,11 @@ func TestRefusedVectorsHaveOneDefect(t *testing.T) {
 			last := c.last()
 			r := &pqRepair{Operation: &did.Operation{}, t: t, f: f, log: c.Log[:len(c.Log)-1], signer: last.Signer}
 			text, _ := last.text(t)
+			var compact bytes.Buffer // the file is indented
+			require.NoError(t, json.Compact(&compact, text))
+			r.text = compact.String()
 			require.NoError(t, json.Unmarshal(text, r.Operation))
+			require.True(t, want.defect(r), "the operation doesn't have the defect that the case is there for")
 			want.repair(r)
 			op, err := operation.Sign(context.Background(), f.signers[r.signer], r.ToUnsigned())
 			require.NoError(t, err)

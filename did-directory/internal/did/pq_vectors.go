@@ -137,7 +137,7 @@ func GeneratePQVectors() (f PQVectorFile, err error) {
 	g := &pqGenerator{signers: map[string]*vectorSigner{}, entries: map[string][]EntryLine{}}
 	f = PQVectorFile{Version: pqVectorFormat, Network: NetworkProd, Keys: map[string]VectorKey{}}
 	for _, k := range pqVectorKeys {
-		s := must(newVectorSigner(k.alg, k.private))
+		s := pqMust(newVectorSigner(k.alg, k.private))
 		g.signers[k.name] = s
 		f.Keys[k.name] = VectorKey{Alg: k.alg, Private: k.private, DIDKey: s.DIDKey()}
 	}
@@ -165,7 +165,7 @@ func GeneratePQVectors() (f PQVectorFile, err error) {
 // step would hide the cases.
 type pqFailure struct{ error }
 
-func must[T any](v T, err error) T {
+func pqMust[T any](v T, err error) T {
 	if err != nil {
 		panic(pqFailure{fmt.Errorf("pq vectors: %w", err)})
 	}
@@ -228,9 +228,9 @@ func (g *pqGenerator) entriesOf(network string) []EntryLine {
 	prev := ""
 	for i, e := range []RegistryEntry{{Kind: KindReceiptKey, Key: &receiptKey}, {Kind: KindSunset, Value: &sunset}} {
 		e.N, e.Network, e.Prev = int64(i+1), network, prev
-		signed := must(SignEntry(context.Background(), e, g.signers["ROOT"]))
+		signed := pqMust(SignEntry(context.Background(), e, g.signers["ROOT"]))
 		line := EntryLine{Seq: e.N, Entry: signed.Entry, Sigs: signed.Sigs, CreatedAt: pqFixtureTime(e.N)}
-		line.Receipt = g.receipt(must(EntryReceiptMessage(&line)))
+		line.Receipt = g.receipt(pqMust(EntryReceiptMessage(&line)))
 		lines = append(lines, line)
 		prev = signed.Entry.Hash()
 	}
@@ -239,7 +239,7 @@ func (g *pqGenerator) entriesOf(network string) []EntryLine {
 }
 
 func (g *pqGenerator) receipt(msg []byte) string {
-	return must(g.signers["PQ-R"].SignDomain(context.Background(), didkey.DomainReceipt, msg))
+	return pqMust(g.signers["PQ-R"].SignDomain(context.Background(), didkey.DomainReceipt, msg))
 }
 
 // pqFixtureTime is the createdAt of the record at seq, unless it is the last
@@ -286,21 +286,21 @@ func (l *pqLog) add(s pqStep) *pqHead {
 	if s.domain != nil {
 		domain = *s.domain
 	}
-	m := must(op.SigningBytes())
-	op.Sig = b64(must(signer.sign(domain, m)))
+	m := pqMust(op.SigningBytes())
+	op.Sig = b64(pqMust(signer.sign(domain, m)))
 	if s.sig != nil {
 		op.Sig = s.sig(op.Sig)
 	}
 
-	head := &pqHead{cid: must(ComputeCID(&op)), op: &op}
+	head := &pqHead{cid: pqMust(ComputeCID(&op)), op: &op}
 	if s.of != nil {
 		head.did = s.of.did
 	} else {
-		head.did = must(DeriveFromGenesis(&op))
+		head.did = pqMust(DeriveFromGenesis(&op))
 	}
 	seq, sunset := int64(len(l.entries)+len(l.records)+1), pqSunsetAt.Format(valueLayout)
 	r := PQVectorRecord{Op: PQVectorOp{Operation: &op}, Seq: seq, CreatedAt: pqFixtureTime(seq), PQSunset: &sunset, Signer: s.signer,
-		PayloadHex: hex.EncodeToString(m), CBORHex: hex.EncodeToString(must(MarshalDAGCBOR(op.ToUnsigned()))), CID: head.cid, DID: head.did}
+		PayloadHex: hex.EncodeToString(m), CBORHex: hex.EncodeToString(pqMust(MarshalDAGCBOR(op.ToUnsigned()))), CID: head.cid, DID: head.did}
 	if !signer.pub.IsPostQuantum() {
 		r.FramedHex = hex.EncodeToString(didkey.Frame(didkey.DomainOp, m))
 	}
@@ -308,13 +308,13 @@ func (l *pqLog) add(s pqStep) *pqHead {
 		r.CreatedAt = FormatCreatedAt(s.at)
 	}
 	if s.raw != nil {
-		r.Op = PQVectorOp{Raw: s.raw(string(must(json.Marshal(&op))))}
+		r.Op = PQVectorOp{Raw: s.raw(string(pqMust(json.Marshal(&op))))}
 	}
 	// A receipt covers the bytes of the signature. A sig that is a second
 	// spelling of them gets the receipt of the first, as from a registry that
 	// did not notice.
-	sig := b64(must(base64.RawURLEncoding.DecodeString(op.Sig)))
-	r.Receipt = l.receipt(must(OperationReceiptMessage(seq, r.DID, r.CID, sig, r.CreatedAt, r.PQSunset)))
+	sig := b64(pqMust(base64.RawURLEncoding.DecodeString(op.Sig)))
+	r.Receipt = l.receipt(pqMust(OperationReceiptMessage(seq, r.DID, r.CID, sig, r.CreatedAt, r.PQSunset)))
 	l.records = append(l.records, r)
 	return head
 }
@@ -385,7 +385,7 @@ func pqSalt(first byte) string { return b64(countUp(first)) }
 
 // commit is the commitment to a post-quantum key.
 func (g *pqGenerator) commit(key string, salt byte) string {
-	return must(pqcommit.Commit(g.key(key), pqSalt(salt)))
+	return pqMust(pqcommit.Commit(g.key(key), pqSalt(salt)))
 }
 
 // sortedCommits are commitments in the order a DID lists them.
@@ -396,7 +396,7 @@ func sortedCommits(c ...string) []string {
 
 // pqControlCommitment is a car's commitment to its controller in an era.
 func pqControlCommitment(controller *pqHead, era uint64, salt byte) *string {
-	c := must(control.Commit(control.Opening{Controller: controller.did, Era: era, Salt: pqSalt(salt)}))
+	c := pqMust(control.Commit(control.Opening{Controller: controller.did, Era: era, Salt: pqSalt(salt)}))
 	return &c
 }
 
@@ -704,13 +704,13 @@ var pqAccepted = []pqCase{
 		// Per RFC 6979 the message alone decides which s comes out, so this counts
 		// up a name in the operation until the signature has a high one. The signer
 		// has turned that into the low s that the case carries.
-		key := must(ecdsa.ParseRawPrivateKey(elliptic.P256(), must(hex.DecodeString(vectorPhoneKeyHex))))
+		key := pqMust(ecdsa.ParseRawPrivateKey(elliptic.P256(), pqMust(hex.DecodeString(vectorPhoneKeyHex))))
 		op := l.person("phone")
 		op.Alg = didkey.AlgES256
 		for n := 0; ; n++ {
 			op.AlsoKnownAs = []string{fmt.Sprintf("at://high-s-%d.example", n)}
-			raw := must(signP256(key, ecdsaDigest(didkey.DomainOp, must(op.SigningBytes()))))
-			if !bytes.Equal(raw, must(didkey.NormalizeLowS(didkey.AlgES256, raw))) {
+			raw := pqMust(signP256(key, ecdsaDigest(didkey.DomainOp, pqMust(op.SigningBytes()))))
+			if !bytes.Equal(raw, pqMust(didkey.NormalizeLowS(didkey.AlgES256, raw))) {
 				return pqStep{op: op, signer: "phone", at: pqPreAt}
 			}
 		}
@@ -850,10 +850,10 @@ var pqRefused = []pqCase{
 	// The true signature and one byte more, which a reader of the first 64 bytes
 	// would not see.
 	signatureCase("sig-length-wrong", "ErrBadSignature", StateClassical, "wallet", pqStep{sig: func(sig string) string {
-		return b64(append(must(base64.RawURLEncoding.DecodeString(sig)), 0))
+		return b64(append(pqMust(base64.RawURLEncoding.DecodeString(sig)), 0))
 	}}),
 	signatureCase("ecdsa-high-s", "ErrNonCanonical", StateClassical, "wallet", pqStep{sig: func(sig string) string {
-		rs := must(base64.RawURLEncoding.DecodeString(sig))
+		rs := pqMust(base64.RawURLEncoding.DecodeString(sig))
 		n := secp256k1.Params().N
 		new(big.Int).Sub(n, new(big.Int).SetBytes(rs[32:])).FillBytes(rs[32:])
 		return b64(rs)
@@ -924,14 +924,14 @@ var pqRefused = []pqCase{
 		op := l.person("wallet")
 		op.AlsoKnownAs = []string{""}
 		op.Alg, op.Sig = didkey.AlgES256K, strings.Repeat("A", 86)
-		op.AlsoKnownAs[0] = strings.Repeat("a", MaxOperationBytes+1-len(must(json.Marshal(op))))
+		op.AlsoKnownAs[0] = strings.Repeat("a", MaxOperationBytes+1-len(pqMust(json.Marshal(op))))
 		return op
 	}),
 	personCase("mldsa44-key", "ErrInvalidKey", StateClassical, "wallet", pqPreAt, func(_ *pqLog, of *pqHead) *Operation {
-		key := must(mldsa.NewPrivateKey(mldsa.MLDSA44(), countUp(0x00)))
+		key := pqMust(mldsa.NewPrivateKey(mldsa.MLDSA44(), countUp(0x00)))
 		multikey := append(binary.AppendUvarint(nil, 0x1210), key.PublicKey().Bytes()...)
 		op := of.next()
-		op.RotationKeys = []string{"did:key:" + must(multibase.Encode(multibase.Base58BTC, multikey))}
+		op.RotationKeys = []string{"did:key:" + pqMust(multibase.Encode(multibase.Base58BTC, multikey))}
 		return op
 	}),
 	// A decoder that drops the key makes a DID without the commitment its owner
@@ -980,5 +980,5 @@ func (g *pqGenerator) commitmentInput(key string, salt byte) []byte {
 // multihashCommit writes a digest as a commitment is written, with a base and a
 // hash that need not be the right ones.
 func multihashCommit(base multibase.Encoding, code byte, digest []byte) string {
-	return must(multibase.Encode(base, append([]byte{code, byte(len(digest))}, digest...)))
+	return pqMust(multibase.Encode(base, append([]byte{code, byte(len(digest))}, digest...)))
 }
