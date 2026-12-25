@@ -346,7 +346,7 @@ func checkEraseNATS(settings config.Settings) error {
 
 // eraseConfig builds the eraser config from settings.
 func eraseConfig(settings config.Settings) erase.Config {
-	return erase.Config{Interval: settings.EraseInterval, Settle: settings.EraseSettle, SnapshotRetention: settings.LakeSnapshotKeep}
+	return erase.Config{Interval: settings.EraseInterval, Settle: settings.EraseSettle, SnapshotRetention: settings.LakeSnapshotKeep, BlobPrefix: settings.BlobPrefix}
 }
 
 // eraseHTTPTimeout bounds every call to did-directory (export pages, /control).

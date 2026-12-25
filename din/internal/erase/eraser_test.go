@@ -19,6 +19,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
@@ -1051,6 +1052,64 @@ func TestEraser_RealLake(t *testing.T) {
 	var kept int
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM lake.raw_events WHERE subject = ?`, subjS).Scan(&kept))
 	assert.Equal(t, 1, kept, "the row before the era stays")
+}
+
+// The purge of the WAL takes an event whose row isn't stored yet, and with it the only
+// place that names its blob. The settle pass finds such a blob by the car's folder, and
+// leaves the ones that a row names or that are older than the era.
+func TestEraser_BlobsThatNoRowNames(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	l, err := lake.Open(ctx, lake.Config{CatalogDSN: filepath.Join(dir, "meta.ducklake"), DataPath: filepath.Join(dir, "data")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	require.NoError(t, EnsureTables(ctx, l.DB()))
+	blobs, err := fsstore.New(filepath.Join(dir, "blobs"))
+	require.NoError(t, err)
+	const prefix = "some/blobs/"
+	splitter := split.New(blobs, prefix, 1)
+	from := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	put := func(subject string, at time.Time) cloudevent.StoredEvent {
+		t.Helper()
+		ev, err := splitter.MaybeSplit(ctx, cloudevent.RawEvent{CloudEventHeader: cloudevent.CloudEventHeader{SpecVersion: cloudevent.SpecVersion,
+			Type: "dimo.status", Subject: subject, Source: "0xConn", Producer: "0xDev", ID: "1", Time: at}, Data: []byte(`{"v":1}`)})
+		require.NoError(t, err)
+		return ev
+	}
+	w, err := l.NewWriter(ctx, lake.RawTable)
+	require.NoError(t, err)
+	seller := put(subjS, from.Add(-time.Hour)) // on the day of the sale
+	require.NoError(t, w.WriteBundle(ctx, []cloudevent.StoredEvent{seller, put(subjS, from.Add(time.Hour))}))
+	require.NoError(t, w.Close())
+	earlier, other := put(subjS, from.AddDate(0, 0, -1)), put(subjS+"2", from.AddDate(0, 0, 1))
+	put(subjS, from.Add(2*time.Hour))
+	put(subjS, from.AddDate(0, 2, 0))
+
+	clock := &testClock{t: eraseT0}
+	e := New(Config{Settle: time.Minute, BlobPrefix: prefix}, nil, l, blobs, (&fakeWAL{purged: true}).purge, zerolog.Nop())
+	e.now = clock.now
+	x, err := e.Step(ctx, Erasure{Subject: subjS, From: &from, ConfirmedAt: eraseT0})
+	require.NoError(t, err)
+	clock.advance(time.Minute)
+	left := func() (keys []string) {
+		objects, err := blobs.ListObjectsV2(ctx, "")
+		require.NoError(t, err)
+		for _, o := range objects {
+			keys = append(keys, o.Key)
+		}
+		return keys
+	}
+	x, err = e.Step(ctx, x)
+	require.NoError(t, err)
+	require.NotNil(t, x.LakeDoneAt)
+	assert.ElementsMatch(t, []string{seller.DataIndexKey, earlier.DataIndexKey, other.DataIndexKey}, left())
+
+	// Deleted from the beginning: nothing of the car stays.
+	x, err = e.Step(ctx, Erasure{Subject: subjS, ConfirmedAt: eraseT0})
+	require.NoError(t, err)
+	clock.advance(time.Minute)
+	_, err = e.Step(ctx, x)
+	require.NoError(t, err)
+	assert.Equal(t, []string{other.DataIndexKey}, left())
 }
 
 // subjectRowsIn counts the subject's rows in the given data files (delete files

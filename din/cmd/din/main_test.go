@@ -44,10 +44,10 @@ func TestMaintConfigFromSettings(t *testing.T) {
 }
 
 func TestEraseConfigFromSettings(t *testing.T) {
-	s := config.Settings{EraseInterval: 45 * time.Second, EraseSettle: 20 * time.Minute, LakeSnapshotKeep: 72 * time.Hour}
+	s := config.Settings{EraseInterval: 45 * time.Second, EraseSettle: 20 * time.Minute, LakeSnapshotKeep: 72 * time.Hour, BlobPrefix: "b/"}
 	got := eraseConfig(s)
-	if got.Interval != s.EraseInterval || got.Settle != s.EraseSettle || got.SnapshotRetention != s.LakeSnapshotKeep {
-		t.Errorf("eraseConfig = %+v, want interval %v settle %v retention %v", got, s.EraseInterval, s.EraseSettle, s.LakeSnapshotKeep)
+	if got.Interval != s.EraseInterval || got.Settle != s.EraseSettle || got.SnapshotRetention != s.LakeSnapshotKeep || got.BlobPrefix != s.BlobPrefix {
+		t.Errorf("eraseConfig = %+v from %+v", got, s)
 	}
 }
 

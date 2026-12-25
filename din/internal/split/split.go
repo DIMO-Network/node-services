@@ -5,6 +5,7 @@
 package split
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -127,11 +128,20 @@ func decodePayload(ev *cloudevent.RawEvent) ([]byte, error) {
 // instead of leaving an orphan no row references (and erasure never finds).
 // The digest keeps a sender that reuses a header with different data from
 // overwriting bytes a stored row already points at. Readers (dq, the eraser)
-// only check the prefix and fetch the stored key verbatim; nothing parses the
-// path.
+// only check the prefix and fetch the stored key verbatim. For blobs that no row
+// names the eraser lists the subject's folder, and compares the dates (BlobDay).
 func buildBlobKey(prefix, subject string, eventTime time.Time, msgID string, data []byte) string {
-	t := eventTime.UTC()
 	sum := sha256.Sum256(data)
-	return fmt.Sprintf("%s%s/%d/%02d/%02d/%s-%s",
-		prefix, subject, t.Year(), int(t.Month()), t.Day(), msgID, hex.EncodeToString(sum[:16]))
+	return fmt.Sprintf("%s%s-%s", BlobDay(prefix, subject, eventTime), msgID, hex.EncodeToString(sum[:16]))
+}
+
+// BlobFolder is what the keys of a subject's blobs begin with, and of no other's.
+func BlobFolder(prefix, subject string) string {
+	return cmp.Or(prefix, DefaultPrefix) + subject + "/"
+}
+
+// BlobDay is what the keys of a subject's blobs of one day (UTC) begin with. The keys
+// of later days sort after it.
+func BlobDay(prefix, subject string, day time.Time) string {
+	return BlobFolder(prefix, subject) + day.UTC().Format("2006/01/02/")
 }

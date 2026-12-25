@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/DIMO-Network/node-services/din/internal/stall"
 	"github.com/rs/zerolog"
 )
@@ -27,6 +29,8 @@ type Config struct {
 	// expire, so the physical-done catalog scans are skipped until
 	// rewrite_done_at + SnapshotRetention. Zero checks every tick.
 	SnapshotRetention time.Duration
+	// BlobPrefix is BLOB_PREFIX, under which the splitter puts the blobs.
+	BlobPrefix string
 	// Stalled is called when nothing moves for defaultStallLimit. Nil ends the process.
 	Stalled func(what string)
 }
@@ -219,6 +223,10 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 		if err != nil {
 			return stepLakeSettle, err
 		}
+		unnamed, err := e.deleteUnnamedBlobs(ctx, *x)
+		if err != nil {
+			return stepLakeSettle, err
+		}
 		left, err := e.lake.CountSubjectRows(ctx, x.Subject, x.From)
 		if err != nil {
 			return stepLakeSettle, fmt.Errorf("recount: %w", err)
@@ -227,7 +235,7 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 			return stepLakeSettle, fmt.Errorf("%d rows remain after the settle pass (a DELETE raced compaction, or a row committed after the blob keys were read)", left)
 		}
 		x.LakeDoneAt = timePtr(e.now())
-		log.Info().Int("blobs", keys).Int64("rows", rows).Msg("erase: settle pass done, recount 0")
+		log.Info().Int("blobs", keys).Int("unnamed_blobs", unnamed).Int64("rows", rows).Msg("erase: settle pass done, recount 0")
 	}
 
 	if x.RewriteDoneAt == nil {
@@ -375,6 +383,42 @@ func (e *Eraser) lakePass(ctx context.Context, x Erasure) (int, int64, error) {
 		return len(keys), n, fmt.Errorf("delete rows: %w", err)
 	}
 	return len(keys), n, nil
+}
+
+// deleteUnnamedBlobs deletes the era's blobs that no row names: the row wasn't stored
+// yet when the WAL purge took the event, or the event was never published after its
+// upload. After Settle nothing on its way can still bring such a row. A key has the day
+// of its event only, so a blob from the day on which the era began goes too, unless a
+// row of the time before names it.
+func (e *Eraser) deleteUnnamedBlobs(ctx context.Context, x Erasure) (int, error) {
+	if e.blobs == nil {
+		return 0, nil
+	}
+	objects, err := e.blobs.ListObjectsV2(ctx, split.BlobFolder(e.cfg.BlobPrefix, x.Subject))
+	if err != nil {
+		return 0, fmt.Errorf("blobs without a row: %w", err)
+	}
+	named, err := e.lake.EraseBlobKeys(ctx, x.Subject, nil)
+	if err != nil {
+		return 0, fmt.Errorf("blob keys: %w", err)
+	}
+	first := ""
+	if x.From != nil {
+		first = split.BlobDay(e.cfg.BlobPrefix, x.Subject, *x.From)
+	}
+	var keys []string
+	for _, o := range objects {
+		if o.Key >= first && !slices.Contains(named, o.Key) {
+			keys = append(keys, o.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	if err := e.blobs.DeleteObjects(ctx, keys); err != nil {
+		return 0, fmt.Errorf("delete %d blobs without a row: %w", len(keys), err)
+	}
+	return len(keys), nil
 }
 
 // save upserts x; once x is physically done its file rows go in the same meta
