@@ -934,7 +934,7 @@ func (m *DuckLakeMaterializer) resetCursor(ctx context.Context, from, to int64) 
 // decoder is caught up.
 func (m *DuckLakeMaterializer) RunOnce(ctx context.Context, dec eventDecoder) (int, error) {
 	// dq can boot before din has created lake.raw_events against a fresh catalog.
-	// Without this guard, readDelta's ducklake_table_changes(…, 'raw_events', …)
+	// Without this guard, readDelta's ducklake_table_insertions(…, 'raw_events', …)
 	// errors every pass, the hourly failure backstop trips, and the pod crash-loops
 	// until din appears (S8). Treat a missing source table as caught-up (0, nil) and
 	// info-log it throttled, so dq simply waits instead of restarting.
@@ -1353,6 +1353,14 @@ type spanCounts struct {
 	oldest     time.Time // oldest raw event Time seen (for decode-lag)
 }
 
+// insertedRows are the rows that the snapshots from to to, both included, added to a
+// table of the lake. ducklake_table_changes knows them too, but works out the deleted
+// ones as well, and for that reads every file that a DELETE touched: with one vehicle
+// erased, all of a large lake.
+func insertedRows(table string, from, to int64) string {
+	return fmt.Sprintf("ducklake_table_insertions('lake', 'main', '%s', %d, %d)", table, from, to)
+}
+
 // readDeltaWindow reads up to `limit` raw_events INSERT rows from the (from, to] change
 // feed, ordered by the unique row key and strictly after `after` when hasAfter, then
 // resolves their blob payloads. It returns the resolved rows (poison rows dropped), the
@@ -1363,13 +1371,12 @@ func (m *DuckLakeMaterializer) readDeltaWindow(ctx context.Context, from, to int
 	where := ""
 	var args []any
 	if hasAfter {
-		where = ` AND (subject, "time", id) > (?, ?, ?)`
+		where = ` WHERE (subject, "time", id) > (?, ?, ?)`
 		args = []any{after.subject, after.ts.UTC(), after.id}
 	}
 	q := fmt.Sprintf(
-		`SELECT %s FROM ducklake_table_changes('lake', 'main', 'raw_events', %d, %d) `+
-			`WHERE change_type = 'insert'%s ORDER BY subject, "time", id LIMIT %d`,
-		duck.RawEventColumns, from+1, to, where, limit)
+		`SELECT %s FROM %s%s ORDER BY subject, "time", id LIMIT %d`,
+		duck.RawEventColumns, insertedRows("raw_events", from+1, to), where, limit)
 	rows, qerr := m.db.QueryContext(ctx, q, args...)
 	if qerr != nil {
 		// Don't classify here — processChunk decides expired-vs-transient on retention.
@@ -2919,8 +2926,7 @@ func (m *DuckLakeMaterializer) MarkUnflushedEvents(ctx context.Context) (int, er
 		return 0, nil
 	}
 	rows, err := m.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT DISTINCT subject FROM ducklake_table_changes('lake', 'main', 'events', %d, %d)
-		 WHERE change_type = 'insert' LIMIT %d`, from.Int64, to.Int64, m.maxDirtySubjects+1))
+		`SELECT DISTINCT subject FROM %s LIMIT %d`, insertedRows("events", from.Int64, to.Int64), m.maxDirtySubjects+1))
 	if err != nil {
 		return 0, fmt.Errorf("reading the subjects of snapshots %d to %d: %w", from.Int64, to.Int64, err)
 	}

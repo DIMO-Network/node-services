@@ -524,7 +524,7 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 	}
 	cfg := duckConfigFromSettings(settings)
 	// duckConfigFromSettings already sets DuckLakeEnabled. The materializer reads the
-	// DuckLake delta (ducklake_table_changes); spatial's RTreeIndexScanOptimizer
+	// DuckLake delta (ducklake_table_insertions); spatial's RTreeIndexScanOptimizer
 	// crashes the planner on that read, so never load it here.
 	cfg.LoadSpatial = false
 	// The decode loop's Runner already carries the calibrated two-strike poison
