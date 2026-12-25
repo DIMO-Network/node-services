@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -48,14 +49,15 @@ func signSecp256k1(k *secp256k1.PrivateKey, data []byte) string {
 
 // saveSigner stores a keystore signer's key as the DID's key.
 func saveSigner(did string, s *fileSigner) error {
-	if s.k1 != nil {
-		return writeK1Key(keyFilePath(did), did, s.k1)
-	}
-	return SaveKey(did, s.key)
+	return writeSigner(keyFilePath(did), did, s)
 }
 
-// loadSigner returns the keystore signer for a DID's key, P-256 or secp256k1.
-func loadSigner(did string) (*fileSigner, error) {
+// loadSigner returns the keystore signer for a DID's key, P-256 or secp256k1, after what
+// an earlier run left is settled (settle, which says what a nil c is).
+func loadSigner(ctx context.Context, c *client.Client, did string) (*fileSigner, error) {
+	if err := settle(ctx, c, did); err != nil {
+		return nil, err
+	}
 	return readSigner(keyFilePath(did))
 }
 
@@ -68,7 +70,7 @@ func pubkeyOf(did string, org bool) (string, error) {
 		}
 		return dimocrypto.EncodeDIDKey(&k.PublicKey)
 	}
-	s, err := loadSigner(did)
+	s, err := loadSigner(context.Background(), nil, did)
 	if err != nil {
 		return "", err
 	}
@@ -77,14 +79,14 @@ func pubkeyOf(did string, org bool) (string, error) {
 
 // newCustodyLike is newCustody for a key replacing current: a keystore key of
 // the same curve, so a rotated org root stays secp256k1.
-func newCustodyLike(ctx context.Context, tk *turnkeyFlags, current string) (string, func(string) error, error) {
+func newCustodyLike(ctx context.Context, tk *turnkeyFlags, current string) (string, *fileSigner, error) {
 	if !tk.enabled() {
 		if pub, err := didkey.Decode(current); err == nil && pub.Codec() == multicodec.Secp256k1Pub {
 			s, err := newFileSignerK1()
 			if err != nil {
 				return "", nil, err
 			}
-			return s.DIDKey(), func(d string) error { return saveSigner(d, s) }, nil
+			return s.DIDKey(), s, nil
 		}
 	}
 	return newCustody(ctx, tk)

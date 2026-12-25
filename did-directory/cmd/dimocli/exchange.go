@@ -255,7 +255,7 @@ func jwtClaims(token string) ([]byte, error) {
 // keystore key when that is P-256, else the P-256 key sign-in stored beside a
 // secp256k1 root.
 func callerDPoPKey(did string) (*ecdsa.PrivateKey, error) {
-	local, err := loadSigner(did)
+	local, err := loadSigner(context.Background(), nil, did)
 	if err != nil {
 		return nil, err
 	}

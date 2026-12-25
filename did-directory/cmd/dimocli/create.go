@@ -400,7 +400,7 @@ func executeRegister(ctx context.Context, c *client.Client, tk *turnkeyFlags, di
 	if current.IsControlled() {
 		return errors.New("a controlled DID cannot be an org: it has no verification methods")
 	}
-	signer, err := resolveSigner(ctx, tk, didStr, current, purposeUpdate)
+	signer, err := resolveSigner(ctx, c, tk, didStr, current, purposeUpdate)
 	if err != nil {
 		return err
 	}

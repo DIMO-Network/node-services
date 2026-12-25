@@ -72,7 +72,7 @@ func TestCreateOrg_LocalRootIsSecp256k1(t *testing.T) {
 	require.NoError(t, did.ValidateCreate(op))
 
 	// The keystore keeps it, and the commands that sign with it load it back.
-	loaded, err := resolveSigner(context.Background(), &turnkeyFlags{}, derived, op, purposeUpdate)
+	loaded, err := resolveSigner(context.Background(), nil, &turnkeyFlags{}, derived, op, purposeUpdate)
 	require.NoError(t, err)
 	assert.Equal(t, sg.DIDKey(), loaded.DIDKey())
 	update, err := buildUpdate(op, "bafyfake", updateOptions{OrgHost: "https://orghost.test"})

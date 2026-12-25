@@ -266,7 +266,7 @@ func executeAppSet(ctx context.Context, c *client.Client, tk *turnkeyFlags, didS
 	if err != nil {
 		return err
 	}
-	signer, err := resolveSigner(ctx, tk, didStr, current, purposeUpdate)
+	signer, err := resolveSigner(ctx, c, tk, didStr, current, purposeUpdate)
 	if err != nil {
 		return err
 	}

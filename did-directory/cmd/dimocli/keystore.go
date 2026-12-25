@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
@@ -46,16 +47,32 @@ func SaveKey(did string, key *ecdsa.PrivateKey) error {
 
 // writeKey stores key as a KeyEntry at path, creating the keystore directory.
 func writeKey(path, did string, key *ecdsa.PrivateKey) error {
-	pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		return fmt.Errorf("marshal private key: %w", err)
-	}
-	return writeEntry(path, KeyEntry{DID: did, Curve: key.Curve.Params().Name, PrivateKeyBase64: base64.StdEncoding.EncodeToString(pkcs8Bytes)})
+	return writeSigner(path, did, &fileSigner{key: key})
 }
 
 // writeK1Key stores a secp256k1 key as a KeyEntry at path.
 func writeK1Key(path, did string, key *secp256k1.PrivateKey) error {
-	return writeEntry(path, KeyEntry{DID: did, Curve: curveSecp256k1, PrivateKeyBase64: base64.StdEncoding.EncodeToString(key.Serialize())})
+	return writeSigner(path, did, &fileSigner{k1: key})
+}
+
+func writeSigner(path, did string, s *fileSigner) error {
+	entry, err := entryOf(did, s)
+	if err != nil {
+		return err
+	}
+	return writeEntry(path, entry)
+}
+
+// entryOf is s's key as the keystore has it.
+func entryOf(did string, s *fileSigner) (KeyEntry, error) {
+	if s.k1 != nil {
+		return KeyEntry{DID: did, Curve: curveSecp256k1, PrivateKeyBase64: base64.StdEncoding.EncodeToString(s.k1.Serialize())}, nil
+	}
+	pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(s.key)
+	if err != nil {
+		return KeyEntry{}, fmt.Errorf("marshal private key: %w", err)
+	}
+	return KeyEntry{DID: did, Curve: s.key.Curve.Params().Name, PrivateKeyBase64: base64.StdEncoding.EncodeToString(pkcs8Bytes)}, nil
 }
 
 func writeEntry(path string, entry KeyEntry) error {
@@ -67,14 +84,18 @@ func writeEntry(path string, entry KeyEntry) error {
 	if err != nil {
 		return fmt.Errorf("marshal key entry: %w", err)
 	}
-	if err := writeSecretFile(path, data); err != nil {
+	if err := replaceSecretFile(path, data); err != nil {
 		return fmt.Errorf("write key file: %w", err)
 	}
 	return nil
 }
 
-// LoadKey reads a private key from the keystore.
+// LoadKey reads a private key, which must be P-256, from the keystore. What an earlier run
+// left is settled first, with the directory of DIRECTORY_URL.
 func LoadKey(did string) (*ecdsa.PrivateKey, error) {
+	if err := settle(context.Background(), nil, did); err != nil {
+		return nil, err
+	}
 	return readKey(keyFilePath(did))
 }
 
@@ -152,7 +173,7 @@ func SaveOpening(did string, o control.Opening) error {
 	if err != nil {
 		return fmt.Errorf("marshal opening: %w", err)
 	}
-	if err := writeSecretFile(openingFilePath(did), data); err != nil {
+	if err := replaceSecretFile(openingFilePath(did), data); err != nil {
 		return fmt.Errorf("write opening file: %w", err)
 	}
 	return nil
