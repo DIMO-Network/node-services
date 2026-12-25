@@ -104,11 +104,16 @@ func (s successor) store(d string, op *did.Operation) (*successorFile, error) {
 // there is something to find out and the directory can't be asked, nothing is changed and
 // that is the error. A nil c is the directory of DIRECTORY_URL.
 func settle(ctx context.Context, c *client.Client, d string) error {
-	paths, err := filepath.Glob(strings.TrimSuffix(keyFilePath(d), ".json") + ".next-*.json")
-	if err != nil {
+	files, err := os.ReadDir(keystoreDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	for _, path := range paths {
+	prefix := strings.TrimSuffix(filepath.Base(keyFilePath(d)), ".json") + ".next-"
+	for _, file := range files {
+		if !strings.HasPrefix(file.Name(), prefix) || !strings.HasSuffix(file.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(keystoreDir(), file.Name())
 		data, err := readSecretFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue // another run dealt with it
@@ -180,6 +185,9 @@ func (f *successorFile) takePlace(d string, inForce, present bool) error {
 		}
 	}
 	if inForce {
+		if err := f.keepOld(d); err != nil {
+			return err
+		}
 		if err := gone(os.Rename(f.path, keyFilePath(d))); err != nil {
 			return err
 		}
@@ -188,14 +196,29 @@ func (f *successorFile) takePlace(d string, inForce, present bool) error {
 	return f.retire()
 }
 
+// keepOld copies the key whose place f takes to a file beside it. A directory that is put
+// back to an older backup goes by that one again.
+func (f *successorFile) keepOld(d string) error {
+	old, err := os.ReadFile(keyFilePath(d))
+	if err != nil {
+		return gone(err)
+	}
+	return replaceSecretFile(f.aside(".before-"), old)
+}
+
+// aside is f's path with kind in place of ".next-".
+func (f *successorFile) aside(kind string) string {
+	dir, name := filepath.Split(f.path)
+	return filepath.Join(dir, strings.Replace(name, ".next-", kind, 1))
+}
+
 // retire takes f out of the way. A key is never deleted: that it doesn't count is only the
 // directory's word, and nobody could make it again.
 func (f *successorFile) retire() error {
 	if f.PrivateKeyBase64 == "" {
 		return gone(os.Remove(f.path))
 	}
-	dir, name := filepath.Split(f.path)
-	if err := gone(os.Rename(f.path, filepath.Join(dir, strings.Replace(name, ".next-", ".unused-", 1)))); err != nil {
+	if err := gone(os.Rename(f.path, f.aside(".unused-"))); err != nil {
 		return err
 	}
 	return syncDir(keystoreDir())

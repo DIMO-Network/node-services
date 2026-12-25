@@ -218,6 +218,10 @@ func TestSuccessor_ARunThatEnded(t *testing.T) {
 			if c.taken {
 				assert.Equal(t, s.Signer.DIDKey(), got.DIDKey())
 				w.inPlace(car, s)
+				old, err := filepath.Glob(strings.TrimSuffix(keyFilePath(car), ".json") + ".before-*.json")
+				require.NoError(t, err)
+				require.Len(t, old, 1)
+				assert.Equal(t, before[keyFilePath(car)], contents(t, old...)[old[0]], "no key is ever deleted")
 				assert.Equal(t, before[openingFilePath(car)], contents(t, earlierOpeningPath(car, 0))[earlierOpeningPath(car, 0)], "it still proves the era before")
 				return
 			}
@@ -236,6 +240,23 @@ func TestSuccessor_ARunThatEnded(t *testing.T) {
 			}
 		})
 	}
+}
+
+// What a run left is found whatever the home folder is called.
+func TestSuccessor_AHomeWithBrackets(t *testing.T) {
+	w := newFlaky(t)
+	home := filepath.Join(t.TempDir(), "me [work]")
+	require.NoError(t, os.Mkdir(home, 0o700))
+	t.Setenv("HOME", home)
+	car := w.car()
+	op, s := w.revocation(car)
+	_, err := s.store(car, op)
+	require.NoError(t, err)
+	_, err = w.c.Submit(t.Context(), car, op)
+	require.NoError(t, err)
+	got, err := loadSigner(t.Context(), w.c, car)
+	require.NoError(t, err)
+	assert.Equal(t, s.Signer.DIDKey(), got.DIDKey())
 }
 
 // An answer from before the operation that the new key follows says nothing about it.
