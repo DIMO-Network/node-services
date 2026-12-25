@@ -200,13 +200,41 @@ func (f *successorFile) takePlace(d string, inForce, present bool) error {
 // f's takes the first. A directory that is put back to an older backup goes by that one
 // again. The name is never written twice: a run that comes after another finds f's own
 // key in the place, and the old one is kept already.
+//
+// Where the disk has no second names (exFAT, some network folders) the key is copied
+// into a file that must be new, which keeps the same promise.
 func (f *successorFile) keepOld(d string) error {
-	err := os.Link(keyFilePath(d), f.aside(".before-"))
+	err := linkFile(keyFilePath(d), f.aside(".before-"))
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return gone(err)
+	}
+	old, err := os.ReadFile(keyFilePath(d))
+	if err != nil {
+		return gone(err)
+	}
+	copied, err := os.OpenFile(f.aside(".before-"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
 		return nil
 	}
-	return gone(err)
+	if err != nil {
+		return err
+	}
+	_, err = copied.Write(old)
+	if err == nil {
+		err = copied.Sync()
+	}
+	if err = errors.Join(err, copied.Close()); err != nil {
+		// Half a copy under this name would pass for the old key at the next run.
+		return errors.Join(err, os.Remove(copied.Name()))
+	}
+	return syncDir(filepath.Dir(copied.Name()))
 }
+
+// linkFile is os.Link, which a test replaces with a disk that has no second names.
+var linkFile = os.Link
 
 // aside is f's path with kind in place of ".next-".
 func (f *successorFile) aside(kind string) string {

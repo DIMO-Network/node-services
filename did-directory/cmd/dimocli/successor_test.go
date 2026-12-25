@@ -374,6 +374,30 @@ func TestSuccessor_TwoRunsKeepTheOldKey(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
 
+// A disk without second names for a file, as exFAT is: the old key is kept as a copy, and
+// two runs keep it as well.
+func TestSuccessor_KeepsTheOldKeyWithoutLinks(t *testing.T) {
+	linkFile = func(string, string) error { return &os.LinkError{Op: "link", Err: syscall.ENOTSUP} }
+	t.Cleanup(func() { linkFile = os.Link })
+	w := newFlaky(t)
+	car := w.car()
+	before := contents(t, keyFilePath(car))[keyFilePath(car)]
+	op, s := w.revocation(car)
+	first, err := s.store(car, op)
+	require.NoError(t, err)
+	second := *first
+	_, err = w.c.Submit(t.Context(), car, op)
+	require.NoError(t, err)
+	require.NoError(t, first.takePlace(car, true, true))
+	require.NoError(t, second.takePlace(car, true, true))
+	w.inPlace(car, s)
+	old := first.aside(".before-")
+	assert.Equal(t, before, contents(t, old)[old], "no key is ever deleted")
+	info, err := os.Stat(old)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
 // The program itself, stopped with SIGKILL while the directory has the operation, and
 // started again: rotate, revoke-since and transfer.
 func TestSuccessor_Killed(t *testing.T) {
