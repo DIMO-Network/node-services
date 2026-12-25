@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,6 +41,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -55,8 +57,9 @@ const (
 // TestPostQuantumExit is the exit of the milestone that brought the post-quantum rules: once
 // a DID is locked to ML-DSA keys, a change to it that is signed with its old classical key is
 // refused, by the registry and by a mirror, even one that somebody feeds the change with a
-// receipt by the registry's own key. Then the two ways to end classical signatures for every
-// DID: the freeze, and the sunset, which outlives the process.
+// receipt by the registry's own key. That goes for an update and for a tombstone, and for a
+// P-256 key and a secp256k1 one. Then the two ways to end classical signatures for every DID:
+// the freeze, and the sunset, which outlives the process.
 func TestPostQuantumExit(t *testing.T) {
 	w := newWorld(t)
 
@@ -69,75 +72,101 @@ func TestPostQuantumExit(t *testing.T) {
 	mirror := w.mirror("mirror", registry.url)
 	w.note("registry %s, mirror %s", registry.url, mirror.url)
 
-	w.step("Alice makes a DID, and somebody steals its key")
+	w.step("Alice makes a DID with a P-256 key and Dora one with a secp256k1 key, and somebody steals both keys")
 	alice := w.create()
-	wallet := w.stolenKey(alice)
-	before := w.head(registry.url, alice)
-	assert.Equal(t, did.StateClassical, did.StateOf(&before.Operation))
+	k256, err := secp256k1.GeneratePrivateKey()
+	require.NoError(t, err)
+	doras := didkey.NewSecp256k1Signer(k256)
+	dora := w.createWith(registry, doras)
+	stolen := map[string]didkey.Signer{alice: w.stolenKey(alice), dora: doras}
 
-	// What the thief wants is the same all along: the DID with one name more, and no key but
-	// the stolen one. Only prev has to follow the log.
-	theirs := func(head *did.OpLine) *did.Operation {
-		op := next(head, "at://thief.example")
-		op.RotationKeys, op.PQCommits = []string{wallet.DIDKey()}, nil
-		return optest.Sign(t, wallet, op)
+	// What the thief wants is the same all along: each DID with one name more and no key but
+	// the stolen one, or gone. Only prev has to follow the log.
+	rename := func(head *did.OpLine) *did.Operation {
+		op, key := next(head, "at://thief.example"), stolen[head.DID]
+		op.RotationKeys, op.PQCommits = []string{key.DIDKey()}, nil
+		return optest.Sign(t, key, op)
 	}
-	accepted := theirs(before)
-	w.takes(registry, alice, accepted)
-	w.note("not locked, the registry takes the thief's change: 200")
-	changed := w.head(registry.url, alice)
+	remove := func(head *did.OpLine) *did.Operation {
+		return optest.Sign(t, stolen[head.DID], &did.Operation{Type: did.OpTypeTombstone, Prev: &head.CID})
+	}
+	accepted, changed, locked := map[string]*did.Operation{}, map[string]*did.OpLine{}, map[string]*did.OpLine{}
+	for _, d := range []string{alice, dora} {
+		before := w.head(registry.url, d)
+		assert.Equal(t, did.StateClassical, did.StateOf(&before.Operation))
+		accepted[d] = rename(before)
+		w.takes(registry, d, accepted[d])
+		changed[d] = w.head(registry.url, d)
+	}
+	w.note("not locked, the registry takes the thief's changes: 200")
 
-	w.step("Alice locks it to two ML-DSA-65 keys, with the key that she still has")
+	w.step("Alice and Dora lock them to ML-DSA-65 keys, with the keys that they still have")
 	a1, a2 := w.keygen("alice-1"), w.keygen("alice-2")
 	w.dimocli("pq", "lock", alice, "--key-file", a1, "--key-file", a2, "--yes")
-	locked := w.head(registry.url, alice)
-	require.Equal(t, did.StateLocked, did.StateOf(&locked.Operation))
-	require.Equal(t, changed.CID, *locked.Operation.Prev)
+	_, d1 := optest.NewPQSigner(t)
+	lock := next(changed[dora], "at://dora.example")
+	lock.RotationKeys = []string{d1}
+	w.takes(registry, dora, optest.Sign(t, doras, lock))
+	for _, d := range []string{alice, dora} {
+		locked[d] = w.head(registry.url, d)
+		require.Equal(t, did.StateLocked, did.StateOf(&locked[d].Operation))
+		require.Equal(t, changed[d].CID, *locked[d].Operation.Prev)
+	}
 
 	w.step("the thief tries again")
-	refused := theirs(locked)
-	requireSameButPrev(t, accepted, refused)
-	w.refuses(registry, alice, refused, http.StatusBadRequest, did.ErrClassicalOnLocked)
-	assert.Equal(t, locked.Seq, w.health(registry.url).Seq, "nothing was stored")
-	w.waitForSeq(mirror, locked.Seq)
-	assert.Equal(t, locked, w.head(mirror.url, alice))
-	w.note("the mirror has Alice's DID as she left it, locked")
+	for _, d := range []string{alice, dora} {
+		requireSameButPrev(t, accepted[d], rename(locked[d]))
+		w.refuses(registry, d, rename(locked[d]), http.StatusBadRequest, did.ErrClassicalOnLocked)
+		w.refuses(registry, d, remove(locked[d]), http.StatusBadRequest, did.ErrClassicalOnLocked)
+	}
+	end := locked[dora].Seq
+	assert.Equal(t, end, w.health(registry.url).Seq, "nothing was stored")
+	w.waitForSeq(mirror, end)
+	for _, d := range []string{alice, dora} {
+		assert.Equal(t, locked[d], w.head(mirror.url, d))
+	}
+	w.note("the mirror has both DIDs as their owners left them, locked")
 
 	w.step("the thief has the registry's receipt key too, and stands between it and other mirrors")
 	receiptKey := w.receiptKey()
 	log := w.export(registry.url)
-	require.Equal(t, locked.CID, log[len(log)-1].Op.CID, "the lock is the last record")
+	require.Equal(t, end, log[len(log)-1].Seq(), "Dora's lock is the last record")
+	for i, c := range []struct {
+		d      string
+		theirs func(head *did.OpLine) *did.Operation
+	}{{alice, rename}, {alice, remove}, {dora, rename}, {dora, remove}} {
+		// The same change on the log as it was before the lock: a mirror takes it. So the line
+		// is good in every way, and what stops the next one is the lock.
+		inTime, refused := c.theirs(changed[c.d]), c.theirs(locked[c.d])
+		requireSameButPrev(t, inTime, refused)
+		before := log[:slices.IndexFunc(log, func(l did.Line) bool { return l.Seq() == locked[c.d].Seq })]
+		early := w.mirror(fmt.Sprintf("mirror-%d-before-the-lock", i+1), w.hostile(registry, before, c.d, inTime, receiptKey))
+		w.waitForSeq(early, before[len(before)-1].Seq()+1)
+		assert.Equal(t, *inTime, w.head(early.url, c.d).Operation)
+		early.stop(syscall.SIGTERM)
+		w.note("%s, vouched for by the registry's key, before the lock: the mirror takes it", kind(inTime))
 
-	// The same change on the log as it was before the lock: a mirror takes it. So the line is
-	// good in every way, and what stops the next one is the lock.
-	inTime := theirs(changed)
-	requireSameButPrev(t, inTime, refused)
-	early := w.mirror("mirror-before-the-lock", w.hostile(registry, log[:len(log)-1], inTime, receiptKey))
-	w.waitForSeq(early, changed.Seq+1)
-	assert.Equal(t, *inTime, w.head(early.url, alice).Operation)
-	w.note("the thief's change, vouched for by the registry's key, before the lock: the mirror takes it")
-	early.stop(syscall.SIGTERM)
-
-	late := w.mirrorThatHalts("mirror-after-the-lock", w.hostile(registry, log, refused, receiptKey))
-	w.halts(late, alice, locked, did.ErrClassicalOnLocked)
-
+		w.note("%s, after the lock:", kind(refused))
+		late := w.mirrorThatHalts(fmt.Sprintf("mirror-%d-after-the-lock", i+1), w.hostile(registry, log, c.d, refused, receiptKey))
+		w.halts(late, locked[c.d], end, did.ErrClassicalOnLocked)
+	}
 	otherKey, _ := optest.NewPQSigner(t)
-	unvouched := w.mirrorThatHalts("mirror-without-a-receipt", w.hostile(registry, log, refused, otherKey))
-	w.halts(unvouched, alice, locked, did.ErrReceipt)
+	unvouched := w.mirrorThatHalts("mirror-without-a-receipt", w.hostile(registry, log, alice, rename(locked[alice]), otherKey))
+	w.halts(unvouched, locked[alice], end, did.ErrReceipt)
 
 	w.step("on call: the registry is frozen")
 	bob, carol := w.create(), w.create()
 	b1 := w.keygen("bob-1")
 	w.dimocli("pq", "commit", bob, "--key-file", b1, "--openings", filepath.Join(w.dir, "bob-openings.json"), "--yes")
 	carolsKey := w.stolenKey(carol)
-	rename := func(d string, key didkey.Signer, name string) *did.Operation {
-		return optest.Sign(t, key, next(w.head(registry.url, d), name))
+	carols := func(name string) *did.Operation {
+		return optest.Sign(t, carolsKey, next(w.head(registry.url, carol), name))
 	}
-	w.takes(registry, carol, rename(carol, carolsKey, "at://carol.example"))
+	w.takes(registry, carol, carols("at://carol.example"))
 	w.directoryTool("registry", "freeze", "--settings", "/dev/null", "--reason", "somebody forges classical signatures")
 	require.Equal(t, true, w.health(registry.url).ClassicalFrozen)
 	assert.Contains(t, w.directoryTool("registry", "status", "--settings", "/dev/null"), "somebody forges classical signatures")
-	w.refuses(registry, carol, rename(carol, carolsKey, "at://frozen.example"), http.StatusServiceUnavailable, did.ErrClassicalFrozen)
+	w.refuses(registry, carol, carols("at://frozen.example"), http.StatusServiceUnavailable, did.ErrClassicalFrozen)
 	w.signedWithOpSign(registry, alice, a1, "at://alice.example")
 	w.note("a change that Alice signs with ML-DSA-65, by dimocli op sign: 200")
 
@@ -149,7 +178,7 @@ func TestPostQuantumExit(t *testing.T) {
 	h := w.health(registry.url)
 	assert.Equal(t, sunset, h.PQSunset)
 	assert.Equal(t, false, h.ClassicalFrozen)
-	w.refuses(registry, carol, rename(carol, carolsKey, "at://late.example"), http.StatusBadRequest, did.ErrClassicalAfterSunset)
+	w.refuses(registry, carol, carols("at://late.example"), http.StatusBadRequest, did.ErrClassicalAfterSunset)
 	w.dimocli("pq", "reveal", bob, "--key-file", b1, "--yes")
 	assert.Equal(t, did.StateLocked, did.StateOf(&w.head(registry.url, bob).Operation))
 	w.note("Bob, who had committed to a key, takes his DID over with it")
@@ -160,7 +189,7 @@ func TestPostQuantumExit(t *testing.T) {
 	registry.run()
 	w.until("the registry is back", registry.ready)
 	assert.Equal(t, sunset, w.health(registry.url).PQSunset, "it is in the log, and not in the settings")
-	w.refuses(registry, carol, rename(carol, carolsKey, "at://later.example"), http.StatusBadRequest, did.ErrClassicalAfterSunset)
+	w.refuses(registry, carol, carols("at://later.example"), http.StatusBadRequest, did.ErrClassicalAfterSunset)
 
 	head := w.health(registry.url).Seq
 	w.waitForSeq(mirror, head)
@@ -170,7 +199,7 @@ func TestPostQuantumExit(t *testing.T) {
 		}
 		return nil
 	})
-	for _, d := range []string{alice, bob, carol} {
+	for _, d := range []string{alice, bob, carol, dora} {
 		assert.Equal(t, w.head(registry.url, d), w.head(mirror.url, d))
 	}
 	assert.Equal(t, did.StateLocked, did.StateOf(&w.head(mirror.url, alice).Operation))
@@ -183,6 +212,15 @@ func next(head *did.OpLine, name string) *did.Operation {
 	op := head.Operation
 	return &did.Operation{Type: did.OpTypeCreate, RotationKeys: op.RotationKeys, VerificationMethods: op.VerificationMethods, AlsoKnownAs: []string{name},
 		Services: op.Services, PQCommits: op.PQCommits, Prev: &head.CID}
+}
+
+// kind says what op is and what signed it, for whoever reads along.
+func kind(op *did.Operation) string {
+	what := "an update"
+	if op.IsTombstone() {
+		what = "a tombstone"
+	}
+	return what + " signed with " + op.Alg
 }
 
 // requireSameButPrev fails if the two operations differ in more than the one they follow, and
@@ -302,6 +340,17 @@ func (w *world) create() string {
 	require.True(w.t, ok)
 	d, _, _ := strings.Cut(rest, "\n")
 	require.True(w.t, did.CanExist(d), d)
+	return d
+}
+
+// createWith makes the DID of a person whose key dimocli did not make.
+func (w *world) createWith(registry *node, key didkey.Signer) string {
+	w.t.Helper()
+	op := optest.Sign(w.t, key, &did.Operation{Type: did.OpTypeCreate, Network: network, RotationKeys: []string{key.DIDKey()},
+		VerificationMethods: map[string]string{"signing": key.DIDKey()}, Services: map[string]did.Service{}})
+	d, err := did.DeriveFromGenesis(op)
+	require.NoError(w.t, err)
+	w.takes(registry, d, op)
 	return d
 }
 
@@ -501,44 +550,44 @@ func (w *world) mirrorThatHalts(name, upstream string) *node {
 	return n
 }
 
-// halts checks that a mirror has stopped at the record after last, a change of d, for the
-// reason want, and that nothing of that record shows.
-func (w *world) halts(n *node, d string, last *did.OpLine, want error) {
+// halts checks that a mirror has stopped at the record after seq, a change of the DID whose
+// latest record is head, for the reason want, and that nothing of that record shows.
+func (w *world) halts(n *node, head *did.OpLine, seq int64, want error) {
 	w.t.Helper()
 	m := w.health(n.url).Mirror
-	assert.Equal(w.t, last.Seq+1, m.Halted.Seq)
-	assert.Equal(w.t, d, m.Halted.DID)
+	assert.Equal(w.t, seq+1, m.Halted.Seq)
+	assert.Equal(w.t, head.DID, m.Halted.DID)
 	require.Contains(w.t, m.Halted.Reason, want.Error())
 	for _, other := range []error{did.ErrClassicalOnLocked, did.ErrReceipt, did.ErrBadSignature, did.ErrCreatedAtOrder} {
 		if !errors.Is(want, other) {
 			assert.NotContains(w.t, m.Halted.Reason, other.Error(), "one reason, and no other")
 		}
 	}
-	assert.Equal(w.t, last.Seq, m.Seq, "it applied nothing more")
+	assert.Equal(w.t, seq, m.Seq, "it applied nothing more")
 	require.ErrorContains(w.t, n.ready(), want.Error())
 	// What it had applied it serves for a few seconds more.
 	var data struct {
 		CID string `json:"cid"`
 	}
-	status, err := w.get(n.url+"/"+d+"/data", &data)
+	status, err := w.get(n.url+"/"+head.DID+"/data", &data)
 	require.NoError(w.t, err)
 	if status != http.StatusServiceUnavailable {
 		require.Equal(w.t, http.StatusOK, status)
-		assert.Equal(w.t, last.CID, data.CID)
+		assert.Equal(w.t, head.CID, data.CID)
 	}
 	w.note("the mirror halts at seq %d: %s", m.Halted.Seq, m.Halted.Reason)
 	n.stop(syscall.SIGTERM)
 }
 
 // hostile is the address of whoever stands between a mirror and the registry. They pass on the
-// lines of log and then add one of their own: op, with a receipt by key.
-func (w *world) hostile(registry *node, log []did.Line, op *did.Operation, key didkey.Signer) string {
+// lines of log and then add one of their own: op, a change of d, with a receipt by key.
+func (w *world) hostile(registry *node, log []did.Line, d string, op *did.Operation, key didkey.Signer) string {
 	w.t.Helper()
 	last := log[len(log)-1]
 	at, err := did.ParseCreatedAt(last.CreatedAt())
 	require.NoError(w.t, err)
 	require.Nil(w.t, last.Op.PQSunset, "no sunset is set yet")
-	line := did.OpLine{Seq: last.Seq() + 1, DID: last.Op.DID, Operation: *op, CreatedAt: did.FormatCreatedAt(at.Add(time.Millisecond))}
+	line := did.OpLine{Seq: last.Seq() + 1, DID: d, Operation: *op, CreatedAt: did.FormatCreatedAt(at.Add(time.Millisecond))}
 	line.CID, err = did.ComputeCID(op)
 	require.NoError(w.t, err)
 	msg, err := did.OperationReceiptMessage(line.Seq, line.DID, line.CID, op.Sig, line.CreatedAt, nil)
@@ -723,5 +772,5 @@ func (w *world) refuses(registry *node, d string, op *did.Operation, status int,
 	require.Equal(w.t, status, w.post(registry.url, d, op, &body), "%v", &body)
 	require.Contains(w.t, body.Error, want.Error())
 	assert.Equal(w.t, before, w.health(registry.url).Seq, "nothing was stored")
-	w.note("a change with a classical signature: %d, %s", status, body.Error)
+	w.note("%s: %d, %s", kind(op), status, body.Error)
 }
