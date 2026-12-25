@@ -196,14 +196,16 @@ func (f *successorFile) takePlace(d string, inForce, present bool) error {
 	return f.retire()
 }
 
-// keepOld copies the key whose place f takes to a file beside it. A directory that is put
-// back to an older backup goes by that one again.
+// keepOld gives the key whose place f takes a second name beside it, which it keeps when
+// f's takes the first. A directory that is put back to an older backup goes by that one
+// again. The name is never written twice: a run that comes after another finds f's own
+// key in the place, and the old one is kept already.
 func (f *successorFile) keepOld(d string) error {
-	old, err := os.ReadFile(keyFilePath(d))
-	if err != nil {
-		return gone(err)
+	err := os.Link(keyFilePath(d), f.aside(".before-"))
+	if errors.Is(err, os.ErrExist) {
+		return nil
 	}
-	return replaceSecretFile(f.aside(".before-"), old)
+	return gone(err)
 }
 
 // aside is f's path with kind in place of ".next-".
