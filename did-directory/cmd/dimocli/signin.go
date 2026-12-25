@@ -51,8 +51,7 @@ func runSignin(args []string) {
 	if *audience != "" {
 		aud = strings.Split(*audience, ",")
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	token, expiresIn, err := executeSignin(context.Background(), *dauth, *didFlag, *key, aud, *scope, tk, c)
 	if err != nil {
 		fatal(err)
@@ -99,7 +98,7 @@ func executeSignin(ctx context.Context, dauth, didStr, key string, aud []string,
 // proofs, so it signs the challenge and the token is bound to the P-256 key
 // kept as <did>.dpop.json, as for a Turnkey root.
 func signInKeystore(ctx context.Context, dauth, didStr, key string, aud []string, scope string) (string, int, *ecdsa.PrivateKey, error) {
-	local, err := loadSigner(didStr)
+	local, err := loadSigner(ctx, nil, didStr)
 	if err != nil {
 		return "", 0, nil, err
 	}

@@ -81,8 +81,9 @@ type write struct {
 
 func (w *write) uri() string { return "at://" + w.org + "/" + w.collection + "/" + w.rkey }
 
+// evaluator is one request's: it goes by one control state for each vehicle.
 func (s *Server) evaluator() *delegation.Evaluator {
-	return &delegation.Evaluator{Resolver: s.resolver}
+	return &delegation.Evaluator{Resolver: s.resolver.witness()}
 }
 
 func forbidden(format string, args ...any) error {
@@ -311,6 +312,9 @@ func (s *Server) checkMembershipWrite(ctx context.Context, w *write) error {
 	if err := json.Unmarshal(w.record, &m); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if w.committedBy == "" && w.approvedBy == "" && m.LeftAt != nil && !m.LeftAt.After(s.repo.now()) {
+		return nil // the org says that the vehicle left: nothing grows, however much there is over the tag
+	}
 	covering, err := s.delegationsOverTag(ctx, w.org, m.Tag)
 	if err != nil {
 		return err
@@ -428,7 +432,14 @@ func (s *Server) checkTombstone(ctx context.Context, org, caller string, cur *st
 			return nil
 		}
 		manage := delegation.ManageAbility(rec)
-		for _, p := range principals {
+		// Each side by itself, of those that gave the caller a role: what one wrote about
+		// the caller's roles there is no reason to keep them from acting for the other.
+		sides, err := s.repo.Store.ActingFor(ctx, caller, principals)
+		if err != nil {
+			return resolveErr(err)
+		}
+		var tooMuch error
+		for i, p := range sides {
 			party, err := s.resolver.Party(ctx, p)
 			if err != nil {
 				return err
@@ -436,13 +447,20 @@ func (s *Server) checkTombstone(ctx context.Context, org, caller string, cur *st
 			if !party.CanHaveMembers() {
 				continue
 			}
+			done := store.Share(ctx, len(sides)-i)
 			roles, err := s.evaluator().RolesCovering(ctx, p, caller, rec.Covers, []string{manage}, s.repo.now())
-			if err != nil {
+			done()
+			switch {
+			case errors.Is(err, store.ErrTooMany):
+				tooMuch = err
+			case err != nil:
 				return err
-			}
-			if len(roles) > 0 {
+			case len(roles) > 0:
 				return nil
 			}
+		}
+		if tooMuch != nil {
+			return tooMuch
 		}
 		return forbidden("only %s may revoke this record, or a member of them holding %s over %s", strings.Join(principals, " or "), manage, describe(rec.Covers))
 	case delegation.CollectionTag:
@@ -527,6 +545,7 @@ func (r *reader) requireAdmin() error {
 
 // canRead reports whether the caller may read one record of the repository.
 func (r *reader) canRead(ctx context.Context, uri, collection string, record json.RawMessage, committedBy string) (bool, error) {
+	defer store.Unkept(ctx)()
 	if r.all {
 		return true, nil
 	}

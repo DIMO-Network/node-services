@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/internal/duckdbsize"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 )
 
 // Settings is the full runtime configuration.
@@ -69,6 +70,10 @@ type Settings struct {
 	// SourcesKeyTTL is how long a source's DID document (its signing keys)
 	// is reused; it bounds how late a key revocation takes effect.
 	SourcesKeyTTL time.Duration // SOURCES_KEY_TTL, default 1m
+	// SourcesRelayDIDs, when not empty, are the only relays din takes events
+	// from (SOURCES_RELAY_DIDS, comma-separated). Empty takes any relay with a
+	// certificate from the client CA.
+	SourcesRelayDIDs []string
 
 	// Documents: POST /v2/documents on the attestation listener, where a
 	// person writes documents about a did:dimo car they control, under an
@@ -194,12 +199,16 @@ type Settings struct {
 	// than this survive the sweep. Negative disables the sweep (post-restore
 	// guard). Default 7 days (lake.MaintConfig).
 	LakeOrphanRetention time.Duration // LAKE_ORPHAN_RETENTION
+	// LakeSweepOlderFiles lets the sweep delete files older than the catalog, for the
+	// catalog with this id. The log names it when the sweep holds back for such files.
+	LakeSweepOlderFiles string // LAKE_SWEEP_OLDER_FILES
 	// LakeCleanupGrace is how long a superseded data file (merged away,
-	// rewritten, or released by expiry) survives before its bytes are
-	// deleted. Must exceed the slowest reader transaction against the lake —
+	// rewritten, or without rows) survives before its bytes are deleted, and so
+	// how far back the catalog's database can be restored. Must exceed the slowest reader transaction against the lake —
 	// readers plan file lists against a pinned snapshot and then read object
 	// storage for minutes; immediate deletion 404s them mid-transaction.
-	// Negative restores immediate cleanup. Default 30m (lake.MaintConfig).
+	// Negative restores immediate cleanup. Default LAKE_SNAPSHOT_RETENTION
+	// (lake.MaintConfig).
 	LakeCleanupGrace time.Duration // LAKE_CLEANUP_GRACE
 	// LakeWriterConnections is how many pinned DuckDB connections each sink's
 	// writer round-robins bundles across, so several bundles' S3 uploads overlap.
@@ -259,6 +268,7 @@ func Load() (Settings, error) {
 		NATSURL:                  env("NATS_URL", "nats://localhost:4222"),
 		NATSStoreDir:             env("NATS_STORE_DIR", "/data/nats"),
 		BlobBucket:               os.Getenv("BLOB_BUCKET"),
+		LakeSweepOlderFiles:      os.Getenv("LAKE_SWEEP_OLDER_FILES"),
 		BlobPrefix:               env("BLOB_PREFIX", "cloudevent/blobs/"),
 		BlobEncryptionKey:        os.Getenv("BLOB_ENCRYPTION_KEY"),
 		LakeCatalogDSN:           os.Getenv("DUCKLAKE_CATALOG_DSN"),
@@ -391,7 +401,7 @@ func Load() (Settings, error) {
 	if s.LakeOrphanRetention, err = envDuration("LAKE_ORPHAN_RETENTION", 7*24*time.Hour); err != nil {
 		return s, err
 	}
-	if s.LakeCleanupGrace, err = envDuration("LAKE_CLEANUP_GRACE", 30*time.Minute); err != nil {
+	if s.LakeCleanupGrace, err = envDuration("LAKE_CLEANUP_GRACE", 0); err != nil {
 		return s, err
 	}
 	writerConns, err := envInt("LAKE_WRITER_CONNECTIONS", 2)
@@ -441,7 +451,22 @@ func Load() (Settings, error) {
 		return s, err
 	}
 
-	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", "1m")); err != nil || s.SourcesGrantTTL <= 0 {
+	if v := os.Getenv("SOURCES_RELAY_DIDS"); v != "" {
+		for _, did := range strings.Split(v, ",") {
+			if did = strings.TrimSpace(did); did == "" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(did, "did:"); !ok || rest == "" {
+				return s, fmt.Errorf("SOURCES_RELAY_DIDS entries must be DIDs (did:...), got %q", did)
+			}
+			s.SourcesRelayDIDs = append(s.SourcesRelayDIDs, did)
+		}
+		if len(s.SourcesRelayDIDs) == 0 {
+			return s, fmt.Errorf("SOURCES_RELAY_DIDS is set but names no relay: %q (unset it to take any relay)", v)
+		}
+	}
+
+	if s.SourcesGrantTTL, err = time.ParseDuration(env("SOURCES_GRANT_TTL", ingest.GrantMemory.String())); err != nil || s.SourcesGrantTTL <= 0 {
 		return s, fmt.Errorf("SOURCES_GRANT_TTL must be a positive duration: %q", os.Getenv("SOURCES_GRANT_TTL"))
 	}
 	if s.SourcesKeyTTL, err = time.ParseDuration(env("SOURCES_KEY_TTL", "1m")); err != nil || s.SourcesKeyTTL <= 0 {
@@ -455,12 +480,12 @@ func Load() (Settings, error) {
 	} else if s.SourcesMaxEvents < 1 {
 		return s, errors.New("MAX_EVENTS_PER_REQUEST must be at least 1")
 	}
-	if s.RelayEventsPerSecond, err = envFloat("RELAY_EVENTS_PER_SECOND", 500); err != nil {
+	if s.RelayEventsPerSecond, err = envFloat("RELAY_EVENTS_PER_SECOND", ingest.RelayEventsPerSecond); err != nil {
 		return s, err
 	} else if !(s.RelayEventsPerSecond > 0) || math.IsInf(s.RelayEventsPerSecond, 0) {
 		return s, fmt.Errorf("RELAY_EVENTS_PER_SECOND must be a positive number: %q", os.Getenv("RELAY_EVENTS_PER_SECOND"))
 	}
-	if s.RelayEventsBurst, err = envInt("RELAY_EVENTS_BURST", 2000); err != nil {
+	if s.RelayEventsBurst, err = envInt("RELAY_EVENTS_BURST", ingest.RelayEventsBurst); err != nil {
 		return s, err
 	} else if s.RelayEventsBurst < s.SourcesMaxEvents {
 		return s, fmt.Errorf("RELAY_EVENTS_BURST (%d) must be at least MAX_EVENTS_PER_REQUEST (%d), or a full batch could never pass", s.RelayEventsBurst, s.SourcesMaxEvents)

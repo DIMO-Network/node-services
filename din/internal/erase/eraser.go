@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/split"
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	"github.com/rs/zerolog"
 )
 
@@ -26,11 +29,16 @@ type Config struct {
 	// expire, so the physical-done catalog scans are skipped until
 	// rewrite_done_at + SnapshotRetention. Zero checks every tick.
 	SnapshotRetention time.Duration
+	// BlobPrefix is BLOB_PREFIX, under which the splitter puts the blobs.
+	BlobPrefix string
+	// Stalled is called when nothing moves for defaultStallLimit. Nil ends the process.
+	Stalled func(what string)
 }
 
 const (
-	defaultInterval = 30 * time.Second
-	defaultSettle   = 10 * time.Minute
+	defaultInterval   = 30 * time.Second
+	defaultSettle     = 10 * time.Minute
+	defaultStallLimit = time.Hour
 )
 
 // Lake is the lake surface the eraser drives; *lake.Lake implements it.
@@ -38,8 +46,8 @@ type Lake interface {
 	EraseBlobKeys(ctx context.Context, subject string, from *time.Time) ([]string, error)
 	DeleteSubjectRows(ctx context.Context, subject string, from *time.Time, keys []string) (int64, error)
 	CountSubjectRows(ctx context.Context, subject string, from *time.Time) (int64, error)
-	RewriteTables(ctx context.Context, tables []string) (replaced []string, err error)
-	FilesReleased(ctx context.Context, paths []string) (bool, error)
+	RewriteTables(ctx context.Context, tables []string, progress func()) (replaced []string, err error)
+	FilesReleased(ctx context.Context, paths []string, until time.Time) (bool, error)
 	DeletedInlinedRows(ctx context.Context, subject string) (int64, error)
 	DB() *sql.DB
 }
@@ -66,6 +74,9 @@ type Eraser struct {
 	wal   WAL
 	now   func() time.Time
 	log   zerolog.Logger
+
+	guard      *stall.Guard // of the running tick
+	stallLimit time.Duration
 }
 
 // New wires an Eraser. Constructing one registers the din_erase_* metrics.
@@ -79,7 +90,7 @@ func New(cfg Config, feed *Feed, lk Lake, blobs objstore.Store, wal WAL, log zer
 	registerMetrics()
 	return &Eraser{
 		cfg: cfg, feed: feed, lake: lk, blobs: blobs, wal: wal, now: time.Now,
-		log: log.With().Str("component", "eraser").Logger(),
+		log: log.With().Str("component", "eraser").Logger(), stallLimit: defaultStallLimit,
 	}
 }
 
@@ -100,6 +111,8 @@ func (e *Eraser) Run(ctx context.Context) error {
 }
 
 func (e *Eraser) tick(ctx context.Context) {
+	e.guard = stall.Watch("erasure", e.stallLimit, e.cfg.Stalled)
+	defer e.guard.Stop()
 	if e.feed != nil {
 		added, err := e.feed.Poll(ctx)
 		eraseConfirmedTotal.Add(float64(added))
@@ -159,6 +172,7 @@ func (e *Eraser) ageSeconds(t time.Time) float64 {
 // stage it stops there, still saving the stages already done, counts the
 // failure under that stage, and returns the error; the next Step resumes.
 func (e *Eraser) Step(ctx context.Context, x Erasure) (Erasure, error) {
+	e.guard.Progress()
 	stage, err := e.advance(ctx, &x)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", stage, err)
@@ -209,6 +223,10 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 		if err != nil {
 			return stepLakeSettle, err
 		}
+		unnamed, err := e.deleteUnnamedBlobs(ctx, *x)
+		if err != nil {
+			return stepLakeSettle, err
+		}
 		left, err := e.lake.CountSubjectRows(ctx, x.Subject, x.From)
 		if err != nil {
 			return stepLakeSettle, fmt.Errorf("recount: %w", err)
@@ -217,7 +235,7 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 			return stepLakeSettle, fmt.Errorf("%d rows remain after the settle pass (a DELETE raced compaction, or a row committed after the blob keys were read)", left)
 		}
 		x.LakeDoneAt = timePtr(e.now())
-		log.Info().Int("blobs", keys).Int64("rows", rows).Msg("erase: settle pass done, recount 0")
+		log.Info().Int("blobs", keys).Int("unnamed_blobs", unnamed).Int64("rows", rows).Msg("erase: settle pass done, recount 0")
 	}
 
 	if x.RewriteDoneAt == nil {
@@ -239,7 +257,8 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 		// car, so its replaced set would miss them. A second rewrite in a tick
 		// finds little to do, and RewriteTables' ended-file union still covers
 		// what an earlier one replaced.
-		replaced, rerr := e.lake.RewriteTables(ctx, lake.EraseTables)
+		replaced, rerr := e.lake.RewriteTables(ctx, lake.EraseTables, e.guard.Progress)
+		e.guard.Progress()
 		// Kept even when the rewrite failed part-way: the tables that did commit
 		// replaced files that still hold the erased bytes.
 		if len(replaced) > 0 {
@@ -255,6 +274,7 @@ func (e *Eraser) advance(ctx context.Context, x *Erasure) (string, error) {
 	}
 
 	if x.PhysicalDoneAt == nil {
+		e.guard.Progress()
 		ready, files, perr := e.physicalReady(ctx, *x)
 		// Every tick, whether or not the catalog was scanned, and last before
 		// the stamp: rows that landed after the rewrite sit in files it never
@@ -291,7 +311,7 @@ func (e *Eraser) physicalReady(ctx context.Context, x Erasure) (ready bool, file
 	if err != nil {
 		return false, 0, err
 	}
-	released, err := e.lake.FilesReleased(ctx, paths)
+	released, err := e.lake.FilesReleased(ctx, paths, *x.RewriteDoneAt)
 	if err != nil || !released {
 		return false, len(paths), err
 	}
@@ -363,6 +383,42 @@ func (e *Eraser) lakePass(ctx context.Context, x Erasure) (int, int64, error) {
 		return len(keys), n, fmt.Errorf("delete rows: %w", err)
 	}
 	return len(keys), n, nil
+}
+
+// deleteUnnamedBlobs deletes the era's blobs that no row names: the row wasn't stored
+// yet when the WAL purge took the event, or the event was never published after its
+// upload. After Settle nothing on its way can still bring such a row. A key has the day
+// of its event only, so a blob from the day on which the era began goes too, unless a
+// row of the time before names it.
+func (e *Eraser) deleteUnnamedBlobs(ctx context.Context, x Erasure) (int, error) {
+	if e.blobs == nil {
+		return 0, nil
+	}
+	objects, err := e.blobs.ListObjectsV2(ctx, split.BlobFolder(e.cfg.BlobPrefix, x.Subject))
+	if err != nil {
+		return 0, fmt.Errorf("blobs without a row: %w", err)
+	}
+	named, err := e.lake.EraseBlobKeys(ctx, x.Subject, nil)
+	if err != nil {
+		return 0, fmt.Errorf("blob keys: %w", err)
+	}
+	first := ""
+	if x.From != nil {
+		first = split.BlobDay(e.cfg.BlobPrefix, x.Subject, *x.From)
+	}
+	var keys []string
+	for _, o := range objects {
+		if o.Key >= first && !slices.Contains(named, o.Key) {
+			keys = append(keys, o.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return 0, nil
+	}
+	if err := e.blobs.DeleteObjects(ctx, keys); err != nil {
+		return 0, fmt.Errorf("delete %d blobs without a row: %w", len(keys), err)
+	}
+	return len(keys), nil
 }
 
 // save upserts x; once x is physically done its file rows go in the same meta

@@ -15,6 +15,7 @@ import (
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	"github.com/DIMO-Network/node-services/din/internal/stream"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/prometheus/client_golang/prometheus"
@@ -166,6 +167,10 @@ type Config struct {
 	// without this backstop the sink grinds redeliveries forever while the
 	// pod sits Ready (H15). Partial isolate commits count as progress.
 	CommitFailureWindow time.Duration
+	// Stalled is called when a bundle's commit is out for twice FlushTimeout: DuckDB
+	// didn't heed the deadline. No failure is counted for it, so CommitFailureWindow
+	// never ends. Nil ends the process.
+	Stalled func(what string)
 }
 
 func (c *Config) applyDefaults() {
@@ -606,6 +611,7 @@ func (s *Sink) flush(ctx context.Context, job flushJob) {
 	// timed-out bundle's messages stay un-acked and redeliver after AckWait.
 	fctx, cancel := context.WithTimeout(ctx, s.cfg.FlushTimeout)
 	defer cancel()
+	defer stall.Watch("commit of "+s.cfg.Name, 2*s.cfg.FlushTimeout, s.cfg.Stalled).Stop()
 	if err := s.writer.WriteBundle(fctx, job.events); err != nil {
 		commitFailuresTotal.Inc()
 		s.recordCommitFailure()

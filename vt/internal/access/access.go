@@ -14,10 +14,12 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/patrickmn/go-cache"
+	"golang.org/x/sync/singleflight"
 )
 
 // Decision is the answer to one check.
@@ -87,7 +89,8 @@ type Config struct {
 	// abilities). It is the bound on how late a revocation takes effect.
 	GrantTTL time.Duration
 	// RefusalTTL is the same for a refusal: how long a new grant can take to
-	// be noticed.
+	// be noticed. While somebody holds the vehicle exclusively it is
+	// DefaultRefusalTTL at most.
 	RefusalTTL time.Duration
 	// ErrorTTL is how long a failure to get an answer is replayed without
 	// asking again, so an org host outage is not met with a request per
@@ -95,11 +98,34 @@ type Config struct {
 	ErrorTTL time.Duration
 }
 
-// Checker asks an Authorizer and remembers its answers.
+// askTimeout is how long one question may take. One that takes longer is not
+// asked again for timeoutTTL, or each message of a vehicle the org host hangs
+// on would hold a delivery slot that long. When the host said nothing to any
+// other question meanwhile, not even an error, it is hanging, not slow, and vt
+// stops asking for hangPause.
+const (
+	askTimeout = 5 * time.Second
+	timeoutTTL = 30 * time.Second
+	hangPause  = 10 * time.Second
+)
+
+// Checker asks an Authorizer and remembers its answers. Concurrent checks of
+// one question ask it once.
+//
+// It also stops asking for a while when the org host says so (429), or hangs.
+// Until then every check without a remembered answer fails at once, so its
+// message is delivered again later and its slot is free for a vehicle whose
+// answer is known. Nothing else slows a check down.
 type Checker struct {
 	authorizer Authorizer
 	cfg        Config
 	cache      *cache.Cache
+	asks       singleflight.Group
+
+	mu          sync.Mutex
+	pausedUntil time.Time
+	pauseErr    error
+	heardAt     time.Time // when the host last said anything
 }
 
 // NewChecker builds a Checker over a. Zero TTLs take the defaults.
@@ -130,40 +156,111 @@ type failure struct{ err error }
 func (c *Checker) Check(ctx context.Context, owner, vehicle string, abilities []string, at time.Time) (Decision, error) {
 	key := cacheKey(owner, vehicle, abilities)
 	if v, ok := c.cache.Get(key); ok {
-		switch v := v.(type) {
-		case failure:
+		if _, failed := v.(failure); failed {
 			countCache("negative_hit")
-			return Denied, v.err
-		case *Refusal:
+		} else {
 			countCache("hit")
-			return refused(v), nil
-		case *delegation.Coverage:
-			countCache("hit")
-			return decide(v, abilities, at), nil
 		}
+		return answer(v, abilities, at)
 	}
+	if err := ctx.Err(); err != nil {
+		return Denied, transient(err)
+	}
+	if err := c.paused(); err != nil {
+		countCache("error")
+		return Denied, err
+	}
+	// Detached: the answer is for every check that waits on it, and is
+	// remembered whoever leaves.
+	asked := c.asks.DoChan(key, func() (any, error) {
+		return c.ask(context.WithoutCancel(ctx), key, owner, vehicle, abilities), nil
+	})
+	select {
+	case res := <-asked:
+		return answer(res.Val, abilities, at)
+	case <-ctx.Done():
+		return Denied, transient(ctx.Err())
+	}
+}
 
+// answer reads what ask returned or the cache holds.
+func answer(v any, abilities []string, at time.Time) (Decision, error) {
+	switch v := v.(type) {
+	case *Refusal:
+		return refused(v), nil
+	case *delegation.Coverage:
+		return decide(v, abilities, at), nil
+	default:
+		return Denied, v.(failure).err
+	}
+}
+
+// paused returns why nothing may be asked right now, or nil.
+func (c *Checker) paused() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Now().Before(c.pausedUntil) {
+		return c.pauseErr
+	}
+	return nil
+}
+
+// pause stops vt asking for d. The caller holds mu.
+func (c *Checker) pause(d time.Duration, err error) {
+	if until := time.Now().Add(d); until.After(c.pausedUntil) {
+		c.pausedUntil, c.pauseErr = until, err
+	}
+}
+
+// ask puts the question to the org host and remembers the *delegation.Coverage,
+// *Refusal or failure it returns.
+func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities []string) any {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
 	cov, err := c.authorizer.Authorize(ctx, owner, vehicle, abilities)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() == nil {
+		c.heardAt = time.Now()
+	}
 	var refusal *Refusal
+	var busy *BusyError
 	switch {
 	case err == nil:
 		c.cache.Set(key, cov, c.cfg.GrantTTL)
 		countCache("miss")
-		return decide(cov, abilities, at), nil
+		return cov
 	case errors.As(err, &refusal):
-		c.cache.Set(key, refusal, c.cfg.RefusalTTL)
+		ttl := c.cfg.RefusalTTL
+		if refusal.Code == codeExclusiveHold {
+			// It ends by itself, as a rental does, and the grant counts again.
+			ttl = min(ttl, DefaultRefusalTTL)
+		}
+		c.cache.Set(key, refusal, ttl)
 		countCache("miss")
-		return refused(refusal), nil
+		return refusal
+	case errors.As(err, &busy):
+		c.pause(busy.RetryAfter, err)
+		countCache("error")
+		return failure{err: err}
 	}
-	// A cancelled request says nothing about the org host, so it is not
-	// remembered.
-	if c.cfg.ErrorTTL > 0 && ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		c.cache.Set(key, failure{err: err}, c.cfg.ErrorTTL)
+	ttl := c.cfg.ErrorTTL
+	if ctx.Err() != nil {
+		ttl = timeoutTTL
+		if c.heardAt.Before(started) {
+			c.pause(hangPause, transient(errors.New("org host: not answering")))
+		}
+	}
+	// A cancelled request says nothing about the org host.
+	if c.cfg.ErrorTTL > 0 && !errors.Is(err, context.Canceled) {
+		c.cache.Set(key, failure{err: err}, ttl)
 		countCache("negative_set")
 	} else {
 		countCache("error")
 	}
-	return Denied, err
+	return failure{err: err}
 }
 
 func refused(r *Refusal) Decision {

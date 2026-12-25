@@ -7,10 +7,10 @@ package tests
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -126,15 +126,12 @@ func TestDuckLake_LatestTablesSortMigration(t *testing.T) {
 // metadata through the postgres extension and the stamp lands in the catalog
 // database itself (meta). An unsorted pre-#4 rollup is migrated, a reboot
 // mints no schema change, the stamp reads back, and the catalog stays at the
-// pinned format version throughout. Gated on PG_CATALOG_DSN like the other
-// Postgres-catalog suites.
+// pinned format version throughout.
 func TestDuckLakePostgres_LatestSortAndLayoutStamp(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	t.Parallel()
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dataPath := t.TempDir()
 	db := newPGLakeService(t, dsn, dataPath).DB()
 
 	// Rebuild both rollups as a pre-#4 catalog had them: partitioned, unsorted.

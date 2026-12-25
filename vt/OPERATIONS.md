@@ -10,12 +10,13 @@ Operator-facing procedures. Read top to bottom in an incident.
 GET /health
 ```
 
-Returns 200 when the connection to NATS is up and every configured stream
-(`DIMO_SIGNALS`, `DIMO_EVENTS`, `DIMO_TRIGGER_AUDIT`, `DIMO_TRIGGER_DLQ`)
-returns a valid `Info` with a leader. Returns 503 with a JSON body listing
-per-stream status when any of those probes fails.
+Returns 200 when Postgres answers, the connection to NATS is up and every
+configured stream (`DIMO_SIGNALS`, `DIMO_EVENTS`, `DIMO_TRIGGER_AUDIT`,
+`DIMO_TRIGGER_DLQ`) returns a valid `Info` with a leader. Returns 503 when any
+of those probes fails. The answer doesn't say which, because it is public: the
+log line `health check: not ready` names each one.
 
-If 503: check `nats stream report` against the cluster; usually a node lost
+If 503 and the log names a stream: check `nats stream report` against the cluster; usually a node lost
 quorum or a stream lost a replica.
 
 ---
@@ -27,11 +28,13 @@ Prometheus namespace: `vt`.
 | Metric | Use |
 |---|---|
 | `vt_nats_publish_total{stream, outcome}` | Per-stream publish health (`ok` / `error`). |
-| `vt_nats_consume_total{stream, outcome}` | Consume outcomes (`ack`, `nak`, `dlq`). A non-zero `dlq` rate means poison messages are accumulating - inspect with `triggers-dlq list`. |
+| `vt_nats_consume_total{stream, outcome}` | Consume outcomes (`ack`, `nak`, `dlq`). `dlq`: messages that vt gave up on, because an owner's queue was full, the org host didn't answer, or they can't be read. The series begins with the first one, so `increase()` doesn't count a first burst. `triggers-dlq get` shows the reason. |
 | `vt_nats_eval_latency_seconds{stream, outcome}` | Histogram, JetStream timestamp to handler return. SLO surface. |
 | `vt_state_cas_conflicts_total{bucket, outcome}` | Concurrent writers on the same `(trigger, vehicle)`. `retry` = resolved on retry; `fallback` = persistent, ended in unconditional Put. A steady non-zero rate means duplicate webhook fires are happening; receivers must dedup via the deterministic CloudEvent ID. |
+| `vt_condition_over_cost_total{service}` | Conditions that stopped at the cost limit for a reading, and so count as not met. The webhook stays `enabled` and its owner sees nothing: the log line `failed to process webhook` with `actual cost limit exceeded` has its `trigger_id`. Its condition has to get shorter, or look at less of a long `metadata`. |
+| `vt_dispatcher_queue_full_total`, `vt_dispatcher_over_share_dropped_total` | Calls that found no place in the queue because their owner had as many waiting as it may, and those of them that were dropped; the messages of the others are delivered again. See "An owner's queue is full". |
 | `vt_state_decode_errors_total{bucket}` | KV record JSON decode failures. Non-zero = schema mismatch or corruption. |
-| `vt_access_cache_total{outcome}` | Outcomes of the cache in front of the org host's `/authorize` (`hit`, `miss`, `error`, `negative_set`, `negative_hit`). Spikes in `miss` at autoscale events are expected. Answers live for `GRANT_CACHE_TTL` (1m), far shorter than the 15m of the token-exchange cache this replaced, so expect a lower steady-state hit rate than the old > 90%; the new baseline has not been measured. Sustained `error` means the org host or dauth is not answering: nothing is delivered and nothing is unsubscribed while it lasts. |
+| `vt_access_cache_total{outcome}` | Outcomes of the cache in front of the org host's `/authorize` (`hit`, `miss`, `error`, `negative_set`, `negative_hit`). Spikes in `miss` at autoscale events are expected. Answers live for `GRANT_CACHE_TTL` (1m), far shorter than the 15m of the token-exchange cache this replaced, so expect a lower steady-state hit rate than the old > 90%; the new baseline has not been measured. Sustained `error` means the org host or dauth is not answering: nothing is delivered while it lasts. |
 
 ---
 
@@ -104,15 +107,90 @@ Verify with `/health` and `triggers-state dump` / `triggers-dlq list`.
 
 ---
 
+## Encrypting the signing secrets
+
+vt signs each call of a webhook with a secret that is in its database. With
+`SIGNING_SECRET_KEY_HEX` (64 hex characters, as from `openssl rand -hex 32`) it
+stores these secrets encrypted. The setting is optional. Without it whoever can
+read the database or a backup of it can sign calls as vt.
+
+- **Setting it** changes nothing for the webhooks that are there: their secrets
+  stay stored as they are, and calls are signed as before. A secret is encrypted
+  when its owner rotates it, and those of new webhooks are from the start. While
+  replicas without the key still run, their calls of such a webhook are unsigned.
+- **Update first, set the key afterwards.** A version of vt from before this section
+  signs with the encrypted text, so its calls look forged, and with the key it sends
+  those of the older webhooks unsigned. A receiver that refuses them gets its
+  webhook switched off after 5. For the same reason don't go back to such a version
+  once the key is set.
+- **Once set it has to stay**, and be kept where the backups of the database are not.
+  With another key, or without one, vt doesn't start while a webhook has an
+  encrypted secret, and says how many can't be read. Give it the old key again.
+- **There is no change of key.** If it is lost, set `signing_secret` to NULL in the
+  table `triggers` where it is longer than 64 characters. Those webhooks send
+  unsigned calls until their owners ask for a new secret with `rotate-secret`.
+- The migration that made room for encrypted secrets can't be undone while there are any.
+
+---
+
 ## Common incidents
 
 ### Webhook deliveries silently failing
 
-1. Check `vt_nats_consume_total{outcome="dlq"}` rate.
-2. `triggers-dlq list` to see what's poisoned, `triggers-dlq get <seq>` for
-   one record.
-3. If failures are receiver-side and resolved, `triggers-dlq replay --all`.
-4. If failures look like our parsing, log into a pod and inspect the body.
+1. Is the webhook on? After `MAX_WEBHOOK_FAILURE_COUNT` failed deliveries in a
+   row it is `failed` and stays off until its owner sends
+   `PUT /v1/webhooks/{webhookId}` with `{"status":"enabled"}` (README, "When
+   Deliveries Fail"): `SELECT id, status, failure_count FROM triggers`. The log
+   says `webhook delivery failed` with the reason, then `webhook disabled due to
+   excessive failures`.
+2. Calls that a receiver refused are gone: they aren't in the dead-letter
+   stream, and nothing sends them again. So are those that vt didn't send because
+   the endpoint had just given no answer five times
+   (`vt_dispatcher_delivery_total{outcome="not_tried"}`, and `webhook call dropped`
+   in the log): they don't count as failed deliveries.
+3. The dead-letter stream has readings for which an owner's queue was full (below),
+   and those that vt couldn't evaluate, such as while
+   the org host didn't answer. Check `vt_nats_consume_total{outcome="dlq"}`,
+   then `triggers-dlq list`, and `triggers-dlq get <seq>` for one record.
+4. If the cause is mended, `triggers-dlq replay --all`. If it looks like our
+   parsing, log into a pod and inspect the body.
+
+### vt was killed
+
+`OOMKilled`, a machine that is gone, or a stop that took longer than the pod's grace
+period: the calls that waited in memory are lost, at most `vt_dispatcher_queue_depth`
+of the pod before it, and those under way. Their messages were acked, so neither
+JetStream nor the dead-letter stream has them, and no counter shows it. The readings are
+in the node's query service: tell the owners whose endpoints are slow from when to when,
+as theirs were the ones that waited. A normal stop loses nothing if the grace period is
+long enough for the queue: with 32 workers and an endpoint that takes a second, 4,096
+calls need over two minutes.
+
+### An owner's queue is full
+
+`vt_dispatcher_queue_full_total` rises. An owner (DID) alone can have
+`NATS_DISPATCHER_WORKERS` calls under way (32) and `NATS_DISPATCHER_QUEUE_SIZE`
+waiting (4,096), in each replica. Each may have three times what is free, so with
+more owners in the queue it is less: about 2,340 waiting for each of two, 530 for
+each of ten. The usual cause is one customer's endpoint that answers slowly or not
+at all; other owners' webhooks go on. With a good endpoint it is a burst, such as
+the readings that waited while vt or the node was away: at 100 ms a call, 32 workers
+make about 320 a second.
+
+1. Whose is it? The log lines `webhook delivery failed` have the `triggerId`:
+   `SELECT owner_did, target_uri, status FROM vt.triggers WHERE id = '...'`. An
+   endpoint that is slow and still answers 2xx leaves no such line: look at
+   `vt_dispatcher_delivery_latency_seconds`, and for the owner with the most calls in
+   `DIMO_TRIGGER_AUDIT`.
+2. What is lost? `vt_dispatcher_over_share_dropped_total` counts the calls that are
+   dropped for good. The other messages are delivered to vt again, and go to the
+   dead-letter stream after `NATS_MAX_DELIVER` tries, or at once while more than half of
+   `NATS_MAX_ACK_PENDING` (2,500) are waiting: `triggers-dlq replay` sends them again
+   once the endpoint keeps up.
+3. More workers or a longer queue help only if the endpoint is good and there are
+   simply many calls. They cost memory, and a longer queue makes the calls later. The
+   customer's endpoint should answer first and work afterwards (README, "When
+   Deliveries Fail").
 
 ### CAS conflict counter rising
 
@@ -141,9 +219,24 @@ async dispatcher.
 
 ### NATS cluster lost a node
 
-`/health` returns 503 with the failed stream named. JetStream auto-recovers
-when the node returns. If permanent: rebalance replicas with `nats stream
+`/health` returns 503, and the log line `health check: not ready` names the
+failed stream. JetStream auto-recovers when the node returns. If permanent: rebalance replicas with `nats stream
 edit --replicas`.
+
+---
+
+## Updating from a version with one previous value for all owners
+
+That version kept the last value of a signal once for everybody, in
+`signal_history` under `<vehicle>.<signal>`; now each owner has its own, under
+`<vehicle>.owner.<hash>.<signal>`. Nothing has to be done, and in the first minutes:
+
+- Every condition that uses a `previous` variable starts without one, as a new webhook
+  does: it can call once more for each owner, vehicle and signal.
+- The `id` of a call is made in another way. A reading that is delivered again across
+  the update has a new one, so a receiver that drops what it has seen takes that
+  reading twice.
+- The old records are not read, and go after `NATS_SIGNAL_HISTORY_TTL` (7 days).
 
 ---
 

@@ -24,7 +24,7 @@ type RegisterWebhookRequest struct {
 	DisplayName string `json:"displayName" example:"Speed Alert"`
 	// TargetURL is the HTTPS endpoint that will receive webhook callbacks.
 	TargetURL string `json:"targetURL" validate:"required" example:"https://example.com/webhook"`
-	// Status sets the initial state for the webhook (e.g. "enabled" or "Disabled").
+	// Status is the initial state of the webhook, "enabled" or "disabled". Without it the webhook is enabled.
 	Status string `json:"status" example:"enabled"`
 	// VerificationToken is the expected token that your endpoint must echo back during verification.
 	VerificationToken string `json:"verificationToken" validate:"required" example:"1234567890"`
@@ -49,8 +49,8 @@ type RegisterWebhookResponse struct {
 	// SigningSecret is the per-trigger HMAC-SHA256 key used to sign outbound
 	// webhook bodies. Returned ONCE at registration time - store it on the
 	// receiver side and verify the X-DIMO-Signature header on every webhook.
-	// The server does not surface this value again; rotation is delete +
-	// recreate.
+	// The server does not surface this value again; POST
+	// /v1/webhooks/{webhookId}/rotate-secret makes a new one.
 	SigningSecret string `json:"signingSecret"`
 	// SignatureAlgorithm describes how to verify the signature header:
 	// X-DIMO-Signature = hex(HMAC-SHA256(SigningSecret, X-DIMO-Timestamp + "." + body))
@@ -71,7 +71,7 @@ type UpdateWebhookRequest struct {
 	// VerificationToken is the token the new TargetURL must echo back during verification.
 	// Required when TargetURL differs from the current target URL; ignored otherwise.
 	VerificationToken *string `json:"verificationToken" example:"1234567890"`
-	// Status updates the current state of the webhook (e.g. "enabled" or "Disabled").
+	// Status updates the current state of the webhook, "enabled" or "disabled".
 	Status *string `json:"status"`
 	// Description updates the optional human-friendly explanation of the webhook.
 	Description *string `json:"description"`
@@ -109,7 +109,7 @@ type WebhookView struct {
 	TargetURL string `json:"targetURL"`
 	// CoolDownPeriod is the minimum number of seconds between successive firings.
 	CoolDownPeriod int `json:"coolDownPeriod"`
-	// Status is the current state of the webhook (e.g. "enabled" or "Disabled").
+	// Status is the current state of the webhook: "enabled", "disabled", or "failed" after too many failed deliveries in a row.
 	Status string `json:"status"`
 	// Description is an optional human-friendly explanation of the webhook.
 	Description string `json:"description"`

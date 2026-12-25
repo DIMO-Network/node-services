@@ -20,7 +20,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	"github.com/DIMO-Network/node-services/internal/gcsauth"
+	"github.com/DIMO-Network/node-services/internal/pgdsn"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	zlog "github.com/rs/zerolog/log"
 	"golang.org/x/oauth2"
@@ -51,6 +53,9 @@ type Config struct {
 	// GCSRefreshInterval is how often the token is checked; zero means
 	// gcsauth.DefaultInterval.
 	GCSRefreshInterval time.Duration
+	// S3RefreshInterval is how often the S3 secret is written again when no keys
+	// are set; zero means defaultS3RefreshInterval. Tests shorten it.
+	S3RefreshInterval time.Duration
 
 	// S3 credentials/endpoint, reused from the existing S3_* settings.
 	// Endpoint (e.g. http://localhost:9000) switches to path-style
@@ -156,13 +161,15 @@ const DefaultDuckLakeVersion = "1.0"
 // Lake is one embedded DuckDB instance with the catalog attached as "lake".
 type Lake struct {
 	db *sql.DB
+	// dataPath is Config.DataPath, which may override the catalog's.
+	dataPath string
 	// encrypted records whether the catalog was attached ENCRYPTED, so paths like
 	// backfill can warn when they register data that won't be encrypted at rest.
 	encrypted bool
 	// pgCatalog records whether the catalog is PostgreSQL-backed, gating the
 	// boot-time connection-budget probe (CatalogMaxConnections).
 	pgCatalog bool
-	// stopRefresh ends the GCS token refresher (gs:// DataPath only).
+	// stopRefresh ends the refresher of the storage credentials, where there is one.
 	stopRefresh context.CancelFunc
 }
 
@@ -178,7 +185,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 		return nil, fmt.Errorf("lake: CatalogDSN and DataPath are required")
 	}
 	// DuckDB creates a local catalog file but not its parent directory.
-	if !isPostgresDSN(cfg.CatalogDSN) {
+	if !pgdsn.Is(cfg.CatalogDSN) {
 		if err := os.MkdirAll(filepath.Dir(cfg.CatalogDSN), 0o755); err != nil {
 			return nil, fmt.Errorf("lake: creating catalog dir: %w", err)
 		}
@@ -219,7 +226,7 @@ func Open(ctx context.Context, cfg Config) (*Lake, error) {
 	// never reaps one mid-use.
 	db.SetConnMaxLifetime(lakeConnMaxLifetime)
 
-	l := &Lake{db: db, encrypted: cfg.Encrypted, pgCatalog: isPostgresDSN(cfg.CatalogDSN)}
+	l := &Lake{db: db, dataPath: cfg.DataPath, encrypted: cfg.Encrypted, pgCatalog: pgdsn.Is(cfg.CatalogDSN)}
 	if err := l.bootstrap(ctx, cfg); err != nil {
 		_ = l.Close() // also stops a GCS token refresher bootstrap started
 		return nil, err
@@ -238,10 +245,8 @@ func (l *Lake) Close() error {
 }
 
 func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
-	var setup []string
-	if cfg.ExtensionDir != "" {
-		setup = append(setup, "SET extension_directory = "+sqlString(cfg.ExtensionDir))
-	}
+	setup := duckext.Setup(cfg.ExtensionDir)
+	load := func(names ...string) { setup = append(setup, duckext.Load(cfg.ExtensionDir, names...)...) }
 	if cfg.MemoryLimit != "" {
 		setup = append(setup, "SET memory_limit = "+sqlString(cfg.MemoryLimit))
 	}
@@ -264,20 +269,18 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 	// raw_events is SORTED BY (subject,"time") so DuckLake orders rows on write, and
 	// every read uses an explicit ORDER BY — nothing relies on implicit order.
 	setup = append(setup, "SET preserve_insertion_order = false")
-	setup = append(setup, "INSTALL ducklake", "LOAD ducklake")
+	load("ducklake", "httpfs") // httpfs on a local disk too: DuckDB needs it to write an encrypted lake
 
-	if isPostgresDSN(cfg.CatalogDSN) {
-		setup = append(setup, "INSTALL postgres", "LOAD postgres")
+	if pgdsn.Is(cfg.CatalogDSN) {
+		load("postgres")
 	}
 	if strings.HasPrefix(cfg.DataPath, "s3://") {
-		setup = append(setup, "INSTALL httpfs", "LOAD httpfs", s3SecretSQL(cfg))
+		load("aws") // it has the credential_chain of the secret
+		setup = append(setup, s3SecretSQL(cfg))
 	}
-	if gcsauth.IsGCSPath(cfg.DataPath) {
-		// The GCS bearer secret is written below, between these statements and
-		// the ATTACH, because its token is fetched at run time.
-		setup = append(setup, "INSTALL httpfs", "LOAD httpfs")
-	}
-	catalogDSN := withCatalogConnectTimeout(cfg.CatalogDSN)
+	// A GCS lake's bearer secret is written below, between these statements and the
+	// ATTACH, because its token is fetched at run time.
+	catalogDSN := pgdsn.WithTimeouts(cfg.CatalogDSN)
 	// Same parts/Join shape as s3SecretSQL so adding a third ATTACH option later
 	// can't trip on a hand-managed separator.
 	version := cfg.DuckLakeVersion
@@ -317,6 +320,7 @@ func (l *Lake) bootstrap(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("lake bootstrap %q: %w", redact(q), redactErr(q, err))
 		}
 	}
+	l.startS3Refresh(cfg)
 	// The ATTACH above only *requests* ENCRYPTED; it does not make an existing
 	// plaintext catalog encrypted (nor vice versa). Encryption is a one-way door
 	// fixed at catalog creation, so a config/catalog mismatch must fail fast here
@@ -489,14 +493,14 @@ func compressionLiteral(v string) string {
 // progress: the catalog Postgres DSN itself, or a DuckDB file beside a
 // local catalog.
 func metaTarget(catalogDSN string) string {
-	if isPostgresDSN(catalogDSN) {
+	if pgdsn.Is(catalogDSN) {
 		return catalogDSN
 	}
 	return catalogDSN + ".progress.db"
 }
 
 func metaAttachOpts(catalogDSN string) string {
-	if isPostgresDSN(catalogDSN) {
+	if pgdsn.Is(catalogDSN) {
 		return " (TYPE postgres)"
 	}
 	return ""
@@ -711,36 +715,10 @@ func (l *Lake) isSorted(ctx context.Context) (bool, error) {
 
 // catalogURI maps a config DSN onto a ducklake ATTACH URI.
 func catalogURI(dsn string) string {
-	if isPostgresDSN(dsn) {
+	if pgdsn.Is(dsn) {
 		return "ducklake:postgres:" + dsn
 	}
 	return "ducklake:" + dsn
-}
-
-func isPostgresDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") ||
-		strings.Contains(dsn, "host=") || strings.Contains(dsn, "dbname=")
-}
-
-// pgCatalogConnectTimeout bounds the libpq connect on the catalog/meta ATTACH (seconds).
-const pgCatalogConnectTimeout = 10
-
-// withCatalogConnectTimeout adds a libpq connect_timeout to a Postgres catalog DSN so a
-// boot against an unreachable catalog fails in seconds — letting the pod restart and
-// retry — instead of blocking on the OS TCP timeout. A no-op when the operator already
-// set one or for a file catalog, and it preserves isPostgresDSN (it only appends).
-func withCatalogConnectTimeout(dsn string) string {
-	if !isPostgresDSN(dsn) || strings.Contains(dsn, "connect_timeout") {
-		return dsn
-	}
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		sep := "?"
-		if strings.ContainsRune(dsn, '?') {
-			sep = "&"
-		}
-		return fmt.Sprintf("%s%sconnect_timeout=%d", dsn, sep, pgCatalogConnectTimeout)
-	}
-	return fmt.Sprintf("%s connect_timeout=%d", dsn, pgCatalogConnectTimeout)
 }
 
 // startGCSAuth writes the GCS bearer secret for a gs:// DataPath and keeps it
@@ -769,6 +747,41 @@ func (l *Lake) startGCSAuth(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+// defaultS3RefreshInterval leaves several tries before temporary credentials end:
+// a role's last an hour unless it is set otherwise, and never less than 15 minutes.
+const defaultS3RefreshInterval = 10 * time.Minute
+
+// startS3Refresh writes the S3 secret again and again for the life of the Lake, so
+// that DuckDB always holds credentials with time left. DuckDB keeps the ones that
+// the chain gave when the secret was made, and a role's run out. No-op with keys in
+// cfg or a DataPath elsewhere.
+func (l *Lake) startS3Refresh(cfg Config) {
+	if !strings.HasPrefix(cfg.DataPath, "s3://") || cfg.S3AccessKeyID != "" {
+		return
+	}
+	interval := cfg.S3RefreshInterval
+	if interval <= 0 {
+		interval = defaultS3RefreshInterval
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	l.stopRefresh = cancel
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				q := s3SecretSQL(cfg)
+				if _, err := l.db.ExecContext(ctx, q); err != nil && ctx.Err() == nil {
+					zlog.Warn().Err(redactErr(q, err)).Msg("lake: renewing the S3 credentials failed; trying again")
+				}
+			}
+		}
+	}()
+}
+
 // s3SecretSQL builds the DuckDB secret for the DataPath bucket. Static
 // credentials when configured, otherwise the SDK default chain (IRSA et
 // al.) — mirroring s3client.New.
@@ -780,7 +793,9 @@ func s3SecretSQL(cfg Config) string {
 			"KEY_ID "+sqlString(cfg.S3AccessKeyID),
 			"SECRET "+sqlString(cfg.S3SecretAccessKey))
 	} else {
-		parts = append(parts, "PROVIDER credential_chain")
+		// REFRESH: a request refused because the credentials ran out gets new ones
+		// and is sent again. The net under startS3Refresh.
+		parts = append(parts, "PROVIDER credential_chain", "REFRESH auto")
 	}
 	if cfg.S3Region != "" {
 		parts = append(parts, "REGION "+sqlString(cfg.S3Region))

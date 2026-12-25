@@ -1,11 +1,13 @@
 package webhookdispatcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/rs/zerolog"
@@ -71,45 +73,47 @@ func TestDispatcher_TriggerGateTripsOnFailures(t *testing.T) {
 	}, sender, nil, nil, nil, zerolog.Nop()).WithTriggerBreaker(gate)
 
 	job := sampleJob() // trigger ID "t-1"
-	require.False(t, gate.Tripped("t-1"))
+	require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)))
 
 	for i := 0; i < 3; i++ {
 		require.NoError(t, d.Enqueue(t.Context(), job))
 	}
-	require.True(t, gate.Tripped("t-1"), "trigger gate must trip after threshold failures")
+	require.True(t, gate.Tripped(GateKey(sampleJob().Trigger)), "trigger gate must trip after threshold failures")
 
 	// A successful delivery closes the gate again.
 	sender.err = nil
 	require.NoError(t, d.Enqueue(t.Context(), job))
-	require.False(t, gate.Tripped("t-1"), "a success must close the trigger gate")
+	require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)), "a success must close the trigger gate")
 }
 
-// TestDispatcher_CircuitOpenSkipAdvancesTriggerGate proves the two mechanisms
-// compose: even when the host breaker fast-fails a send, the skip still counts
-// toward the trigger gate so a dead target eventually stops being enqueued.
-func TestDispatcher_CircuitOpenSkipAdvancesTriggerGate(t *testing.T) {
+// Calls that an open breaker keeps back were never sent, so they are no failed
+// deliveries: they neither trip the webhook's gate nor count towards switching it
+// off. A receiver that stays dead does both by the trials that fail.
+func TestDispatcher_OnlySentCallsCountAsFailed(t *testing.T) {
 	t.Parallel()
+	now := time.Now()
 	sender := &fakeSender{err: webhookUnreachable()}
-	gate := NewBreaker(5, time.Minute, 100)
-	d := New(Config{
-		Workers:              0,
-		QueueSize:            1,
-		MaxFailureCount:      100,
-		RetryAttempts:        0,
-		HostBreakerThreshold: 2, // host opens before the trigger gate
-		BreakerCooldown:      time.Minute,
-	}, sender, nil, nil, nil, zerolog.Nop()).WithTriggerBreaker(gate)
-
-	job := sampleJob()
-	job.Trigger.TargetURI = "https://dead.example.com/hook"
-
-	for i := 0; i < 5; i++ {
-		require.NoError(t, d.Enqueue(t.Context(), job))
+	gate := NewBreaker(5, time.Hour, 100)
+	repo := &failureRepo{failed: map[string]int{}}
+	d := New(Config{QueueSize: 1, MaxFailureCount: 5, HostBreakerThreshold: 2, BreakerCooldown: time.Minute, FailureFlushInterval: -1},
+		sender, nil, nil, repo, zerolog.Nop()).WithTriggerBreaker(gate)
+	d.hostBreaker.now = func() time.Time { return now }
+	for i := range 2 {
+		require.NoError(t, d.Enqueue(t.Context(), sampleJob()))
+		require.Equal(t, i+1, repo.failed["t-1"])
 	}
-	// 2 real sends tripped the host; the remaining 3 were fast-failed skips.
-	require.EqualValues(t, 2, sender.calls.Load())
-	// All 5 (real failures + fast-fail skips) advanced the trigger gate.
-	require.True(t, gate.Tripped("t-1"), "circuit-open skips must still trip the trigger gate")
+	for i := range 3 {
+		for range 10 {
+			require.NoError(t, d.Enqueue(t.Context(), sampleJob()))
+		}
+		require.EqualValues(t, 2+i, sender.calls.Load())
+		require.Equal(t, 2+i, repo.failed["t-1"])
+		require.False(t, gate.Tripped(GateKey(sampleJob().Trigger)))
+		now = now.Add(time.Minute)
+	}
+	require.NoError(t, d.Enqueue(t.Context(), sampleJob()))
+	require.Equal(t, 5, repo.failed["t-1"])
+	require.True(t, gate.Tripped(GateKey(sampleJob().Trigger)))
 }
 
 // TestDispatcher_HostBreakerIgnoresStatusFailures proves finding #4a: an HTTP-status
@@ -134,4 +138,40 @@ func TestDispatcher_HostBreakerIgnoresStatusFailures(t *testing.T) {
 	}
 	require.EqualValues(t, 6, sender.calls.Load(),
 		"a status failure must not open the host breaker — every send still lands, so a sibling on the same host is never fast-failed")
+}
+
+// pathSender hangs up on one path and takes every other.
+type pathSender struct{ bad string }
+
+func (s pathSender) SendWebhookBody(_ context.Context, t *models.Trigger, _ []byte) error {
+	if t.TargetURI == s.bad {
+		return webhookUnreachable()
+	}
+	return nil
+}
+
+type failureRepo struct{ failed map[string]int }
+
+func (r *failureRepo) ResetTriggerFailureCounts(context.Context, []*models.Trigger) error { return nil }
+func (r *failureRepo) IncrementTriggerFailureCount(_ context.Context, t *models.Trigger, _ error, _ int) error {
+	r.failed[t.ID]++
+	return nil
+}
+
+// Many developers' endpoints share a host. One that gives no answer says nothing
+// about another on the same host.
+func TestDispatcher_APathThatHangsDoesNotFailItsNeighbours(t *testing.T) {
+	t.Parallel()
+	bad := sampleJob()
+	bad.Trigger = &models.Trigger{ID: "bad", TargetURI: "https://hooks.example.com/bad"}
+	good := sampleJob()
+	good.Trigger = &models.Trigger{ID: "good", TargetURI: "https://hooks.example.com/good"}
+	repo := &failureRepo{failed: map[string]int{}}
+	d := New(Config{QueueSize: 1, MaxFailureCount: 5, HostBreakerThreshold: 3, BreakerCooldown: time.Minute, FailureFlushInterval: -1},
+		pathSender{bad: bad.Trigger.TargetURI}, nil, nil, repo, zerolog.Nop())
+	for range 6 {
+		require.NoError(t, d.Enqueue(t.Context(), bad))
+	}
+	require.NoError(t, d.Enqueue(t.Context(), good))
+	require.Equal(t, map[string]int{"bad": 3}, repo.failed)
 }

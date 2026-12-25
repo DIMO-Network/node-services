@@ -31,6 +31,7 @@ import (
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -95,7 +96,7 @@ func newDocHarness(t *testing.T, svc *duck.Service) *docHarness {
 	}))
 	t.Cleanup(jwks.Close)
 
-	jwtMiddleware, err := auth.NewJWTMiddleware(docIssuer, jwks.URL+"/keys", "dq")
+	jwtMiddleware, err := auth.NewJWTMiddleware(docIssuer, jwks.URL+"/keys", "dq", new(zerolog.Nop()))
 	require.NoError(t, err)
 	dpopMiddleware := auth.NewDPoPMiddleware(docPublic, dpop.NewVerifier())
 

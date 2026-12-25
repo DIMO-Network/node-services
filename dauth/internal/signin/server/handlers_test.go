@@ -1529,3 +1529,45 @@ func TestTokenClientAbortStillSpends(t *testing.T) {
 		})
 	}
 }
+
+// Only a relay on the node's list gets a challenge for the external CA, and
+// only for that audience alone with scope read: an unlisted DID never holds a
+// token the CA would write to its database for.
+func TestChallenge_RelayAudience(t *testing.T) {
+	const cae = "https://cae.node.example/1.0/sign"
+	for name, tt := range map[string]struct {
+		did      string
+		audience []string
+		scope    string
+		unset    bool
+		status   int
+		code     string
+	}{
+		"listed":                      {testDID, []string{cae}, "read", false, http.StatusOK, ""},
+		"unlisted":                    {"did:dimo:stranger", []string{cae}, "read", false, http.StatusForbidden, "relay_not_allowed"},
+		"listed, second audience":     {testDID, []string{cae, "org-host"}, "read", false, http.StatusBadRequest, "invalid_request"},
+		"unlisted, second audience":   {"did:dimo:stranger", []string{"org-host", cae}, "read", false, http.StatusBadRequest, "invalid_request"},
+		"listed, read write":          {testDID, []string{cae}, "read write", false, http.StatusBadRequest, "invalid_request"},
+		"listed, no scope":            {testDID, []string{cae}, "", false, http.StatusBadRequest, "invalid_request"},
+		"listed, setting empty":       {testDID, []string{cae}, "read", true, http.StatusBadRequest, "invalid_request"},
+		"unlisted, setting empty":     {"did:dimo:stranger", []string{cae}, "read", true, http.StatusBadRequest, "invalid_request"},
+		"unlisted, another audience":  {"did:dimo:stranger", []string{"org-host"}, "read", false, http.StatusOK, ""},
+		"unlisted, default audience":  {"did:dimo:stranger", nil, "read", false, http.StatusOK, ""},
+		"empty audience, setting off": {testDID, []string{""}, "read", true, http.StatusBadRequest, "invalid_request"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEnv(t)
+			if !tt.unset {
+				e.handlers.RelayAudience, e.handlers.RelayDIDs = cae, []string{testDID}
+			}
+			status, body := e.post(t, "/challenge", map[string]any{
+				"did": tt.did, "audience": tt.audience, "scope": tt.scope, "jkt": e.holder.Thumbprint(),
+			})
+			require.Equal(t, tt.status, status, body)
+			if tt.code != "" {
+				assert.Equal(t, tt.code, body["error"])
+				assert.Empty(t, body["nonce"])
+			}
+		})
+	}
+}

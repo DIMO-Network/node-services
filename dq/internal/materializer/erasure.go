@@ -3,6 +3,7 @@ package materializer
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -38,18 +39,25 @@ func (s erasureSet) erased(subject string, t time.Time) bool {
 }
 
 // loadErasures reads meta.din_erasures into m.erasures. A missing table (din
-// not erasing, or not yet run) is an empty set. Called once per pass on the
+// not erasing, or not yet run) is a nil set. Called once per pass on the
 // single decode goroutine.
 func (m *DuckLakeMaterializer) loadErasures(ctx context.Context) (erasureSet, error) {
+	return m.loadErasuresFrom(ctx, m.db)
+}
+
+// loadErasuresFrom is loadErasures over db: the pool, or a transaction.
+func (m *DuckLakeMaterializer) loadErasuresFrom(ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}) (erasureSet, error) {
 	set := erasureSet{}
 	// Read by name, not via duckdb_tables(): the postgres extension caches its
 	// table list, so a table din creates after dq attached stays invisible to
 	// duckdb_tables() until restart, while a by-name read finds it at once.
-	rows, err := m.db.QueryContext(ctx, `SELECT subject, hard_deleted_from FROM meta.din_erasures`)
+	rows, err := db.QueryContext(ctx, `SELECT subject, hard_deleted_from FROM meta.din_erasures`)
 	if err != nil {
 		if isMissingErasureTable(err) {
-			m.erasures = set
-			return set, nil
+			m.erasures = nil
+			return nil, nil
 		}
 		return nil, fmt.Errorf("reading meta.din_erasures: %w", err)
 	}
@@ -67,6 +75,32 @@ func (m *DuckLakeMaterializer) loadErasures(ctx context.Context) (erasureSet, er
 	}
 	m.erasures = set
 	return set, nil
+}
+
+// eraseFenceTable is what fenceErasures writes.
+const eraseFenceTable = "lake.erase_fence"
+
+// fenceErasures makes tx and every other fenced transaction conflict if they overlap:
+// the one that commits second fails. An erasure's DELETE is fenced, and so is what a
+// backfill writes, from a process of its own. A backfill calls it before it reads
+// anything else in tx, the list of erased cars included. So an erasure whose DELETE
+// committed before that is in the list, one that commits after it makes the backfill
+// fail, and one that starts after the backfill's commit finds the backfill's rows. That
+// holds wherever either process dies.
+//
+// Without it nothing would conflict when the DELETE finds no rows, which is so for a
+// range that was never decoded, the case for a backfill. The table is one of its own
+// because DuckLake finds conflicts by table: in lake.ingest_progress every batch of the
+// live materializer would fail a backfill.
+func fenceErasures(ctx context.Context, tx *sql.Tx) error {
+	res, err := tx.ExecContext(ctx, "UPDATE "+eraseFenceTable+" SET touched_at = now()")
+	if err != nil {
+		return fmt.Errorf("erase fence: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New(eraseFenceTable + " has no row; the next start of the materializer adds it")
+	}
+	return nil
 }
 
 // add records subject's era bound. Several rows for one subject (should not

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,11 +14,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,6 +99,14 @@ func TestOrgHostAuthorizeNoAnswer(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"only a configured issuer may call /authorize"}`))
 		},
+		"vt's token refused": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"this needs a token with scope \"read\"","code":"insufficient_scope"}`))
+		},
+		"a proxy's page": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write(bytes.Repeat([]byte("<p>\n"), 1<<17))
+		},
 		"server error": func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 		},
@@ -110,6 +121,8 @@ func TestOrgHostAuthorizeNoAnswer(t *testing.T) {
 			h := newOrgHost(t, handler)
 			_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
 			require.ErrorIs(t, err, ErrUnavailable)
+			require.ErrorIs(t, err, vtnats.ErrUpstream)
+			assert.Less(t, len(err.Error()), 1500)
 			var refusal *Refusal
 			assert.False(t, errors.As(err, &refusal))
 		})
@@ -166,4 +179,103 @@ func TestNewOrgHost(t *testing.T) {
 	cfg.DID = ""
 	_, err = NewOrgHost(cfg)
 	require.Error(t, err, "every setting is required")
+}
+
+// The org host limiting vt is neither a refusal nor a fire to drop: it is
+// backpressure, through the Checker's memory of failures too, and the next
+// answer counts once that has passed.
+func TestOrgHostAuthorizeRateLimited(t *testing.T) {
+	t.Parallel()
+	var limited atomic.Bool
+	limited.Store(true)
+	h := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+		if limited.Load() {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests from this node","code":"too_many_requests"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"live":[],"historical":{"telemetry:read":[[null,null]]}}`))
+	})
+	c := NewChecker(h, Config{ErrorTTL: 50 * time.Millisecond})
+	for range 2 {
+		_, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.ErrorIs(t, err, vtnats.ErrUpstream)
+		var refusal *Refusal
+		assert.False(t, errors.As(err, &refusal))
+	}
+	limited.Store(false)
+	require.Eventually(t, func() bool {
+		d, err := c.Check(context.Background(), owner, vehicle, []string{"telemetry:read"}, time.Now())
+		return err == nil && d == Allowed
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// Other requests take the host's memory just now: as when it limits vt.
+func TestOrgHostAuthorizeBusy(t *testing.T) {
+	t.Parallel()
+	h := newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"busy, retry later","code":"busy"}`))
+	})
+	_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
+	var busy *BusyError
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, 3*time.Second, busy.RetryAfter)
+}
+
+// What may pass brings the message back; what would be answered the same again
+// does not. Only the host's own refusal is held against the owner.
+func TestOrgHostAuthorizeWhatIsRetried(t *testing.T) {
+	t.Parallel()
+	ask := func(h *OrgHost) error {
+		_, err := h.Authorize(context.Background(), owner, vehicle, []string{"telemetry:read"})
+		require.Error(t, err)
+		return err
+	}
+	const coded = `{"error":"no","code":"not_covered"}`
+	for _, tc := range []struct {
+		status         int
+		body           string
+		retry, refusal bool
+	}{
+		{http.StatusForbidden, coded, false, true},
+		{http.StatusForbidden, `{"error":"only a configured issuer may call /authorize"}`, true, false},
+		{http.StatusNotFound, `{"error":"not found","code":"not_found"}`, false, false},
+		{http.StatusBadRequest, `{"error":"vehicle must be a DID"}`, false, false},
+		{http.StatusRequestEntityTooLarge, ``, false, false},
+		{http.StatusUnauthorized, ``, true, false},
+		{http.StatusUnauthorized, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`, true, false},
+		{http.StatusRequestTimeout, ``, true, false},
+		{http.StatusTooManyRequests, coded, true, false},
+		{http.StatusInternalServerError, ``, true, false},
+		{http.StatusBadGateway, ``, true, false},
+		{http.StatusServiceUnavailable, coded, true, false},
+		{http.StatusOK, `not json`, true, false},
+	} {
+		err := ask(newOrgHost(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		var refusal *Refusal
+		assert.Equal(t, tc.retry, errors.Is(err, vtnats.ErrUpstream), "%d %s", tc.status, tc.body)
+		assert.Equal(t, tc.refusal, errors.As(err, &refusal), "%d %s", tc.status, tc.body)
+		assert.Equal(t, !tc.refusal, errors.Is(err, ErrUnavailable), "%d %s", tc.status, tc.body)
+	}
+
+	gone := newOrgHost(t, func(http.ResponseWriter, *http.Request) {})
+	gone.BaseURL = "http://127.0.0.1:1"
+	assert.ErrorIs(t, ask(gone), vtnats.ErrUpstream, "connection refused")
+
+	hang := make(chan struct{})
+	slow := newOrgHost(t, func(http.ResponseWriter, *http.Request) { <-hang })
+	slow.HTTP = &http.Client{Timeout: 50 * time.Millisecond}
+	assert.ErrorIs(t, ask(slow), vtnats.ErrUpstream, "timeout")
+	close(hang)
+
+	signedOut := newOrgHost(t, func(http.ResponseWriter, *http.Request) {})
+	signedOut.Identity = func(context.Context) (string, error) { return "", errors.New("dauth is down") }
+	assert.ErrorIs(t, ask(signedOut), vtnats.ErrUpstream, "dauth down")
 }

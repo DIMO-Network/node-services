@@ -1,0 +1,15 @@
+{{- /*
+Refuses to render while a value is still a placeholder, so Argo CD can't deploy one. The program refuses a placeholder RELAY_DID as well. CI
+renders with --set allowPlaceholders=true. Never set it in a values file.
+*/ -}}
+{{- if not .Values.allowPlaceholders }}
+{{- $placeholder := `(?i)placeholder|\.example\b` }}
+{{- $found := list }}
+{{- range $key, $val := .Values.env }}
+{{- if regexMatch $placeholder (toString $val) }}{{ $found = append $found (printf "env.%s" $key) }}{{ end }}
+{{- end }}
+{{- if regexMatch $placeholder (toString .Values.image.tag) }}{{ $found = append $found "image.tag" }}{{ end }}
+{{- with $found }}
+{{- fail (printf "still a placeholder: %s" (join ", " .)) }}
+{{- end }}
+{{- end }}

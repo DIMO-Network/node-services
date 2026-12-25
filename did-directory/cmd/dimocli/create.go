@@ -180,15 +180,14 @@ func runCreate(args []string) {
 		signer = sg
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if _, err := executeCreate(ctx, c, opts, signer, os.Stdout); err != nil {
 		fatal(err)
 	}
 }
 
-// executeCreate builds, signs and submits the genesis operation, then keeps
-// what the CLI has to keep: the keystore key when signer is a fileSigner
+// executeCreate builds and signs the genesis operation, keeps what the CLI has to
+// keep, and then submits it: the keystore key when signer is a fileSigner
 // (a Turnkey key is never copied out of Turnkey), the control opening, and a
 // generated #dimo_org key. It returns the new DID.
 func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer opSigner, out io.Writer) (string, error) {
@@ -206,26 +205,47 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 		return "", fmt.Errorf("deriving DID: %w", err)
 	}
 
+	// All of it is on the disk before the DID exists: a run that stops while the directory
+	// answers would leave one that nobody has the key of. The key is last, as a key without
+	// an opening beside it looks like a controller's.
+	kept := false
+	if plan.Opening != nil {
+		kept = true
+		if err := SaveOpening(derivedDID, *plan.Opening); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the control opening: %w", err)
+		}
+	}
+	if plan.OrgKey != nil {
+		kept = true
+		if err := SaveOrgKey(derivedDID, plan.OrgKey); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the org key: %w", err)
+		}
+	}
+	if fsg, ok := signer.(*fileSigner); ok {
+		kept = true
+		if err := saveSigner(derivedDID, fsg); err != nil {
+			return "", fmt.Errorf("nothing was created: storing the key: %w", err)
+		}
+	}
+
 	resp, err := c.Submit(ctx, derivedDID, op)
 	if err != nil {
-		return "", fmt.Errorf("submitting operation: %w", err)
+		err = fmt.Errorf("submitting operation: %w", err)
+		if kept { // a lost answer may be a yes
+			err = fmt.Errorf("%w; %s may have been created all the same, so what belongs to it stays in %s. If dimocli resolve doesn't find it, those files can go", err, derivedDID, keystoreDir())
+		}
+		return "", err
 	}
 
 	fmt.Fprintf(out, "DID created: %s\n", resp.DID)
 	fmt.Fprintf(out, "CID: %s\n", resp.CID)
-	if fsg, ok := signer.(*fileSigner); ok {
-		if err := saveSigner(derivedDID, fsg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save key: %v\n", err)
-		}
+	if _, ok := signer.(*fileSigner); ok {
 		fmt.Fprintf(out, "Key stored at: %s\n", keyFilePath(derivedDID))
 	} else {
 		fmt.Fprintf(out, "Key held in Turnkey: %s\n", signer.DIDKey())
 	}
 
 	if plan.Opening != nil {
-		if err := SaveOpening(derivedDID, *plan.Opening); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
-		}
 		fmt.Fprintf(out, "Controller of record: %s (era 0, not published)\n", plan.Opening.Controller)
 		fmt.Fprintf(out, "Control commitment: %s\n", *plan.Op.ControlCommitment)
 		fmt.Fprintf(out, "Control opening stored at: %s\n", openingFilePath(derivedDID))
@@ -234,9 +254,6 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 	if orgDIDKey, ok := plan.Op.VerificationMethods[OrgKeyID]; ok {
 		fmt.Fprintf(out, "Org commit key (#%s): %s\n", OrgKeyID, orgDIDKey)
 		if plan.OrgKey != nil {
-			if err := SaveOrgKey(derivedDID, plan.OrgKey); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to save org key: %v\n", err)
-			}
 			fmt.Fprintf(out, "Org key stored at: %s\n", orgKeyFilePath(derivedDID))
 		}
 	}
@@ -291,28 +308,13 @@ func finishRegistration(ctx context.Context, c *client.Client, dauth, org string
 	return nil
 }
 
-// maxRegisterRetryWait caps how long a 503's Retry-After is honoured.
-const maxRegisterRetryWait = 30 * time.Second
-
-// retryWait sleeps d or until ctx ends; tests replace it.
-var retryWait = func(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // registerOnHost signs in to dauth as the org, for host with scopes read and
 // approve, and registers the org there with no key of its own: the host makes
 // the #dimo_org key (in KMS, or sealed under its master key) and returns its
-// did:key. A 503 (a register the host asks to retry) is retried once after its
-// Retry-After. A 409, an org already registered by an earlier run, reads the
-// key back with GET /orgs/:org. The token is bound to a fresh P-256 key,
-// whatever the root is, and every request carries a fresh proof from it.
+// did:key. A host that is busy is waited for. A 409, an org already registered by
+// an earlier run, reads the key back with GET /orgs/:org. The token is bound to a
+// fresh P-256 key, whatever the root is, and every request carries a fresh proof
+// from it.
 func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigner) (string, error) {
 	dpopKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -349,22 +351,20 @@ func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigne
 		return resp.StatusCode, resp.Header, data, err
 	}
 
-	status, header, data, err := call(http.MethodPost, []byte("{}"))
-	if err == nil && status == http.StatusServiceUnavailable {
-		wait := time.Second
-		if n, perr := strconv.Atoi(header.Get("Retry-After")); perr == nil && n > 0 {
-			wait = time.Duration(n) * time.Second
+	patient := func(method string, body []byte) (int, []byte, error) {
+		for try := 1; ; try++ {
+			status, header, data, err := call(method, body)
+			if err != nil {
+				return 0, nil, err
+			}
+			if again, err := waitBusy(ctx, host, try, status, header); err != nil || !again {
+				return status, data, err
+			}
 		}
-		if wait > maxRegisterRetryWait {
-			wait = maxRegisterRetryWait
-		}
-		if err := retryWait(ctx, wait); err != nil {
-			return "", err
-		}
-		status, _, data, err = call(http.MethodPost, []byte("{}"))
 	}
+	status, data, err := patient(http.MethodPost, []byte("{}"))
 	if err == nil && status == http.StatusConflict {
-		status, _, data, err = call(http.MethodGet, nil)
+		status, data, err = patient(http.MethodGet, nil)
 	}
 	if err != nil {
 		return "", fmt.Errorf("register on %s: %w", host, err)
@@ -400,7 +400,7 @@ func executeRegister(ctx context.Context, c *client.Client, tk *turnkeyFlags, di
 	if current.IsControlled() {
 		return errors.New("a controlled DID cannot be an org: it has no verification methods")
 	}
-	signer, err := resolveSigner(ctx, tk, didStr, current, purposeUpdate)
+	signer, err := resolveSigner(ctx, c, tk, didStr, current, purposeUpdate)
 	if err != nil {
 		return err
 	}
@@ -422,8 +422,7 @@ func runRegister(args []string) {
 	if err := tk.validate(); err != nil {
 		fatal(err)
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	if err := executeRegister(context.Background(), c, tk, *didStr, *dauth, os.Stdout); err != nil {
 		fatal(err)
 	}

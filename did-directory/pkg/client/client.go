@@ -53,7 +53,12 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	verbose    bool
+	busy       Busy
 }
+
+// Busy is asked after the answer to the try-th sending of a request, from 1 on, whether to
+// send it again, and has waited then.
+type Busy func(ctx context.Context, try, status int, header http.Header) (again bool, err error)
 
 // New creates a new DID Directory client.
 func New(baseURL string) *Client {
@@ -69,6 +74,11 @@ func New(baseURL string) *Client {
 func (c *Client) SetVerbose(v bool) {
 	c.verbose = v
 }
+
+// WaitWhenBusy lets the client send a request again when busy says so, such as after a 429
+// or a 503: the directory has stored nothing then. Without it, as in a server that has
+// somebody waiting for it, such an answer is an error at once.
+func (c *Client) WaitWhenBusy(busy Busy) { c.busy = busy }
 
 func (c *Client) logRequest(method, url string, body []byte) {
 	if !c.verbose {
@@ -114,21 +124,36 @@ func truncate(s string, n int) string {
 }
 
 func (c *Client) do(req *http.Request, reqBody []byte) (int, []byte, error) {
+	for try := 1; ; try++ {
+		status, header, respBody, err := c.send(req, reqBody)
+		if err != nil || c.busy == nil {
+			return status, respBody, err
+		}
+		if again, err := c.busy(req.Context(), try, status, header); err != nil || !again {
+			return status, respBody, err
+		}
+	}
+}
+
+func (c *Client) send(req *http.Request, reqBody []byte) (int, http.Header, []byte, error) {
 	c.logRequest(req.Method, req.URL.String(), reqBody)
+	if reqBody != nil {
+		req.Body = io.NopCloser(bytes.NewReader(reqBody))
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, nil, err
 	}
 
 	c.logResponse(resp.StatusCode, respBody)
-	return resp.StatusCode, respBody, nil
+	return resp.StatusCode, resp.Header, respBody, nil
 }
 
 // SubmitResponse is the response from submitting an operation. Seq is the
@@ -140,7 +165,8 @@ type SubmitResponse struct {
 	Seq int64  `json:"seq"`
 }
 
-// Submit sends a signed operation to the directory.
+// Submit sends a signed operation to the directory. The error for one that the directory
+// refused is a *StatusError.
 func (c *Client) Submit(ctx context.Context, didStr string, op *did.Operation) (*SubmitResponse, error) {
 	body, err := json.Marshal(op)
 	if err != nil {
@@ -160,7 +186,7 @@ func (c *Client) Submit(ctx context.Context, didStr string, op *did.Operation) (
 	}
 
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("submit failed (status %d): %s", status, string(respBody))
+		return nil, fmt.Errorf("submit failed: %w", &StatusError{Status: status, Body: truncate(string(respBody), 512)})
 	}
 
 	var result SubmitResponse

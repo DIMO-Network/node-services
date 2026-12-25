@@ -36,6 +36,7 @@ type VehicleSubscriptionController struct {
 	cache  WebhookCache
 	repo   Repository
 	audit  ConfigAudit
+	limits Limits
 }
 
 // NewVehicleSubscriptionController creates a new VehicleSubscriptionController.
@@ -55,6 +56,28 @@ func (v *VehicleSubscriptionController) WithAudit(a ConfigAudit) *VehicleSubscri
 	}
 	v.audit = a
 	return v
+}
+
+// WithLimits sets what one owner may have.
+func (v *VehicleSubscriptionController) WithLimits(l Limits) *VehicleSubscriptionController {
+	v.limits = l
+	return v
+}
+
+// checkRoom refuses an owner that has as many vehicles subscribed as it may, before
+// anything is asked about more. The count that holds is SubscribeVehicles'.
+func (v *VehicleSubscriptionController) checkRoom(ctx context.Context, owner string) error {
+	if v.limits.Subscriptions <= 0 {
+		return nil
+	}
+	n, err := v.repo.CountVehicleSubscriptionsByOwner(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if n >= v.limits.Subscriptions {
+		return tooManySubscriptions(&triggersrepo.OverLimitError{Have: n, Max: v.limits.Subscriptions})
+	}
+	return nil
 }
 
 // publishSubscriptionAudit emits a subscription change event. Best-effort.
@@ -107,13 +130,23 @@ func (v *VehicleSubscriptionController) AssignVehicleToWebhook(c *fiber.Ctx) err
 		permissions = signals.GetSignalDefinitionOrDefault(signals.BareSignalName(trigger.MetricName), signals.NumberType).Permissions
 	}
 
+	if err := v.checkRoom(c.Context(), owner); err != nil {
+		return err
+	}
 	if err := v.mayReceive(c.Context(), owner, assetDid, permissions); err != nil {
 		return err
 	}
 
-	_, err = v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
+	failed, err := v.repo.SubscribeVehicles(c.Context(), owner, webhookID, []string{assetDid}, v.limits.Subscriptions)
 	if err != nil {
 		return fmt.Errorf("failed to assign vehicle: %w", err)
+	}
+	if err := failed[assetDid]; err != nil {
+		var over *triggersrepo.OverLimitError
+		if errors.As(err, &over) {
+			return tooManySubscriptions(over)
+		}
+		return richerrors.Error{ExternalMsg: "Already subscribed", Err: err, Code: http.StatusBadRequest}
 	}
 
 	v.cache.ScheduleRefresh(c.Context())
@@ -217,10 +250,11 @@ func (v *VehicleSubscriptionController) UnsubscribeVehiclesFromList(c *fiber.Ctx
 		}
 	}
 
+	// Also when some failed: the others are written.
+	v.cache.ScheduleRefresh(c.Context())
 	if len(failedUnSubscriptions) > 0 {
 		return c.JSON(FailedSubscriptionResponse{FailedSubscriptions: failedUnSubscriptions})
 	}
-	v.cache.ScheduleRefresh(c.Context())
 	return c.JSON(GenericResponse{Message: fmt.Sprintf("Unsubscribed %d assets", len(req.AssetDIDs)-len(failedUnSubscriptions))})
 
 }
@@ -380,6 +414,9 @@ func (v *VehicleSubscriptionController) ListVehiclesForWebhook(c *fiber.Ctx) err
 }
 
 func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fiber.Ctx, webhookID string, owner string, assetDIDs []string, permissions []string) error {
+	if err := v.checkRoom(c.Context(), owner); err != nil {
+		return err
+	}
 	for _, assetDid := range assetDIDs {
 		if !did.Valid(assetDid) {
 			return richerrors.Error{
@@ -394,26 +431,28 @@ func (v *VehicleSubscriptionController) subscribeMultipleVehiclesToWebhook(c *fi
 		}
 	}
 
+	failed, err := v.repo.SubscribeVehicles(c.Context(), owner, webhookID, assetDIDs, v.limits.Subscriptions)
+	if err != nil {
+		v.cache.ScheduleRefresh(c.Context()) // a part of a long list may be written
+		return err
+	}
 	var failedSubscriptions []FailedSubscription
-
 	for _, assetDid := range assetDIDs {
-		_, err := v.repo.CreateVehicleSubscription(c.Context(), assetDid, webhookID)
-		if err != nil {
-			errMsg := "failed to subscribe asset"
-			if richErr, ok := richerrors.AsRichError(err); ok {
-				errMsg = richErr.ExternalMsg
+		if err := failed[assetDid]; err != nil {
+			msg := "Already subscribed"
+			var over *triggersrepo.OverLimitError
+			if errors.As(err, &over) {
+				msg = "over the limit of vehicles subscribed to your webhooks"
 			}
-			failedSubscriptions = append(failedSubscriptions, FailedSubscription{
-				AssetDid: assetDid,
-				Message:  errMsg,
-			})
+			failedSubscriptions = append(failedSubscriptions, FailedSubscription{AssetDid: assetDid, Message: msg})
 		}
 	}
 
+	// Also when some failed: the others are written.
+	v.cache.ScheduleRefresh(c.Context())
 	if len(failedSubscriptions) > 0 {
 		return c.JSON(FailedSubscriptionResponse{FailedSubscriptions: failedSubscriptions})
 	}
-	v.cache.ScheduleRefresh(c.Context())
 	return c.JSON(GenericResponse{Message: fmt.Sprintf("Subscribed %d assets", len(assetDIDs)-len(failedSubscriptions))})
 }
 

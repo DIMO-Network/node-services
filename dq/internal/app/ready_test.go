@@ -6,13 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -429,13 +429,9 @@ func TestReadiness_HungCheckGatedExit(t *testing.T) {
 }
 
 // TestPingCatalog_Postgres checks a reachable catalog reads as up, including
-// with the libpq keepalive options the catalog DSN may carry. Skips unless
-// PG_CATALOG_DSN is set, like the dq/tests Postgres-catalog tests.
+// with the libpq keepalive options the catalog DSN may carry.
 func TestPingCatalog_Postgres(t *testing.T) {
-	dsn := os.Getenv("PG_CATALOG_DSN")
-	if dsn == "" {
-		t.Skip("set PG_CATALOG_DSN to run the Postgres catalog ping test")
-	}
+	dsn := pgtest.URL(t)
 	require.False(t, pingCatalog(context.Background(), dsn), "a reachable catalog is not down")
 	sep := " "
 	if strings.Contains(dsn, "://") {

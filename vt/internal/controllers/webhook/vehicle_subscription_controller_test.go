@@ -79,13 +79,9 @@ func TestVehicleSubscriptionController_AssignVehicleToWebhook(t *testing.T) {
 			Times(1)
 
 		// Mock subscription creation
-		expectedSubscription := &models.VehicleSubscription{
-			TriggerID: webhookID,
-			AssetDid:  assetDid,
-		}
 		testCtrl.mockRepo.EXPECT().
-			CreateVehicleSubscription(gomock.Any(), assetDid, webhookID).
-			Return(expectedSubscription, nil).
+			SubscribeVehicles(gomock.Any(), owner, webhookID, []string{assetDid}, 0).
+			Return(nil, nil).
 			Times(1)
 
 		testCtrl.mockCache.EXPECT().
@@ -137,13 +133,9 @@ func TestVehicleSubscriptionController_AssignVehicleToWebhook(t *testing.T) {
 			Times(1)
 
 		// Mock subscription creation
-		expectedSubscription := &models.VehicleSubscription{
-			TriggerID: webhookID,
-			AssetDid:  assetDid,
-		}
 		testCtrl.mockRepo.EXPECT().
-			CreateVehicleSubscription(gomock.Any(), assetDid, webhookID).
-			Return(expectedSubscription, nil).
+			SubscribeVehicles(gomock.Any(), owner, webhookID, []string{assetDid}, 0).
+			Return(nil, nil).
 			Times(1)
 
 		testCtrl.mockCache.EXPECT().
@@ -337,16 +329,10 @@ func TestVehicleSubscriptionController_SubscribeVehiclesFromList(t *testing.T) {
 		}
 
 		// Mock subscription creation for both vehicles
-		for _, assetDid := range assetDIDs {
-			expectedSubscription := &models.VehicleSubscription{
-				TriggerID: webhookID,
-				AssetDid:  assetDid,
-			}
-			testCtrl.mockRepo.EXPECT().
-				CreateVehicleSubscription(gomock.Any(), assetDid, webhookID).
-				Return(expectedSubscription, nil).
-				Times(1)
-		}
+		testCtrl.mockRepo.EXPECT().
+			SubscribeVehicles(gomock.Any(), owner, webhookID, assetDIDs, 0).
+			Return(nil, nil).
+			Times(1)
 
 		testCtrl.mockCache.EXPECT().
 			ScheduleRefresh(gomock.Any()).

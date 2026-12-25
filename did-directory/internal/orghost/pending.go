@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
@@ -16,6 +18,9 @@ import (
 // listPending returns the org's writes awaiting approval that the caller may
 // see: those they could read once committed, and those they hold the
 // authority to approve (checkApprover). Approving is still checked per write.
+//
+// The answer has those of as many as fit, maybe none, and when there are more, next
+// is what ?after= takes for the rest.
 func (s *Server) listPending(c *fiber.Ctx) error {
 	org, _, _ := params(c)
 	who := caller(c)
@@ -23,7 +28,11 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	pending, err := s.repo.Store.ListPending(c.Context(), org)
+	after, err := pendingAfter(c)
+	if err != nil {
+		return s.fail(c, err)
+	}
+	pending, more, err := s.repo.Store.ListPending(c.Context(), org, after)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -44,7 +53,26 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 			out = append(out, *p)
 		}
 	}
-	return c.JSON(fiber.Map{"pending": out})
+	resp := fiber.Map{"pending": out}
+	if more {
+		last := pending[len(pending)-1]
+		resp["more"], resp["next"] = true, strconv.FormatInt(last.CreatedAt.UnixNano(), 10)+"@"+last.ID
+	}
+	return c.JSON(resp)
+}
+
+// pendingAfter is the place that a page's next named.
+func pendingAfter(c *fiber.Ctx) (store.PendingPlace, error) {
+	after := strings.Clone(c.Query("after"))
+	if after == "" {
+		return store.PendingPlace{}, nil
+	}
+	at, id, _ := strings.Cut(after, "@")
+	n, err := strconv.ParseInt(at, 10, 64)
+	if err != nil {
+		return store.PendingPlace{}, fmt.Errorf("%w: after is not what an answer's next said", ErrInvalid)
+	}
+	return store.PendingPlace{CreatedAt: time.Unix(0, n).UTC(), ID: id}, nil
 }
 
 // couldApprove reports whether member holds the authority an approver of p
@@ -52,6 +80,7 @@ func (s *Server) listPending(c *fiber.Ctx) error {
 // tag:write over a membership's tag. The author-and-recipient exclusions are
 // left to the approval itself.
 func (s *Server) couldApprove(ctx context.Context, org, member string, p *store.Pending) (bool, error) {
+	defer store.Unkept(ctx)()
 	var scope delegation.Covers
 	var need string
 	switch p.Collection {
@@ -191,6 +220,28 @@ type revokeAuthoredByRequest struct {
 	// URIs is the reviewed set. Absent, the call only lists what the member
 	// authored after since.
 	URIs []string `json:"uris"`
+	// After goes on with the list: the next of the answer before.
+	After int64 `json:"after"`
+}
+
+// authored is the live record at uri in r's org if member committed its current
+// version after since and r may read it, and nil otherwise.
+func (s *Server) authored(ctx context.Context, r *reader, uri, member string, since time.Time) (*store.Stored, error) {
+	org, collection, rkey, err := delegation.ParseURI(uri)
+	if err != nil || org != r.org {
+		return nil, nil //nolint:nilerr // it is no record of the org
+	}
+	st, err := s.repo.Get(ctx, org, collection, rkey)
+	if store.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil || !st.Live() || st.CommittedBy != member || !st.CommittedAt.After(since) {
+		return nil, err
+	}
+	if ok, err := r.canReadStored(ctx, st); !ok {
+		return nil, err
+	}
+	return st, nil
 }
 
 // revokeAuthoredBy is the compromised-member procedure (spec §6.3): list every
@@ -215,54 +266,56 @@ func (s *Server) revokeAuthoredBy(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	if req.URIs != nil {
+		store.SetMemory(c.Context(), s.memory.revoke)
+	}
 	r, err := s.reader(c.Context(), org, caller(c))
 	if err != nil {
 		return s.fail(c, err)
 	}
-	all, err := s.repo.Store.Authored(c.Context(), org, req.Member, since)
-	if err != nil {
-		return s.fail(c, err)
-	}
-	// The caller sees, and may send back, only what they could read.
-	authored := []store.Stored{}
-	for i := range all {
-		ok, err := r.canReadStored(c.Context(), &all[i])
+	who := caller(c)
+	if req.URIs == nil {
+		all, more, err := s.repo.Store.Authored(c.Context(), org, req.Member, since, req.After)
 		if err != nil {
 			return s.fail(c, err)
 		}
-		if ok {
-			authored = append(authored, all[i])
+		// The caller sees, and may send back, only what they could read.
+		authored := []store.Stored{}
+		for i := range all {
+			ok, err := r.canReadStored(c.Context(), &all[i])
+			if err != nil {
+				return s.fail(c, err)
+			}
+			if ok {
+				authored = append(authored, all[i])
+			}
 		}
-	}
-	if req.URIs == nil {
-		return c.JSON(fiber.Map{"records": authored})
+		resp := fiber.Map{"records": authored}
+		if more {
+			resp["more"], resp["next"] = true, all[len(all)-1].Seq
+		}
+		return c.JSON(resp)
 	}
 
-	byURI := map[string]*store.Stored{}
-	for i := range authored {
-		byURI[authored[i].URI] = &authored[i]
-	}
-	batch := make([]*store.Stored, 0, len(req.URIs))
+	keys := make([]Key, 0, len(req.URIs))
 	for _, uri := range req.URIs {
-		st, ok := byURI[uri]
-		if !ok {
+		st, err := s.authored(c.Context(), r, uri, req.Member, since)
+		if err != nil {
+			return s.fail(c, err)
+		}
+		if st == nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("%s is not a live record %s authored after %s", uri, req.Member, req.Since)})
 		}
-		if err := s.checkTombstone(c.Context(), org, caller(c), st); err != nil {
+		if err := s.checkTombstone(c.Context(), org, who, st); err != nil {
 			return s.fail(c, fmt.Errorf("%s: %w", uri, err))
 		}
-		batch = append(batch, st)
+		keys = append(keys, Key{Collection: st.Collection, RKey: st.RKey})
 	}
 
 	// One append: every tombstone commits or none does. Each is checked again
 	// under the org's write lock, as a DELETE by the caller would be; one that
 	// somebody else already tombstoned is skipped, since the outcome is the one
 	// asked for.
-	keys := make([]Key, len(batch))
-	for i, st := range batch {
-		keys[i] = Key{Collection: st.Collection, RKey: st.RKey}
-	}
-	who := caller(c)
 	revoked, err := s.repo.DeleteAll(c.Context(), org, keys, committedBy(c, org), func(ctx context.Context, curs []*store.Stored) error {
 		for _, cur := range curs {
 			if err := s.checkTombstone(ctx, org, who, cur); err != nil {

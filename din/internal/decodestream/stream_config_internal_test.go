@@ -12,7 +12,7 @@ import (
 // The decoded streams must pin their Nats-Msg-Id dedup window EXPLICITLY.
 // Unset, a stream silently inherits the server default min(2m, MaxAge) — the
 // same 2m today, but any future MaxAge drop below 2m would silently shrink the
-// horizon the bridge's replay collapse (publishJSONAsync's deterministic
+// horizon the bridge's replay collapse (publishAsync's deterministic
 // Nats-Msg-Id) depends on (scale review #16).
 func TestStreamConfigs_ExplicitDuplicateWindow(t *testing.T) {
 	t.Parallel()

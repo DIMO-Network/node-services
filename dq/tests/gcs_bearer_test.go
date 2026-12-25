@@ -2,7 +2,7 @@
 // connection gets the current GCS bearer token (no HMAC keys), the writer and
 // the read-only fleet both reach a gs:// lake, a rotated token replaces the
 // revoked one, and a lake created under s3:// reads back as gs:// with
-// OVERRIDE_DATA_PATH. GCS is played by MinIO behind a proxy that accepts only
+// OVERRIDE_DATA_PATH. GCS is played by an S3 server behind a proxy that accepts only
 // the bearer tokens the test allows (internal/gcsauth/gcsauthtest).
 package tests
 
@@ -13,24 +13,23 @@ import (
 
 	"github.com/DIMO-Network/node-services/dq/internal/service/duck"
 	"github.com/DIMO-Network/node-services/internal/gcsauth/gcsauthtest"
+	"github.com/DIMO-Network/node-services/internal/s3test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGCSBearer_DQLakeKeyless(t *testing.T) {
-	endpoint := gcsauthtest.StartMinIO(t)
 	const bucket = "dq-gcs"
-	gcsauthtest.CreateBucket(t, endpoint, bucket)
+	endpoint := s3test.Start(t, bucket)
 	proxy := gcsauthtest.StartProxy(t, endpoint)
 	ctx := context.Background()
 	dir := t.TempDir()
 	catalog := dir + "/catalog.ducklake"
 
 	// A lake created the old way: s3:// with keys.
-	keyID, secret, region := gcsauthtest.MinIOKeys()
 	old, err := duck.NewService(duck.Config{
 		DuckLakeEnabled: true, CatalogDSN: catalog, DataPath: "s3://" + bucket + "/lake/",
-		S3Enabled: true, S3AWSRegion: region, S3AWSAccessKeyID: keyID, S3AWSSecretAccessKey: secret, S3Endpoint: endpoint,
+		S3Enabled: true, S3AWSRegion: s3test.Region, S3AWSAccessKeyID: s3test.KeyID, S3AWSSecretAccessKey: s3test.Secret, S3Endpoint: endpoint,
 	})
 	require.NoError(t, err)
 	_, err = old.DB().ExecContext(ctx, "CREATE TABLE lake.t AS SELECT range AS i FROM range(200000)")

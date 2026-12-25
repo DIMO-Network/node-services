@@ -14,8 +14,7 @@ import (
 // TestBuildCompiledIndex_EvictsOnStableRefresh pins the scale-review #18 fix:
 // the compiled-program eviction sweep must run on EVERY refresh, not only when
 // something new needs compiling. A trigger that loses its last subscriber
-// without a CRUD broadcast (e.g. the permission-denied DeleteVehicleSubscription
-// path) otherwise keeps its *Trigger + decrypted signing secret + cel.Program
+// otherwise keeps its *Trigger + decrypted signing secret + cel.Program
 // resident until some future refresh happens to need a compile.
 func TestBuildCompiledIndex_EvictsOnStableRefresh(t *testing.T) {
 	t.Parallel()
@@ -30,7 +29,7 @@ func TestBuildCompiledIndex_EvictsOnStableRefresh(t *testing.T) {
 	cache.compiled["live"] = &Webhook{Trigger: &models.Trigger{ID: "live"}}
 	cache.compiled["stale"] = &Webhook{Trigger: &models.Trigger{ID: "stale"}}
 
-	out, reused := cache.buildCompiledIndex(context.Background(), map[string]struct{}{"live": {}})
+	out, reused := cache.buildCompiledIndex(context.Background(), []*models.Trigger{{ID: "live"}})
 	require.Len(t, out, 1)
 	assert.Equal(t, 1, reused)
 

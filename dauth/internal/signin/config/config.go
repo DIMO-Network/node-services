@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,12 @@ type Config struct {
 	// otherwise the challenge is rejected. Empty (the default) means no override
 	// is permitted and every token carries the configured Audience.
 	AllowedAudiences []string
+	// RelayAudience is the node's external CA sign URL (SIGNIN_RELAY_AUDIENCE),
+	// the audience of a relay's certificate enrolment. Only the DIDs in
+	// RelayDIDs (SIGNIN_RELAY_DIDS, comma-separated) may ask for it. Set both or
+	// neither.
+	RelayAudience string
+	RelayDIDs     []string
 
 	// CORSOrigins are the browser origins allowed to call /signin
 	// (SIGNIN_CORS_ORIGINS, comma-separated). Empty sends no CORS headers.
@@ -107,6 +114,17 @@ func Load() (Config, error) {
 		Audience:         envx.List(os.Getenv("JWT_AUDIENCE")),
 		AllowedAudiences: envx.List(os.Getenv("SIGNIN_ALLOWED_AUDIENCES")),
 		CORSOrigins:      envx.List(os.Getenv("SIGNIN_CORS_ORIGINS")),
+		RelayAudience:    os.Getenv("SIGNIN_RELAY_AUDIENCE"),
+		RelayDIDs:        envx.List(os.Getenv("SIGNIN_RELAY_DIDS")),
+	}
+	if (s.RelayAudience == "") != (len(s.RelayDIDs) == 0) {
+		return s, errors.New("SIGNIN_RELAY_AUDIENCE and SIGNIN_RELAY_DIDS must be set together")
+	}
+	if s.RelayAudience != "" && slices.Contains(s.AllowedAudiences, s.RelayAudience) {
+		return s, errors.New("SIGNIN_RELAY_AUDIENCE must not also be in SIGNIN_ALLOWED_AUDIENCES, which any DID may ask for")
+	}
+	if s.RelayAudience != "" && slices.Contains(s.Audience, s.RelayAudience) {
+		return s, errors.New("SIGNIN_RELAY_AUDIENCE must not also be in JWT_AUDIENCE, which any DID gets by default")
 	}
 	for _, o := range s.CORSOrigins {
 		if !isOrigin(o) {

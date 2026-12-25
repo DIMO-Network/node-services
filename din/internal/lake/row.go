@@ -4,9 +4,10 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+
+	"github.com/DIMO-Network/node-services/internal/ingest"
 )
 
 // emptyExtrasJSON is the extras column value for an event with no non-column
@@ -73,7 +74,7 @@ func fillRowArgs(dst []driver.Value, event *cloudevent.StoredEvent) error {
 	dst[0] = event.Subject
 	// Broken device clocks are clamped before the event reaches the writer (see
 	// sink.partitionSafeTime), against the WAL arrival time, so retries store the same value.
-	dst[1] = event.Time.UTC().Truncate(time.Millisecond)
+	dst[1] = ingest.StoredTime(event.Time)
 	dst[2] = event.Type
 	dst[3] = event.ID
 	dst[4] = event.Source

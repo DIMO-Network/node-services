@@ -67,8 +67,9 @@ type Settings struct {
 	RegisterAttemptsPerCallerPerMinute int `yaml:"REGISTER_ATTEMPTS_PER_CALLER_PER_MINUTE"`
 	// DPoPMaxProofsPerSubject bounds how many live DPoP proofs one caller DID
 	// may hold (a proof lives six minutes), so one signed-in DID cannot fill
-	// the proof store for everyone; past it that caller gets 429. ISSUER_DIDS
-	// are not bounded. 0 disables it.
+	// the proof store for everyone; past it that caller gets 429, but for as
+	// many more requests that only take access back. ISSUER_DIDS are not
+	// bounded; registered issuers' DIDs are, per node. 0 disables it.
 	DPoPMaxProofsPerSubject int `yaml:"DPOP_MAX_PROOFS_PER_SUBJECT"`
 	// DirectoryURL is the DID directory, for control state (plan §3.3).
 	DirectoryURL string `yaml:"DIRECTORY_URL"`
@@ -76,6 +77,28 @@ type Settings struct {
 	IssuerDIDs []string `yaml:"ISSUER_DIDS"`
 	// AdminDIDs are the DIDs that may set party attributes (decision E).
 	AdminDIDs []string `yaml:"ADMIN_DIDS"`
+	// IssuerAdminDIDs are the DIDs that may read and change the issuer
+	// registry, the customer nodes whose dauths this host trusts: node-control's.
+	// They are not AdminDIDs: neither list may do what the other may. Empty
+	// means nobody may; nodes already registered are still trusted.
+	IssuerAdminDIDs []string `yaml:"ISSUER_ADMIN_DIDS"`
+	// NodeRateLimitRPS and NodeRateLimitBurst limit how fast each registered
+	// node may call POST /authorize, on each replica. AllNodesRateLimitRPS is
+	// the limit for all of them together, with bursts of twice that: keep it at
+	// half the directory's RATE_LIMIT_RPS or less, since each of those requests
+	// may read the directory. None can be turned off. ISSUER_DIDS are not
+	// limited.
+	NodeRateLimitRPS     int `yaml:"NODE_RATE_LIMIT_RPS"`
+	NodeRateLimitBurst   int `yaml:"NODE_RATE_LIMIT_BURST"`
+	AllNodesRateLimitRPS int `yaml:"ALL_NODES_RATE_LIMIT_RPS"`
+	// AuthorizeConcurrency is how many questions to POST /authorize each replica
+	// answers at once for one asker, which is a registered node, or one caller of
+	// ISSUER_DIDS. The others wait up to 2 s, and costly ones for a turn of their own.
+	// It can't be turned off.
+	AuthorizeConcurrency int `yaml:"AUTHORIZE_CONCURRENCY"`
+	// OpsAddress is where Prometheus metrics are served, host:port on a port
+	// other than Port; empty serves none.
+	OpsAddress string `yaml:"OPS_ADDRESS"`
 	// PageSize bounds list and log responses.
 	PageSize int `yaml:"PAGE_SIZE"`
 	// ControlCacheTTL is how long a vehicle's control state read from the
@@ -137,7 +160,9 @@ func (s *Settings) Feed() (*FeedSettings, error) {
 func LoadSettings(path string) (*Settings, error) {
 	s := &Settings{Port: 8081, LogLevel: "info", PageSize: 100, Signer: "local", KMSAliasPrefix: "alias/dimo-org/",
 		RegisterRateLimitPerMinute: 10, RegisterRateLimitPerCallerPerMinute: 3, RegisterMaxPerDay: 200, RegisterAttemptsPerCallerPerMinute: 30,
-		DPoPMaxProofsPerSubject: DefaultProofsPerSubject}
+		DPoPMaxProofsPerSubject: DefaultProofsPerSubject,
+		NodeRateLimitRPS:        DefaultNodeRatePerSecond, NodeRateLimitBurst: DefaultNodeBurst, AllNodesRateLimitRPS: DefaultAllNodesRatePerSecond,
+		AuthorizeConcurrency: DefaultAuthorizeConcurrency}
 	if data, err := os.ReadFile(path); err == nil {
 		if err := yaml.Unmarshal(data, s); err != nil {
 			return nil, err
@@ -160,6 +185,7 @@ func LoadSettings(path string) (*Settings, error) {
 	env("IDENTITY_AUDIENCE", &s.IdentityAudience)
 	env("PUBLIC_URL", &s.PublicURL)
 	env("DIRECTORY_URL", &s.DirectoryURL)
+	env("OPS_ADDRESS", &s.OpsAddress)
 	env("CONTROL_CACHE_TTL", &s.ControlCacheTTL)
 	env("NATS_URL", &s.NATSURL)
 	env("NATS_CREDS", &s.NATSCreds)
@@ -183,6 +209,9 @@ func LoadSettings(path string) (*Settings, error) {
 	if v := os.Getenv("ADMIN_DIDS"); v != "" {
 		s.AdminDIDs = splitList(v)
 	}
+	if v := os.Getenv("ISSUER_ADMIN_DIDS"); v != "" {
+		s.IssuerAdminDIDs = splitList(v)
+	}
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			s.Port = p
@@ -205,6 +234,26 @@ func LoadSettings(path string) (*Settings, error) {
 	envInt("ORG_REGISTER_MAX_PER_DAY", &s.RegisterMaxPerDay)
 	envInt("REGISTER_ATTEMPTS_PER_CALLER_PER_MINUTE", &s.RegisterAttemptsPerCallerPerMinute)
 	envInt("DPOP_MAX_PROOFS_PER_SUBJECT", &s.DPoPMaxProofsPerSubject)
+	// These protect everyone else, so a value that would lift one, or that
+	// cannot be read, is an error and not the default.
+	for _, l := range []struct {
+		name string
+		dst  *int
+	}{
+		{"NODE_RATE_LIMIT_RPS", &s.NodeRateLimitRPS}, {"NODE_RATE_LIMIT_BURST", &s.NodeRateLimitBurst},
+		{"ALL_NODES_RATE_LIMIT_RPS", &s.AllNodesRateLimitRPS}, {"AUTHORIZE_CONCURRENCY", &s.AuthorizeConcurrency},
+	} {
+		if v := os.Getenv(l.name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, fmt.Errorf("%s must be a whole number, not %q", l.name, v)
+			}
+			*l.dst = n
+		}
+		if *l.dst < 1 {
+			return nil, fmt.Errorf("%s must be 1 or more: this limit can't be turned off", l.name)
+		}
+	}
 	return s, nil
 }
 
@@ -234,7 +283,8 @@ func splitList(v string) []string {
 // accounts publishes the host URL without one, so a slash here would refuse
 // every token or every register while looking right. Each must also already
 // be in its normal form (parseHostURL): the audience a client asks dauth for
-// is the URL as written, so there is only one way to write it.
+// is the URL as written, so there is only one way to write it. OPS_ADDRESS,
+// when set, must name a port of its own.
 func (s *Settings) Validate() error {
 	for _, u := range []struct{ name, value string }{
 		{"IDENTITY_AUDIENCE", s.IdentityAudience},
@@ -252,6 +302,19 @@ func (s *Settings) Validate() error {
 		}
 		if n != u.value {
 			return fmt.Errorf("%s must be written in its normal form %q (lower-case scheme and host, no default port): %q", u.name, n, u.value)
+		}
+	}
+	if s.OpsAddress != "" {
+		_, port, err := net.SplitHostPort(s.OpsAddress)
+		if err != nil {
+			return fmt.Errorf("OPS_ADDRESS must be host:port: %w", err)
+		}
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return fmt.Errorf("OPS_ADDRESS must name a port number: %q", s.OpsAddress)
+		}
+		if int(n) == s.Port {
+			return fmt.Errorf("OPS_ADDRESS must not use PORT %d, which is public: %q", s.Port, s.OpsAddress)
 		}
 	}
 	return nil

@@ -1,6 +1,7 @@
 package delegation
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,10 @@ var (
 	// usual, and ErrDeleted is returned only when the deleted eras were all a
 	// root had.
 	ErrDeleted = errors.New("vehicle has been deleted")
+	// ErrResolver is for a Resolver to mark that it could not read something. A
+	// record that is not there is not that. Whatever else an evaluation found, it
+	// can't answer then: what is missing may decide.
+	ErrResolver = errors.New("resolver")
 )
 
 // refusals are the errors that mean an evaluation said no, as opposed to the
@@ -232,6 +237,36 @@ func (c *Coverage) Empty() bool {
 	return len(c.Live) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(c.Historical)), func(s Set) bool { return !s.IsEmpty() })
 }
 
+// Lacks returns those of abilities that c doesn't give, for any time, each once. c may
+// be nil.
+func (c *Coverage) Lacks(abilities []string) []string {
+	return c.lacks(abilities, func(s Set) bool { return !s.IsEmpty() })
+}
+
+// LacksAt returns those of abilities that c doesn't give for at: they aren't live, and
+// data of that time can't be read with them. c may be nil.
+func (c *Coverage) LacksAt(abilities []string, at time.Time) []string {
+	return c.lacks(abilities, func(s Set) bool { return s.Contains(at) })
+}
+
+func (c *Coverage) lacks(abilities []string, gives func(Set) bool) []string {
+	var lacks []string
+	for _, a := range abilities {
+		if (c == nil || !slices.Contains(c.Live, a) && !gives(c.Historical[a])) && !slices.Contains(lacks, a) {
+			lacks = append(lacks, a)
+		}
+	}
+	return lacks
+}
+
+// More is whether c gives more of abilities than other, which may be nil. What they give
+// for at counts first, and then what they give for any time: somebody who may read a
+// vehicle now isn't answered with a time that is over.
+func (c *Coverage) More(other *Coverage, abilities []string, at time.Time) bool {
+	return cmp.Or(cmp.Compare(len(other.LacksAt(abilities, at)), len(c.LacksAt(abilities, at))),
+		cmp.Compare(len(other.Lacks(abilities)), len(c.Lacks(abilities)))) > 0
+}
+
 // anyClient disables client allowlist checks for caller-less evaluation.
 const anyClient = "\x00any"
 
@@ -242,6 +277,13 @@ type Evaluator struct {
 	MaxDepth int
 	// Policy holds the thresholds and rules in force; zero means DefaultPolicy.
 	Policy Policy
+	// ForReason, if set, makes the context for what is read only to say why the answer
+	// is no.
+	ForReason func(context.Context) context.Context
+	// TooMuch, if set, is whether err is that there is more to read than a question may.
+	// The answer is no without the reason then. After any other error there is no answer,
+	// as the reason may be read when it is asked again.
+	TooMuch func(err error) bool
 }
 
 func (e *Evaluator) policy() Policy { return e.Policy.orDefault() }
@@ -268,7 +310,10 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 		}
 	}
 
-	cov, err := e.evaluateTop(ctx, s, vehicle, clientID, at)
+	// History is nobody's to hold: a request for that alone doesn't look at holds, nor
+	// wait for them where there are too many, but to say why it is refused.
+	live := slices.ContainsFunc(abilities, func(a string) bool { return ClassOf(a) != Historical })
+	cov, err := e.evaluateTop(ctx, s, vehicle, clientID, at, live)
 	if err != nil {
 		// A suspended grant answers "somebody else is driving" only to a caller
 		// asking for something this grant actually carries. Asking for an ability
@@ -301,6 +346,20 @@ func (e *Evaluator) Authorize(ctx context.Context, uri, caller, clientID, vehicl
 		}
 	}
 	if filtered.Empty() {
+		// History alone is refused, and all that the grant gives now is live. If somebody
+		// else holds that, they have the vehicle, and that is the reason: it ends.
+		if !live && len(cov.Historical) == 0 && slices.ContainsFunc(abilities, func(a string) bool { return slices.Contains(s.Record.Abilities, a) }) {
+			if e.ForReason != nil {
+				ctx = e.ForReason(ctx)
+			}
+			err := e.applyExclusives(ctx, s, vehicle, at, cov)
+			if err != nil && (e.TooMuch == nil || !e.TooMuch(err)) {
+				return nil, err
+			}
+			if err == nil && len(cov.Live) == 0 {
+				return nil, &ExclusiveHoldError{Suspended: cov.Suspended}
+			}
+		}
 		if len(filtered.Suspended) > 0 {
 			return nil, &ExclusiveHoldError{Suspended: filtered.Suspended}
 		}
@@ -316,19 +375,20 @@ func (e *Evaluator) Coverage(ctx context.Context, uri, vehicle string, at time.T
 	if err != nil {
 		return nil, err
 	}
-	return e.evaluateTop(ctx, s, vehicle, anyClient, at)
+	return e.evaluateTop(ctx, s, vehicle, anyClient, at, true)
 }
 
 // evaluateTop evaluates the record being authorized and then applies the
 // exclusive holds over the vehicle. Exclusivity applies to that record only, not
 // to links inside its own chain: a custody hold must not suspend the grant it
-// derives from.
-func (e *Evaluator) evaluateTop(ctx context.Context, s *Stored, vehicle, clientID string, at time.Time) (*Coverage, error) {
+// derives from. Without holds the live abilities in the answer are only those granted,
+// and the caller may not go by them.
+func (e *Evaluator) evaluateTop(ctx context.Context, s *Stored, vehicle, clientID string, at time.Time, holds bool) (*Coverage, error) {
 	cov, err := e.evaluate(ctx, s, vehicle, clientID, at, 1, map[string]bool{})
 	if err != nil {
 		return nil, err
 	}
-	if len(cov.Live) == 0 {
+	if len(cov.Live) == 0 || !holds {
 		return cov, nil
 	}
 	if err := e.applyExclusives(ctx, s, vehicle, at, cov); err != nil {
@@ -853,6 +913,9 @@ func (e *Evaluator) parents(ctx context.Context, s *Stored, vehicle, clientID st
 
 	for _, uri := range rec.Basis {
 		p, err := e.Resolver.Record(ctx, uri)
+		if errors.Is(err, ErrResolver) {
+			return nil, nil, nil, err
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -862,6 +925,9 @@ func (e *Evaluator) parents(ctx context.Context, s *Stored, vehicle, clientID st
 			continue
 		}
 		pc, err := e.evaluate(ctx, p, vehicle, clientID, at, depth+1, seen)
+		if errors.Is(err, ErrResolver) {
+			return nil, nil, nil, err
+		}
 		if err != nil {
 			lastErr = err
 			continue

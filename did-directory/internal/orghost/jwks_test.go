@@ -48,13 +48,13 @@ func newJWKSFixture(t *testing.T, initial []byte) *jwksFixture {
 	f := &jwksFixture{set: initial, clock: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)}
 	auth, err := NewJWKSAuthenticator(initial, "https://auth.test", hostAudience)
 	require.NoError(t, err)
-	auth.now = func() time.Time {
+	auth.Now = func() time.Time {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return f.clock
 	}
-	auth.attemptedAt = f.clock
-	auth.fetch = func(context.Context) ([]byte, error) {
+	auth.AttemptedAt = f.clock
+	auth.Fetch = func(context.Context) ([]byte, error) {
 		f.fetches.Add(1)
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -148,7 +148,7 @@ func TestJWKS_RefetchIsSingleFlight(t *testing.T) {
 	next.kid = "k2"
 	f := newJWKSFixture(t, keySet(t, good))
 	release := make(chan struct{})
-	f.auth.fetch = func(context.Context) ([]byte, error) {
+	f.auth.Fetch = func(context.Context) ([]byte, error) {
 		f.fetches.Add(1)
 		<-release
 		return keySet(t, good, next), nil

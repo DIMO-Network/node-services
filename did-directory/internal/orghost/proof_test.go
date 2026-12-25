@@ -2,10 +2,12 @@ package orghost
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
@@ -305,8 +307,18 @@ func TestDescendants(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, body)
 			assert.Equal(t, map[string]any{toLender: CodeNotCovered, toAnalytics: CodeNotCovered, toIntegrator: CodeNotNarrowing}, refusals(body))
 
-			// The recipient sees the same list: what it passed on, and what
-			// others wrote naming its grant. Nobody further down sees the root's.
+			// Who was never given the grant is in nobody's list by naming it, however
+			// much they write.
+			h.publish(analytics)
+			status, body = h.do(http.MethodPost, "/orgs/"+analytics, analytics, nil)
+			require.Equal(t, http.StatusCreated, status, body)
+			for i := range more {
+				rec := grant(analytics, integrator, []string{consent}, delegation.Covers{Inherit: true}, delegation.Redelegate{Mode: delegation.RedelegateNone}, "health:read")
+				rec.Terms = strings.Repeat("x", 60<<10)
+				put(analytics, fmt.Sprint("by-name-", i), rec)
+			}
+
+			// The recipient sees the same list: what it passed on. Nobody further down sees the root's.
 			status, body = h.do(http.MethodGet, path+"?vehicle="+car, dealer, nil)
 			require.Equal(t, http.StatusOK, status, body)
 			assert.Len(t, body["descendants"], 3)

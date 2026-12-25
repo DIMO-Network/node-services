@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,6 +70,32 @@ func TestStaleConsumers_AndUnconsumedExpiring(t *testing.T) {
 	for _, c := range stale {
 		assert.NotEqual(t, "dq2", c.Name, "a fresh consumer must not be reported stale")
 	}
+}
+
+// The counter of what a consumer lost is there at 0 while the consumer is only
+// stale: an alert on increase() doesn't see a series that begins at the first loss.
+func TestReportConsumerHealth_CounterBeforeTheLoss(t *testing.T) {
+	t.Parallel()
+	l, _ := openTestLake(t)
+	ctx := context.Background()
+	_, err := l.DB().ExecContext(ctx, "INSERT INTO meta.din_consumer_progress VALUES ('stale-only', 0, now() - INTERVAL '2 hours')")
+	require.NoError(t, err)
+
+	m := NewMaintainer(l, MaintConfig{ConsumerStaleness: time.Hour, SnapshotKeep: 72 * time.Hour}, zerolog.Nop())
+	m.reportConsumerHealth(ctx)
+
+	series := make(chan prometheus.Metric, 64)
+	consumerDropped.Collect(series)
+	close(series)
+	var values []float64
+	for s := range series {
+		var d dto.Metric
+		require.NoError(t, s.Write(&d))
+		if d.GetLabel()[0].GetValue() == "stale-only" {
+			values = append(values, d.GetCounter().GetValue())
+		}
+	}
+	assert.Equal(t, []float64{0}, values)
 }
 
 // redact must hide the credential-bearing literal (DSN / secret body) from a boot

@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -19,13 +20,18 @@ const relay = "did:dimo:flespi"
 // and returns the grant's URI.
 func (h *host) writeGrant(org, to, car string) string {
 	h.t.Helper()
+	return h.writeGrantAs("source", org, to, car)
+}
+
+func (h *host) writeGrantAs(rkey, org, to, car string) string {
+	h.t.Helper()
 	rec := delegation.Record{
 		Type: delegation.TypeDelegation, From: org, To: to,
 		Covers: delegation.Covers{Vehicle: car}, Abilities: []string{"telemetry:write"},
 		Validity:   delegation.Window{From: tp(day(1))},
 		Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1),
 	}
-	status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionDelegation+"/source", org, rec)
+	status, body := h.do(http.MethodPut, "/orgs/"+org+"/"+delegation.CollectionDelegation+"/"+rkey, org, rec)
 	require.Equal(h.t, http.StatusCreated, status, body)
 	return body["uri"].(string)
 }
@@ -92,6 +98,58 @@ func TestAuthorizeAnyGrant_SourceOrgMember(t *testing.T) {
 	h.grantRole(relayOrg, roleRecord(relayOrg, server, delegation.Covers{Inherit: true}, "telemetry:write"))
 	status, body = h.authorizeAny(server, car, "telemetry:write")
 	assert.Equal(t, http.StatusOK, status, body)
+}
+
+// A relay holds a grant per car. The host answers each car with its own grant,
+// and still finds one that reaches the car through a tag.
+func TestAuthorizeAnyGrant_ManyGrants(t *testing.T) {
+	for name, st := range stores(t) {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t, st)
+			org := newOrgDID()
+			h.fleet(org)
+			relay := org + "-relay"
+			carN := func(i int) string { return fmt.Sprintf("%s-car-%d", org, i) }
+			put := func(collection, rkey string, body any) string {
+				t.Helper()
+				status, out := h.do(http.MethodPut, "/orgs/"+org+"/"+collection+"/"+rkey, org, body)
+				require.Equal(t, http.StatusCreated, status, out)
+				return out["uri"].(string)
+			}
+			grant := func(covers delegation.Covers) delegation.Record {
+				return delegation.Record{
+					Type: delegation.TypeDelegation, From: org, To: relay, Covers: covers, Abilities: []string{"telemetry:write"},
+					Validity:   delegation.Window{From: tp(day(1))},
+					Redelegate: delegation.Redelegate{Mode: delegation.RedelegateNone}, CreatedAt: day(1),
+				}
+			}
+			const n = 50
+			uris := make([]string, n)
+			for i := range uris {
+				h.control(carN(i), org)
+				uris[i] = put(delegation.CollectionDelegation, fmt.Sprintf("car-%d", i), grant(delegation.Covers{Vehicle: carN(i)}))
+			}
+			ungranted, tagged := org+"-ungranted", org+"-tagged"
+			h.control(ungranted, org)
+			h.control(tagged, org)
+			tag := put(delegation.CollectionTag, "relayed", `{"name":"relayed"}`)
+			put("network.dimo.org.tagMembership", "m1", delegation.MembershipRecord{Tag: tag, Vehicle: tagged, JoinedAt: day(1)})
+			byTag := put(delegation.CollectionDelegation, "fleet", grant(delegation.Covers{Tag: tag}))
+			h.clock = day(5)
+
+			for i := range uris {
+				status, body := h.authorizeAny(relay, carN(i), "telemetry:write")
+				require.Equal(t, http.StatusOK, status, body)
+				require.Equal(t, uris[i], body["chain"].([]any)[0])
+			}
+			status, body := h.authorizeAny(relay, ungranted, "telemetry:write")
+			assert.Equal(t, http.StatusForbidden, status, body)
+			assert.Equal(t, CodeNotCovered, body["code"])
+			status, body = h.authorizeAny(relay, tagged, "telemetry:write")
+			require.Equal(t, http.StatusOK, status, body)
+			assert.Equal(t, byTag, body["chain"].([]any)[0])
+		})
+	}
 }
 
 func TestAuthorizeAnyGrant_TakesNoURI(t *testing.T) {

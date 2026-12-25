@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,8 @@ import (
 
 	"github.com/DIMO-Network/cloudevent"
 	"github.com/DIMO-Network/node-services/din/internal/admit"
+	"github.com/DIMO-Network/node-services/din/internal/convert"
+	"github.com/DIMO-Network/node-services/din/internal/objstore"
 	"github.com/DIMO-Network/node-services/din/internal/server"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/rs/zerolog"
@@ -47,6 +51,22 @@ func TestConnection_DIDSourceIsAdmitted(t *testing.T) {
 	}
 	if adm.source != "did:dimo:flespi" || len(pub.lastBatch) != 1 {
 		t.Fatalf("admitter source %q, published %d", adm.source, len(pub.lastBatch))
+	}
+}
+
+// An event with a finer time than din stores is taken, and its sender hears that
+// the signature won't hold over what is stored.
+func TestConnection_SaysThatATimeIsCut(t *testing.T) {
+	for d, want := range map[time.Duration]string{0: "", time.Millisecond: "", time.Millisecond + time.Microsecond: server.NoticeTimeCut} {
+		whole, ev := statusEvent("a"), statusEvent("b")
+		whole.Time = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		ev.Time = whole.Time.Add(d)
+		pub := &fakePublisher{}
+		h := &Handlers{Admitter: &fakeAdmitter{events: []cloudevent.RawEvent{whole, ev}}, Splitter: passSplitter{}, Publisher: pub, Log: zerolog.Nop()}
+		rec := doSource(h, "did:dimo:flespi")
+		if got := rec.Header().Get(server.NoticeHeader); rec.Code != http.StatusOK || len(pub.lastBatch) != 2 || got != want {
+			t.Errorf("%s: status %d, %d published, notice %q, want %q", d, rec.Code, len(pub.lastBatch), got, want)
+		}
 	}
 }
 
@@ -179,5 +199,42 @@ func TestConnection_OverCapThroughBudgetIs413(t *testing.T) {
 	httpmw.NewBodyBudget(1<<20, nil).Middleware(16)(inner).ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("want 413, got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Every 400 and 403 names what was refused, so a relay drops one vehicle's
+// events only when that vehicle's grant is what is missing. An answer worth
+// retrying carries no such header, even when part of the batch was invalid.
+func TestRefusalHeader(t *testing.T) {
+	refused := func(err error) Admitter { return &fakeAdmitter{err: fmt.Errorf("event 0 (a): %w", err)} }
+	admits := &fakeAdmitter{events: []cloudevent.RawEvent{statusEvent("a")}}
+	for name, tc := range map[string]struct {
+		source   string
+		admitter Admitter
+		status   int
+		want     string
+	}{
+		"no grant":       {admitter: refused(fmt.Errorf("%w: %w", admit.ErrForbidden, &admit.Refusal{Code: "not_covered"})), status: 403, want: "grant:not_covered"},
+		"signature":      {admitter: refused(fmt.Errorf("%w: missing signature", admit.ErrForbidden)), status: 403, want: "signature"},
+		"malformed":      {admitter: refused(fmt.Errorf("%w: no events", convert.ErrValidation)), status: 400, want: "event"},
+		"org host down":  {admitter: refused(admit.ErrUnavailable), status: 503},
+		"too many":       {admitter: refused(admit.ErrTooManyEvents), status: 413},
+		"rate limited":   {admitter: refused(admit.ErrRateLimited), status: 429},
+		"unclassified":   {admitter: refused(errors.New("boom")), status: 500},
+		"ingest off":     {status: 403, want: "relay"},
+		"not a relay":    {source: "0xabc", admitter: admits, status: 403, want: "relay"},
+		"invalid + down": {admitter: refused(errors.Join(convert.ErrValidation, objstore.ErrUnavailable)), status: 503},
+		"admitted":       {admitter: admits, status: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &Handlers{Admitter: tc.admitter, Splitter: passSplitter{}, Publisher: &fakePublisher{}, Log: zerolog.Nop()}
+			rec := doSource(h, cmp.Or(tc.source, "did:dimo:flespi"))
+			if rec.Code != tc.status {
+				t.Fatalf("status: want %d, got %d %s", tc.status, rec.Code, rec.Body)
+			}
+			if got := rec.Header().Get("X-Dimo-Refusal"); got != tc.want {
+				t.Fatalf("X-Dimo-Refusal: want %q, got %q", tc.want, got)
+			}
+		})
 	}
 }

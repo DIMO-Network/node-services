@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DIMO-Network/node-services/din/internal/stall"
+	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 )
@@ -44,6 +46,15 @@ type Maintainer struct {
 	// mixedPathsExplained makes explainCompactorErr log its explanation once per
 	// process; the failure repeats every cycle (see ErrMixedPartitionPaths).
 	mixedPathsExplained sync.Once
+	// guard watches the running cycle: stallLimit for each step.
+	guard      *stall.Guard
+	stallLimit time.Duration
+	now        func() time.Time // for mergePasses and the orphan sweep; tests play days with it
+	// swept is when this process last swept the orphans (see orphanSweepInterval).
+	swept time.Time
+	// noOlderFiles is the id of the catalog that was seen to have no files older than
+	// itself (see sweepHeld).
+	noOlderFiles string
 }
 
 // MaintConfig tunes the maintenance cadence. Zero values take defaults.
@@ -69,11 +80,16 @@ type MaintConfig struct {
 	// LAKE_ORPHAN_RETENTION=-1s while re-registering restored-era files).
 	// See docs/catalog-backup-restore.md.
 	OrphanRetention time.Duration
+	// SweepOlderFiles is the id of a catalog whose sweep may also delete files that
+	// were in the data path before the catalog was made. See sweepHeld.
+	SweepOlderFiles string
 	// FileCleanupGrace is the ducklake_cleanup_old_files older_than window:
-	// a file scheduled for deletion (merged away, rewritten, or released by
-	// snapshot expiry) survives at least this long before the bytes are
-	// removed. The catalog commit that supersedes a file is transactional,
-	// but readers are not: a DuckDB transaction plans its file list against
+	// a file survives this long after another one took its place (merged away,
+	// rewritten, or every row deleted; see expire), and as long as a snapshot
+	// needs it, before the bytes are removed. It is how far back the catalog's
+	// database can be restored: the catalog of an earlier moment names the files
+	// of that moment. It also protects readers. The catalog commit that supersedes
+	// a file is transactional, but readers are not: a DuckDB transaction plans its file list against
 	// a pinned snapshot and then reads object storage for minutes — deleting
 	// a superseded file inside that window 404s the read mid-transaction
 	// (the dq materializer's 3–6 min spans lost 2–4 passes/hour to this,
@@ -81,8 +97,9 @@ type MaintConfig struct {
 	// slowest consumer cursor — ad-hoc readers (dq's query pods) never
 	// report progress, so no floor can protect them; only time can. The
 	// cost of a generous window is superseded files sitting in the data
-	// path one extra window. Negative restores immediate cleanup
-	// (cleanup_all — the pre-grace behavior, for tests and recovery).
+	// path one extra window, those with an erased car's rows too. Negative
+	// restores immediate cleanup (cleanup_all — the pre-grace behavior, for
+	// tests and recovery). Default SnapshotKeep, and 30 minutes at least.
 	FileCleanupGrace time.Duration
 	// MergeMaxFilesPerCall is an explicit ceiling on how many files one merge
 	// sub-call rewrites (max_compacted_files). Zero (the default) derives a
@@ -107,6 +124,9 @@ type MaintConfig struct {
 	// multi-subject flush file accretes deletes a few subjects at a time and
 	// would sit fragmented for a long tail of flushes before crossing 0.95.
 	RewriteDeleteThreshold float64
+	// Stalled is called when a step is out for twice maintStepTimeout. Nil ends the
+	// process.
+	Stalled func(what string)
 }
 
 // defaultRewriteDeleteThreshold rewrites a file once at least half its rows are
@@ -115,12 +135,18 @@ type MaintConfig struct {
 // rewritten when the rewrite at most halves its size.
 const defaultRewriteDeleteThreshold = 0.5
 
-// defaultFileCleanupGrace must exceed the longest reader transaction against
+// minDefaultFileCleanupGrace must exceed the longest reader transaction against
 // the lake. The dq materializer's decode spans run 3–6 minutes and its query
 // pods' worst fetches tens of seconds; 30 minutes clears both with margin at
 // the cost of superseded rollup-churn files (KB-scale) lingering one extra
 // window.
-const defaultFileCleanupGrace = 30 * time.Minute
+const minDefaultFileCleanupGrace = 30 * time.Minute
+
+// orphanSweepInterval is how often the orphan sweep runs, from the first cycle of a
+// process on. It lists every object of the data path, and what it looks for has waited
+// for OrphanRetention, days, already. Nothing else in a cycle lists the bucket, except
+// sweepHeld.
+const orphanSweepInterval = 24 * time.Hour
 
 func (c *MaintConfig) applyDefaults() {
 	if c.Interval == 0 {
@@ -136,7 +162,7 @@ func (c *MaintConfig) applyDefaults() {
 		c.OrphanRetention = 7 * 24 * time.Hour
 	}
 	if c.FileCleanupGrace == 0 {
-		c.FileCleanupGrace = defaultFileCleanupGrace
+		c.FileCleanupGrace = max(c.SnapshotKeep, minDefaultFileCleanupGrace)
 	}
 	if c.RewriteDeleteThreshold == 0 {
 		c.RewriteDeleteThreshold = defaultRewriteDeleteThreshold
@@ -208,6 +234,29 @@ const (
 	mergeMemoryBudgetFraction = 0.5
 )
 
+// mergePasses are the arguments of a cycle's merges: which files, by size and by when
+// DuckLake committed them (a merged file has the time of its oldest rows).
+//
+// Merging a partition writes all of it anew. New files come in every cycle, so merging
+// everything each time wrote the current day about 50 times over. Now a cycle merges
+// the small files among themselves, every four hours the files of the day so far follow,
+// and after midnight (UTC) the day joins what its partition already has. Nothing has to
+// be remembered: a pass that has run left one file in each partition, and finds nothing
+// until the clock has moved its limit. The cheap passes come first, so that a large
+// merge that fails or takes long doesn't hold them up.
+func mergePasses(now time.Time) []string {
+	at := func(t time.Time) string { return fmt.Sprintf("make_timestamptz(%d)", t.UnixMicro()) }
+	day := now.UTC().Truncate(24 * time.Hour)
+	return []string{
+		// The other large tables have 256 partitions a day, raw_events one for each type.
+		"'raw_events', max_file_size => 1000000",
+		"max_file_size => 64000",
+		// newer_than must lie before older_than, also in the day's first four hours.
+		fmt.Sprintf("newer_than => %s, older_than => %s", at(day.Add(-time.Microsecond)), at(now.UTC().Truncate(4*time.Hour))),
+		"older_than => " + at(day),
+	}
+}
+
 // The din_lake_* maintenance metrics below are maintainer-OWNED: only the
 // Maintainer's Cycle/reportConsumerHealth/expireSQL paths ever write them, and
 // only the dedicated maintenance Deployment runs a Maintainer.
@@ -245,6 +294,12 @@ var (
 	maintLastSuccess = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "din_lake_last_successful_cycle_timestamp_seconds",
 		Help: "Unix time of the last fully successful maintenance cycle.",
+	})
+	// maintOrphansHeld is 1 while the orphan sweep leaves everything alone because of
+	// files that it must not judge. See sweepHeld.
+	maintOrphansHeld = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "din_lake_orphan_sweep_held",
+		Help: "1 while no orphaned file is deleted because the data path holds files older than the catalog: its database may have been lost.",
 	})
 	// maintFloorBinding is 1 when a live consumer's cursor is holding the
 	// expiry cutoff back below the retention horizon — i.e. a consumer has
@@ -314,7 +369,7 @@ func registerMaintenanceMetrics() {
 		prometheus.MustRegister(
 			maintCycles, maintErrors, maintStepSeconds, maintOldestSnapshotAge,
 			maintLastSuccess, maintFloorBinding, staleConsumers, consumerDropped,
-			maintDataFiles, maintAvgDataFileBytes, mergeOOMBackoffs, mergeFilesPerCall,
+			maintDataFiles, maintAvgDataFileBytes, mergeOOMBackoffs, mergeFilesPerCall, maintOrphansHeld,
 		)
 	})
 }
@@ -330,6 +385,8 @@ func NewMaintainer(l *Lake, cfg MaintConfig, log zerolog.Logger) *Maintainer {
 		cfg:            cfg,
 		log:            log.With().Str("component", "lake-maintainer").Logger(),
 		mergeRamp:      mergeRampStartFiles,
+		stallLimit:     2 * maintStepTimeout,
+		now:            time.Now,
 		memBudgetBytes: parseByteSize(cfg.MemoryLimit),
 	}
 }
@@ -367,6 +424,8 @@ func (m *Maintainer) Run(ctx context.Context) error {
 
 // Cycle runs one full maintenance pass.
 func (m *Maintainer) Cycle(ctx context.Context) error {
+	m.guard = stall.Watch("lake maintenance", m.stallLimit, m.cfg.Stalled)
+	defer m.guard.Stop()
 	var firstErr error
 	recordErr := func(name string, err error) {
 		if err != nil && firstErr == nil {
@@ -470,11 +529,15 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 	// holding the per-file encryption keys, the step that turns a catalog
 	// restore into permanent data loss (B6) — see MaintConfig.OrphanRetention
 	// and docs/catalog-backup-restore.md. Skippable for post-restore recovery.
-	if m.cfg.OrphanRetention >= 0 {
+	// Whether it is held is asked in every cycle: the alert on it must begin at once and
+	// end only with its cause.
+	held, heldErr := m.sweepHeld(ctx)
+	recordErr("delete_orphaned_files", heldErr)
+	if m.cfg.OrphanRetention >= 0 && !held && m.now().Sub(m.swept) >= orphanSweepInterval {
 		postSteps = append(postSteps, maintStep{"delete_orphaned_files",
 			fmt.Sprintf("CALL ducklake_delete_orphaned_files('lake', older_than => now() - INTERVAL '%d seconds')",
 				int64(m.cfg.OrphanRetention.Seconds()))})
-	} else {
+	} else if m.cfg.OrphanRetention < 0 {
 		m.log.Warn().Msg("orphan-file deletion DISABLED (LAKE_ORPHAN_RETENTION < 0) — re-enable after post-restore recovery completes")
 	}
 
@@ -482,8 +545,18 @@ func (m *Maintainer) Cycle(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, err := m.runStep(ctx, step)
+		exec := m.execCount
+		switch step.name {
+		case "expire_snapshots":
+			exec = m.expire
+		case "cleanup_old_files":
+			exec = m.cleanup
+		}
+		_, err := m.runStepWith(ctx, step, exec)
 		recordErr(step.name, err)
+		if step.name == "delete_orphaned_files" && err == nil {
+			m.swept = m.now()
+		}
 	}
 	if firstErr == nil {
 		maintCycles.Inc()
@@ -512,6 +585,7 @@ func (m *Maintainer) runStep(ctx context.Context, step maintStep) (int, error) {
 
 func (m *Maintainer) runStepWith(ctx context.Context, step maintStep, exec func(context.Context, string) (int, error)) (int, error) {
 	start := time.Now()
+	m.guard.Progress()
 	stepCtx, cancel := context.WithTimeout(ctx, maintStepTimeout)
 	defer cancel()
 	var n int
@@ -539,8 +613,8 @@ func (m *Maintainer) runStepWith(ctx context.Context, step maintStep, exec func(
 // test. Nil in production; the argument is the zero-based sub-call index.
 var mergeExecFaultHook func(subCall int) (int, error)
 
-// runBoundedMerge compacts small files in bounded, independently-committed
-// sub-calls until nothing is left to merge, the per-cycle wall-clock budget is
+// runBoundedMerge compacts the files of each of mergePasses in bounded,
+// independently-committed sub-calls until nothing is left to merge, the per-cycle wall-clock budget is
 // spent, or ctx is canceled. Each CALL passes max_compacted_files so it rewrites
 // a bounded set of files in its OWN DuckLake transaction (its own snapshot) —
 // so a later sub-call timing out never discards the merges an earlier sub-call
@@ -556,6 +630,7 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 	m.mergeRamp = min(m.mergeRamp, ceiling)
 	defer func() { mergeFilesPerCall.Set(float64(m.mergeRamp)) }()
 	subCalls := 0
+	passes := mergePasses(m.now())
 	for {
 		if ctx.Err() != nil {
 			return subCalls, ctx.Err()
@@ -565,9 +640,10 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 				Msg("merge budget for this cycle spent; remaining small files merge next cycle")
 			return subCalls, nil
 		}
+		m.guard.Progress()
 		filesCap := min(max(m.mergeRamp, mergeMinFilesPerCall), ceiling)
 		query := fmt.Sprintf(
-			"CALL ducklake_merge_adjacent_files('lake', max_compacted_files => %d)", filesCap)
+			"CALL ducklake_merge_adjacent_files('lake', %s, max_compacted_files => %d)", passes[0], filesCap)
 		// Each sub-call is its own committed transaction, bounded by its own
 		// timeout; a wedged sub-call rolls back only its chunk, leaving the earlier
 		// committed sub-calls intact. Retry the transient commit-conflict class but
@@ -609,8 +685,11 @@ func (m *Maintainer) runBoundedMerge(ctx context.Context) (int, error) {
 			return subCalls, err
 		}
 		if n == 0 {
-			// No (schema, table) rows returned ⇒ nothing left to merge this cycle.
-			return subCalls, nil
+			// No (schema, table) rows returned ⇒ this pass has nothing left to merge.
+			if passes = passes[1:]; len(passes) == 0 {
+				return subCalls, nil
+			}
+			continue
 		}
 		subCalls++
 		// A full sub-call committed without OOM: ramp up toward the ceiling so a
@@ -718,6 +797,7 @@ func (m *Maintainer) reportConsumerHealth(ctx context.Context) {
 		return
 	}
 	for _, c := range stale {
+		consumerDropped.WithLabelValues(c.Name) // at 0 before anything is lost: increase() doesn't see a series that begins higher
 		lost, err := m.lake.UnconsumedExpiringCount(ctx, c.SnapshotID, cutoff)
 		if err != nil {
 			m.log.Warn().Err(err).Str("consumer", c.Name).Msg("checking dropped-consumer backlog failed")
@@ -816,6 +896,126 @@ func (m *Maintainer) expireSQL(ctx context.Context) (string, error) {
 	// and matches the floor-binding branch above.
 	return fmt.Sprintf(
 		"CALL ducklake_expire_snapshots('lake', older_than => to_timestamp(%f))", cutoff), nil
+}
+
+// expire runs call, an expire_snapshots, and gives the files that it releases the time
+// at which they were replaced as the time from which FileCleanupGrace counts. DuckLake
+// takes the time of the call, so a file that its snapshots have kept for three days, with
+// an erased car's rows perhaps, would stay for three more.
+//
+// The call forgets when a file was replaced, and it commits on a connection of its own.
+// So the times are written down before it, and what a crash left with the later time is
+// dated in the next cycle.
+func (m *Maintainer) expire(ctx context.Context, call string) (int, error) {
+	if _, err := m.lake.db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS meta.din_replaced_files (id BIGINT, replaced_at TIMESTAMP WITH TIME ZONE)"); err != nil {
+		return 0, fmt.Errorf("replaced files: %w", err)
+	}
+	if err := m.dateReleasedFiles(ctx); err != nil {
+		return 0, err
+	}
+	if err := m.noteReplacedFiles(ctx); err != nil {
+		return 0, fmt.Errorf("replaced files: %w", err)
+	}
+	n, err := m.execCount(ctx, call)
+	if err != nil {
+		return n, err
+	}
+	return n, m.dateReleasedFiles(ctx)
+}
+
+// cleanup runs call, a cleanup_old_files. On Google's storage it does so again when it
+// failed, without the files that are gone already. DuckLake takes no file off its list
+// unless it could delete all of them, and a storage that calls a missing file an error
+// would fail it in every cycle from then on. S3 doesn't, and nobody has seen yet what
+// Google answers.
+func (m *Maintainer) cleanup(ctx context.Context, call string) (int, error) {
+	n, err := m.execCount(ctx, call)
+	if err == nil {
+		return n, nil
+	}
+	forgotten, ferr := m.lake.forgetMissingFiles(ctx)
+	if ferr != nil {
+		return n, errors.Join(err, ferr)
+	}
+	if forgotten == 0 {
+		return n, err
+	}
+	m.log.Warn().Err(err).Int64("files", forgotten).Msg("cleanup failed; the files that are gone already are off the list, and it runs again")
+	return m.execCount(ctx, call)
+}
+
+// globLiteral writes a path so that glob takes each character of it for itself.
+var globLiteral = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
+
+// forgetMissingFiles takes the files that aren't in the storage any more off the list of
+// those that wait for their deletion, and returns how many. It does nothing outside of
+// Google's storage. Names are unique (ducklake-<uuid>), so they are compared without
+// their folders. Those that a backfill registered where they were have a whole path, and
+// are looked for there, whatever the folder is called. Where the list of the storage has
+// no file at all, the data path is wrong and not empty.
+func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
+	if !gcsauth.IsGCSPath(l.dataPath) {
+		return 0, nil
+	}
+	const waiting = "__ducklake_metadata_lake.ducklake_files_scheduled_for_deletion"
+	data := strings.TrimSuffix(l.dataPath, "/") + "/"
+	patterns := []string{sqlString(data + "**")}
+	rows, err := l.db.QueryContext(ctx, "SELECT DISTINCT regexp_replace(path, '[^/]*$', '') FROM "+waiting+" WHERE NOT path_is_relative")
+	if err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var folder string
+		if err := rows.Scan(&folder); err != nil {
+			return 0, fmt.Errorf("files that are gone already: %w", err)
+		}
+		patterns = append(patterns, sqlString(globLiteral.Replace(folder)+"*"))
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
+	res, err := l.db.ExecContext(ctx, fmt.Sprintf(`
+		WITH there AS MATERIALIZED (SELECT file, parse_filename(file) AS name FROM glob([%s]))
+		DELETE FROM %s
+		WHERE CASE WHEN path_is_relative THEN parse_filename(path) NOT IN (SELECT name FROM there) ELSE path NOT IN (SELECT file FROM there) END
+			AND EXISTS (SELECT 1 FROM there WHERE starts_with(file, %s))`, strings.Join(patterns, ", "), waiting, sqlString(data)))
+	if err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// noteReplacedFiles writes down when each file that only older snapshots need was
+// replaced.
+func (m *Maintainer) noteReplacedFiles(ctx context.Context) error {
+	tx, err := m.lake.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	for _, q := range []string{"DELETE FROM meta.din_replaced_files",
+		// Data and delete files share their ids.
+		`INSERT INTO meta.din_replaced_files
+			SELECT f.id, s.snapshot_time FROM (
+				SELECT data_file_id AS id, end_snapshot FROM __ducklake_metadata_lake.ducklake_data_file
+				UNION ALL
+				SELECT delete_file_id, end_snapshot FROM __ducklake_metadata_lake.ducklake_delete_file) f
+			JOIN __ducklake_metadata_lake.ducklake_snapshot s ON s.snapshot_id = f.end_snapshot`} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (m *Maintainer) dateReleasedFiles(ctx context.Context) error {
+	if _, err := m.lake.db.ExecContext(ctx, `UPDATE __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion f
+		SET schedule_start = r.replaced_at FROM meta.din_replaced_files r
+		WHERE f.data_file_id = r.id AND f.schedule_start > r.replaced_at`); err != nil {
+		return fmt.Errorf("date the released files: %w", err)
+	}
+	return nil
 }
 
 // mixedPartitionPathsMsg is the text of the INTERNAL error DuckDB 1.5.x's DuckLake

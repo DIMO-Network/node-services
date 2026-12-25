@@ -190,6 +190,8 @@ func buildSignin(ctx context.Context, cfg config.Config, audiences []string, key
 		Domain:           cfg.Domain,
 		ChallengeTTL:     cfg.ChallengeTTL,
 		AllowedAudiences: audiences,
+		RelayAudience:    cfg.RelayAudience,
+		RelayDIDs:        cfg.RelayDIDs,
 		DPoP:             newDPoPVerifier(),
 		TokenURL:         cfg.PublicBaseURL + "/signin/token",
 		Log:              log,

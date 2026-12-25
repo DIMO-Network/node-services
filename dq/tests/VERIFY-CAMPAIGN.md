@@ -16,4 +16,4 @@
 | 9 | THREE concurrent writers, paginated fat snapshot (real PG) | TestVerify09_PG |
 | 10 | one writer crashes mid-span + supervisor restart, two race it (real PG) | TestVerify10_PG |
 
-Embedded loops run in `go test ./tests/`; PG loops need `PG_CATALOG_DSN`. `-race` clean.
+Embedded loops run in `go test ./tests/`; PG loops need `TEST_DATABASE_URL`. `-race` clean.

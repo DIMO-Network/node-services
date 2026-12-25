@@ -33,7 +33,7 @@ type SignalEvaluationData struct {
 
 // PreviousSignalLoader is a per-message, single-flight memo for the
 // signal_history KV read (scale review #5). Within one inbound message's
-// fanout every transition trigger on the same (vehicle, metric) reads the
+// fanout every transition trigger of an owner on the same (vehicle, metric) reads the
 // SAME signal_history key — the fanout shares one SignalEvaluationData, and
 // all webhooks in a dispatch bucket share the vehicle and metric by
 // construction (the webhook cache buckets by service:metricName). Without the
@@ -46,16 +46,25 @@ type SignalEvaluationData struct {
 // messages, and a longer-lived memo would evaluate transitions against a
 // stale previous value.
 type PreviousSignalLoader struct {
-	once sync.Once
-	sig  vss.Signal
+	mu      sync.Mutex
+	byOwner map[string]func() vss.Signal
 }
 
-// Load returns the memoized previous signal, invoking fetch exactly once
-// across all concurrent callers (fanoutAndFire evaluates webhooks in an
-// errgroup; sync.Once gives the single-flight guarantee).
-func (l *PreviousSignalLoader) Load(fetch func() vss.Signal) vss.Signal {
-	l.once.Do(func() { l.sig = fetch() })
-	return l.sig
+// Load returns the owner's memoized previous signal, invoking fetch exactly once
+// for each owner across all concurrent callers (fanoutAndFire evaluates webhooks
+// in an errgroup; sync.OnceValue gives the single-flight guarantee).
+func (l *PreviousSignalLoader) Load(owner string, fetch func() vss.Signal) vss.Signal {
+	l.mu.Lock()
+	load := l.byOwner[owner]
+	if load == nil {
+		if l.byOwner == nil {
+			l.byOwner = map[string]func() vss.Signal{}
+		}
+		load = sync.OnceValue(fetch)
+		l.byOwner[owner] = load
+	}
+	l.mu.Unlock()
+	return load()
 }
 
 // EventEvaluationData is a struct that contains the data needed to evaluate an event trigger.
@@ -66,8 +75,9 @@ type EventEvaluationData struct {
 }
 
 // StateStore is the evaluator's read-only view of the NATS KV state buckets.
-// LastFire drives the cooldown check and the per-trigger previousEvent input;
-// LastMetric drives the cross-trigger previousValue input on the signal path.
+// LastFire drives the cooldown check; LastMetric drives the previousValue input
+// on the signal path (triggerstate.SignalMetric) and the per-trigger previousEvent
+// input (triggerstate.EventMetric).
 // A nil store, a miss, or a transport error all degrade to "no prior data"
 // so evaluation never blocks on NATS - the cost is one redundant fire when
 // state is unavailable, which is acceptable given at-least-once delivery.
@@ -86,14 +96,19 @@ type TriggerEvaluationResult struct {
 	ShouldFire     bool
 	CoolDownNotMet bool
 	// PermissionDenied: no grant gives the webhook's owner this data of the
-	// vehicle. The listener unsubscribes the vehicle.
+	// vehicle.
 	PermissionDenied bool
 	// NotCovered: the owner holds a grant, but it does not cover this data
 	// point: its timestamp is outside the times the grant covers, or somebody
-	// else holds the vehicle exclusively for now. Nothing is sent and the
-	// subscription stays, since the grant may cover later data.
+	// else holds the vehicle exclusively for now.
+	//
+	// In both cases nothing is sent and the subscription stays: a grant may cover
+	// later data.
 	NotCovered      bool
 	ConditionNotMet bool
+	// StillAllowed asks again whether the owner may be sent the data, for a call
+	// that had to wait. Set with ShouldFire.
+	StillAllowed func(ctx context.Context) (bool, error)
 }
 
 // AccessChecker says whether owner may be sent vehicle's data timestamped at,
@@ -134,7 +149,7 @@ func (t *TriggerEvaluator) WithStateStore(s StateStore) *TriggerEvaluator {
 // signal (identical to a first-time-fire / KV-miss).
 func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *SignalEvaluationData) (*TriggerEvaluationResult, error) {
 	// Previous signal for CEL transition conditions: the snapshot from the
-	// most recent fire of any trigger on this (vehicle, metric), from the
+	// most recent fire of any of the owner's triggers on this (vehicle, metric), from the
 	// signal_history KV bucket. Only read it when the compiled condition
 	// actually references a previous* variable; otherwise a zero-valued
 	// previousSignal produces the same result and costs no round trip.
@@ -146,11 +161,11 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 			// closure's (vehicle, metric) is safe to capture from THIS
 			// trigger because every webhook sharing the eval data shares the
 			// metric (webhook-cache buckets are keyed service:metricName).
-			previousSignal = signal.PrevLoader.Load(func() vss.Signal {
-				return t.lookupPreviousSignal(ctx, signal.VehicleDID, trigger.MetricName)
+			previousSignal = signal.PrevLoader.Load(trigger.OwnerDid, func() vss.Signal {
+				return t.lookupPreviousSignal(ctx, trigger.OwnerDid, signal.VehicleDID, trigger.MetricName)
 			})
 		} else {
-			previousSignal = t.lookupPreviousSignal(ctx, signal.VehicleDID, trigger.MetricName)
+			previousSignal = t.lookupPreviousSignal(ctx, trigger.OwnerDid, signal.VehicleDID, trigger.MetricName)
 		}
 	}
 
@@ -202,29 +217,22 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 	}
 
 	return &TriggerEvaluationResult{
-		ShouldFire: true,
+		ShouldFire:   true,
+		StillAllowed: t.stillAllowed(trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp),
 	}, nil
 }
 
 // EvaluateEventTrigger evaluates an event trigger and returns whether it should fire.
 //
-// Same CEL-first ordering as EvaluateSignalTrigger. The event side is subtler
-// because one trigger_state KV read carries BOTH the cooldown timestamp and the
-// prior event snapshot. So: for a transition condition (referencesPrevious) we
-// must read it up front to feed CEL, and reuse its timestamp for cooldown; for
-// a non-transition condition we evaluate CEL against a zero previous event with
-// no KV read, and only read trigger_state for the cooldown timestamp after the
-// condition matches. Either way the fire decision is condition AND permission
-// AND cooldown, unchanged.
+// Same CEL-first ordering as EvaluateSignalTrigger: a transition condition
+// (referencesPrevious) reads this trigger's last event from signal_history up
+// front to feed CEL, any other is evaluated against a zero previous event with
+// no KV read, and trigger_state is read for the cooldown only once the
+// condition matches.
 func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *EventEvaluationData) (*TriggerEvaluationResult, error) {
-	var (
-		previousEvent vss.Event
-		lastFired     time.Time
-		haveLastFire  bool
-	)
+	var previousEvent vss.Event
 	if referencesPrevious {
-		lastFired, previousEvent = t.lookupPreviousEvent(ctx, trigger.ID, ev.VehicleDID)
-		haveLastFire = true
+		previousEvent = t.lookupPreviousEvent(ctx, trigger.ID, ev.VehicleDID)
 	}
 
 	conditionMet, err := celcondition.EvaluateEventCondition(program, &ev.Event, &previousEvent)
@@ -254,9 +262,7 @@ func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *mo
 		return res, nil
 	}
 
-	if !haveLastFire {
-		lastFired, _ = t.lookupPreviousEvent(ctx, trigger.ID, ev.VehicleDID)
-	}
+	lastFired := t.lookupLastFireTime(ctx, trigger.ID, ev.VehicleDID)
 	cooldownPassed, err := t.checkCooldown(trigger, lastFired)
 	if err != nil {
 		return nil, richerrors.Error{
@@ -273,8 +279,16 @@ func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *mo
 	}
 
 	return &TriggerEvaluationResult{
-		ShouldFire: true,
+		ShouldFire:   true,
+		StillAllowed: t.stillAllowed(trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp),
 	}, nil
+}
+
+func (t *TriggerEvaluator) stillAllowed(owner, vehicle string, abilities []string, at time.Time) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		decision, err := t.access.Check(ctx, owner, vehicle, abilities, at)
+		return decision == access.Allowed, err
+	}
 }
 
 // refusal turns an access decision into the result that stops an evaluation,
@@ -313,47 +327,35 @@ func (t *TriggerEvaluator) lookupLastFireTime(ctx context.Context, triggerID str
 	return rec.LastFiredAt
 }
 
-// lookupPreviousSignal returns the most recent signal payload across any
-// trigger for this (vehicle, metric). Used as the previousValue input for
+// lookupPreviousSignal returns the most recent signal payload that any of the
+// owner's triggers sent for this (vehicle, metric). Used as the previousValue input for
 // transition CEL conditions like `valueNumber != previousValue`. Errors and
 // misses return a zero-valued Signal; decode errors bump a metric so silent
 // corruption is observable.
-func (t *TriggerEvaluator) lookupPreviousSignal(ctx context.Context, vehicleDID string, metricName string) vss.Signal {
-	if t.state == nil {
-		return vss.Signal{}
+func (t *TriggerEvaluator) lookupPreviousSignal(ctx context.Context, owner, vehicleDID, metricName string) vss.Signal {
+	return lookupPrevious[vss.Signal](ctx, t.state, vehicleDID, triggerstate.SignalMetric(owner, metricName))
+}
+
+// lookupPreviousEvent returns the last event this trigger sent for this
+// vehicle.
+func (t *TriggerEvaluator) lookupPreviousEvent(ctx context.Context, triggerID string, vehicleDID string) vss.Event {
+	return lookupPrevious[vss.Event](ctx, t.state, vehicleDID, triggerstate.EventMetric(triggerID))
+}
+
+func lookupPrevious[T any](ctx context.Context, state StateStore, vehicleDID, metricName string) (prev T) {
+	if state == nil {
+		return prev
 	}
-	rec, ok, _ := t.state.LastMetric(ctx, vehicleDID, metricName)
+	rec, ok, _ := state.LastMetric(ctx, vehicleDID, metricName)
 	if !ok || len(rec.LastSnapshot) == 0 {
-		return vss.Signal{}
+		return prev
 	}
-	var sig vss.Signal
-	if err := json.Unmarshal(rec.LastSnapshot, &sig); err != nil {
+	if err := json.Unmarshal(rec.LastSnapshot, &prev); err != nil {
 		if preview := triggerstate.MetricsDecodeErrorWithSample("signal_history", rec.LastSnapshot, 100); preview != "" {
 			zerolog.Ctx(ctx).Warn().Err(err).Str("bucket", "signal_history").Str("preview", preview).Msg("kv decode error sample")
 		}
-		return vss.Signal{}
+		var none T
+		return none
 	}
-	return sig
-}
-
-// lookupPreviousEvent returns both the cooldown timestamp and the snapshot of
-// the most recent fire of this trigger on this vehicle in one KV round-trip.
-// Errors and misses return zero values; decode errors bump a metric.
-func (t *TriggerEvaluator) lookupPreviousEvent(ctx context.Context, triggerID string, vehicleDID string) (time.Time, vss.Event) {
-	if t.state == nil {
-		return time.Time{}, vss.Event{}
-	}
-	rec, ok, _ := t.state.LastFire(ctx, triggerID, vehicleDID)
-	if !ok {
-		return time.Time{}, vss.Event{}
-	}
-	var ev vss.Event
-	if len(rec.LastSnapshot) > 0 {
-		if err := json.Unmarshal(rec.LastSnapshot, &ev); err != nil {
-			if preview := triggerstate.MetricsDecodeErrorWithSample("trigger_state", rec.LastSnapshot, 100); preview != "" {
-				zerolog.Ctx(ctx).Warn().Err(err).Str("bucket", "trigger_state").Str("preview", preview).Msg("kv decode error sample")
-			}
-		}
-	}
-	return rec.LastFiredAt, ev
+	return prev
 }

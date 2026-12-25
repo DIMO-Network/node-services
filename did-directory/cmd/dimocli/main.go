@@ -62,6 +62,16 @@ func main() {
 		runVerifyProof(args)
 	case "event":
 		runEvent(args)
+	case "delete":
+		if err := runDelete(args); err != nil {
+			fatal(err)
+		}
+	case "grant", "revoke":
+		if err := runShare(cmd, args); err != nil {
+			fatal(err)
+		}
+	case "relay":
+		runRelay(args)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", cmd)
 		printUsage()
@@ -98,7 +108,8 @@ Commands:
                (--kind) with the new custody key from a key file (--generate makes
                one); --commitment or --opening-file signs acceptance v2
   revoke-since Record a compromise window and rotate the custody key
-  pubkey       Print the did:key public key for a local DID (--org for its #dimo_org key)
+  pubkey       Print the did:key public key for a local DID (--org for its #dimo_org key),
+               or of a P-256 key in a file (--pem <file>, private or public)
   signin       Sign in to dauth as a local DID and print the identity token: --scope
                says what it may do, and it is bound to the DID's #signing key
   dpop         Print the DPoP proof one request presenting a signin token must carry
@@ -110,10 +121,23 @@ Commands:
   verify-proof Verify a coverage proof offline against the directory's keys and era log
   event        Print a CloudEvent signed by a source (and by a did:key machine with
                --machine-key), ready to send to din
+  relay        relay cert --node <host> --did <did> --out <dir>: get the relay's client
+               certificate for a DIMO node that lists it (relay.crt, relay.key and
+               din-ca.crt); it lasts 7 days, so run it every 2 days from cron.
+               relay connect -connect-url <link> -token-ids <file|csv> -owner-key-file <f>:
+               send your vehicles' data to a DIMO node through DIMO's relay; this makes
+               public which node they use. relay status lists them, and
+               relay disconnect -token-ids <file|csv> stops them
+  delete       delete -vehicles <did|file> with -erase or -keep-history: delete vehicles
+               for good; their nodes erase the data, or keep it for whoever may read it
+  grant        grant -vehicles <did|file> -to <did> -abilities <ability,...>: let an app
+               read vehicles, or a relay of your own send for them (telemetry:write)
+  revoke       revoke -vehicles <did|file> -to <did>: take back all that it may do
 
 Environment:
   DIRECTORY_URL  Directory server URL (default: http://localhost:8080)
   DAUTH_URL      dauth base URL for signin (default: http://localhost:8080)
   DQ_URL         dq base URL for query (default: http://localhost:3000)
+  NODE_RELAY_URL DIMO's relay for relay connect (default: https://node-relay.dimo.xyz)
 `)
 }

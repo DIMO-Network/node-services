@@ -359,26 +359,26 @@ func TestResolveSigner_OnboardingCredentialRefusedForTransfersAndRevocations(t *
 	car := carOp(t, f.didKeyAt(t, "m/44'/60'/0'/0/0"))
 	cur := &car
 
-	_, err := resolveSigner(context.Background(), tkFlags(f, true), "did:dimo:v", cur, purposeTransfer)
+	_, err := resolveSigner(context.Background(), nil, tkFlags(f, true), "did:dimo:v", cur, purposeTransfer)
 	require.Error(t, err)
 	assert.Equal(t, "the onboarding credential can't sign transfers or revocations", err.Error())
-	_, err = resolveSigner(context.Background(), tkFlags(f, true), "did:dimo:v", cur, purposeRevoke)
+	_, err = resolveSigner(context.Background(), nil, tkFlags(f, true), "did:dimo:v", cur, purposeRevoke)
 	require.Error(t, err)
 	assert.Equal(t, 0, f.signed)
 
-	sg, err := resolveSigner(context.Background(), tkFlags(f, false), "did:dimo:v", cur, purposeTransfer)
+	sg, err := resolveSigner(context.Background(), nil, tkFlags(f, false), "did:dimo:v", cur, purposeTransfer)
 	require.NoError(t, err)
 	assert.Equal(t, cur.RotationKeys[0], sg.DIDKey())
-	sg, err = resolveSigner(context.Background(), tkFlags(f, true), "did:dimo:v", cur, purposeUpdate)
+	sg, err = resolveSigner(context.Background(), nil, tkFlags(f, true), "did:dimo:v", cur, purposeUpdate)
 	require.NoError(t, err)
 	assert.Equal(t, cur.RotationKeys[0], sg.DIDKey())
 
 	// An org's update is not the onboarding credential's to sign.
 	org := orgOp(cur.RotationKeys[0])
-	_, err = resolveSigner(context.Background(), tkFlags(f, true), "did:dimo:org", &org, purposeUpdate)
+	_, err = resolveSigner(context.Background(), nil, tkFlags(f, true), "did:dimo:org", &org, purposeUpdate)
 	require.Error(t, err)
 	assert.Equal(t, errCarsOnly, err.Error())
-	_, err = resolveSigner(context.Background(), tkFlags(f, false), "did:dimo:org", &org, purposeUpdate)
+	_, err = resolveSigner(context.Background(), nil, tkFlags(f, false), "did:dimo:org", &org, purposeUpdate)
 	require.NoError(t, err, "the admin credential still signs it")
 }
 

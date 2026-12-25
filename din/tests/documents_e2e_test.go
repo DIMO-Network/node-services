@@ -56,7 +56,7 @@ func TestEndToEnd_V2DocumentToDuckLake(t *testing.T) {
 	}()
 
 	dauth := dt.NewDauth(t)
-	checker, err := documents.New(ctx, documents.Config{
+	checker, err := documents.New(documents.Config{
 		IssuerURL: dauth.Issuer, JWKSURL: dauth.JWKSURL, Audience: "din", Logger: zerolog.Nop(),
 	})
 	require.NoError(t, err)

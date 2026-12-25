@@ -114,8 +114,8 @@ var (
 	})
 	// rawTypesRefreshSeconds / rawTypesRefreshErrorsTotal cover the interval full
 	// rebuild of lake.raw_types_latest (dq#40; raw_types.go). The rebuild is one
-	// whole-table pass over raw_events (~4.5 s in production), so the gauge is
-	// also a proxy for that table's file count; sustained errors mean
+	// whole-table pass over raw_events, so the gauge grows with that table; above 1/20
+	// of the interval the next rebuild waits longer. Sustained errors mean
 	// availableCloudEventTypes is serving stale (or falling back to the scan).
 	rawTypesRefreshSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "dq_materializer_raw_types_refresh_seconds",
@@ -241,6 +241,13 @@ var (
 	})
 )
 
+// Reasons of blobPoisonTotal.
+const (
+	poisonOversize    = "oversize"
+	poisonDecrypt     = "decrypt"
+	poisonSealedNoKey = "sealed_no_key"
+)
+
 // registerMetricsOnce guards registerMetrics: New and NewDuckLakeMaterializer
 // both call it, and tests construct many runners per process.
 var registerMetricsOnce sync.Once
@@ -248,9 +255,14 @@ var registerMetricsOnce sync.Once
 // registerMetrics exports the dq_materializer_* set with the default registry.
 // Called from the materializer constructors (New, NewDuckLakeMaterializer) so
 // only processes that actually run a materializer expose the series — see the
-// package var block for why query-fleet pods must not (H2).
+// package var block for why query-fleet pods must not (H2). Every poison reason
+// is initialised to 0: increase() doesn't see a series that begins at 1, and one
+// skipped blob is lost data already.
 func registerMetrics() {
 	registerMetricsOnce.Do(func() {
+		for _, reason := range []string{poisonOversize, poisonDecrypt, poisonSealedNoKey} {
+			blobPoisonTotal.WithLabelValues(reason)
+		}
 		prometheus.MustRegister(
 			lagSeconds, commitLagSeconds, eventAgeSeconds, batchesTotal, rowsTotal, errorsTotal,
 			pruneErrorsTotal, passErrorsTotal, rollupRefreshSeconds,

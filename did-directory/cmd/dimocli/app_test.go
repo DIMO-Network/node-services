@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,10 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 				return
 			}
 			require.NoError(t, err)
-			_, err = st.AppendAfter(r.Context(), d, acc.ExpectedHead, acc.CID, &op)
+			if _, err = st.AppendAfter(r.Context(), d, acc.ExpectedHead, acc.CID, &op); errors.Is(err, store.ErrHeadChanged) {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			require.NoError(t, err)
 			_ = json.NewEncoder(w).Encode(map[string]string{"did": d, "cid": acc.CID})
 		default:
@@ -51,6 +55,25 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 			require.NoError(t, err)
 			if len(recs) == 0 {
 				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if strings.TrimPrefix(r.URL.Path, "/") == d { // the document
+				head := &recs[len(recs)-1].Operation
+				if head.IsTombstone() {
+					w.WriteHeader(http.StatusGone)
+					return
+				}
+				doc, err := did.GenerateDocument(d, head, nil)
+				assert.NoError(t, err)
+				_ = json.NewEncoder(w).Encode(doc)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/control") {
+				ops := make([]did.Operation, len(recs))
+				for i := range recs {
+					ops[i] = recs[i].Operation
+				}
+				_ = json.NewEncoder(w).Encode(did.ResolveControlState(d, ops))
 				return
 			}
 			_ = json.NewEncoder(w).Encode(recs)

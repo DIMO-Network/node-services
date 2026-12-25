@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +16,8 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/orgfeed"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,11 +147,36 @@ func TestPublisherPublishesEveryCommit(t *testing.T) {
 	}
 }
 
+// ownStores is stores with a Postgres schema of the test's own. A publisher
+// that sweeps publishes every org's commits, so one in another test run on the
+// same database would take this test's.
+func ownStores(t *testing.T) map[string]store.Store {
+	t.Helper()
+	dbURL := testenv.Want(t, store.TestDatabaseURLEnv)
+	if dbURL == "" {
+		return stores(t)
+	}
+	admin, err := pgxpool.New(t.Context(), dbURL)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	schema := fmt.Sprintf("orghost_feed_%d", time.Now().UnixNano())
+	_, err = admin.Exec(t.Context(), "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
+	u, err := url.Parse(dbURL)
+	require.NoError(t, err)
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	t.Setenv(store.TestDatabaseURLEnv, u.String())
+	return stores(t)
+}
+
 // While the feed is unreachable the store keeps the commits; the sweep
 // publishes them once it is back. A self-hosted host whose link to the hub
 // drops loses nothing.
 func TestPublisherCatchesUp(t *testing.T) {
-	for name, st := range stores(t) {
+	for name, st := range ownStores(t) {
 		t.Run(name, func(t *testing.T) {
 			h := newHost(t, st)
 			s := &sink{fail: errors.New("hub unreachable")}

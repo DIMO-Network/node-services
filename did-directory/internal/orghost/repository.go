@@ -73,6 +73,18 @@ type Result struct {
 	Op  string `json:"op"`
 }
 
+// No limit on what may be written refuses what takes access back: a tombstone, or
+// a record that gives less (givesLess). And a record that is tombstoned can be written again,
+// whatever its key has had.
+const (
+	// maxRecordBytes is the most one record may take. A usual one has 1 or 2 KB.
+	maxRecordBytes = 64 << 10
+	// All versions of a record are read to judge it, so it may not have more of them,
+	// or larger ones, than a question can read.
+	maxKeyVersions = 1000
+	maxKeyBytes    = 4 << 20
+)
+
 // Prepare canonicalises body and checks it structurally as a write of
 // collection/rkey to org's repository by committedBy ("" for the org itself).
 // What it returns is what Put commits, once the role checks have passed.
@@ -107,11 +119,31 @@ func (r *Repository) Prepare(org, collection, rkey string, body []byte, committe
 // role tombstoned in between could still authorize a write.
 type Check func(ctx context.Context, cur *store.Stored) error
 
+func (c Check) pass(ctx context.Context, cur *store.Stored) error {
+	if c == nil {
+		return nil
+	}
+	return c(ctx, cur)
+}
+
 // Put creates or updates the record at collection/rkey in org's repository,
 // as a write by committedBy ("" for the org itself), approved by approvedBy.
 // record is Prepare's output; check, when not nil, must pass first.
 func (r *Repository) Put(ctx context.Context, org, collection, rkey string, record json.RawMessage, committedBy string, approvedBy []string, check Check) (*Result, error) {
-	return r.append(ctx, org, collection, rkey, check, func(cur *store.Stored) (string, json.RawMessage, error) {
+	limited := func(ctx context.Context, cur *store.Stored) error {
+		live := cur != nil && cur.Live()
+		if live && givesLess(collection, cur.Record, record) {
+			return check.pass(ctx, cur)
+		}
+		if len(record) > maxRecordBytes {
+			return fmt.Errorf("%w: the record has %d bytes, at most %d are allowed", ErrInvalid, len(record), maxRecordBytes)
+		}
+		if err := check.pass(ctx, cur); err != nil || !live {
+			return err
+		}
+		return r.roomFor(ctx, org, collection, rkey, len(record))
+	}
+	return r.append(ctx, org, collection, rkey, limited, func(cur *store.Stored) (string, json.RawMessage, error) {
 		if cur != nil && cur.Live() {
 			return repo.OpUpdate, record, nil
 		}
@@ -251,6 +283,18 @@ func (r *Repository) append(ctx context.Context, org, collection, rkey string, c
 		return &Result{URI: c.URI(), CID: c.CID, Rev: c.Rev, Seq: c.Seq, Op: c.Op}, nil
 	}
 	return nil, ErrContended
+}
+
+// roomFor is an error when a live record can't have another version.
+func (r *Repository) roomFor(ctx context.Context, org, collection, rkey string, size int) error {
+	versions, bytes, err := r.Store.KeySize(ctx, org, collection, rkey)
+	if err != nil {
+		return err
+	}
+	if versions >= maxKeyVersions || bytes+int64(size) > maxKeyBytes {
+		return fmt.Errorf("%w: %s/%s has %d versions of %d bytes together; it can be tombstoned, and then written again", ErrInvalid, collection, rkey, versions, bytes)
+	}
+	return nil
 }
 
 func (r *Repository) appended(org string) {

@@ -12,7 +12,8 @@
 //
 // Replay re-publishes to the X-Original-Subject header so the message
 // re-enters the normal evaluation path. Use after fixing whatever caused the
-// failure (a webhook endpoint that was down, a transient bug).
+// failure (an org host that didn't answer, a bug). Calls that a webhook's
+// endpoint refused aren't here: they are not kept.
 package main
 
 import (

@@ -18,11 +18,11 @@ func TestBreaker_OpensAfterThreshold(t *testing.T) {
 	b.RecordFailure(key)
 	b.RecordFailure(key)
 	require.False(t, b.Tripped(key), "below threshold must not trip")
-	require.True(t, b.Allow(key), "below threshold must allow")
+	require.Equal(t, admitted, b.Admit(key), "below threshold must allow")
 
 	b.RecordFailure(key) // 3rd consecutive failure -> open
 	require.True(t, b.Tripped(key))
-	require.False(t, b.Allow(key), "open within cooldown must fail fast")
+	require.Equal(t, refused, b.Admit(key), "open within cooldown must fail fast")
 }
 
 func TestBreaker_HalfOpenTrialAfterCooldown(t *testing.T) {
@@ -33,11 +33,23 @@ func TestBreaker_HalfOpenTrialAfterCooldown(t *testing.T) {
 
 	const key = "host"
 	b.RecordFailure(key) // opens until now+30s
-	require.False(t, b.Allow(key))
+	require.Equal(t, refused, b.Admit(key))
 
 	now = now.Add(31 * time.Second) // cooldown elapsed
-	require.True(t, b.Allow(key), "first request past cooldown is the half-open trial")
-	require.False(t, b.Allow(key), "trial re-arms the window so concurrent callers still fail fast")
+	require.Equal(t, trial, b.Admit(key))
+	now = now.Add(time.Hour)
+	require.Equal(t, later, b.Admit(key), "one at a time, however long it takes")
+	b.EndTrial(key)
+	require.Equal(t, trial, b.Admit(key), "the last one heard nothing")
+	b.RecordFailure(key)
+	b.EndTrial(key)
+	require.Equal(t, refused, b.Admit(key), "for another cooldown")
+	now = now.Add(31 * time.Second)
+	require.Equal(t, trial, b.Admit(key))
+	b.RecordSuccess(key)
+	b.EndTrial(key)
+	require.Equal(t, admitted, b.Admit(key))
+	require.Equal(t, admitted, b.Admit(key))
 }
 
 func TestBreaker_SuccessCloses(t *testing.T) {
@@ -51,7 +63,7 @@ func TestBreaker_SuccessCloses(t *testing.T) {
 
 	b.RecordSuccess(key)
 	require.False(t, b.Tripped(key))
-	require.True(t, b.Allow(key))
+	require.Equal(t, admitted, b.Admit(key))
 
 	// The consecutive-failure count reset, so one more failure must not
 	// immediately re-open at threshold 2.
@@ -69,19 +81,20 @@ func TestBreaker_TrippedDoesNotConsumeTrial(t *testing.T) {
 	b.RecordFailure(key)
 	now = now.Add(31 * time.Second)
 
-	// Observing via Tripped must not re-arm the window or consume the trial.
+	// Observing via Tripped must not start the trial.
 	require.False(t, b.Tripped(key))
 	require.False(t, b.Tripped(key))
-	require.True(t, b.Allow(key), "the half-open trial must still be available")
+	require.Equal(t, trial, b.Admit(key), "the half-open trial must still be available")
 }
 
 func TestBreaker_NilSafe(t *testing.T) {
 	t.Parallel()
 	var b *Breaker
 	require.False(t, b.Tripped("x"))
-	require.True(t, b.Allow("x"))
+	require.Equal(t, admitted, b.Admit("x"))
 	b.RecordFailure("x") // must not panic
 	b.RecordSuccess("x") // must not panic
+	b.EndTrial("x")
 }
 
 func TestBreaker_Bounded(t *testing.T) {

@@ -38,9 +38,12 @@ type Settings struct {
 	KeyFile    string `env:"VT_KEY_FILE"`
 	// GrantCacheTTL is how long the org host's answer is reused for one
 	// (owner, vehicle, abilities): the bound on how late a revocation stops
-	// deliveries. RefusalCacheTTL is the same for a refusal.
+	// deliveries. RefusalCacheTTL is the same for a refusal, and so how long a
+	// grant that comes back can take to start them again. Vehicles whose grants
+	// are gone stay subscribed, so it is what keeps vt from asking about them all
+	// the time.
 	GrantCacheTTL   time.Duration `env:"GRANT_CACHE_TTL" envDefault:"1m"`
-	RefusalCacheTTL time.Duration `env:"REFUSAL_CACHE_TTL" envDefault:"10s"`
+	RefusalCacheTTL time.Duration `env:"REFUSAL_CACHE_TTL" envDefault:"5m"`
 	// AuthorizeErrorCacheTTL is how long a failure to get an answer from the
 	// org host is replayed without asking again, so an outage is not met with
 	// a request per evaluation (amplified by JetStream redelivery). It is
@@ -67,11 +70,22 @@ type Settings struct {
 	APIRateLimitRPS   float64 `env:"API_RATE_LIMIT_RPS" envDefault:"10"`
 	APIRateLimitBurst int     `env:"API_RATE_LIMIT_BURST" envDefault:"30"`
 
+	// MaxWebhooksPerOwner, MaxSubscriptionsPerOwner, MaxConditionBytes and
+	// MaxConditionBytesPerOwner bound what one DID may have: how many webhooks, how
+	// many vehicles subscribed to them, all together, how long a condition may be,
+	// and how long all of its conditions together. All webhooks are in the
+	// memory of each replica, a condition with up to 65 times its length, and
+	// are read again at every change. 0 is no limit. What is there already stays.
+	MaxWebhooksPerOwner       int `env:"MAX_WEBHOOKS_PER_OWNER" envDefault:"1000"`
+	MaxSubscriptionsPerOwner  int `env:"MAX_SUBSCRIPTIONS_PER_OWNER" envDefault:"100000"`
+	MaxConditionBytes         int `env:"MAX_CONDITION_BYTES" envDefault:"2048"`
+	MaxConditionBytesPerOwner int `env:"MAX_CONDITION_BYTES_PER_OWNER" envDefault:"262144"`
+
 	// SigningSecretKeyHex is a 64-char hex (32-byte) key used to AES-256-GCM
 	// encrypt per-trigger HMAC signing secrets at rest in Postgres. Empty
-	// disables encryption (legacy plaintext storage). Rows written before
-	// the key is enabled remain readable - the cipher falls back to
-	// plaintext when the stored value doesn't look encrypted.
+	// disables encryption (legacy plaintext storage). Secrets stored before
+	// the key is set go on as they are until they are rotated. Once set, the
+	// key has to stay: vt doesn't start when it can't read a secret.
 	SigningSecretKeyHex string `env:"SIGNING_SECRET_KEY_HEX"`
 
 	// WebhookAllowedCIDRs exempts these ranges (e.g. "127.0.0.0/8") from the
@@ -109,18 +123,22 @@ type DispatcherSettings struct {
 	// >= the webhook HTTP client timeout (defaultWebhookTimeout, 30s) or a valid but slow
 	// receiver that responds within its own timeout is cancelled mid-request and counted
 	// as a delivery failure (finding #4b). Fast-failing genuinely-dead hosts is handled by
-	// the per-host circuit breaker, not by shrinking this budget.
+	// the circuit breaker of each target URL, not by shrinking this budget.
 	// Kept below the sender's ~30s http client timeout so a wedged receiver
 	// is cut loose sooner and stops parking a worker (finding #3e).
 	JobTimeout time.Duration `env:"JOB_TIMEOUT" envDefault:"35s"`
-	// HostBreakerThreshold is the consecutive per-host delivery failures that
-	// trip the per-host circuit breaker (finding #3e). 0 uses the dispatcher
-	// default; negative disables the host breaker.
+	// HostBreakerThreshold is how many sends of one owner to one target URL
+	// without an answer, in a row, trip its circuit breaker (finding #3e). 0 uses
+	// the dispatcher default; negative disables the host breaker.
 	HostBreakerThreshold int `env:"HOST_BREAKER_THRESHOLD" envDefault:"5"`
 	// BreakerCooldown is how long a tripped host or trigger breaker stays open
 	// before a half-open trial (findings #3d/#3e). 0 uses the dispatcher
 	// default.
 	BreakerCooldown time.Duration `env:"BREAKER_COOLDOWN" envDefault:"30s"`
+	// RecheckAfter is how long a call may wait for a slow endpoint before vt looks
+	// again whether it is still to be sent. A revoked grant can keep delivering for
+	// GRANT_CACHE_TTL and this.
+	RecheckAfter time.Duration `env:"RECHECK_AFTER" envDefault:"10s"`
 }
 
 // AuditSettings tunes the fire-and-forget audit queue fronting JetStream
@@ -254,6 +272,15 @@ func (s Settings) Validate() error {
 
 	if s.MaxInFlight < 1 {
 		errs = append(errs, fmt.Sprintf("MAX_IN_FLIGHT=%d must be >= 1", s.MaxInFlight))
+	}
+	// Messages waiting for the org host may take half of what the consumer may
+	// have pending, and what each replica has fetched and is handling counts
+	// against the same half. Below this, two busy replicas leave less than half
+	// of it for messages to wait in, and failed ones would be dead-lettered
+	// without a retry.
+	if least := 8 * (s.NATS.FetchBatch + s.MaxInFlight); s.NATS.Enabled() && s.NATS.MaxAckPending < least {
+		errs = append(errs, fmt.Sprintf("NATS_MAX_ACK_PENDING=%d must be >= 8*(NATS_FETCH_BATCH+MAX_IN_FLIGHT) (=%d); raise it, or lower the other two",
+			s.NATS.MaxAckPending, least))
 	}
 
 	// Critical HTTP-serving dependencies. These are always required to serve

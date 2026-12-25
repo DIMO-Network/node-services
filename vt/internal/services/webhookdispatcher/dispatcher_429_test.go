@@ -35,7 +35,7 @@ type fakeFailureRepo struct {
 	resets     int
 }
 
-func (r *fakeFailureRepo) ResetTriggerFailureCount(context.Context, *models.Trigger) error {
+func (r *fakeFailureRepo) ResetTriggerFailureCounts(context.Context, []*models.Trigger) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.resets++
@@ -142,7 +142,7 @@ func TestDispatcher_RateLimitedIsNeitherFailureNorSuccess(t *testing.T) {
 	increments, resets := repo.counts()
 	require.Zero(t, increments, "a 429 must not increment the persistent FailureCount")
 	require.Zero(t, resets, "a 429 is not a success; it must not reset the failure count")
-	require.False(t, gate.Tripped(job.Trigger.ID), "a 429 must not advance the live trigger gate")
+	require.False(t, gate.Tripped(GateKey(job.Trigger)), "a 429 must not advance the live trigger gate")
 }
 
 // TestDispatcher_RateLimitedIncrementsMetric: the dropped fire must be
@@ -185,7 +185,7 @@ func TestDispatcher_StatusFailureStillCountsFailure(t *testing.T) {
 	require.NoError(t, d.Enqueue(t.Context(), sampleJob()))
 	increments, _ := repo.counts()
 	require.Equal(t, 1, increments, "a 500 must keep incrementing the persistent FailureCount")
-	require.True(t, gate.Tripped("t-1"), "a 500 must keep advancing the trigger gate")
+	require.True(t, gate.Tripped(GateKey(sampleJob().Trigger)), "a 500 must keep advancing the trigger gate")
 }
 
 // TestDispatcher_500StillRetriesInWorker: the 429 carve-out must not change

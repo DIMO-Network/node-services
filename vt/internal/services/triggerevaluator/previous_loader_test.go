@@ -36,7 +36,7 @@ func TestEvaluateSignalTrigger_MemoizesPreviousSignalPerMessage(t *testing.T) {
 	// Exactly ONE signal_history read across the whole fanout. The condition
 	// evaluates false (60 != 0), so no permission/cooldown calls follow.
 	mockState.EXPECT().
-		LastMetric(gomock.Any(), signalData.VehicleDID, trigger.MetricName).
+		LastMetric(gomock.Any(), signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 		Return(triggerstate.MetricRecord{}, false, nil).
 		Times(1)
 

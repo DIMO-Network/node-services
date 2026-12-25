@@ -16,6 +16,8 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -270,4 +272,138 @@ func TestFeed_ControlLagsExportHoldsCursor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, added)
 	assert.Equal(t, int64(2), cursor(t, db))
+}
+
+// The directory lost operations and gives their numbers out again, as after a
+// restore from a backup: a delete under a number the cursor is past is recorded.
+func TestFeed_DirectoryWentBack(t *testing.T) {
+	db := openTestDB(t)
+	hard := func(did string) *control.State { return &control.State{DID: did, Deactivated: true, HardDeleted: true} }
+	c := &fakeControl{state: map[string]*control.State{"did:dimo:aaaa": hard("did:dimo:aaaa"), "did:dimo:bbbb": hard("did:dimo:bbbb")}}
+	all := []dirLine{createLine(1, "did:dimo:aaaa"), tombLine(2, "did:dimo:aaaa", "hard"), createLine(3, "did:dimo:bbbb"), createLine(4, "did:dimo:c"), createLine(5, "did:dimo:d")}
+	for i := int64(6); i <= 9; i++ {
+		all = append(all, createLine(i, "did:dimo:lost"))
+	}
+	d := &fakeDirectory{lines: all}
+	f := newFeed(t, db, d, c)
+	var log strings.Builder
+	f.Log = zerolog.New(&log)
+	added, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	require.Equal(t, int64(9), cursor(t, db))
+	assert.Empty(t, log.String())
+
+	before := testutil.ToFloat64(eraseFeedWentBackTotal)
+	d.lines = append(append([]dirLine{}, all[:5]...), tombLine(6, "did:dimo:bbbb", "hard"))
+	added, err = f.Poll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, added)
+	assert.Equal(t, int64(6), cursor(t, db))
+	ok, err := hasErasure(t.Context(), db, "did:dimo:bbbb")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, before+1, testutil.ToFloat64(eraseFeedWentBackTotal))
+	assert.Contains(t, log.String(), "went back")
+	assert.Contains(t, log.String(), `"cursor":9,"head":6`)
+}
+
+// The reading from the start stops half-way, and by the next poll the directory has
+// passed the old cursor, so that its head tells nothing any more. The reading goes on
+// from the start all the same.
+func TestFeed_WentBackAndStopped(t *testing.T) {
+	db := openTestDB(t)
+	c := &fakeControl{state: map[string]*control.State{"did:dimo:aaaa": {DID: "did:dimo:aaaa", Deactivated: true, HardDeleted: true}}}
+	d := &fakeDirectory{lines: []dirLine{createLine(1, "did:dimo:c"), createLine(2, "did:dimo:d"), createLine(3, "did:dimo:e")}}
+	f := newFeed(t, db, d, c)
+	_, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int64(3), cursor(t, db))
+
+	d.lines = []dirLine{tombLine(1, "did:dimo:aaaa", "hard")}
+	c.setErr(errors.New("away"))
+	_, err = f.Poll(t.Context())
+	require.Error(t, err)
+
+	c.setErr(nil)
+	d.lines = append(d.lines, createLine(2, "did:dimo:d"), createLine(3, "did:dimo:e"), createLine(4, "did:dimo:f"))
+	added, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, added)
+	assert.Equal(t, int64(4), cursor(t, db))
+}
+
+// A low head for a moment costs one more reading: nothing is recorded twice, no
+// progress is lost, and a directory that keeps changing its mind isn't followed
+// round and round.
+func TestFeed_LowHeadForAMoment(t *testing.T) {
+	db := openTestDB(t)
+	c := &fakeControl{state: map[string]*control.State{"did:dimo:aaaa": {DID: "did:dimo:aaaa", Deactivated: true, HardDeleted: true}}}
+	all := []dirLine{createLine(1, "did:dimo:aaaa"), tombLine(2, "did:dimo:aaaa", "hard"), createLine(3, "did:dimo:c"), createLine(4, "did:dimo:d")}
+	d := &fakeDirectory{lines: all}
+	f := newFeed(t, db, d, c)
+	_, err := f.Poll(t.Context())
+	require.NoError(t, err)
+	got, err := Pending(t.Context(), db)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	got[0].LakeDoneAt = timePtr(time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, Save(t.Context(), db, got[0]))
+	asked := c.calls
+
+	for _, low := range [][]dirLine{nil, all[:1], all[:3]} {
+		d.lines = low
+		added, err := f.Poll(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, added)
+		d.lines = all
+		added, err = f.Poll(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, added)
+		assert.Equal(t, int64(4), cursor(t, db))
+	}
+	after, err := Pending(t.Context(), db)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	assert.NotNil(t, after[0].LakeDoneAt, "the erasure goes on where it was")
+	assert.Equal(t, asked, c.calls)
+
+	// Two directories behind one address, one of them behind the other.
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		require.Less(t, n, 20)
+		(&fakeDirectory{lines: all[:4-2*(n%2)]}).handler(w, r)
+	}))
+	defer srv.Close()
+	f.BaseURL, f.PageSize = srv.URL, 3
+	_, err = f.Poll(t.Context())
+	assert.ErrorContains(t, err, "below")
+	assert.LessOrEqual(t, n, 4)
+}
+
+// The directory reads its head before the page, so an operation that is written in
+// between is on the page, past the head. That is growth, and nothing is read again.
+func TestFeed_LinePastTheHead(t *testing.T) {
+	db := openTestDB(t)
+	head, asked := 3, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		w.Header().Set("X-Registry-Seq", strconv.Itoa(head))
+		head++
+		for seq := after + 1; seq <= head; seq++ {
+			_, _ = fmt.Fprintln(w, createLine(int64(seq), "did:dimo:c").json)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	before := testutil.ToFloat64(eraseFeedWentBackTotal)
+	f := &Feed{BaseURL: srv.URL, HTTP: srv.Client(), Control: &fakeControl{}, DB: db}
+	for polls := 1; polls <= 3; polls++ {
+		_, err := f.Poll(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, polls, asked, "one request a poll")
+		assert.Equal(t, int64(3+polls), cursor(t, db))
+	}
+	assert.Equal(t, before, testutil.ToFloat64(eraseFeedWentBackTotal))
 }

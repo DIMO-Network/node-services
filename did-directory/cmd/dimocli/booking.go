@@ -12,7 +12,6 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement/booking"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 )
 
@@ -114,8 +113,7 @@ func runBooking(args []string) {
 // orgHostOf resolves org's DID document and returns its #dimo_org_host
 // service endpoint.
 func orgHostOf(ctx context.Context, server, org string) (string, error) {
-	c := client.New(server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(server)
 	doc, err := c.Resolve(ctx, org)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s: %w", org, err)

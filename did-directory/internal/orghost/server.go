@@ -1,6 +1,7 @@
 package orghost
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
@@ -29,12 +31,14 @@ import (
 
 // Server serves org repositories over HTTP (plan §3).
 //
-// Every route but /health needs an identity token. Under /orgs the org itself
+// Every route but /ping and /health needs an identity token. Under /orgs the org itself
 // may do anything to its own repository; anyone else is a member only through
 // a live role, and each write takes the role and ability plan §3.2 names,
 // passes delegation.CheckCommit under that role's policy, and lands as
 // pending when the policy wants a second approval. /authorize is for the
-// issuer (dauth) and /parties for DIMO, each an allowlist of DIDs.
+// issuer (dauth) and /parties for DIMO, each an allowlist of DIDs. A customer
+// node registered in the issuer registry may call /authorize too, and no other
+// route.
 type Server struct {
 	repo      *Repository
 	auth      Authenticator
@@ -54,8 +58,21 @@ type Server struct {
 	admins   map[string]bool
 	// feedReaders may read any org's commit log on this host, and nothing else.
 	feedReaders map[string]bool
-	pageSize    int
-	log         zerolog.Logger
+	// registry holds the customer nodes whose dauths this host trusts; nil
+	// means none. issuerAdmins are the DIDs that may change it, and
+	// staticIssuer is the host's own IDENTITY_ISSUER.
+	registry     *IssuerRegistry
+	issuerAdmins map[string]bool
+	// reserved are the DIDs no registered node may assert: every operator's.
+	reserved     map[string]bool
+	staticIssuer string
+	nodeLimits   *nodeLimits
+	turns        *turns
+	costly       *turns // for questions past ordinaryStatements or ordinaryBytes
+	questionTime time.Duration
+	memory       memories
+	pageSize     int
+	log          zerolog.Logger
 }
 
 // Options configures a Server.
@@ -93,6 +110,26 @@ type Options struct {
 	// it and verifies each control opening, which the feed carries redacted
 	// (spec 2026-12-02 §5, decision 47). They may read nothing else.
 	FeedReaders []string
+	// Registry holds the customer nodes registered at runtime, whose issuer
+	// DIDs may call POST /authorize too, with a token from that node's own
+	// dauth. Auth must use the same one
+	// (JWKSAuthenticator.UseRegistry). Nil means none.
+	Registry *IssuerRegistry
+	// IssuerAdmins are the DIDs that may read and change Registry: node-control.
+	// They are not Admins, and Admins are not among them.
+	IssuerAdmins []string
+	// StaticIssuer is the iss of this host's own identity tokens, whose host
+	// no registration may claim.
+	StaticIssuer string
+	// NodeRatePerSecond and NodeBurst limit how fast each registered node may
+	// call POST /authorize, and AllNodesRatePerSecond how fast all of them
+	// together may, with twice that as burst: when they want more, each gets
+	// an equal share. Below one means the default.
+	NodeRatePerSecond, NodeBurst, AllNodesRatePerSecond int
+	// AuthorizeConcurrency is how many questions to POST /authorize are answered at
+	// once for one asker: a registered node, or one caller of an own issuer. The
+	// others wait a little. Below one means the default.
+	AuthorizeConcurrency int
 	// Policies are the commit policy profiles a role may name; the default
 	// profile is always present.
 	Policies Policies
@@ -102,12 +139,20 @@ type Options struct {
 	// zero means DefaultControlCacheTTL.
 	ControlCacheTTL time.Duration
 	Log             zerolog.Logger
+
+	// memories is what requests may hold together, for tests; nil is the usual.
+	memories *memories
+	// turnWait is how long a question waits for others, for tests; zero is the usual.
+	turnWait time.Duration
+	// questionTime is how long a question may take, for tests; zero is the usual.
+	questionTime time.Duration
 }
 
-// New builds the Fiber app.
-// maxBodyBytes caps a request body (Fiber's default, made explicit).
-const maxBodyBytes = 4 << 20
+// maxBodyBytes caps a request body. A record may have maxRecordBytes, and the
+// same record takes more written out.
+const maxBodyBytes = 256 << 10
 
+// New builds the Fiber app.
 func New(o Options) *fiber.App {
 	if o.PageSize <= 0 {
 		o.PageSize = 100
@@ -135,15 +180,20 @@ func New(o Options) *fiber.App {
 		maxPerDay: o.RegisterMaxPerDay,
 		policies:  policies,
 		issuers:   set(o.Issuers), admins: set(o.Admins), feedReaders: set(o.FeedReaders),
+		registry: o.Registry, issuerAdmins: set(o.IssuerAdmins),
+		reserved: set(slices.Concat(o.IssuerAdmins, o.Admins, o.FeedReaders)), staticIssuer: o.StaticIssuer,
+		nodeLimits: newNodeLimits(o.NodeRatePerSecond, o.NodeBurst, o.AllNodesRatePerSecond),
+		turns:      newTurns(o.AuthorizeConcurrency, o.turnWait),
+		costly:     newTurns(1, o.turnWait), questionTime: cmp.Or(o.questionTime, questionTime),
 		pageSize: o.PageSize, log: o.Log.With().Str("component", "orghost").Logger(),
 	}
 
 	app := fiber.New(fiber.Config{
 		AppName:               "org-host",
 		DisableStartupMessage: true,
-		// Fiber's default, made explicit: collection records have no
-		// per-record cap of their own.
-		BodyLimit: maxBodyBytes,
+		BodyLimit:             maxBodyBytes,
+		// No connection keeps the buffer of a large answer while it is idle.
+		ReduceMemoryUsage: true,
 		// fasthttp treats a zero timeout as none: without these a client
 		// that trickles its request holds a connection open forever.
 		ReadTimeout:  15 * time.Second,
@@ -154,20 +204,43 @@ func New(o Options) *fiber.App {
 	app.Use(requestid.New())
 	app.Use(cors.New())
 
-	app.Get("/health", func(c *fiber.Ctx) error {
+	// Liveness: this process only, never the store, so a database outage does
+	// not restart every replica.
+	app.Get("/ping", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
+	// Readiness: includes the store.
+	app.Get("/health", s.health())
 
 	app.Use(refuseCompressedBody)
+	s.memory = newMemories()
+	if o.memories != nil {
+		s.memory = *o.memories
+	}
+	app.Use(func(c *fiber.Ctx) error {
+		b := requestBudget
+		b.Memory = s.memory.of(c)
+		store.SetBudget(func(k, v any) { c.Context().SetUserValue(k, v) }, &b)
+		err := c.Next()
+		b.Answered(len(c.Response().Body())) // its client may take long to read it
+		return err
+	})
 
 	// Every route names the scope its token must carry (pkg/identity): reads
 	// read, writes write, and the acts behind a second look approve.
 	read, write, approve := s.needs(identity.ScopeRead), s.needs(identity.ScopeWrite), s.needs(identity.ScopeApprove)
 
-	app.Post("/authorize", s.authenticate, read, s.authorize)
+	app.Post(authorizePath, limitAuthorizeBody, s.authenticateIssuer, read, s.authorize)
 	parties := app.Group("/parties", s.authenticate)
 	parties.Get("/:did", read, s.getParty)
 	parties.Put("/:did", write, s.setParty)
+
+	if s.registry != nil {
+		admin := app.Group("/admin", s.authenticate)
+		admin.Get("/issuers", read, s.listIssuers)
+		admin.Put("/issuers/:nodeId", write, s.putIssuer)
+		admin.Delete("/issuers/:nodeId", write, s.deleteIssuer)
+	}
 
 	me := app.Group("/me", s.authenticate)
 	me.Get("/roles", read, s.myRoles)
@@ -194,22 +267,96 @@ func New(o Options) *fiber.App {
 	return app
 }
 
+// healthPingTimeout is how long the store has to answer a health check.
+const healthPingTimeout = 2 * time.Second
+
+// health answers whether the host can serve, which takes its store: 503 while
+// it cannot be reached. A saturated pool that is still working proves the
+// database answers, and a ping would only queue behind the load, so it is
+// skipped. It logs only when the answer changes.
+func (s *Server) health() fiber.Handler {
+	var ready atomic.Bool
+	ready.Store(true)
+	st := s.repo.Store
+	return func(c *fiber.Ctx) error {
+		if b, ok := st.(interface{ Busy() bool }); !ok || !b.Busy() {
+			ctx, cancel := context.WithTimeout(c.UserContext(), healthPingTimeout)
+			defer cancel()
+			if err := st.Ping(ctx); err != nil {
+				if ready.Swap(false) {
+					s.log.Warn().Err(err).Msg("health check: store unreachable, not ready")
+				}
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "store unavailable"})
+			}
+		}
+		if !ready.Swap(true) {
+			s.log.Info().Msg("health check: store reachable, ready")
+		}
+		return c.JSON(fiber.Map{"status": "ok"})
+	}
+}
+
 const callerKey = "caller"
 
 const scopesKey = "scopes"
 
+const nodeKey = "node"
+
+// errIssuerScope refuses a registered issuer's token on every route but
+// /authorize.
+var errIssuerScope = errors.New("a registered issuer's token may only call /authorize")
+
 // authenticate resolves the caller's DID into c.Locals(callerKey) and its
 // token's scopes into c.Locals(scopesKey). Bad credentials are 401
 // invalid_token; credentials that could not be checked (ErrUnavailable, or any
-// other failure that is not ErrUnauthenticated) are 503, retryable.
-func (s *Server) authenticate(c *fiber.Ctx) error {
+// other failure that is not ErrUnauthenticated) are 503, retryable. A token
+// from a registered issuer is 403 issuer_scope: a customer node's dauth is
+// trusted to ask what its users may do, and to do nothing here itself.
+func (s *Server) authenticate(c *fiber.Ctx) error { return s.authenticateWith(c, false) }
+
+// authenticateIssuer is authenticate for POST /authorize, the one route a
+// registered issuer's token may reach. What it reads counts to the questions' part
+// of the memory.
+func (s *Server) authenticateIssuer(c *fiber.Ctx) error {
+	store.SetMemory(c.Context(), s.memory.authorize)
+	return s.authenticateWith(c, true)
+}
+
+func (s *Server) authenticateWith(c *fiber.Ctx, allowRegistered bool) error {
 	id, err := s.auth.Authenticate(c.Context(), Credentials{
 		Authorization: c.Get(fiber.HeaderAuthorization),
 		Proof:         c.Get(dpop.HeaderName),
 		Method:        c.Method(),
 		Path:          strings.Clone(c.Path()),
+		// Asked before the proof is recorded, so what a node may not do costs
+		// the database nothing.
+		Admit: func(id Identity) error {
+			switch {
+			case id.Node == "":
+				return nil
+			case !allowRegistered:
+				return errIssuerScope
+			}
+			return s.limitNode(id.Node)
+		},
+		TakesBack: func(id Identity) (bool, error) {
+			if id.Node != "" {
+				return false, nil // it only asks
+			}
+			store.SetCaller(c.Context(), strings.Clone(id.DID))
+			store.SetMemory(c.Context(), s.memory.revoke)
+			return s.takesBack(c, id.DID)
+		},
 	})
 	if err != nil {
+		var limited *nodeLimitedError
+		if errors.As(err, &limited) {
+			c.Set(fiber.HeaderRetryAfter, strconv.Itoa(retryAfterSeconds(limited.wait)))
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error(), "code": "too_many_requests"})
+		}
+		if errors.Is(err, errIssuerScope) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "code": "issuer_scope"})
+		}
 		if errors.Is(err, ErrUnauthenticated) {
 			c.Set(fiber.HeaderWWWAuthenticate, `DPoP error="invalid_token"`)
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": err.Error(), "code": "invalid_token"})
@@ -221,7 +368,7 @@ func (s *Server) authenticate(c *fiber.Ctx) error {
 				"code":  "too_many_requests",
 			})
 		}
-		s.log.Warn().Err(err).Str("path", c.Path()).Msg("could not authenticate the request")
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("could not authenticate the request")
 		c.Set(fiber.HeaderRetryAfter, "1")
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"error": "could not check the request's credentials, retry shortly",
@@ -230,6 +377,13 @@ func (s *Server) authenticate(c *fiber.Ctx) error {
 	}
 	c.Locals(callerKey, strings.Clone(id.DID))
 	c.Locals(scopesKey, id.Scopes)
+	c.Locals(nodeKey, id.Node)
+	switch { // whose part of the memory it takes
+	case id.Node != "": // under whichever DID
+		store.SetCaller(c.Context(), "node "+strings.Clone(id.Node))
+	case !allowRegistered:
+		store.SetCaller(c.Context(), strings.Clone(id.DID))
+	}
 	return c.Next()
 }
 
@@ -252,6 +406,13 @@ func (s *Server) needs(scope string) fiber.Handler {
 func caller(c *fiber.Ctx) string {
 	did, _ := c.Locals(callerKey).(string)
 	return did
+}
+
+// callerNode is the customer node whose dauth signed the caller's token, "" for
+// this host's own issuer.
+func callerNode(c *fiber.Ctx) string {
+	node, _ := c.Locals(nodeKey).(string)
+	return node
 }
 
 // committedBy is what the commit records for this caller: "" when the org
@@ -356,6 +517,9 @@ func (s *Server) register(c *fiber.Ctx) error {
 			"error": "the register did not finish, retry shortly",
 			"code":  "temporarily_unavailable",
 		})
+	}
+	if store.IsBusy(err) {
+		return s.fail(c, err)
 	}
 	if err != nil {
 		s.log.Error().Err(err).Str("org", org).Msg("register org")
@@ -465,6 +629,13 @@ func (s *Server) write(c *fiber.Ctx, org, collection, rkey string) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
+	// As the routes that revoke, and so is what tells whether it does.
+	store.SetMemory(c.Context(), s.memory.revoke)
+	if !isOver(collection, record) {
+		if less, err := s.givesLessThanLive(c, org, collection, rkey, record); err != nil || !less {
+			store.SetMemory(c.Context(), s.memory.rest)
+		}
+	}
 	w := &write{org: org, collection: collection, rkey: rkey, record: record, committedBy: by}
 	// The checks run under the org's write lock, against the head the commit
 	// follows (Repository.Check).
@@ -563,13 +734,13 @@ func (s *Server) list(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	// Pages are filled with what the caller may read, reading on past what
-	// they may not, so a page short of the limit is the end of the list and
-	// the last record's key is still the cursor for the next one.
+	// Pages are filled with what the caller may read, reading on past what they
+	// may not, and the last record's key is the cursor for the next one. A page of
+	// large records ends early, so only an empty one is the end of the list.
 	limit := s.limit(c)
 	after := c.Query("after")
 	records := []store.Stored{}
-	for len(records) < limit {
+	for bytes := 0; len(records) < limit; {
 		page, err := s.repo.List(c.Context(), org, collection, after, s.pageSize)
 		if err != nil {
 			return s.fail(c, err)
@@ -580,13 +751,16 @@ func (s *Server) list(c *fiber.Ctx) error {
 				return s.fail(c, err)
 			}
 			if ok {
+				if bytes += len(page[i].Record); bytes > store.MaxPageBytes && len(records) > 0 {
+					return c.JSON(fiber.Map{"records": records})
+				}
 				records = append(records, page[i])
 				if len(records) == limit {
 					break
 				}
 			}
 		}
-		if len(page) < s.pageSize {
+		if len(page) == 0 {
 			break
 		}
 		after = page[len(page)-1].RKey
@@ -618,9 +792,35 @@ func (s *Server) limit(c *fiber.Ctx) int {
 	return n
 }
 
-// fail maps a repository error to a response.
+// The codes of a registration refused because another holds what it claims, or
+// because a DID it claims doesn't name the node.
+const (
+	codeIssuerTaken = "issuer_taken"
+	codeDIDTaken    = "did_taken"
+	codeDIDUnnamed  = "did_unnamed"
+)
+
+// codeTooMuch is for what takes more records to judge than are read for one request.
+const codeTooMuch = "too_much"
+
+// busy answers a request that needs memory which others have just now, or had to wait
+// too long for the database.
+func (s *Server) busy(c *fiber.Ctx, err error) error {
+	if !errors.Is(err, store.ErrBusy) {
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("the database took too long")
+	}
+	c.Set(fiber.HeaderRetryAfter, "1")
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": "busy, retry later", "code": "busy"})
+}
+
+// fail maps a repository or registry error to a response.
 func (s *Server) fail(c *fiber.Ctx, err error) error {
 	switch {
+	case store.IsBusy(err):
+		return s.busy(c, err)
+	case errors.Is(err, store.ErrTooMany):
+		s.log.Warn().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("request needs more than it may read")
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "this takes more records than are read for one request", "code": codeTooMuch})
 	case errors.Is(err, ErrInvalid):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	case errors.Is(err, ErrForbidden):
@@ -629,10 +829,14 @@ func (s *Server) fail(c *fiber.Ctx, err error) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 	case errors.Is(err, ErrNotLive):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "record is already tombstoned"})
+	case errors.Is(err, store.ErrIssuerTaken):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": codeIssuerTaken})
+	case errors.Is(err, store.ErrDIDTaken):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "code": codeDIDTaken})
 	case errors.Is(err, ErrContended):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error()})
 	default:
-		s.log.Error().Err(err).Str("path", c.Path()).Msg("request failed")
+		s.log.Error().Str("error", logErr(err)).Str("path", logText(c.Path())).Msg("request failed")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal error"})
 	}
 }

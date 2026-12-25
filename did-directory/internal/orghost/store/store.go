@@ -11,12 +11,38 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
+// targetInherit is the target of a delegation that covers what its basis does.
+const targetInherit = odrl.Prefix + "inherit"
+
+const (
+	collectionDelegation = "network.dimo.delegation"
+	collectionRole       = "network.dimo.org.role"
+)
+
+const collectionVehicleControl = "network.dimo.org.vehicleControl"
+
+// openedCommitment is the control commitment that record, a version of a
+// vehicleControl record of org, opens for org, and empty when it opens none.
+func openedCommitment(org string, record []byte) string {
+	var o control.Opening
+	if json.Unmarshal(record, &o) != nil || o.Controller != org {
+		return ""
+	}
+	commitment, err := control.Commit(o)
+	if err != nil {
+		return ""
+	}
+	return commitment
+}
+
 // TestDatabaseURLEnv names the Postgres database the org host's tests run
-// against. Without it the Postgres cases are skipped and only the memory store
-// runs.
+// against. Without it, which CI refuses, the Postgres cases are skipped and only
+// the memory store runs.
 const TestDatabaseURLEnv = "ORG_HOST_TEST_DATABASE_URL"
 
 var (
@@ -96,6 +122,12 @@ type Stored struct {
 // Live reports whether the record has not been tombstoned.
 func (s *Stored) Live() bool { return s.Tombstone == nil }
 
+// PendingPlace is where a list of pending writes goes on: after the one that is there.
+type PendingPlace struct {
+	CreatedAt time.Time
+	ID        string
+}
+
 // Pending is a write that needs a second approval before it is committed
 // (plan §3.2 step 4): the record as the author sent it, who sent it, and why
 // it stopped here. It is not in the log; approving it is what commits it.
@@ -125,6 +157,29 @@ type Party struct {
 	Kind     string    `json:"kind"`
 	Operator bool      `json:"operator"`
 	SetAt    time.Time `json:"setAt"`
+}
+
+// Link is where a delegation hangs in a chain: it is in Org's repository and has
+// Basis among its bases, or none when Basis is empty.
+type Link struct{ Org, Basis string }
+
+// GrantQuery asks for the delegations at some links of the chains over a vehicle.
+// It gets those that may cover the vehicle: by its name, by a tag of their org
+// that any version of a live membership puts it in, or by inheriting. It does not
+// get what nothing can come of at At or after: a grant that a principal its
+// revocableBy names has tombstoned, or one that expired over a day before. All
+// else is the caller's to judge.
+type GrantQuery struct {
+	Vehicle string
+	At      time.Time
+	Links   []Link
+	// Member asks for the grants to it, or to an org that ever gave it a role, and
+	// for those that may be passed on. Without it, the query is for those that hold
+	// something exclusively, and those that let others.
+	Member string
+	// Limit is how many there may be, and how many tags with a grant over them that
+	// have the vehicle in them. When there are more the answer is ErrTooMany.
+	Limit int
 }
 
 // Store persists org repositories.
@@ -168,16 +223,20 @@ type Store interface {
 	// if nothing was ever committed under it.
 	Current(ctx context.Context, org, collection, rkey string) (*Stored, error)
 	// List returns live records in a collection ordered by record key, starting
-	// after afterRKey, at most limit.
+	// after afterRKey: a page of at most limit and MaxPageBytes. Only an empty one
+	// is the end.
 	List(ctx context.Context, org, collection, afterRKey string, limit int) ([]Stored, error)
 	// Commits returns the org's commits with seq greater than afterSeq, in order,
-	// at most limit.
+	// a page like List's.
 	Commits(ctx context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error)
 	// KeyCommits returns every commit to one record key, creates, updates and
 	// tombstones, in seq order: its history, which repo.Versions splits into
 	// versions. An org not on this host is ErrNotFound; a key never written
 	// has no commits.
 	KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error)
+	// KeySize is how many commits a record key has, and how large their records are
+	// together.
+	KeySize(ctx context.Context, org, collection, rkey string) (versions int, bytes int64, err error)
 
 	// The resolver queries (plan §3.3) read the current view of records. Each
 	// returns live records only unless it says otherwise, ordered by seq.
@@ -200,13 +259,31 @@ type Store interface {
 	// Assigned returns the records in collection, from every repository on
 	// this host, addressed to assignee, tombstoned ones included, ordered by
 	// org and seq. It is how a caller finds what it holds without knowing
-	// which orgs to ask.
-	Assigned(ctx context.Context, collection, assignee string) ([]Stored, error)
-	// Exclusives returns the live delegation records, from every repository on
-	// this host, that claim exclusive abilities and cover vehicle: directly, or
-	// through a tag the vehicle has a membership in at time at. Validity is the
-	// caller's to check.
-	Exclusives(ctx context.Context, vehicle string, at time.Time) ([]Stored, error)
+	// which orgs to ask. It returns a page of those after a place, and whether there
+	// are more.
+	Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error)
+	// AssignedOver is Assigned for delegations, less those that name another
+	// vehicle outright: what is left names vehicle, a tag, or inherits. An
+	// ingest relay holds one grant per car, and din asks about each car every
+	// minute, so evaluating every grant for every car grows with the square.
+	AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error)
+
+	// AssignedBy returns the delegations by org to assignee that may cover vehicle,
+	// tombstoned ones included.
+	AssignedBy(ctx context.Context, assignee, vehicle, org string) ([]Stored, error)
+
+	// Anybody may write records about any vehicle into their own repository, so a
+	// lookup of a vehicle across all of them costs what strangers make it cost. An
+	// authorization starts from Controllers and follows GrantsUnder, and reads
+	// nobody else's.
+
+	// Controllers returns, by commitment, the org that opened it in a version of
+	// its vehicleControl record for vehicle, whichever code stored that version.
+	Controllers(ctx context.Context, vehicle string, commitments []string) (map[string]string, error)
+	// ActingFor returns those of orgs that ever gave member a role.
+	ActingFor(ctx context.Context, member string, orgs []string) ([]string, error)
+	// GrantsUnder returns the delegations that q asks for, by org and seq.
+	GrantsUnder(ctx context.Context, q GrantQuery) ([]Stored, error)
 
 	// DelegationsOver returns org's live delegation records whose target is
 	// target, a tag or a vehicle. Over a tag, they are the records a membership
@@ -219,20 +296,20 @@ type Store interface {
 	// tag, current or ended, sorted: the cars a delegation over the tag may
 	// reach. Whether one does is the evaluator's call.
 	TagVehicles(ctx context.Context, org, tag string) ([]string, error)
-	// DelegationsWithBasis returns the live delegation records, from every
-	// repository on this host, whose basis names uri: its direct descendants
-	// (spec §9.3).
-	DelegationsWithBasis(ctx context.Context, uri string) ([]Stored, error)
+	// DelegationsWithBasis returns org's live delegation records whose basis names
+	// uri. With org the recipient of uri these are its direct descendants (spec
+	// §9.3): nobody else can pass it on. None for an org this host doesn't have.
+	DelegationsWithBasis(ctx context.Context, org, uri string) ([]Stored, error)
 	// Authored returns org's live records whose current version was committed
 	// by member after since, ordered by seq.
-	Authored(ctx context.Context, org, member string, since time.Time) ([]Stored, error)
+	Authored(ctx context.Context, org, member string, since time.Time, after int64) (_ []Stored, more bool, err error)
 
 	// AddPending stores a write awaiting approval.
 	AddPending(ctx context.Context, p Pending) error
 	// GetPending returns one pending write, or ErrNotFound.
 	GetPending(ctx context.Context, org, id string) (*Pending, error)
-	// ListPending returns org's pending writes, oldest first.
-	ListPending(ctx context.Context, org string) ([]Pending, error)
+	// ListPending returns org's pending writes, oldest first, after the one at after.
+	ListPending(ctx context.Context, org string, after PendingPlace) (_ []Pending, more bool, err error)
 	// DeletePending removes a pending write, or returns ErrNotFound. It is
 	// called once the write is committed or withdrawn.
 	DeletePending(ctx context.Context, org, id string) error
@@ -242,6 +319,8 @@ type Store interface {
 	// GetParty returns a DID's party attributes, or ErrNotFound.
 	GetParty(ctx context.Context, did string) (*Party, error)
 
+	// Ping checks that the store can be reached.
+	Ping(ctx context.Context) error
 	// Close closes the store.
 	Close() error
 }

@@ -10,7 +10,11 @@
 // destination, and per-pod connection pools stay warm independent of
 // which replica evaluated which fire.
 //
-// Backpressure: when the queue is full, Enqueue returns ErrQueueFull. The
+// The pool and the queue are shared by owner (fairQueue), so a slow receiver
+// holds up the webhooks of its own owner only.
+//
+// Backpressure: when an owner has as many jobs waiting as it may, Enqueue
+// returns ErrQueueFull. The
 // caller (the JetStream handler) returns that error, the message is naked,
 // and JetStream redelivers per its BackOff ladder. Consume_total{outcome=nak}
 // climbs visibly, and once MaxDeliver is exhausted the message lands in the
@@ -25,7 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,39 +38,25 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhooksender"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/rs/zerolog"
 )
 
-// ErrQueueFull is returned by Enqueue when no worker slot is available. The
+// ErrQueueFull is returned by Enqueue when the webhook's owner has as many jobs
+// waiting as it may. The
 // caller (a JetStream handler) should propagate this so the message is naked
-// and redelivered. We wrap nats.ErrBackpressure so the PullLoop treats it
-// as load-shed (long nak delay, no DLQ chain) rather than poison.
-var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrBackpressure)
+// and redelivered. We wrap nats.ErrUpstream so the PullLoop treats it
+// as load-shed (long nak delay) rather than poison, and the messages that wait
+// for one owner's slow receiver can't fill the consumer and stop delivery for
+// the rest.
+var ErrQueueFull = fmt.Errorf("webhook dispatcher queue full: %w", vtnats.ErrUpstream)
 
-// errHostCircuitOpen is the failure recorded when the per-host circuit breaker
-// short-circuits a send (finding #3e). It carries WebhookFailureCode so
-// onFailure treats a fail-fast skip like a real delivery failure - advancing
-// the trigger gate and the persistent failure count so a dead target is
-// eventually disabled rather than fast-failing forever.
-var errHostCircuitOpen = richerrors.Error{
-	Code:        webhooksender.WebhookFailureCode,
-	Err:         errors.New("host circuit breaker open"),
-	ExternalMsg: "receiver host circuit breaker open",
-}
-
-// targetHost reduces a trigger target URI to its host[:port] so the per-host
-// circuit breaker groups every trigger pointed at the same receiver. Falls
-// back to the raw URI when it can't be parsed so keying stays stable.
-func targetHost(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return rawURL
-	}
-	return u.Host
-}
+// ErrCooling is returned by Enqueue when the webhook has a cooldown and a call for the
+// vehicle is under way: nothing was queued, as during the cooldown.
+var ErrCooling = errors.New("a call for the vehicle is under way, and the webhook has a cooldown")
 
 // Sender delivers a single webhook to its target URL. The body is the
 // payload pre-marshaled by the dispatcher: one json.Marshal serves both the
@@ -79,7 +69,7 @@ type Sender interface {
 // StateRecorder persists the fire to distributed state after successful
 // delivery. RecordFire is called best-effort; errors are logged.
 type StateRecorder interface {
-	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, stateSnapshot, historySnapshot json.RawMessage) error
+	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, snapshot json.RawMessage) error
 }
 
 // AuditPublisher emits a record to the trigger-fired audit stream. The
@@ -93,7 +83,9 @@ type AuditPublisher interface {
 // FailureRepo lets the dispatcher drive the circuit breaker. Reset on
 // success, increment on delivery failure; no other DB writes happen here.
 type FailureRepo interface {
-	ResetTriggerFailureCount(ctx context.Context, trigger *models.Trigger) error
+	// ResetTriggerFailureCounts is told of every webhook with a delivery that
+	// succeeded, and has to look which of them have failures.
+	ResetTriggerFailureCounts(ctx context.Context, triggers []*models.Trigger) error
 	IncrementTriggerFailureCount(ctx context.Context, trigger *models.Trigger, failureReason error, maxFailureCount int) error
 }
 
@@ -104,8 +96,9 @@ type Job struct {
 	Snapshot   json.RawMessage
 	MetricName string
 	VehicleDID string
-	// HistoryReferenced is true when ANY webhook subscribed to this
+	// HistoryReferenced is true when ANY of the owner's webhooks subscribed to this
 	// (vehicle, metric) has a transition condition (references previous*) -
+	// for an event, when this one has: each compares with its own last event -
 	// i.e. the signal_history baseline this fire would write has at least
 	// one reader. When false, onSuccess skips the R=3 signal_history KV Put
 	// that nothing would ever read (scale review #17a). Metric-scoped, not
@@ -113,7 +106,19 @@ type Job struct {
 	// while a sibling on the same metric does - the listener computes the
 	// flag across the whole fanout.
 	HistoryReferenced bool
+	// Recheck returns the trigger as it is now, or nil when the call isn't to be
+	// made any more. It is asked about a job that waited Config.RecheckAfter. Nil: the
+	// job is sent as it is.
+	Recheck func(ctx context.Context) (*models.Trigger, error)
+
+	queued    time.Time
+	admission admission // the host breaker's
 }
+
+// DefaultRecheckAfter is Config.RecheckAfter's default. A receiver that keeps up has none that wait so long. With one that
+// doesn't, a job can wait for many minutes, in which the vehicle's data may have
+// stopped being the owner's to have.
+const DefaultRecheckAfter = 10 * time.Second
 
 // FailureFlushInterval is how often the failure-count coalescer drains its
 // in-memory accumulator into the DB. Default 1s: short enough that the
@@ -133,10 +138,12 @@ const (
 
 // Config tunes pool size and queue depth.
 type Config struct {
-	// Workers is the number of goroutines pulling from the queue. 0 means
+	// Workers is how many jobs of one owner run at once. A third more goroutines,
+	// and one at least, are for the other owners (fairQueue). 0 means
 	// synchronous mode: Enqueue does the work on the caller's goroutine.
 	Workers int
-	// QueueSize is the channel buffer. Set comfortably above Workers - if
+	// QueueSize is how many jobs of one owner may wait, with a third more for the
+	// other owners. Set comfortably above Workers - if
 	// it's the same size, brief bursts immediately backpressure.
 	QueueSize int
 	// MaxFailureCount drives the circuit breaker; mirrors the listener's.
@@ -163,15 +170,19 @@ type Config struct {
 	// PerHostRPS so a short spike doesn't queue.
 	PerHostBurst int
 
-	// HostBreakerThreshold is the number of consecutive per-host delivery
-	// failures that trips the per-host circuit breaker (finding #3e). Once
-	// open, jobs for that host fail fast instead of parking a worker on
-	// JobTimeout. 0 uses defaultHostBreakerThreshold; a negative value
-	// disables the host breaker.
+	// HostBreakerThreshold is the number of consecutive sends of one owner to one
+	// target URL without an answer that trips its circuit breaker (finding #3e).
+	// Once open, jobs for that URL are dropped instead of parking a worker on
+	// JobTimeout, and don't count as failed deliveries. 0 uses
+	// defaultHostBreakerThreshold; a negative value disables the host breaker.
 	HostBreakerThreshold int
 	// BreakerCooldown is how long a tripped host (and trigger) breaker stays
 	// open before a half-open trial. 0 uses defaultBreakerCooldown.
 	BreakerCooldown time.Duration
+
+	// RecheckAfter is how long a job may wait before the reasons to send it are looked
+	// at again (Job.Recheck). 0 = DefaultRecheckAfter.
+	RecheckAfter time.Duration
 
 	// FailureFlushInterval is the failure-count coalescer drain cadence.
 	// 0 = DefaultFailureFlushInterval. Set to a negative value to disable
@@ -198,17 +209,45 @@ type Dispatcher struct {
 	coalescer *failureCoalescer
 	log       zerolog.Logger
 
-	// hostBreaker fails a send fast when a receiver host is unhealthy
-	// (finding #3e). Owned by the dispatcher. triggerBreaker is the live
+	// hostBreaker keeps calls from a receiver (an owner's target URL) that gives
+	// no answer (finding #3e). Owned by the dispatcher. triggerBreaker is the live
 	// per-trigger failure gate (finding #3d) shared with the listener's
 	// ShouldAttemptWebhook; nil disables it.
 	hostBreaker    *Breaker
 	triggerBreaker *Breaker
 
-	queue chan Job
+	queue *fairQueue
 	wg    sync.WaitGroup
-	stop  chan struct{}
-	once  sync.Once
+
+	// cooling holds the calls under way of webhooks with a cooldown. A cooldown
+	// begins when a call is delivered, and until then nothing else says that
+	// there is one.
+	coolingMu sync.Mutex
+	cooling   map[coolingKey]struct{}
+}
+
+type coolingKey struct{ triggerID, vehicleDID string }
+
+// startCooling reports whether j may be queued: false when its webhook has a
+// cooldown and a call for the vehicle under way.
+func (d *Dispatcher) startCooling(j Job) bool {
+	if j.Trigger.CooldownPeriod <= 0 {
+		return true
+	}
+	d.coolingMu.Lock()
+	defer d.coolingMu.Unlock()
+	key := coolingKey{j.Trigger.ID, j.VehicleDID}
+	if _, ok := d.cooling[key]; ok {
+		return false
+	}
+	d.cooling[key] = struct{}{}
+	return true
+}
+
+func (d *Dispatcher) stopCooling(j Job) {
+	d.coolingMu.Lock()
+	defer d.coolingMu.Unlock()
+	delete(d.cooling, coolingKey{j.Trigger.ID, j.VehicleDID})
 }
 
 // WithClusterLimiter swaps the per-pod token bucket for a cluster-shared one
@@ -234,6 +273,12 @@ func asHostLimiter(l rateLimiter) *hostLimiter {
 		return hl
 	}
 	return nil
+}
+
+// GateKey is a webhook's key in the live failure gate, until its owner changes it: it
+// starts anew then.
+func GateKey(t *models.Trigger) string {
+	return t.ID + " " + strconv.FormatInt(t.UpdatedAt.UnixMicro(), 10)
 }
 
 // WithTriggerBreaker wires the shared live per-trigger failure gate (finding
@@ -262,6 +307,9 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 	}
 	if cfg.AuditTimeout <= 0 {
 		cfg.AuditTimeout = 5 * time.Second
+	}
+	if cfg.RecheckAfter <= 0 {
+		cfg.RecheckAfter = DefaultRecheckAfter
 	}
 	if cfg.MaxFailureCount < 1 {
 		cfg.MaxFailureCount = 1
@@ -303,9 +351,10 @@ func New(cfg Config, sender Sender, state StateRecorder, audit AuditPublisher, r
 		limiter:     lim,
 		hostBreaker: hostBreaker,
 		log:         log,
-		queue:       make(chan Job, cfg.QueueSize),
-		stop:        make(chan struct{}),
+
+		cooling: map[coolingKey]struct{}{},
 	}
+	d.queue = newFairQueue(cfg.QueueSize, cfg.Workers, d.admit)
 	flush := cfg.FailureFlushInterval
 	if flush == 0 {
 		flush = DefaultFailureFlushInterval
@@ -343,12 +392,12 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 		// explicitly via Close() after the workers have finished.
 		go d.coalescer.Run(context.Background())
 	}
-	for i := 0; i < d.cfg.Workers; i++ {
+	for i := range workersFor(d.cfg.Workers) {
 		d.wg.Add(1)
 		go d.worker(ctx, i)
 	}
 	<-ctx.Done()
-	d.once.Do(func() { close(d.stop) })
+	d.queue.close()
 	d.wg.Wait()
 	if d.coalescer != nil {
 		d.coalescer.Close()
@@ -357,57 +406,56 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 }
 
 // Enqueue submits a job. In synchronous mode the job runs inline. In async
-// mode the job is queued; ErrQueueFull is returned when no slot is
-// available so the caller can nak the JetStream message.
+// mode the job is queued; ErrQueueFull is returned when its owner has no slot
+// left so the caller can nak the JetStream message.
 func (d *Dispatcher) Enqueue(ctx context.Context, j Job) error {
 	if d.cfg.Workers <= 0 {
+		// Without a queue there is nowhere to wait for a trial.
+		j.admission = d.admit(j)
 		d.process(ctx, j)
 		return nil
 	}
-	select {
-	case d.queue <- j:
-		queueDepth.Set(float64(len(d.queue)))
-		return nil
-	default:
+	if !d.startCooling(j) {
+		return ErrCooling
+	}
+	j.queued = time.Now()
+	if !d.queue.put(j) {
+		d.stopCooling(j)
 		queueFull.Inc()
 		return ErrQueueFull
 	}
+	queueDepth.Set(float64(d.queue.len()))
+	return nil
 }
 
 func (d *Dispatcher) worker(ctx context.Context, id int) {
 	defer d.wg.Done()
 	log := d.log.With().Int("worker", id).Logger()
 	log.Info().Msg("dispatcher worker started")
+	// After ctx is cancelled the queue still hands out what is buffered, so
+	// acked-but-unsent webhooks are delivered. Pull loops have stopped by then, so
+	// no new jobs arrive. process() detaches the parent context, so deliveries
+	// complete on their own JobTimeout.
 	for {
-		select {
-		case <-d.stop:
-			// Graceful shutdown: drain every job already buffered before
-			// exiting so acked-but-unsent webhooks are still delivered. Pull
-			// loops have stopped by the time stop fires, so no new jobs
-			// arrive. process() detaches the parent context, so deliveries
-			// complete on their own JobTimeout even though ctx is cancelled.
-			for {
-				select {
-				case j, ok := <-d.queue:
-					if !ok {
-						return
-					}
-					queueDepth.Set(float64(len(d.queue)))
-					d.process(ctx, j)
-				default:
-					log.Info().Msg("dispatcher worker stopping")
-					return
-				}
-			}
-		case j, ok := <-d.queue:
-			if !ok {
-				return
-			}
-			queueDepth.Set(float64(len(d.queue)))
-			d.process(ctx, j)
+		j, ok := d.queue.take()
+		if !ok {
+			log.Info().Msg("dispatcher worker stopping")
+			return
 		}
+		queueDepth.Set(float64(d.queue.len()))
+		d.process(ctx, j)
+		d.stopCooling(j)
+		d.queue.done(j)
 	}
 }
+
+// receiverOf is whose endpoint a job goes to. It is the whole URL and not its host: on
+// a host that many use, one webhook whose path hangs would otherwise keep back
+// everybody else's calls. And it is the owner's: what another's calls met says nothing
+// about this one's.
+func receiverOf(t *models.Trigger) string { return t.OwnerDid + " " + t.TargetURI }
+
+func (d *Dispatcher) admit(j Job) admission { return d.hostBreaker.Admit(receiverOf(j.Trigger)) }
 
 // process runs the full delivery + bookkeeping for a single job. Used by
 // both the worker pool and the inline mode.
@@ -422,6 +470,34 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 	ctx, cancel := context.WithTimeout(detach(parent), d.cfg.JobTimeout)
 	defer cancel()
 
+	receiver := receiverOf(j.Trigger)
+	if j.admission == trial {
+		defer d.hostBreaker.EndTrial(receiver)
+	}
+
+	if j.Recheck != nil && !j.queued.IsZero() && start.Sub(j.queued) >= d.cfg.RecheckAfter {
+		trigger, err := j.Recheck(ctx)
+		if trigger == nil || err != nil {
+			// Without an answer it isn't sent either. The org host answers each
+			// (owner, vehicle) once a minute, so this is one that waited while the
+			// org host was away.
+			d.log.Info().Err(err).Str("triggerId", j.Trigger.ID).Msg("webhook call dropped after it waited: no longer to be sent")
+			deliveryTotal.WithLabelValues("withdrawn").Inc()
+			return
+		}
+		j.Trigger = trigger
+	}
+	if j.admission == refused && receiverOf(j.Trigger) == receiver {
+		// Nobody asked the endpoint for this one, so it is no failed delivery: a
+		// webhook would be switched off for an outage of seconds. One that stays
+		// dead fails its trials, and is switched off for those.
+		d.log.Info().Str("triggerId", j.Trigger.ID).Msg("webhook call dropped: its endpoint gave no answer just before")
+		circuitOpen.Inc()
+		deliveryTotal.WithLabelValues("not_tried").Inc()
+		return
+	}
+	receiver = receiverOf(j.Trigger)
+
 	// Marshal ONCE per job: the same bytes serve every retry attempt's HTTP
 	// body and the audit record (scale review #17b - the payload used to be
 	// marshaled in the sender per attempt and again for audit). A marshal
@@ -435,7 +511,6 @@ func (d *Dispatcher) process(parent context.Context, j Job) {
 		return
 	}
 
-	host := targetHost(j.Trigger.TargetURI)
 	delay := d.cfg.RetryInitialDelay
 	var lastErr error
 retryLoop:
@@ -445,18 +520,13 @@ retryLoop:
 			select {
 			case <-time.After(delay):
 			case <-ctx.Done():
-				lastErr = ctx.Err()
-				break retryLoop
+				break retryLoop // with the error of the last send
 			}
 			delay *= 5
 		}
-		// Per-host circuit breaker: if this receiver's host is unhealthy,
-		// fail fast instead of parking this worker on a doomed send (finding
-		// #3e). Recorded as a webhook failure so the trigger gate + failure
-		// count still advance and stop enqueueing the dead target. Don't
-		// retry into an open circuit.
-		if d.hostBreaker != nil && !d.hostBreaker.Allow(host) {
-			lastErr = errHostCircuitOpen
+		// Don't retry into an open circuit. The job was sent once at least, and
+		// failed.
+		if attempt > 0 && d.hostBreaker.Tripped(receiver) {
 			circuitOpen.Inc()
 			break retryLoop
 		}
@@ -465,32 +535,31 @@ retryLoop:
 		// goroutine so other workers serving other receivers don't wait.
 		if d.limiter != nil {
 			if err := d.limiter.Wait(ctx, j.Trigger.TargetURI); err != nil {
-				lastErr = err
+				if lastErr == nil {
+					lastErr = err
+				}
 				break
 			}
 		}
 		err := d.sender.SendWebhookBody(ctx, j.Trigger, body)
 		if err == nil {
-			if d.hostBreaker != nil {
-				d.hostBreaker.RecordSuccess(host)
-			}
+			d.hostBreaker.RecordSuccess(receiver)
 			d.onSuccess(ctx, j, body)
 			deliveryTotal.WithLabelValues("ok").Inc()
 			deliveryLatency.WithLabelValues("ok").Observe(time.Since(start).Seconds())
 			return
 		}
 		lastErr = err
-		// Only a TRANSPORT failure (host unreachable) counts against the host
-		// circuit breaker. Any HTTP-status failure (4xx/5xx) means the host
-		// responded, so it must NOT trip the shared per-host breaker and
-		// fast-fail a healthy sibling trigger pointing at the same host
+		// Only a TRANSPORT failure (unreachable, or no answer in time) counts
+		// against the circuit breaker. Any HTTP-status failure (4xx/5xx) means the
+		// receiver responded, so it closes the breaker as a success does, and
+		// doesn't keep back a healthy sibling trigger with the same URL
 		// (finding #4a). That includes 429 (adversarial review F1): a
-		// rate-limiting receiver is alive and asking to slow down - an open
-		// breaker would fail EVERY job to that host with a WebhookFailureCode
-		// error, so innocent sibling triggers on a shared receiver would
-		// accumulate failure counts toward permanent disablement.
-		if d.hostBreaker != nil && errors.Is(err, webhooksender.ErrUnreachable) {
-			d.hostBreaker.RecordFailure(host)
+		// rate-limiting receiver is alive and asking to slow down.
+		if errors.Is(err, webhooksender.ErrUnreachable) {
+			d.hostBreaker.RecordFailure(receiver)
+		} else {
+			d.hostBreaker.RecordSuccess(receiver)
 		}
 		// Permanent errors (4xx other than 408/425/429) won't recover on
 		// retry. Skip remaining attempts so we don't burn per-host rate-
@@ -536,8 +605,7 @@ retryLoop:
 func (d *Dispatcher) onRateLimited(j Job, err error) {
 	rateLimitedTotal.Inc()
 	evt := d.log.Warn().Err(err).
-		Str("triggerId", j.Trigger.ID).
-		Str("targetUri", j.Trigger.TargetURI)
+		Str("triggerId", j.Trigger.ID)
 	var rl *webhooksender.RateLimitedError
 	if errors.As(err, &rl) && rl.RetryAfter > 0 {
 		evt = evt.Dur("retryAfter", rl.RetryAfter)
@@ -548,36 +616,32 @@ func (d *Dispatcher) onRateLimited(j Job, err error) {
 func (d *Dispatcher) onSuccess(ctx context.Context, j Job, body []byte) {
 	// Close the live trigger gate: a good delivery clears the fast-path
 	// failure state so the trigger is eligible to be enqueued again at once.
-	d.triggerBreaker.RecordSuccess(j.Trigger.ID)
-	if j.Trigger.FailureCount > 0 && d.repo != nil {
-		if err := d.repo.ResetTriggerFailureCount(ctx, j.Trigger); err != nil {
+	d.triggerBreaker.RecordSuccess(GateKey(j.Trigger))
+	// Every one is recorded: only the database knows of the failures that another
+	// replica saw. Left there they would add up over many good deliveries, and
+	// switch off a webhook whose endpoint works.
+	if d.repo != nil {
+		if d.coalescer != nil {
+			d.coalescer.RecordSuccess(j.Trigger)
+		} else if err := d.repo.ResetTriggerFailureCounts(ctx, []*models.Trigger{j.Trigger}); err != nil {
 			d.log.Error().Err(err).Str("triggerId", j.Trigger.ID).Msg("failed to reset failure count")
 		}
 	}
 	if d.state != nil {
 		// The signal_history baseline is only worth its R=3 KV Put when some
-		// subscriber on the metric actually reads previous values; an empty
+		// webhook of the owner on the metric actually reads previous values; an empty
 		// metricName is RecordFire's documented "skip the history write"
 		// contract (scale review #17a). The trigger_state (cooldown) write
-		// always happens.
-		metric := j.Trigger.MetricName
+		// always happens, and holds nothing of the reading: it outlives
+		// everything else that vt keeps of a vehicle.
+		metric := triggerstate.SignalMetric(j.Trigger.OwnerDid, j.Trigger.MetricName)
+		if j.Trigger.Service == triggersrepo.ServiceEvent {
+			metric = triggerstate.EventMetric(j.Trigger.ID)
+		}
 		if !j.HistoryReferenced {
 			metric = ""
 		}
-		// The trigger_state snapshot is only ever READ by the events path
-		// (lookupPreviousEvent); signal cooldowns read LastFiredAt and the
-		// previous VALUE lives in signal_history. Storing the signal JSON in
-		// trigger_state was a dead write — (trigger×vehicle) keys × 63d TTL ×
-		// R=3 of payload with no reader (R3 #17b). Signal fires record a
-		// timestamp-only trigger_state entry; event fires keep their snapshot
-		// (it IS the previous-event baseline). The HISTORY snapshot is never
-		// dropped here — signal_history is the live previousValue() baseline,
-		// which is why the two snapshots are separate arguments.
-		stateSnapshot := j.Snapshot
-		if j.Trigger.Service == triggersrepo.ServiceSignal {
-			stateSnapshot = nil
-		}
-		if err := d.state.RecordFire(ctx, j.Trigger.ID, metric, j.VehicleDID, time.Now().UTC(), stateSnapshot, j.Snapshot); err != nil {
+		if err := d.state.RecordFire(ctx, j.Trigger.ID, metric, j.VehicleDID, time.Now().UTC(), j.Snapshot); err != nil {
 			d.log.Warn().Err(err).Str("triggerId", j.Trigger.ID).Msg("state recorder write failed")
 		}
 	}
@@ -593,7 +657,7 @@ func (d *Dispatcher) onFailure(ctx context.Context, j Job, err error) {
 		// stops enqueueing a dead target within the breaker cooldown, not the
 		// ~5-min cache refresh. Done before the repo nil-check so the gate
 		// works even in sync-mode / tests without a FailureRepo.
-		d.triggerBreaker.RecordFailure(j.Trigger.ID)
+		d.triggerBreaker.RecordFailure(GateKey(j.Trigger))
 	}
 	if d.repo == nil {
 		return
@@ -643,9 +707,9 @@ func detach(parent context.Context) context.Context {
 
 // QueueDepth returns the current queue depth. Useful for tests.
 func (d *Dispatcher) QueueDepth() int {
-	return len(d.queue)
+	return d.queue.len()
 }
 
 func (d *Dispatcher) String() string {
-	return fmt.Sprintf("Dispatcher(workers=%d queueDepth=%d/%d)", d.cfg.Workers, len(d.queue), cap(d.queue))
+	return fmt.Sprintf("Dispatcher(workers=%d queueDepth=%d/%d)", d.cfg.Workers, d.queue.len(), d.cfg.QueueSize)
 }

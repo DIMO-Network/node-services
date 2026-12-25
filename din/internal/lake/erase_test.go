@@ -235,7 +235,7 @@ func TestRewriteTables_ReclaimsDeletes(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, deleteFiles(t, l), "delete must leave a merge-on-read delete file")
 
-	replaced, err := l.RewriteTables(ctx, []string{"nope", "raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"nope", "raw_events"}, func() {})
 	require.NoError(t, err)
 	assert.NotEmpty(t, replaced)
 	assert.Zero(t, deleteFiles(t, l))
@@ -253,7 +253,7 @@ func TestFilesReleased(t *testing.T) {
 		`SELECT column_name FROM (DESCRIBE SELECT * FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion)
 		 WHERE column_name = 'path'`).Scan(&col))
 
-	released, err := l.FilesReleased(ctx, nil)
+	released, err := l.FilesReleased(ctx, nil, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released, "no paths: nothing to wait for")
 
@@ -262,7 +262,7 @@ func TestFilesReleased(t *testing.T) {
 	from := eraseT
 	_, err = l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	for _, p := range replaced {
@@ -271,20 +271,20 @@ func TestFilesReleased(t *testing.T) {
 	}
 
 	assert.Positive(t, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the erased rows")
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "rewrite alone releases nothing")
 
 	// Expire without cleanup: files are scheduled, not deleted.
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: time.Hour}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "expired but not yet cleaned up")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	for _, p := range replaced {
@@ -347,23 +347,23 @@ func TestFilesReleased_WholeFileDrop(t *testing.T) {
 	n, err := l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 300, n)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the erased rows")
 
-	released, err := l.FilesReleased(ctx, replaced)
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released)
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: time.Hour}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "expired, not cleaned up")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)))
@@ -394,8 +394,10 @@ func TestDeletedInlinedRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "other subject's rows are not counted")
 
-	replaced, err := l.RewriteTables(ctx, EraseTables)
+	steps := 0
+	replaced, err := l.RewriteTables(ctx, EraseTables, func() { steps++ })
 	require.NoError(t, err)
+	assert.Equal(t, 2, steps, "raw_events, the only table here: its flush and its rewrite")
 	require.NotEmpty(t, replaced, "the flush's file must be tracked")
 	assert.Equal(t, 1, subjectRowsInParquet(t, l, eraseS, replaced), "flushed deleted row is in a replaced file")
 
@@ -404,7 +406,7 @@ func TestDeletedInlinedRows(t *testing.T) {
 	n, err = l.DeletedInlinedRows(ctx, eraseS)
 	require.NoError(t, err)
 	assert.Zero(t, n)
-	released, err := l.FilesReleased(ctx, replaced)
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)), "no parquet file holds the erased row")
@@ -429,7 +431,7 @@ func TestFilesReleased_LargePathList(t *testing.T) {
 	from := eraseT
 	_, err := l.DeleteSubjectRows(ctx, eraseS, &from, nil)
 	require.NoError(t, err)
-	replaced, err := l.RewriteTables(ctx, []string{"raw_events"})
+	replaced, err := l.RewriteTables(ctx, []string{"raw_events"}, func() {})
 	require.NoError(t, err)
 	require.NotEmpty(t, replaced)
 	seen := map[string]bool{}
@@ -442,25 +444,109 @@ func TestFilesReleased_LargePathList(t *testing.T) {
 	for i := range 2000 {
 		synthetic = append(synthetic, fmt.Sprintf("s3://b/main/raw_events/ducklake-fake-%d.parquet", i))
 	}
-	released, err := l.FilesReleased(ctx, synthetic)
+	released, err := l.FilesReleased(ctx, synthetic, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released, "unknown paths are released")
-	released, err = l.FilesReleased(ctx, append(synthetic, replaced...))
+	released, err = l.FilesReleased(ctx, append(synthetic, replaced...), time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "a real, still-referenced path among thousands is found")
 
 	m := NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, append(synthetic, replaced...))
+	released, err = l.FilesReleased(ctx, append(synthetic, replaced...), time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 }
 
-// TestRewriteTables_TracksScheduledFiles: a file the DELETE ended whole and
+// A rewrite goes in parts, each of which counts on its own. Whatever happens between two
+// of them, every file with an erased row must be named.
+func TestRewriteTables_InParts(t *testing.T) {
+	t.Parallel()
+	const days, perDay = 10, 3
+	del := func(t *testing.T, l *Lake, subject string) {
+		t.Helper()
+		_, err := l.DeleteSubjectRows(t.Context(), subject, nil, nil)
+		require.NoError(t, err)
+	}
+	// Three files for each day, with rows of both cars.
+	seed := func(t *testing.T) (*Lake, string) {
+		l, dir := openTestLake(t)
+		for d := range days {
+			for f := range perDay {
+				var evs []cloudevent.StoredEvent
+				at := eraseT.AddDate(0, 0, d).Add(time.Duration(f) * time.Hour)
+				for i := range 300 {
+					subject := "did:dimo:pad"
+					if i < 40 {
+						subject = []string{eraseS, eraseR}[i%2]
+					}
+					evs = append(evs, testEvent(fmt.Sprintf("%d-%d-%d", d, f, i), "dimo.status", subject, at.Add(time.Duration(i)*time.Second)))
+				}
+				writeErase(t, l, evs...)
+			}
+		}
+		require.Equal(t, days*perDay, countParquetFiles(t, dir))
+		del(t, l, eraseS)
+		return l, dir
+	}
+	check := func(t *testing.T, l *Lake, dir string, replaced []string) {
+		t.Helper()
+		all := allParquet(t, dir)
+		require.Equal(t, days*perDay*20, subjectRowsInParquet(t, l, eraseS, all), "nothing was removed yet")
+		assert.Equal(t, days*perDay*20, subjectRowsInParquet(t, l, eraseS, replaced))
+	}
+
+	t.Run("one after another", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		steps := 0
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() { steps++ })
+		require.NoError(t, err)
+		assert.Equal(t, 1+3, steps, "a flush, and three parts for the ten files it writes, one for each day")
+		check(t, l, dir, replaced)
+	})
+
+	t.Run("while others write and delete", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		steps := 0
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() {
+			steps++
+			writeErase(t, l, testEvent(fmt.Sprintf("new%d", steps), "dimo.status", eraseR, eraseT.AddDate(0, 0, steps)))
+			del(t, l, eraseR)
+			_, err := l.DB().ExecContext(t.Context(), "CALL ducklake_flush_inlined_data('lake')")
+			require.NoError(t, err)
+			require.NoError(t, NewMaintainer(l, MaintConfig{SnapshotKeep: time.Hour, RewriteDeleteThreshold: -1}, zerolog.Nop()).Cycle(t.Context()))
+		})
+		require.NoError(t, err)
+		check(t, l, dir, replaced)
+	})
+
+	t.Run("one fails", func(t *testing.T) {
+		t.Parallel()
+		l, dir := seed(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		steps := 0
+		_, err := l.RewriteTables(ctx, EraseTables, func() {
+			if steps++; steps == 3 {
+				cancel()
+			}
+		})
+		require.Error(t, err)
+		left, err := l.filesWithDeletes(t.Context(), "raw_events")
+		require.NoError(t, err)
+		assert.Len(t, left, perDay*(days-rewriteFiles), "the first part counts")
+		replaced, err := l.RewriteTables(t.Context(), EraseTables, func() {})
+		require.NoError(t, err)
+		check(t, l, dir, replaced)
+	})
+}
+
+// TestFilesReleased_WaitsForScheduledFiles: a file the DELETE ended whole and
 // snapshot expiry already scheduled for deletion is gone from the file tables
-// but still on disk. RewriteTables must report it, so FilesReleased waits for
-// cleanup.
-func TestRewriteTables_TracksScheduledFiles(t *testing.T) {
+// but still on disk. RewriteTables doesn't report it, FilesReleased waits for its
+// cleanup all the same, and not for a file that was replaced later.
+func TestFilesReleased_WaitsForScheduledFiles(t *testing.T) {
 	t.Parallel()
 	l, dataPath := openTestLake(t)
 	ctx := context.Background()
@@ -477,16 +563,19 @@ func TestRewriteTables_TracksScheduledFiles(t *testing.T) {
 	require.NoError(t, m.Cycle(ctx))
 	require.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)), "scheduled file still on disk")
 
-	replaced, err := l.RewriteTables(ctx, EraseTables)
+	replaced, err := l.RewriteTables(ctx, EraseTables, func() {})
 	require.NoError(t, err)
-	assert.Equal(t, 300, subjectRowsInParquet(t, l, eraseS, replaced), "replaced holds the scheduled file, as an absolute path")
-	released, err := l.FilesReleased(ctx, replaced)
+	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, replaced))
+	released, err := l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.False(t, released, "scheduled but not cleaned up")
+	released, err = l.FilesReleased(ctx, replaced, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
+	assert.True(t, released, "replaced after that")
 
 	m = NewMaintainer(l, MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
-	released, err = l.FilesReleased(ctx, replaced)
+	released, err = l.FilesReleased(ctx, replaced, time.Now())
 	require.NoError(t, err)
 	assert.True(t, released)
 	assert.Zero(t, subjectRowsInParquet(t, l, eraseS, allParquet(t, dataPath)))

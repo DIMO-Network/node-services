@@ -1,6 +1,6 @@
 // ducklake_e2e_test.go proves the converged DuckLake materializer against a
 // file catalog (identical DuckLake SQL to Postgres; the Postgres + concurrency
-// case is the PG_CATALOG_DSN-gated test). It seeds lake.raw_events the way
+// case is ducklake_pg_test.go). It seeds lake.raw_events the way
 // din's sink does, then asserts the materializer reads the snapshot delta,
 // decodes, writes lake.signals, advances the snapshot cursor, and is
 // exactly-once on a re-run.
@@ -31,12 +31,18 @@ func newLakeService(t *testing.T, dir string) *duck.Service {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
-	_, err = svc.DB().ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS lake.raw_events (
+	createRawEvents(t, svc.DB())
+	return svc
+}
+
+// createRawEvents makes din's lake.raw_events.
+func createRawEvents(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS lake.raw_events (
 		subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR, id VARCHAR,
 		source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
 		extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`)
 	require.NoError(t, err)
-	return svc
 }
 
 // seedRawStatus inserts one dimo.status raw event (the din sink's row shape)

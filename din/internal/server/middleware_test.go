@@ -139,7 +139,7 @@ func TestObserveMiddleware_PanicHook(t *testing.T) {
 // A request with no verified client certificate is a 401 counted once as not_relay.
 func TestCertSourceHandler_NoCertCountsNotRelay(t *testing.T) {
 	before := testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeNotRelay))
-	h := certSourceHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("must not be reached") }))
+	h := certSourceHandler(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("must not be reached") }))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	require.Equal(t, http.StatusUnauthorized, rec.Code)

@@ -19,6 +19,7 @@ import (
 	"github.com/DIMO-Network/node-services/din/internal/fsstore"
 	"github.com/DIMO-Network/node-services/din/internal/lake"
 	"github.com/DIMO-Network/node-services/din/internal/objstore"
+	"github.com/DIMO-Network/node-services/din/internal/split"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
@@ -57,6 +58,7 @@ type fakeLake struct {
 	rewriteResults []rewriteResult
 	// onRewrite runs after call n returns its result, outside the lock.
 	onRewrite     func(call int)
+	rewritePart   time.Duration // of the six parts of a rewrite
 	releasedCalls [][]string
 	released      bool
 	inlined       int64
@@ -133,7 +135,11 @@ type rewriteResult struct {
 	err error
 }
 
-func (f *fakeLake) RewriteTables(_ context.Context, tables []string) ([]string, error) {
+func (f *fakeLake) RewriteTables(_ context.Context, tables []string, progress func()) ([]string, error) {
+	for range 6 {
+		progress()
+		time.Sleep(f.rewritePart)
+	}
 	f.mu.Lock()
 	f.rewriteTables = append(f.rewriteTables, slices.Clone(tables))
 	call := len(f.rewriteTables)
@@ -149,7 +155,7 @@ func (f *fakeLake) RewriteTables(_ context.Context, tables []string) ([]string, 
 	return out, err
 }
 
-func (f *fakeLake) FilesReleased(_ context.Context, paths []string) (bool, error) {
+func (f *fakeLake) FilesReleased(_ context.Context, paths []string, _ time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	got := slices.Clone(paths)
@@ -1048,6 +1054,64 @@ func TestEraser_RealLake(t *testing.T) {
 	assert.Equal(t, 1, kept, "the row before the era stays")
 }
 
+// The purge of the WAL takes an event whose row isn't stored yet, and with it the only
+// place that names its blob. The settle pass finds such a blob by the car's folder, and
+// leaves the ones that a row names or that are older than the era.
+func TestEraser_BlobsThatNoRowNames(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	l, err := lake.Open(ctx, lake.Config{CatalogDSN: filepath.Join(dir, "meta.ducklake"), DataPath: filepath.Join(dir, "data")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	require.NoError(t, EnsureTables(ctx, l.DB()))
+	blobs, err := fsstore.New(filepath.Join(dir, "blobs"))
+	require.NoError(t, err)
+	const prefix = "some/blobs/"
+	splitter := split.New(blobs, prefix, 1)
+	from := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	put := func(subject string, at time.Time) cloudevent.StoredEvent {
+		t.Helper()
+		ev, err := splitter.MaybeSplit(ctx, cloudevent.RawEvent{CloudEventHeader: cloudevent.CloudEventHeader{SpecVersion: cloudevent.SpecVersion,
+			Type: "dimo.status", Subject: subject, Source: "0xConn", Producer: "0xDev", ID: "1", Time: at}, Data: []byte(`{"v":1}`)})
+		require.NoError(t, err)
+		return ev
+	}
+	w, err := l.NewWriter(ctx, lake.RawTable)
+	require.NoError(t, err)
+	seller := put(subjS, from.Add(-time.Hour)) // on the day of the sale
+	require.NoError(t, w.WriteBundle(ctx, []cloudevent.StoredEvent{seller, put(subjS, from.Add(time.Hour))}))
+	require.NoError(t, w.Close())
+	earlier, other := put(subjS, from.AddDate(0, 0, -1)), put(subjS+"2", from.AddDate(0, 0, 1))
+	put(subjS, from.Add(2*time.Hour))
+	put(subjS, from.AddDate(0, 2, 0))
+
+	clock := &testClock{t: eraseT0}
+	e := New(Config{Settle: time.Minute, BlobPrefix: prefix}, nil, l, blobs, (&fakeWAL{purged: true}).purge, zerolog.Nop())
+	e.now = clock.now
+	x, err := e.Step(ctx, Erasure{Subject: subjS, From: &from, ConfirmedAt: eraseT0})
+	require.NoError(t, err)
+	clock.advance(time.Minute)
+	left := func() (keys []string) {
+		objects, err := blobs.ListObjectsV2(ctx, "")
+		require.NoError(t, err)
+		for _, o := range objects {
+			keys = append(keys, o.Key)
+		}
+		return keys
+	}
+	x, err = e.Step(ctx, x)
+	require.NoError(t, err)
+	require.NotNil(t, x.LakeDoneAt)
+	assert.ElementsMatch(t, []string{seller.DataIndexKey, earlier.DataIndexKey, other.DataIndexKey}, left())
+
+	// Deleted from the beginning: nothing of the car stays.
+	x, err = e.Step(ctx, Erasure{Subject: subjS, ConfirmedAt: eraseT0})
+	require.NoError(t, err)
+	clock.advance(time.Minute)
+	_, err = e.Step(ctx, x)
+	require.NoError(t, err)
+	assert.Equal(t, []string{other.DataIndexKey}, left())
+}
+
 // subjectRowsIn counts the subject's rows in the given data files (delete files
 // and missing files skipped), optionally only at or after from[0].
 func subjectRowsIn(t *testing.T, db *sql.DB, subject string, files []string, from ...time.Time) int {
@@ -1120,7 +1184,7 @@ func TestEraser_DQLagPastSnapshotKeep(t *testing.T) {
 	}
 
 	saveErasure(t, db, Erasure{Subject: subjS, From: timePtr(eraseFrom), ConfirmedAt: eraseT0})
-	clock := &testClock{t: eraseT0}
+	clock := &testClock{t: time.Now()} // the catalog's times are real ones
 	e := New(Config{Settle: time.Minute}, nil, l, blobs, (&fakeWAL{purged: true}).purge, zerolog.Nop())
 	e.now = clock.now
 	step := func() Erasure {
@@ -1149,8 +1213,6 @@ func TestEraser_DQLagPastSnapshotKeep(t *testing.T) {
 	markDQ(t, db, subjS, timePtr(eraseT0))
 	x := step()
 	require.NotNil(t, x.RewriteDoneAt)
-	paths := storedPaths(t, db, subjS)
-	assert.Equal(t, 400, subjectRowsIn(t, db, subjS, paths, eraseFrom), "the stored paths cover the scheduled file")
 	assert.Nil(t, x.PhysicalDoneAt, "erased rows still on disk")
 
 	m = lake.NewMaintainer(l, lake.MaintConfig{SnapshotKeep: time.Nanosecond, FileCleanupGrace: -time.Second}, zerolog.Nop())
@@ -1254,4 +1316,46 @@ func TestEraser_RealLakeLateRowsAfterRewrite(t *testing.T) {
 	x = step()
 	require.NotNil(t, x.PhysicalDoneAt)
 	assert.Zero(t, onDisk(), "no data file holds an erased row")
+}
+
+// A call that hangs in the catalog never fails, so no counted error shows it.
+func TestEraser_NoticesAStall(t *testing.T) {
+	r := newRig(t, time.Hour)
+	saveErasure(t, r.db, Erasure{Subject: subjS, ConfirmedAt: eraseT0})
+	resume, stalled, done := make(chan struct{}), make(chan string, 1), make(chan struct{})
+	r.e.cfg.Stalled = func(what string) { stalled <- what }
+	r.e.stallLimit = 100 * time.Millisecond
+	r.e.wal = func(context.Context, string) (bool, error) { <-resume; return true, nil }
+	go func() { r.e.tick(context.Background()); close(done) }()
+	select {
+	case what := <-stalled:
+		assert.Equal(t, "erasure", what)
+	case <-time.After(10 * time.Second):
+		t.Error("nobody noticed")
+	}
+	close(resume)
+	<-done
+}
+
+// The rewrite of a large node's tables takes longer than anything else, and must not
+// end din. A part of it that hangs must still be noticed.
+func TestEraser_GivesARewriteItsTime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		part time.Duration
+		want int
+	}{"honest": {250 * time.Millisecond, 0}, "hangs": {1500 * time.Millisecond, 1}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, time.Hour)
+			createDQTable(t, r.db)
+			done := eraseT0
+			markDQ(t, r.db, subjS, &done)
+			saveErasure(t, r.db, lakeDone(subjS))
+			stalled := make(chan string, 1)
+			r.e.cfg.Stalled = func(what string) { stalled <- what }
+			r.e.stallLimit, r.lake.rewritePart = time.Second, tc.part
+			r.e.tick(t.Context())
+			require.Len(t, r.lake.snapshot().rewriteTables, 1)
+			assert.Len(t, stalled, tc.want)
+		})
+	}
 }

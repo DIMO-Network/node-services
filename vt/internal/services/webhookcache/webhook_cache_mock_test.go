@@ -56,6 +56,20 @@ func (mr *MockRepositoryMockRecorder) DecryptSigningSecret(stored any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DecryptSigningSecret", reflect.TypeOf((*MockRepository)(nil).DecryptSigningSecret), stored)
 }
 
+// InternalFailCondition mocks base method.
+func (m *MockRepository) InternalFailCondition(ctx context.Context, trigger *models.Trigger) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InternalFailCondition", ctx, trigger)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InternalFailCondition indicates an expected call of InternalFailCondition.
+func (mr *MockRepositoryMockRecorder) InternalFailCondition(ctx, trigger any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalFailCondition", reflect.TypeOf((*MockRepository)(nil).InternalFailCondition), ctx, trigger)
+}
+
 // InternalGetAllVehicleSubscriptions mocks base method.
 func (m *MockRepository) InternalGetAllVehicleSubscriptions(ctx context.Context) ([]*models.VehicleSubscription, error) {
 	m.ctrl.T.Helper()
@@ -71,19 +85,19 @@ func (mr *MockRepositoryMockRecorder) InternalGetAllVehicleSubscriptions(ctx any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalGetAllVehicleSubscriptions", reflect.TypeOf((*MockRepository)(nil).InternalGetAllVehicleSubscriptions), ctx)
 }
 
-// InternalGetTriggerByID mocks base method.
-func (m *MockRepository) InternalGetTriggerByID(ctx context.Context, triggerID string) (*models.Trigger, error) {
+// InternalGetSubscribedTriggers mocks base method.
+func (m *MockRepository) InternalGetSubscribedTriggers(ctx context.Context) ([]*models.Trigger, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "InternalGetTriggerByID", ctx, triggerID)
-	ret0, _ := ret[0].(*models.Trigger)
+	ret := m.ctrl.Call(m, "InternalGetSubscribedTriggers", ctx)
+	ret0, _ := ret[0].([]*models.Trigger)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// InternalGetTriggerByID indicates an expected call of InternalGetTriggerByID.
-func (mr *MockRepositoryMockRecorder) InternalGetTriggerByID(ctx, triggerID any) *gomock.Call {
+// InternalGetSubscribedTriggers indicates an expected call of InternalGetSubscribedTriggers.
+func (mr *MockRepositoryMockRecorder) InternalGetSubscribedTriggers(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalGetTriggerByID", reflect.TypeOf((*MockRepository)(nil).InternalGetTriggerByID), ctx, triggerID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InternalGetSubscribedTriggers", reflect.TypeOf((*MockRepository)(nil).InternalGetSubscribedTriggers), ctx)
 }
 
 // MockNotifier is a mock of Notifier interface.
@@ -111,15 +125,15 @@ func (m *MockNotifier) EXPECT() *MockNotifierMockRecorder {
 }
 
 // Notify mocks base method.
-func (m *MockNotifier) Notify(ctx context.Context, webhookID, op string) error {
+func (m *MockNotifier) Notify(ctx context.Context) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Notify", ctx, webhookID, op)
+	ret := m.ctrl.Call(m, "Notify", ctx)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Notify indicates an expected call of Notify.
-func (mr *MockNotifierMockRecorder) Notify(ctx, webhookID, op any) *gomock.Call {
+func (mr *MockNotifierMockRecorder) Notify(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Notify", reflect.TypeOf((*MockNotifier)(nil).Notify), ctx, webhookID, op)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Notify", reflect.TypeOf((*MockNotifier)(nil).Notify), ctx)
 }

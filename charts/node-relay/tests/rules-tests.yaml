@@ -1,0 +1,729 @@
+# Unit tests of templates/prometheusrule.yaml. check.sh renders the rules for prod beside a copy of this file, so run that, not promtool.
+rule_files:
+  - prod-rules.yaml
+evaluation_interval: 1m
+tests:
+  # One node is down from the start; the other is fine. Both pods report both. Dev's series never raise prod's alerts.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0+60x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="b"}'
+        values: '0x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="m1",pod="a"}'
+        values: '5x3100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="dev",node="x",pod="a"}'
+        values: '900000x3100'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: NodeRelayNodeBehind
+      - eval_time: 3h
+        alertname: NodeRelayNodeBehind
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme has not taken data for 3h 0m 0s.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind
+              description: "Node acme has not taken data for 3h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"
+      - eval_time: 48h
+        alertname: NodeRelayNearLoss
+      - eval_time: 50h
+        alertname: NodeRelayNearLoss
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme has not taken data for 2d 2h 0m 0s. After 72 hours it is lost.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearloss
+              description: "Node acme has not taken data for 2d 2h 0m 0s. After 72 hours it is lost.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearloss"
+  # The first loss makes the series, and a later one raises it. Neither rings for ever.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_lost_records_total{namespace="prod",node="acme",pod="a"}'
+        values: '_x20 7x60 9x60'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: NodeRelayDataLost
+      - eval_time: 25m
+        alertname: NodeRelayDataLost
+        exp_alerts: &lost
+          - exp_labels: {severity: critical, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Records left Kafka before node acme took them.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydatalost
+              description: "Records left Kafka before node acme took them.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydatalost"
+      - eval_time: 60m
+        alertname: NodeRelayDataLost
+      - eval_time: 85m
+        alertname: NodeRelayDataLost
+        exp_alerts: *lost
+      - eval_time: 120m
+        alertname: NodeRelayDataLost
+  # One node of three refuses the relay: its owner's matter. Then two do.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="a",pod="x"}'
+        values: '1x60'
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="b",pod="x"}'
+        values: '0x20 1x40'
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="c",pod="x"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NodeRelayRefusedByNode
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: a}
+            exp_annotations:
+              summary: Node a does not accept DIMO's relay. Its data waits.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+              description: "Node a does not accept DIMO's relay. Its data waits.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode"
+      - eval_time: 15m
+        alertname: NodeRelayRefusedByMost
+      - eval_time: 40m
+        alertname: NodeRelayRefusedByMost
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "Over half the nodes refuse DIMO's relay: its own DID or key is wrong."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+              description: "Over half the nodes refuse DIMO's relay: its own DID or key is wrong.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode"
+  # The only node there is refuses it: still one owner's matter.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_node_refuses_relay{namespace="prod",node="a",pod="x"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: NodeRelayRefusedByMost
+  # A certificate that expires 4 days after the start, and is not renewed.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_certificate_not_after_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '345600x1600'
+      - series: 'node_relay_certificate_not_after_seconds{namespace="prod",node="fine",pod="a"}'
+        values: '604800x1600'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: NodeRelayCertificateExpiring
+      - eval_time: 26h
+        alertname: NodeRelayCertificateExpiring
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: The relay's certificate for node acme runs out in 2d 22h 0m 0s and is not being renewed.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring
+              description: "The relay's certificate for node acme runs out in 2d 22h 0m 0s and is not being renewed.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring"
+  # The org host can't be asked, or finds no grant for most vehicles at once.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="owner",pod="a"}'
+        values: '300x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="address",pod="a"}'
+        values: '5x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="grant",pod="a"}'
+        values: '300x10 360+60x50'
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: NodeRelayCheckBlind
+      - eval_time: 42m
+        alertname: NodeRelayCheckBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, check: grant}
+            exp_annotations:
+              summary: No complete check of the vehicles' grant for 37m 0s. After an hour the relay stops sending.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+              description: "No complete check of the vehicles' grant for 37m 0s. After an hour the relay stops sending.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind"
+  # The owners are not checked any more; the addresses are.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="owner",pod="a"}'
+        values: '0+60x60'
+      - series: 'node_relay_check_age_seconds{namespace="prod",check="address",pod="a"}'
+        values: '5x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayCheckBlind
+      - eval_time: 40m
+        alertname: NodeRelayCheckBlind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod, check: owner}
+            exp_annotations:
+              summary: No complete check of the vehicles' owner for 40m 0s. After an hour the relay stops sending.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+              description: "No complete check of the vehicles' owner for 40m 0s. After an hour the relay stops sending.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind"
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="prod",deployment="node-relay-prod"}'
+        values: '2x10 0x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: NodeRelayDown
+      - eval_time: 20m
+        alertname: NodeRelayDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: No node-relay pod is available. No customer node gets data from DIMO; Kafka keeps 72 hours of it.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydown
+              description: "No node-relay pod is available. No customer node gets data from DIMO; Kafka keeps 72 hours of it.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydown"
+  # One vehicle can't be checked: the node is not down, and nobody is told that it is.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",why="signature",pod="a"}'
+        values: '0x10 1x4000'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",why="signature",pod="b"}'
+        values: '0x4010'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="busy",why="unavailable",pod="a"}'
+        values: '1x20 0x10 1x20 0x4000'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '3x4010'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: NodeRelayVehiclesWaiting
+      - eval_time: 80m
+        alertname: NodeRelayVehiclesWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme, why: signature}
+            exp_annotations:
+              summary: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting
+              description: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting"
+      - eval_time: 60h
+        alertname: NodeRelayNodeBehind
+      - eval_time: 60h
+        alertname: NodeRelayNearLoss
+  # Kafka gives nothing from minute 10 on.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0+60x10 600x60'
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="b"}'
+        values: '0+60x5 300x65'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 26m
+        alertname: NodeRelayNoKafka
+      - eval_time: 40m
+        alertname: NodeRelayNoKafka
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: Kafka has given the relay no record for 30m 0s. No customer node gets data from DIMO.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynokafka
+              description: "Kafka has given the relay no record for 30m 0s. No customer node gets data from DIMO.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynokafka"
+  # The only node there is went down at minute 10: that is not Kafka.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0+60x10 600x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="acme",pod="a"}'
+        values: '0x9 0+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeRelayNoKafka
+  # No vehicle is connected, so nothing is read.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_last_record_timestamp_seconds{namespace="prod",pod="a"}'
+        values: '0x60'
+      - series: 'node_relay_node_list_age_seconds{namespace="prod",pod="a"}'
+        values: '20x60'
+      - series: 'node_relay_node_list_age_seconds{namespace="prod",pod="b"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: NodeRelayNoKafka
+      - eval_time: 30m
+        alertname: NodeRelayNoNodeList
+      - eval_time: 40m
+        alertname: NodeRelayNoNodeList
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: node-control has not given the relay its node list for 40m 0s. It goes on with the last one; after 72 hours a pod that starts sends nothing.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
+              description: "node-control has not given the relay its node list for 40m 0s. It goes on with the last one; after 72 hours a pod that starts sends nothing.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist"
+  # A node leaves node-control's list for ten minutes, and later for good. Most
+  # vehicles are on others.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
+        values: '0x9 3x9 0x20 3x60'
+      - series: 'node_relay_links{namespace="prod",pod="b",state="node-unlisted"}'
+        values: '0x9 3x9 0x20 3x60'
+      - series: 'node_relay_unlisted_vehicles{namespace="prod",pod="a",node="acme"}'
+        values: '_x9 3x9 _x20 3x60'
+      - series: 'node_relay_unlisted_vehicles{namespace="prod",pod="b",node="acme"}'
+        values: '_x9 3x9 _x20 3x60'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
+        values: '7x100'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '10x9 7x9 10x20 7x60'
+      - series: 'node_relay_links{namespace="prod",pod="b",state="sending"}'
+        values: '10x9 7x9 10x20 7x60'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: NodeRelayMostUnlisted
+      - eval_time: 65m
+        alertname: NodeRelayNodeUnlisted
+      - eval_time: 80m
+        alertname: NodeRelayNodeUnlisted
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: Node acme is not on node-control's list, and 3 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+              description: "Node acme is not on node-control's list, and 3 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"
+  # node-control lists nobody.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
+        values: '0x9 10x60'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '10x9 0x60'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
+        values: '70x70'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayMostUnlisted
+      - eval_time: 45m
+        alertname: NodeRelayMostUnlisted
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "node-control lists no node for over half of the connected vehicles (10): it lost them. Nothing of theirs is sent."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+              description: "node-control lists no node for over half of the connected vehicles (10): it lost them. Nothing of theirs is sent.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-1",container="node-relay"}'
+        values: '450x40'
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-2",container="node-relay"}'
+        values: '400x40'
+      - series: 'container_memory_working_set_bytes{namespace="prod",pod="node-relay-prod-1",container="linkerd-proxy"}'
+        values: '5000x40'
+      - series: 'kube_pod_container_resource_limits{namespace="prod",pod="node-relay-prod-1",container="node-relay",resource="memory"}'
+        values: '512x40'
+      - series: 'kube_pod_container_resource_limits{namespace="prod",pod="node-relay-prod-2",container="node-relay",resource="memory"}'
+        values: '512x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayMemory
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, pod: node-relay-prod-1}
+            exp_annotations:
+              summary: "Pod node-relay-prod-1 has little memory left. Each node takes up to 55 MiB: raise the limit in the chart."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
+              description: "Pod node-relay-prod-1 has little memory left. Each node takes up to 55 MiB: raise the limit in the chart.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory"
+  # identity-api's consumer keeps up, though every scrape sees some events under way. Others' lag, and dev's, says nothing.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+3x200'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '4x200'
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="rewards-api",topic="topic.contract.event",partition="0"}'
+        values: '5x200'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="rewards-api",topic="topic.contract.event",partition="0"}'
+        values: '900x200'
+      - series: 'kafka_consumergroup_current_offset{namespace="dev",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '5x200'
+      - series: 'kafka_consumergroup_lag{namespace="dev",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '900x200'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 3h
+        alertname: NodeRelayOwnersBehind
+  # It stands still from minute 60 on, and nothing comes until minute 80.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+3x60 1180x200'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '0x79 0+2x200'
+    alert_rule_test:
+      - eval_time: 79m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 110m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 130m
+        alertname: NodeRelayOwnersBehind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "identity-api is over 30 minutes behind the chain (40 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+              description: "identity-api is over 30 minutes behind the chain (40 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind"
+  # It reads, but slower than events come. Then it catches up.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_current_offset{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '1000+1x120 1120+100x60'
+      - series: 'kafka_consumergroup_lag{namespace="prod",consumergroup="identity-api",topic="topic.contract.event",partition="0"}'
+        values: '0+9x120 1080-100x10 0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayOwnersBehind
+      - eval_time: 100m
+        alertname: NodeRelayOwnersBehind
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: prod}
+            exp_annotations:
+              summary: "identity-api is over 30 minutes behind the chain (600 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+              description: "identity-api is over 30 minutes behind the chain (600 events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind"
+      - eval_time: 3h
+        alertname: NodeRelayOwnersBehind
+  # Vehicles that send, that wait and whose node is unlisted fill the relay; stopped ones don't. One node of two is nearly full.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_links{namespace="prod",pod="a",state="sending"}'
+        values: '1000x30 1001x30'
+      - series: 'node_relay_links{namespace="prod",pod="b",state="sending"}'
+        values: '1000x30 1001x30'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="waiting-address"}'
+        values: '150x61'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="node-unlisted"}'
+        values: '50x61'
+      - series: 'node_relay_links{namespace="prod",pod="a",state="stopped"}'
+        values: '900x61'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="a",node="acme"}'
+        values: '800x30 801x30'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="b",node="acme"}'
+        values: '800x30 801x30'
+      - series: 'node_relay_linked_vehicles{namespace="prod",pod="a",node="n2"}'
+        values: '400x61'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayNearlyFull
+      - eval_time: 30m
+        alertname: NodeRelayNodeNearlyFull
+      - eval_time: 55m
+        alertname: NodeRelayNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod}
+            exp_annotations:
+              summary: "1201 vehicles are connected, and the relay takes 1500 in all. After that nobody can connect one."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+              description: "1201 vehicles are connected, and the relay takes 1500 in all. After that nobody can connect one.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull"
+      - eval_time: 55m
+        alertname: NodeRelayNodeNearlyFull
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, node: acme}
+            exp_annotations:
+              summary: "801 vehicles are connected to node acme, and the relay takes 1000 for one node."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+              description: "801 vehicles are connected to node acme, and the relay takes 1000 for one node.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull"
+  # One pod delivers to nine nodes, the other to eight.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n1",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n2",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n3",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n4",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n5",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n6",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n7",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n8",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n9",pod="a"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n1",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n2",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n3",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n4",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n5",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n6",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n7",pod="b"}'
+        values: '5x40'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n8",pod="b"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayTooManyNodes
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: prod, pod: a}
+            exp_annotations:
+              summary: "Pod a delivers to 9 nodes, and its memory is for 8. After an outage it may not start again: raise the limit in the chart."
+              runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
+              description: "Pod a delivers to 9 nodes, and its memory is for 8. After an outage it may not start again: raise the limit in the chart.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory"
+  # Trouble that stays doesn't hide the next. Node old is away for two weeks, node new goes away for a day at the end of them, and old comes back
+  # meanwhile. One vehicle has a bad signature all the time, and then the org host can't answer for another. A second node leaves the list.
+  - interval: 5m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="old",pod="a"}'
+        values: '7200x4100 0x200'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="new",pod="a"}'
+        values: '0x4031 7200x269'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",why="signature",pod="a"}'
+        values: '1x4300'
+      - series: 'node_relay_waiting_vehicles{namespace="prod",node="acme",why="unavailable",pod="a"}'
+        values: '0x4031 1x269'
+      - series: 'node_relay_unlisted_vehicles{namespace="prod",node="one",pod="a"}'
+        values: '_x3999 2x100 stale'
+      - series: 'node_relay_unlisted_vehicles{namespace="prod",node="two",pod="a"}'
+        values: '_x4031 2x269'
+    alert_rule_test:
+      - eval_time: 20160m
+        alertname: NodeRelayNodeBehind
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: old}, exp_annotations: {summary: "Node old has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node old has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}]
+      - eval_time: 20190m
+        alertname: NodeRelayNodeBehind
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: old}, exp_annotations: {summary: "Node old has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node old has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}, {exp_labels: {severity: warning, namespace: prod, node: new}, exp_annotations: {summary: "Node new has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node new has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}]
+      - eval_time: 20600m
+        alertname: NodeRelayNodeBehind
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: new}, exp_annotations: {summary: "Node new has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node new has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}]
+      - eval_time: 20160m
+        alertname: NodeRelayVehiclesWaiting
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: acme, why: signature}, exp_annotations: {summary: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting", description: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting"}}]
+      - eval_time: 20260m
+        alertname: NodeRelayVehiclesWaiting
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: acme, why: signature}, exp_annotations: {summary: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting", description: "Node acme takes data, but not that of 1 vehicles. It says: signature. The relay's log names them.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting"}}, {exp_labels: {severity: warning, namespace: prod, node: acme, why: unavailable}, exp_annotations: {summary: "Node acme takes data, but not that of 1 vehicles. It says: unavailable. The relay's log names them.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting", description: "Node acme takes data, but not that of 1 vehicles. It says: unavailable. The relay's log names them.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting"}}]
+      - eval_time: 20160m
+        alertname: NodeRelayNodeUnlisted
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: one}, exp_annotations: {summary: "Node one is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted", description: "Node one is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"}}]
+      - eval_time: 20260m
+        alertname: NodeRelayNodeUnlisted
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: one}, exp_annotations: {summary: "Node one is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted", description: "Node one is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"}}, {exp_labels: {severity: warning, namespace: prod, node: two}, exp_annotations: {summary: "Node two is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted", description: "Node two is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"}}]
+      - eval_time: 20600m
+        alertname: NodeRelayNodeUnlisted
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod, node: two}, exp_annotations: {summary: "Node two is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted", description: "Node two is not on node-control's list, and 2 vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted"}}]
+  # After an outage 100 nodes are behind at once: one alert, as Discord refuses a message with so many. Then 15 are left, an alert each.
+  - interval: 1m
+    input_series:
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n001",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n002",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n003",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n004",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n005",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n006",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n007",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n008",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n009",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n010",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n011",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n012",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n013",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n014",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n015",pod="a"}'
+        values: '7200x100'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n016",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n017",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n018",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n019",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n020",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n021",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n022",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n023",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n024",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n025",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n026",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n027",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n028",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n029",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n030",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n031",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n032",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n033",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n034",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n035",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n036",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n037",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n038",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n039",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n040",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n041",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n042",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n043",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n044",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n045",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n046",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n047",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n048",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n049",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n050",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n051",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n052",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n053",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n054",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n055",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n056",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n057",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n058",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n059",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n060",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n061",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n062",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n063",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n064",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n065",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n066",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n067",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n068",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n069",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n070",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n071",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n072",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n073",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n074",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n075",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n076",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n077",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n078",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n079",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n080",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n081",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n082",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n083",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n084",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n085",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n086",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n087",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n088",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n089",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n090",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n091",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n092",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n093",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n094",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n095",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n096",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n097",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n098",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n099",pod="a"}'
+        values: '7200x40 0x60'
+      - series: 'node_relay_oldest_unsent_seconds{namespace="prod",node="n100",pod="a"}'
+        values: '7200x40 0x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: NodeRelayNodeBehind
+        exp_alerts: [{exp_labels: {severity: warning, namespace: prod}, exp_annotations: {summary: "100 nodes have not taken data for over an hour.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "100 nodes have not taken data for over an hour.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}]
+      - eval_time: 90m
+        alertname: NodeRelayNodeBehind
+        exp_alerts:
+          - {exp_labels: {severity: warning, namespace: prod, node: n001}, exp_annotations: {summary: "Node n001 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n001 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n002}, exp_annotations: {summary: "Node n002 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n002 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n003}, exp_annotations: {summary: "Node n003 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n003 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n004}, exp_annotations: {summary: "Node n004 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n004 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n005}, exp_annotations: {summary: "Node n005 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n005 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n006}, exp_annotations: {summary: "Node n006 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n006 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n007}, exp_annotations: {summary: "Node n007 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n007 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n008}, exp_annotations: {summary: "Node n008 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n008 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n009}, exp_annotations: {summary: "Node n009 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n009 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n010}, exp_annotations: {summary: "Node n010 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n010 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n011}, exp_annotations: {summary: "Node n011 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n011 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n012}, exp_annotations: {summary: "Node n012 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n012 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n013}, exp_annotations: {summary: "Node n013 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n013 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n014}, exp_annotations: {summary: "Node n014 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n014 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}
+          - {exp_labels: {severity: warning, namespace: prod, node: n015}, exp_annotations: {summary: "Node n015 has not taken data for 2h 0m 0s.", runbook_url: "https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind", description: "Node n015 has not taken data for 2h 0m 0s.\nhttps://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind"}}

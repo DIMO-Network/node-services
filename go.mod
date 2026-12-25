@@ -1,6 +1,6 @@
 module github.com/DIMO-Network/node-services
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cloud.google.com/go/storage v1.72.0
@@ -54,6 +54,10 @@ require (
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/nats v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
+	github.com/twmb/franz-go v1.22.5
+	github.com/twmb/franz-go/pkg/kadm v1.20.1
+	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261223045904-d440928ec96b
+	github.com/twmb/franz-go/pkg/kmsg v1.15.3
 	github.com/uber/h3-go/v4 v4.6.0
 	github.com/vektah/gqlparser/v2 v2.5.66
 	go.uber.org/mock v0.6.0

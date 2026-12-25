@@ -90,8 +90,8 @@ func openSortTestLake(t *testing.T, ctx context.Context) (*Lake, string) {
 // both PARTITIONED BY and SORTED BY (duckdb/ducklake#1894; 1.5.4 wrote these
 // sorted). Pre-sorting the bundle in Go does not help: the partitioned writer
 // interleaves rows itself. Until upstream fixes it, the steady-state guarantee
-// is TestMaintain_RestoresSubjectOrder: one maintenance cycle (merge_adjacent_files)
-// rewrites the files sorted. Remove the Skip once #1894 ships.
+// is TestMaintain_RestoresSubjectOrder: the merge (merge_adjacent_files) rewrites the
+// files sorted. Remove the Skip once #1894 ships.
 func TestWriter_FilesSortedBySubject(t *testing.T) {
 	t.Skip("duckdb/ducklake#1894: partitioned+sorted inserts write unsorted files on DuckDB 2.0.x; covered after maintenance by TestMaintain_RestoresSubjectOrder")
 	t.Parallel()
@@ -105,10 +105,10 @@ func TestWriter_FilesSortedBySubject(t *testing.T) {
 	}
 }
 
-// TestMaintain_RestoresSubjectOrder pins the steady state: after one maintenance
-// cycle every live raw_events file is in (subject, "time") order, whatever order
-// the inserts left them in. This bounds the duckdb/ducklake#1894 regression to
-// one LAKE_MAINTENANCE_INTERVAL of fresh data.
+// TestMaintain_RestoresSubjectOrder pins the steady state: once the day is merged every
+// live raw_events file is in (subject, "time") order, whatever order the inserts left
+// them in. This bounds the duckdb/ducklake#1894 regression to the files of the last
+// four hours (mergePasses).
 func TestMaintain_RestoresSubjectOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -116,6 +116,7 @@ func TestMaintain_RestoresSubjectOrder(t *testing.T) {
 	writeInterleavedBundles(t, ctx, l, 4, 20000)
 
 	m := NewMaintainer(l, MaintConfig{FileCleanupGrace: -1}, zerolog.Nop())
+	m.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
 	require.NoError(t, m.Cycle(ctx))
 
 	inv := rawEventFileInversions(t, ctx, l, dataDir)

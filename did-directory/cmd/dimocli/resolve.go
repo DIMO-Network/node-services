@@ -6,8 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 func runResolve(args []string) {
@@ -22,8 +20,7 @@ func runResolve(args []string) {
 
 	didStr := fs.Arg(0)
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	doc, err := c.Resolve(context.Background(), didStr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error resolving DID: %v\n", err)

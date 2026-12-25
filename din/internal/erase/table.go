@@ -31,9 +31,10 @@ const (
 
 	// filesDDL holds the data/delete file paths a subject's rewrite replaced:
 	// physical deletion is done once none is left in the catalog. Each car
-	// runs its own rewrite, but one path may still be stored for several
-	// subjects: every rewrite also records all files already ended or
-	// scheduled for deletion lake-wide.
+	// runs its own rewrite, but one path may be stored for several subjects:
+	// every rewrite also records all files of the erased tables that had ended
+	// by then. Files already scheduled for deletion aren't recorded:
+	// lake.FilesReleased waits for them by their time.
 	filesDDL = `CREATE TABLE IF NOT EXISTS meta.din_erasure_files (
 	subject VARCHAR,
 	path VARCHAR)`

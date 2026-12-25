@@ -66,6 +66,9 @@ type ConnectionConfig struct {
 	RateLimitBurst int
 	// OnRateLimited counts a request the rate limit refused. May be nil.
 	OnRateLimited func()
+	// AllowedRelays, when not empty, are the only relay DIDs this port takes
+	// events from; any other certificate is refused before its body is read.
+	AllowedRelays []string
 	// BodyBudget bounds the request-body bytes in flight on this listener; it
 	// is not shared with the documents listener. Key its per-source cap on
 	// CertSourceKey (the relay DID). Nil disables it.
@@ -157,7 +160,7 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 			cfg.OnRateLimited()
 		}
 	}
-	h := certSourceHandler(handler)
+	h := certSourceHandler(cfg.AllowedRelays, handler)
 	h = tlsTelemetryHandler(h)
 	h = maxBytesMiddleware(cfg.MaxBodyBytes)(h)
 	h = cfg.BodyBudget.Middleware(cfg.MaxBodyBytes)(h)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
+	"github.com/DIMO-Network/node-services/internal/ingest"
 	"github.com/google/uuid"
 )
 
@@ -24,7 +25,8 @@ import (
 // --machine-key the producer is a machine with a did:key of its own, which
 // signs too; the key file is created if it does not exist. Otherwise
 // --producer is whatever the source calls the machine (an IMEI, a serial).
-// --data goes into the event verbatim, since the signatures cover its bytes.
+// --data goes into the event verbatim, since the signatures cover its bytes. To
+// verify them later from dq's answer, give it without white space.
 func runEvent(args []string) {
 	fs := flag.NewFlagSet("event", flag.ExitOnError)
 	didFlag := fs.String("did", "", "the source's DID (its key must be in the keystore)")
@@ -34,7 +36,7 @@ func runEvent(args []string) {
 	ceType := fs.String("type", "dimo.status", "CloudEvent type")
 	dataVersion := fs.String("dataversion", "default/v1.0", "CloudEvent dataversion")
 	data := fs.String("data", "", "the event's data, JSON")
-	at := fs.String("time", "", "the event's time, RFC 3339 (default: now)")
+	at := fs.String("time", "", "the event's time, RFC 3339, cut to milliseconds as din stores it (default: now)")
 	fs.Parse(args)
 
 	if *didFlag == "" || *subject == "" || *data == "" || (*producer == "") == (*machineKey == "") {
@@ -88,7 +90,7 @@ func signedEvent(source, subject, producer, machineKey, ceType, dataVersion, dat
 
 	h := provenance.Header{
 		ID: uuid.NewString(), Source: source, Producer: producer, Subject: subject,
-		Type: ceType, Time: when, DataVersion: dataVersion, DataContentType: "application/json",
+		Type: ceType, Time: ingest.StoredTime(when), DataVersion: dataVersion, DataContentType: "application/json",
 	}
 	event := map[string]any{
 		"specversion": "1.0", "id": h.ID, "source": h.Source, "producer": h.Producer,

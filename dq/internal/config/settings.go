@@ -110,6 +110,9 @@ type Settings struct {
 	S3AWSRegion          string `yaml:"S3_AWS_REGION"`
 	S3AWSAccessKeyID     string `yaml:"S3_AWS_ACCESS_KEY_ID"`
 	S3AWSSecretAccessKey string `yaml:"S3_AWS_SECRET_ACCESS_KEY"`
+	// S3KMSKeyID is the ARN of the KMS key for the files that the materializer writes
+	// (S3 SSE-KMS), as din's setting of that name. Empty leaves the bucket's default.
+	S3KMSKeyID string `yaml:"S3_KMS_KEY_ID"`
 	// S3Endpoint is a custom endpoint (full URL, e.g. "http://minio:9000") for the
 	// aws-sdk S3 client that handles blob presign/download and the materializer blob
 	// GET. Empty uses AWS's default region-based resolution. Set it (path-style is
@@ -206,8 +209,9 @@ type Settings struct {
 	// MaterializerRawTypesInterval is a Go duration: how often the materializer
 	// fully rebuilds lake.raw_types_latest, the rollup that serves
 	// availableCloudEventTypes (dq#40). Each rebuild is one whole-table pass over
-	// lake.raw_events (~4.5 s), so the interval trades S3 scan traffic against
-	// type-summary staleness. Empty uses the default (15m). Materializer-only.
+	// lake.raw_events, so the interval trades S3 scan traffic against type-summary
+	// staleness. Empty uses the default (15m). A rebuild that takes more than 1/20 of
+	// it makes the next one wait 20 times as long as it took. Materializer-only.
 	MaterializerRawTypesInterval string `yaml:"MATERIALIZER_RAW_TYPES_INTERVAL"`
 	// MaterializerStallTimeout is a Go duration: a materializer loop iteration
 	// (pass plus flush, prune, raw-types, erase, daily refresh) running longer
@@ -251,12 +255,11 @@ type Settings struct {
 	LakeDecodedRetention string `yaml:"LAKE_DECODED_RETENTION"`
 	// LakeDecodedPartitionGrain is the time grain lake.signals and lake.events
 	// are partitioned by under subject_bucket: "day" (empty means day) or
-	// "month" (node-services #15). Month cuts the file count ~30x and suits a
-	// small node; day keeps the insert dedup probe and the daily rollup fold
-	// reading one day, which a large node needs (see
-	// materializer.PartitionGrain). Changing it on an existing catalog issues
-	// one ALTER per table at the next materializer boot; files already written
-	// keep their layout. Materializer-only.
+	// "month" (node-services #15). Month cuts the file count ~30x, and with it
+	// what every read costs the catalog; it needs a din that merges a finished
+	// day only once (see materializer.PartitionGrain). Changing it on an
+	// existing catalog issues one ALTER per table at the next materializer boot;
+	// files already written keep their layout. Materializer-only.
 	LakeDecodedPartitionGrain string `yaml:"LAKE_DECODED_PARTITION_GRAIN"`
 	// LakeRebuildRollupOnBoot, when true, rebuilds lake.signals_latest from the
 	// full base on materializer startup before the normal loop (RecomputeRollup) —
@@ -488,6 +491,9 @@ func (s *Settings) Validate() error {
 	}
 	if s.DIMORegistryChainID == 0 {
 		return fmt.Errorf("DIMO_REGISTRY_CHAIN_ID must be non-zero (missing or malformed env?)")
+	}
+	if k := s.S3KMSKeyID; k != "" && (!strings.HasPrefix(k, "arn:") || !strings.Contains(k, ":kms:")) {
+		return fmt.Errorf("S3_KMS_KEY_ID must be a KMS key ARN (arn:aws:kms:...), got %q", k)
 	}
 	if s.BlobEncryptionKey != "" {
 		// Fail fast on a malformed key rather than 500ing on the first blob read.

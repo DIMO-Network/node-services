@@ -1,0 +1,42 @@
+{
+  "address": "0.0.0.0:9000",
+  "authority": {
+    "claims": {
+      "defaultHostSSHCertDuration": "5m",
+      "defaultTLSCertDuration": "720h",
+      "defaultUserSSHCertDuration": "5m",
+      "disableRenewal": true,
+      "maxHostSSHCertDuration": "5m",
+      "maxTLSCertDuration": "87660h",
+      "maxUserSSHCertDuration": "5m",
+      "minHostSSHCertDuration": "5m",
+      "minTLSCertDuration": "5m",
+      "minUserSSHCertDuration": "5m"
+    },
+    "disableIssuedAtCheck": true,
+    "enableAdmin": false
+  },
+  "crl": {
+    "enabled": true,
+    "generateOnRevoke": true
+  },
+  "crt": "/home/step/certs/intermediate_ca.crt",
+  "db": {
+    "dataSource": "/home/step/db",
+    "type": "badgerv2"
+  },
+  "logger": {
+    "format": "json"
+  },
+  "root": "/home/step/certs/root_ca.crt",
+  "tls": {
+    "cipherSuites": [
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_AES_128_GCM_SHA256"
+    ],
+    "maxVersion": 1.3,
+    "minVersion": 1.2,
+    "renegotiation": false
+  }
+}

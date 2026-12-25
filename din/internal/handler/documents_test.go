@@ -49,9 +49,7 @@ type docsFixture struct {
 func newDocsFixture(t *testing.T) *docsFixture {
 	t.Helper()
 	d := dt.NewDauth(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	checker, err := documents.New(ctx, documents.Config{
+	checker, err := documents.New(documents.Config{
 		IssuerURL: d.Issuer, JWKSURL: d.JWKSURL, Audience: "din", Logger: zerolog.Nop(),
 	})
 	if err != nil {

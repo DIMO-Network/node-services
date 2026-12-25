@@ -9,16 +9,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
+	"github.com/DIMO-Network/node-services/internal/jwks"
+	"github.com/DIMO-Network/node-services/internal/publicdial"
 	"github.com/rs/zerolog"
 )
 
@@ -37,8 +41,8 @@ var ErrUnavailable = errors.New("authentication temporarily unavailable")
 // tests and a later service-to-service scheme can supply their own.
 type Authenticator interface {
 	// Authenticate returns the identity behind the request's credentials,
-	// ErrUnauthenticated when they are missing or bad, or ErrUnavailable when
-	// they could not be checked right now.
+	// ErrUnauthenticated when they are missing or bad, ErrUnavailable when
+	// they could not be checked right now, or what cred.Admit refused it with.
 	Authenticate(ctx context.Context, cred Credentials) (Identity, error)
 }
 
@@ -51,6 +55,14 @@ type Credentials struct {
 	// Path is the request path; the proof's htu is this host's public URL
 	// (the audience) followed by it.
 	Path string
+	// Admit, when set, is asked about the caller once its credentials check
+	// out, before anything is written down for the request. Its error refuses
+	// the request, and Authenticate returns it as it is.
+	Admit func(Identity) error
+	// TakesBack, when set, is asked about a caller that holds as many live proofs
+	// as it may: is all the request does to take access back? Then it is let
+	// through, as often again as the caller may do anything else.
+	TakesBack func(Identity) (bool, error)
 }
 
 // Identity is an authenticated caller: its DID and the scopes its token
@@ -58,6 +70,9 @@ type Credentials struct {
 type Identity struct {
 	DID    string
 	Scopes []string
+	// Node is the registration's node id when a registered issuer signed the
+	// token, "" for this host's own issuer.
+	Node string
 }
 
 // ErrRateLimited is returned for a caller holding as many live proofs as it
@@ -76,10 +91,16 @@ const tokenLeeway = time.Minute
 // member signed in with for some other service from writing records here as
 // them: dauth issues one kind of identity token to every relying party, and
 // aud is the only thing in it that says which.
+//
+// It holds one static issuer, from the host's config, and with UseRegistry
+// also accepts the issuers registered there: customer nodes' dauths. The
+// token's iss picks the key set, and a registered issuer's token is good only
+// for the DIDs its registration names.
 type JWKSAuthenticator struct {
+	*jwks.Set // the static issuer's keys
+
 	issuer   string
 	audience string
-	fetch    func(ctx context.Context) ([]byte, error)
 	// proofs checks each DPoP proof; it keeps no replay cache of its own.
 	// replay remembers the accepted ones, perSubject bounds one caller's live
 	// proofs there, and unlimited are the callers it does not bound.
@@ -87,20 +108,31 @@ type JWKSAuthenticator struct {
 	replay     store.ProofStore
 	perSubject int
 	unlimited  map[string]bool
-	// now is the clock the refresh schedule runs on; nil means time.Now.
-	now func() time.Time
 
-	mu   sync.Mutex
-	keys map[string]*rsa.PublicKey
-	// attemptedAt is when the key set was last fetched or tried: a failed
-	// fetch counts, so a dauth outage costs one fetch per interval, not one per
-	// request.
-	attemptedAt time.Time
-	// refreshing is closed when the fetch in flight ends; nil when none is.
-	// refreshingAll says it was started because the whole set was due, so even
-	// requests whose kid is known wait for it.
-	refreshing    chan struct{}
-	refreshingAll bool
+	// registry holds the registered issuers; nil means none.
+	registry *IssuerRegistry
+	// remote holds a key set per registered issuer that has been used, keyed by
+	// its DauthIssuer. Only a registered iss makes an entry, so writes to the
+	// registry bound it, not requests.
+	remoteMu sync.Mutex
+	remote   map[string]*remoteCache
+	// newRemoteFetch builds the fetch for a registered JWKS URL; tests replace it.
+	newRemoteFetch func(jwksURL string) func(ctx context.Context) ([]byte, error)
+}
+
+// remoteCache is a registered issuer's key set and the registration it was
+// fetched for.
+type remoteCache struct {
+	reg store.IssuerRegistration
+	*jwks.Set
+}
+
+// isFor reports whether the key set belongs to reg. UpdatedAt is when a
+// registration last became another, so a node removed and registered again is
+// another one even on a replica that never saw it gone, and one that is only
+// registered again as it is stays the same.
+func (rc *remoteCache) isFor(reg store.IssuerRegistration) bool {
+	return rc.reg.NodeID == reg.NodeID && rc.reg.JWKSURL == reg.JWKSURL && rc.reg.UpdatedAt.Equal(reg.UpdatedAt)
 }
 
 // The key set is fetched again every jwksTTL whatever the requests name, so a
@@ -122,18 +154,23 @@ func NewJWKSAuthenticator(jwksJSON []byte, issuer, audience string) (*JWKSAuthen
 	if issuer == "" || audience == "" {
 		return nil, errors.New("an identity token issuer and audience are both required")
 	}
-	keys, err := parseJWKS(jwksJSON)
+	keys, err := jwks.Parse(jwksJSON)
 	if err != nil {
 		return nil, err
 	}
 	return &JWKSAuthenticator{
-		issuer: issuer, audience: normalHostURL(audience), keys: keys, attemptedAt: time.Now(),
+		Set: &jwks.Set{
+			Keys: keys, AttemptedAt: time.Now(),
+			TTL: jwksTTL, Interval: jwksRefreshInterval, Timeout: jwksFetchTimeout,
+		},
+		issuer: issuer, audience: normalHostURL(audience),
 		// A Verifier built this way holds no replay cache: replay is what
 		// remembers proofs, per process here and across replicas once the host
 		// gives it the database (UseProofStore).
 		proofs:     &dpop.Verifier{MaxAge: proofMaxAge, Skew: proofSkew},
 		replay:     store.NewMemoryProofs(store.DefaultMaxProofs),
 		perSubject: DefaultProofsPerSubject,
+		remote:     map[string]*remoteCache{}, newRemoteFetch: remoteJWKSFetch,
 	}, nil
 }
 
@@ -145,8 +182,9 @@ const (
 )
 
 // DefaultProofsPerSubject bounds how many live proofs one caller may hold: a
-// proof lives six minutes, so this is about 28 requests a second, sustained.
-const DefaultProofsPerSubject = 10_000
+// proof lives six minutes, so this is about 41 requests a second, sustained. It
+// may hold as many again for requests that only take access back.
+const DefaultProofsPerSubject = 15_000
 
 // UseProofStore makes ps where accepted proofs are remembered: the host's
 // Postgres store, so a proof one replica accepted is refused by the others.
@@ -160,26 +198,18 @@ func (a *JWKSAuthenticator) UseProofStore(ps store.ProofStore, perSubject int, u
 	}
 }
 
+// UseRegistry makes the authenticator also accept tokens from the issuers r
+// holds. It is called before the host serves.
+func (a *JWKSAuthenticator) UseRegistry(r *IssuerRegistry) {
+	a.registry = r
+	r.notifyReload(a.dropRemoved)
+}
+
 // NewJWKSAuthenticatorFromURL fetches the key set from url now, again every
 // five minutes so removed keys drop, and on a key id it does not hold at most
 // once a minute. Every fetch gives up after five seconds.
 func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience string) (*JWKSAuthenticator, error) {
-	client := &http.Client{Timeout: jwksFetchTimeout}
-	fetch := func(ctx context.Context) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("fetch JWKS: %s", resp.Status)
-		}
-		return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	}
+	fetch := jwks.Fetch(&http.Client{Timeout: jwksFetchTimeout}, url, maxJWKSBytes)
 	body, err := fetch(ctx)
 	if err != nil {
 		return nil, err
@@ -188,110 +218,157 @@ func NewJWKSAuthenticatorFromURL(ctx context.Context, url, issuer, audience stri
 	if err != nil {
 		return nil, err
 	}
-	a.fetch = fetch
+	a.Fetch = fetch
 	return a, nil
 }
 
-func parseJWKS(data []byte) (map[string]*rsa.PublicKey, error) {
-	var set struct {
-		Keys []struct {
-			Kty string `json:"kty"`
-			Kid string `json:"kid"`
-			Use string `json:"use"`
-			N   string `json:"n"`
-			E   string `json:"e"`
-		} `json:"keys"`
+// remoteJWKSFetch is the fetch for a registered issuer's key set.
+func remoteJWKSFetch(jwksURL string) func(ctx context.Context) ([]byte, error) {
+	return fetchRemoteJWKS(remoteJWKSClient(publicdial.Control), jwksURL)
+}
+
+func fetchRemoteJWKS(client *http.Client, jwksURL string) func(ctx context.Context) ([]byte, error) {
+	return jwks.Fetch(client, jwksURL, maxRemoteJWKSBytes)
+}
+
+// remoteJWKSClient is the HTTP client for registered issuers' key sets. A
+// customer controls where those hosts resolve and what they answer, so it
+// connects only to addresses control allows, checked on the address dialled so
+// a changed DNS answer gains nothing; it uses no proxy, which would dial for
+// it; and it follows no redirect. Certificates are checked against the system
+// roots. Connections are not kept: a set is fetched every few minutes at most.
+func remoteJWKSClient(control func(network, address string, c syscall.RawConn) error) *http.Client {
+	return &http.Client{
+		Timeout: jwksFetchTimeout,
+		Transport: &http.Transport{
+			Proxy:             nil,
+			DialContext:       (&net.Dialer{Timeout: jwksFetchTimeout, Control: control}).DialContext,
+			ForceAttemptHTTP2: true,
+			DisableKeepAlives: true,
+			// Go's default is 10 MB.
+			MaxResponseHeaderBytes: maxRemoteHeaderBytes,
+		},
+		// The redirect itself is then the answer, refused for its status.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	if err := json.Unmarshal(data, &set); err != nil {
-		return nil, fmt.Errorf("parse JWKS: %w", err)
+}
+
+// Limits on a registered issuer's key set. A customer writes it, and every
+// token from that customer is verified against it: a huge modulus or exponent
+// would make each check as expensive as they like. dauth signs with 2048-bit
+// keys or larger, and publishes one or two. The static issuer's set is this
+// host's own config and is not held to these.
+const (
+	minRemoteRSABits      = 2048
+	maxRemoteRSABits      = 4096
+	maxRemoteExponentBits = 31 // so it is at most 2^31-1, and fits an int
+	maxRemoteKeys         = 16
+	// maxRemoteJWKSBytes is several times what 16 keys take. A set is parsed
+	// whole before its keys are counted, and small entries take far more memory
+	// than bytes.
+	maxRemoteJWKSBytes = 64 << 10
+	// maxRemoteHeaderBytes bounds the headers it comes with.
+	maxRemoteHeaderBytes = 16 << 10
+)
+
+// maxJWKSBytes bounds the static issuer's set.
+const maxJWKSBytes = 1 << 20
+
+// remoteKey reads k within the limits.
+func remoteKey(k jwks.Key) (*rsa.PublicKey, error) {
+	nb, err := base64.RawURLEncoding.DecodeString(k.N)
+	if err != nil {
+		return nil, fmt.Errorf("n: %w", err)
+	}
+	n := new(big.Int).SetBytes(nb)
+	if bits := n.BitLen(); bits < minRemoteRSABits || bits > maxRemoteRSABits {
+		return nil, fmt.Errorf("the modulus has %d bits, not %d to %d", bits, minRemoteRSABits, maxRemoteRSABits)
+	}
+	eb, err := base64.RawURLEncoding.DecodeString(k.E)
+	if err != nil {
+		return nil, fmt.Errorf("e: %w", err)
+	}
+	e := new(big.Int).SetBytes(eb)
+	if e.BitLen() > maxRemoteExponentBits || e.Bit(0) == 0 || e.Int64() < 3 {
+		return nil, errors.New("the exponent is not an odd number from 3 to 2^31-1")
+	}
+	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
+}
+
+// parseRemoteJWKS reads issuer's key set, skipping each key outside the limits
+// and every key past the first maxRemoteKeys usable ones. What it skips is one
+// log line however many there are, and a set is parsed only when it is
+// fetched, at most once a minute, so the issuer cannot flood the log.
+func parseRemoteJWKS(data []byte, issuer string, log zerolog.Logger) (map[string]*rsa.PublicKey, error) {
+	set, err := jwks.Decode(data)
+	if err != nil {
+		return nil, err
 	}
 	keys := map[string]*rsa.PublicKey{}
-	for _, k := range set.Keys {
-		if k.Kty != "RSA" || (k.Use != "" && k.Use != "sig") {
+	skipped, first := 0, error(nil)
+	for i, k := range set {
+		if len(keys) == maxRemoteKeys {
+			skipped += len(set) - i
+			if first == nil {
+				first = fmt.Errorf("more than %d keys", maxRemoteKeys)
+			}
+			break
+		}
+		pub, err := remoteKey(k)
+		if err != nil {
+			skipped++
+			if first == nil {
+				first = err
+			}
 			continue
 		}
-		n, err := base64.RawURLEncoding.DecodeString(k.N)
-		if err != nil {
-			return nil, fmt.Errorf("JWKS key %q: n: %w", k.Kid, err)
-		}
-		e, err := base64.RawURLEncoding.DecodeString(k.E)
-		if err != nil {
-			return nil, fmt.Errorf("JWKS key %q: e: %w", k.Kid, err)
-		}
-		eInt := new(big.Int).SetBytes(e)
-		if !eInt.IsInt64() || eInt.Int64() < 3 {
-			return nil, fmt.Errorf("JWKS key %q: bad exponent", k.Kid)
-		}
-		keys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(eInt.Int64())}
+		keys[k.Kid] = pub
+	}
+	if skipped > 0 {
+		log.Warn().Str("dauth_issuer", logName(issuer)).Int("skipped", skipped).Int("kept", len(keys)).Str("first_reason", logErr(first)).
+			Msg("skipped keys in a registered issuer's JWKS")
 	}
 	if len(keys) == 0 {
-		return nil, errors.New("JWKS holds no RSA signing keys")
+		return nil, errors.New("JWKS holds no usable RSA signing keys")
 	}
 	return keys, nil
 }
 
-func (a *JWKSAuthenticator) clock() time.Time {
-	if a.now != nil {
-		return a.now()
-	}
-	return time.Now()
-}
-
-// key returns the key kid names. When the set is due for a fetch, the request
-// that notices starts one, single-flight, and the request waits for it if its
-// kid is unknown or the whole set was due; a request whose kid is known waits
-// for no fetch an unknown kid started. A failed fetch keeps the keys there
-// were.
-func (a *JWKSAuthenticator) key(ctx context.Context, kid string) (*rsa.PublicKey, bool) {
-	a.mu.Lock()
-	k, ok := a.keys[kid]
-	if a.fetch == nil {
-		a.mu.Unlock()
-		return k, ok
-	}
-	if a.refreshing == nil {
-		now := a.clock()
-		since := now.Sub(a.attemptedAt)
-		all := since >= jwksTTL
-		if all || (!ok && since >= jwksRefreshInterval) {
-			a.refreshing, a.refreshingAll, a.attemptedAt = make(chan struct{}), all, now
-			go a.refresh(a.refreshing)
+// dropRemoved forgets the key sets of issuers that are no longer registered as
+// they were: a node retired because its key leaked must not be trusted under
+// that key again when it is rebuilt at the same address.
+func (a *JWKSAuthenticator) dropRemoved() {
+	a.remoteMu.Lock()
+	defer a.remoteMu.Unlock()
+	for iss, rc := range a.remote {
+		if reg, ok := a.registry.Lookup(iss); !ok || !rc.isFor(reg) {
+			delete(a.remote, iss)
 		}
 	}
-	wait := a.refreshing
-	if wait == nil || (ok && !a.refreshingAll) {
-		a.mu.Unlock()
-		return k, ok
-	}
-	a.mu.Unlock()
-	select {
-	case <-wait:
-	case <-ctx.Done():
-		return nil, false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	k, ok = a.keys[kid]
-	return k, ok
 }
 
-// refresh fetches the key set under its own deadline, detached from the
-// request that started it, and replaces the keys only on success.
-func (a *JWKSAuthenticator) refresh(done chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.Background(), jwksFetchTimeout)
-	defer cancel()
-	body, err := a.fetch(ctx)
-	var keys map[string]*rsa.PublicKey
-	if err == nil {
-		keys, err = parseJWKS(body)
+// remoteFor returns the key set of a registered issuer: an empty one the first
+// time, or after its registration was written again, so the first request waits
+// for a fetch.
+func (a *JWKSAuthenticator) remoteFor(reg store.IssuerRegistration) *jwks.Set {
+	a.remoteMu.Lock()
+	defer a.remoteMu.Unlock()
+	if rc, ok := a.remote[reg.DauthIssuer]; ok && rc.isFor(reg) {
+		return rc.Set
 	}
-	a.mu.Lock()
-	if err == nil {
-		a.keys = keys
-	}
-	a.refreshing, a.refreshingAll = nil, false
-	a.mu.Unlock()
-	close(done)
+	issuer, log := reg.DauthIssuer, a.registry.log
+	rc := &remoteCache{reg: reg, Set: &jwks.Set{
+		TTL: jwksTTL, Interval: jwksRefreshInterval, Timeout: jwksFetchTimeout,
+		Fetch: a.newRemoteFetch(reg.JWKSURL), Now: a.Now,
+		Parse: func(data []byte) (map[string]*rsa.PublicKey, error) { return parseRemoteJWKS(data, issuer, log) },
+		// At most once a minute, as fetches are. Nothing else says why a node's
+		// tokens are refused: to the node it is an unknown signing key.
+		Failed: func(err error) {
+			log.Warn().Str("error", logErr(err)).Str("dauth_issuer", logName(issuer)).Msg("could not fetch a registered issuer's JWKS")
+		},
+	}}
+	a.remote[reg.DauthIssuer] = rc
+	return rc.Set
 }
 
 // Authenticate implements Authenticator.
@@ -316,7 +393,28 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	if err := json.Unmarshal(headerJSON, &header); err != nil || header.Alg != "RS256" {
 		return Identity{}, fmt.Errorf("%w: token must be RS256", ErrUnauthenticated)
 	}
-	pub, ok := a.key(ctx, header.Kid)
+	claimsJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: malformed claims", ErrUnauthenticated)
+	}
+	// iss is read before the signature is checked, only to choose whose keys
+	// must have made it. An iss this host does not know costs no fetch and no
+	// store read, so nobody can make the host call out by naming one.
+	var unverified struct {
+		Iss string `json:"iss"`
+	}
+	if err := json.Unmarshal(claimsJSON, &unverified); err != nil {
+		return Identity{}, fmt.Errorf("%w: malformed claims", ErrUnauthenticated)
+	}
+	keys, reg := a.Set, (*store.IssuerRegistration)(nil)
+	if unverified.Iss != a.issuer {
+		r, ok := a.registry.Lookup(unverified.Iss)
+		if !ok {
+			return Identity{}, fmt.Errorf("%w: unknown issuer", ErrUnauthenticated)
+		}
+		keys, reg = a.remoteFor(r), &r
+	}
+	pub, ok := keys.Key(ctx, header.Kid)
 	if !ok {
 		return Identity{}, fmt.Errorf("%w: unknown signing key", ErrUnauthenticated)
 	}
@@ -324,17 +422,17 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: malformed signature", ErrUnauthenticated)
 	}
+	// An RSA signature is exactly as long as its modulus; anything else is
+	// refused before any arithmetic.
+	if len(sig) != pub.Size() {
+		return Identity{}, fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
+	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
 		return Identity{}, fmt.Errorf("%w: invalid signature", ErrUnauthenticated)
 	}
 
-	claimsJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return Identity{}, fmt.Errorf("%w: malformed claims", ErrUnauthenticated)
-	}
 	var claims struct {
-		Iss   string                 `json:"iss"`
 		Sub   string                 `json:"sub"`
 		Aud   json.RawMessage        `json:"aud"`
 		Exp   int64                  `json:"exp"`
@@ -352,14 +450,15 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	if claims.Nbf != 0 && now.Before(time.Unix(claims.Nbf, 0).Add(-tokenLeeway)) {
 		return Identity{}, fmt.Errorf("%w: token not yet valid", ErrUnauthenticated)
 	}
-	if claims.Iss != a.issuer {
-		return Identity{}, fmt.Errorf("%w: wrong issuer", ErrUnauthenticated)
-	}
 	if !audienceContains(claims.Aud, a.audience) {
 		return Identity{}, fmt.Errorf("%w: token is not for this host (aud)", ErrUnauthenticated)
 	}
 	if !strings.HasPrefix(claims.Sub, "did:") || len(claims.Sub) == len("did:") {
 		return Identity{}, fmt.Errorf("%w: sub must be a DID", ErrUnauthenticated)
+	}
+	// A node's dauth speaks for that node's own services, and for nobody else.
+	if reg != nil && !slices.Contains(reg.IssuerDIDs, claims.Sub) {
+		return Identity{}, fmt.Errorf("%w: sub is not registered for this issuer", ErrUnauthenticated)
 	}
 	scopes, err := identity.ParseScope(claims.Scope)
 	if err != nil {
@@ -387,26 +486,53 @@ func (a *JWKSAuthenticator) Authenticate(ctx context.Context, cred Credentials) 
 	if jkt != claims.Cnf.JKT {
 		return Identity{}, fmt.Errorf("%w: the DPoP proof is not from the key the token is bound to", ErrUnauthenticated)
 	}
-	if err := a.remember(ctx, cred.Proof, jkt, claims.Sub); err != nil {
+	id := Identity{DID: claims.Sub, Scopes: scopes}
+	subject, limit := claims.Sub, a.perSubject
+	switch {
+	case reg != nil:
+		// Every node's dauth is the same DID, so its budget is counted per node,
+		// and a registered issuer is always bounded.
+		id.Node = reg.NodeID
+		subject = reg.NodeID + " " + claims.Sub
+	case a.unlimited[claims.Sub]:
+		limit = 0
+	}
+	if cred.Admit != nil {
+		if err := cred.Admit(id); err != nil {
+			return Identity{}, err
+		}
+	}
+	err = a.remember(ctx, cred.Proof, jkt, subject, limit)
+	if errors.Is(err, ErrRateLimited) && cred.TakesBack != nil {
+		back, asked := cred.TakesBack(id)
+		if asked != nil {
+			return Identity{}, fmt.Errorf("%w: %v", ErrUnavailable, asked)
+		}
+		if back {
+			err = a.remember(ctx, cred.Proof, jkt, takesBackShare+subject, limit)
+		}
+	}
+	if err != nil {
 		return Identity{}, err
 	}
-	return Identity{DID: claims.Sub, Scopes: scopes}, nil
+	return id, nil
 }
+
+// takesBackShare before a subject is its second share, for what takes access back.
+// No subject begins with it: they are a DID, or a node id and a DID.
+const takesBackShare = "takes back: "
 
 // remember records a proof that passed every other check, so it is accepted
 // once. Only an accepted request spends its proof, and a caller over its share
-// is refused alone.
-func (a *JWKSAuthenticator) remember(ctx context.Context, proof, jkt, sub string) error {
+// is refused alone: subject is whose share it counts against, and limit how
+// many live proofs that share is, zero for no limit.
+func (a *JWKSAuthenticator) remember(ctx context.Context, proof, jkt, subject string, limit int) error {
 	jti, err := proofID(proof)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnauthenticated, err)
 	}
-	limit := a.perSubject
-	if a.unlimited[sub] {
-		limit = 0
-	}
 	now := time.Now()
-	err = a.replay.RecordProof(ctx, store.Proof{JKT: jkt, JTI: jti, Subject: sub, Expires: now.Add(proofMaxAge + proofSkew)}, now, limit)
+	err = a.replay.RecordProof(ctx, store.Proof{JKT: jkt, JTI: jti, Subject: subject, Expires: now.Add(proofMaxAge + proofSkew)}, now, limit)
 	switch {
 	case err == nil:
 		return nil

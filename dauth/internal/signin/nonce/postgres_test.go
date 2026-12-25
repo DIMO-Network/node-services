@@ -3,10 +3,10 @@ package nonce
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -15,14 +15,11 @@ import (
 
 // newTestPostgres connects to the database named by TEST_DATABASE_URL (a pgx
 // connection URL, e.g. "postgres://user:pass@localhost:5432/dauth_test?sslmode=disable"),
-// skipping the test when it is unset so CI without a database stays green. Each
-// call starts from an empty table.
+// skipping the test when it is unset (in CI it fails). Each call starts from an
+// empty table.
 func newTestPostgres(t *testing.T) *Postgres {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping Postgres challenge store tests")
-	}
+	dsn := testenv.Need(t, testenv.PostgresURL)
 	ctx := context.Background()
 	db, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
@@ -174,10 +171,7 @@ func TestPostgres_WrongKeyLeavesChallenge(t *testing.T) {
 // a fresh, randomly named schema so the CREATE TABLE IF NOT EXISTS race is
 // real, and every concurrent NewPostgres must succeed.
 func TestPostgres_ConcurrentSchemaBootstrap(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping Postgres challenge store tests")
-	}
+	dsn := testenv.Need(t, testenv.PostgresURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
@@ -258,10 +252,7 @@ func TestPostgres_PerClientCapReplacesOldest(t *testing.T) {
 // A table made before the per-client budget gains its column at startup and
 // keeps its rows.
 func TestPostgres_UpgradesTableWithoutClientColumn(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping Postgres challenge store tests")
-	}
+	dsn := testenv.Need(t, testenv.PostgresURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	admin, err := pgxpool.New(ctx, dsn)
@@ -307,10 +298,7 @@ func TestPostgres_UpgradesTableWithoutClientColumn(t *testing.T) {
 // TABLE would take ACCESS EXCLUSIVE, queued behind every open transaction
 // that has touched the table, with every later query queued behind it).
 func TestPostgres_StartupDoesNotWaitForReaders(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set; skipping Postgres challenge store tests")
-	}
+	dsn := testenv.Need(t, testenv.PostgresURL)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	admin, err := pgxpool.New(ctx, dsn)

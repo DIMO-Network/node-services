@@ -61,7 +61,7 @@ func TestFanoutAndFire_AttemptsAllSiblingsOnBackpressure(t *testing.T) {
 	m := &MetricListener{dispatcher: disp, maxFailureCount: 100}
 
 	err := fanoutAndFire(context.Background(), m, threeWebhooks(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, nil)
 
 	require.Error(t, err, "backpressure must still propagate so the message NAKs")
 	assert.True(t, errors.Is(err, vtnats.ErrBackpressure))
@@ -87,7 +87,7 @@ func TestFanoutAndFire_RedeliverySkipsAlreadyEnqueued(t *testing.T) {
 	// First delivery: A and C enqueue, B hits the full queue -> NAK.
 	ctx1 := vtnats.WithMsgMeta(context.Background(), vtnats.MsgMeta{Stream: "SIG", StreamSeq: 7, NumDelivered: 1})
 	err := fanoutAndFire(ctx1, m, threeWebhooks(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, nil)
 	require.Error(t, err)
 	require.ElementsMatch(t, []string{"A", "B", "C"}, disp.attempted())
 
@@ -108,7 +108,7 @@ func TestFanoutAndFire_RedeliverySkipsAlreadyEnqueued(t *testing.T) {
 	disp.mu.Unlock()
 	ctx2 := vtnats.WithMsgMeta(context.Background(), vtnats.MsgMeta{Stream: "SIG", StreamSeq: 7, NumDelivered: 2})
 	err = fanoutAndFire(ctx2, m, threeWebhooks(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"B"}, disp.attempted(), "redelivery must skip already-enqueued siblings")
 
@@ -119,7 +119,7 @@ func TestFanoutAndFire_RedeliverySkipsAlreadyEnqueued(t *testing.T) {
 	disp.mu.Unlock()
 	ctx3 := vtnats.WithMsgMeta(context.Background(), vtnats.MsgMeta{Stream: "SIG", StreamSeq: 8, NumDelivered: 1})
 	require.NoError(t, fanoutAndFire(ctx3, m, threeWebhooks(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, nil))
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, nil))
 	assert.ElementsMatch(t, []string{"A", "B", "C"}, disp.attempted())
 }
 
@@ -140,7 +140,7 @@ func TestFanoutAndFire_AckedFanoutLeavesRingUnmarked(t *testing.T) {
 
 	ctx := vtnats.WithMsgMeta(context.Background(), vtnats.MsgMeta{Stream: "SIG", StreamSeq: 42, NumDelivered: 1})
 	require.NoError(t, fanoutAndFire(ctx, m, threeWebhooks(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, nil))
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, nil))
 	require.ElementsMatch(t, []string{"A", "B", "C"}, disp.attempted())
 
 	for _, id := range []string{"A", "B", "C"} {
@@ -219,10 +219,10 @@ func fanoutSamples(t *testing.T, m *MetricListener, disp *scriptedDispatcher, me
 	for i, fail := range fails {
 		disp.script(fail...)
 		errs = errors.Join(errs, fanoutAndFire(ctx, m, threeWebhooks(), "did:dimo:veh42",
-			json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, false, scope.forSample(i)))
+			json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, fireResult(nil), okBuild, nil, scope.forSample(i)))
 		attempts[i] = disp.attempted()
 	}
-	scope.finish(m.enqueued, errs)
+	_ = scope.finish(m.enqueued, errs)
 	return attempts
 }
 

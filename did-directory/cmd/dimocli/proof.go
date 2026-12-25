@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/proof"
 )
 
@@ -43,8 +42,7 @@ func runVerifyProof(args []string) {
 	ctx := context.Background()
 	var anchors proof.Anchors
 	if !*noAnchors {
-		c := client.New(*server)
-		c.SetVerbose(isVerbose())
+		c := newDirectory(*server)
 		if anchors, err = proof.DirectoryAnchors(ctx, c, &p); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: anchors from the directory: %v\n", err)
 			os.Exit(1)

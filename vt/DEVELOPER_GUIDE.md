@@ -668,7 +668,7 @@ The failure handling logic implements a circuit breaker pattern:
 3. ✅ Is the webhook in the cache? Check cache refresh logs
 
    - Look for "failed to populate webhook cache" errors
-   - Cache refreshes every 1 minute automatically
+   - Cache refreshes a few seconds after an API change, and every 5 minutes
 
 4. ✅ Does the CEL condition evaluate to true? Test in logs
 
@@ -712,9 +712,9 @@ The failure handling logic implements a circuit breaker pattern:
 
 **Fix:**
 
-1. Update webhook URL: `PUT /v1/webhooks/{webhookId}`
-2. Failure count auto-resets to 0 on successful delivery
-3. Status changes back to `enabled` on success
+1. Mend the endpoint, or give a new one: `PUT /v1/webhooks/{webhookId}` with `targetURL` and `verificationToken`
+2. Switch it on again: `PUT /v1/webhooks/{webhookId}` with `{"status": "enabled"}`. This resets the failure count too
+3. For up to 5 minutes after it became `failed`, until the cache is read again, a delivery that succeeds does it as well. After that nothing is delivered any more
 
 **Code References:**
 
@@ -918,7 +918,7 @@ was removed when it was imported here.
 
 ### 3. Permission Caching
 
-Done: `internal/access` reuses an org host answer for `GRANT_CACHE_TTL` (1m), a refusal for `REFUSAL_CACHE_TTL` (10s) and a failure for `AUTHORIZE_ERROR_CACHE_TTL` (3s), keyed by owner, vehicle and abilities. The cached answer is the grant's time windows, so readings with different timestamps share it.
+Done: `internal/access` reuses an org host answer for `GRANT_CACHE_TTL` (1m), a refusal for `REFUSAL_CACHE_TTL` (5m, and 10s for a subscription request) and a failure for `AUTHORIZE_ERROR_CACHE_TTL` (3s), keyed by owner, vehicle and abilities. The cached answer is the grant's time windows, so readings with different timestamps share it.
 
 ### 4. Credit Tracking
 - tracking and or rate limiting per dev 

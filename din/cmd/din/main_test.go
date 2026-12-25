@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,10 +44,10 @@ func TestMaintConfigFromSettings(t *testing.T) {
 }
 
 func TestEraseConfigFromSettings(t *testing.T) {
-	s := config.Settings{EraseInterval: 45 * time.Second, EraseSettle: 20 * time.Minute, LakeSnapshotKeep: 72 * time.Hour}
+	s := config.Settings{EraseInterval: 45 * time.Second, EraseSettle: 20 * time.Minute, LakeSnapshotKeep: 72 * time.Hour, BlobPrefix: "b/"}
 	got := eraseConfig(s)
-	if got.Interval != s.EraseInterval || got.Settle != s.EraseSettle || got.SnapshotRetention != s.LakeSnapshotKeep {
-		t.Errorf("eraseConfig = %+v, want interval %v settle %v retention %v", got, s.EraseInterval, s.EraseSettle, s.LakeSnapshotKeep)
+	if got.Interval != s.EraseInterval || got.Settle != s.EraseSettle || got.SnapshotRetention != s.LakeSnapshotKeep || got.BlobPrefix != s.BlobPrefix {
+		t.Errorf("eraseConfig = %+v from %+v", got, s)
 	}
 }
 
@@ -306,5 +307,28 @@ func TestServeHTTP_DrainsInFlightRequest(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("serveHTTP never returned")
+	}
+}
+
+// Dropping the relay list here would leave din taking events from any relay the
+// CA certified, with no other sign of it.
+func TestConnectionConfigFromSettings(t *testing.T) {
+	s := config.Settings{
+		ConnectionAddr: "a:1", TLSCertFile: "crt", TLSKeyFile: "key", TLSClientCAFile: "ca", MaxBodyBytes: 7,
+		SourcesRelayDIDs: []string{"did:dimo:relay"}, RateLimitRPS: 1.5, RateLimitBurst: 3,
+	}
+	budget := httpmw.NewBodyBudget(1, nil)
+	got := connectionConfig(s, budget, zerolog.Nop())
+	if got.OnRateLimited == nil {
+		t.Error("a rate-limited request must be counted")
+	}
+	got.OnRateLimited = nil
+	want := server.ConnectionConfig{
+		Addr: "a:1", TLSCertFile: "crt", TLSKeyFile: "key", ClientCAFiles: []string{"ca"}, MaxBodyBytes: 7,
+		AllowedRelays: []string{"did:dimo:relay"}, BodyBudget: budget, RateLimitRPS: 1.5, RateLimitBurst: 3,
+		WriteTimeout: connectionWriteTimeout, Logger: zerolog.Nop(),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("connectionConfig = %+v, want %+v", got, want)
 	}
 }

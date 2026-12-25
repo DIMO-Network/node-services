@@ -83,11 +83,17 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up authorization: %w", err)
 	}
-	accessChecker := access.NewChecker(orgHost, access.Config{
+	answers := access.Config{
 		GrantTTL:   settings.GrantCacheTTL,
 		RefusalTTL: settings.RefusalCacheTTL,
 		ErrorTTL:   settings.AuthorizeErrorCacheTTL,
-	})
+	}
+	accessChecker := access.NewChecker(orgHost.ForReadings(), answers)
+	// The API remembers its answers apart. An answer that a delivery left behind
+	// would come quicker, and tell somebody without a grant that a condition was
+	// met. And a grant made just now counts for it soon.
+	answers.RefusalTTL = access.DefaultRefusalTTL
+	apiChecker := access.NewChecker(orgHost, answers)
 
 	// One SSRF policy for everything that calls developer-supplied URLs:
 	// registration checks, the verification probe and webhook delivery.
@@ -100,6 +106,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 	}
 
 	repo := triggersrepo.NewRepository(store.DBS().Writer.DB)
+	repo.SetMaxConditionBytes(settings.MaxConditionBytesPerOwner)
 	if hexKey := strings.TrimSpace(settings.SigningSecretKeyHex); hexKey != "" {
 		key, err := hex.DecodeString(hexKey)
 		if err != nil {
@@ -110,6 +117,9 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 			return nil, fmt.Errorf("AES-GCM cipher: %w", err)
 		}
 		repo.SetCipher(cipher)
+	}
+	if err := repo.CheckSigningSecrets(ctx); err != nil {
+		return nil, err
 	}
 
 	webhookCache, err := startWebhookCache(ctx, settings, repo)
@@ -178,6 +188,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 				PerHostBurst:         settings.Dispatcher.PerHostBurst,
 				HostBreakerThreshold: settings.Dispatcher.HostBreakerThreshold,
 				BreakerCooldown:      settings.Dispatcher.BreakerCooldown,
+				RecheckAfter:         settings.Dispatcher.RecheckAfter,
 			}, webhookSender, stateStore, auditQ, repo, logger).WithTriggerBreaker(triggerBreaker)
 			// Promote the dispatcher's per-pod limiter to a cluster-shared
 			// one when RATE_LIMIT_BUCKET is configured and reachable. KV
@@ -190,7 +201,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 					dispatcher = dispatcher.WithClusterLimiter(rlKV)
 				}
 			}
-			natsListener = buildListener(settings, accessChecker, repo, webhookCache, stateStore, dispatcher, triggerBreaker)
+			natsListener = buildListener(settings, accessChecker, webhookCache, stateStore, dispatcher, triggerBreaker)
 			// At cutover a brand-new durable defaults to DeliverNew so the
 			// service doesn't replay retained telemetry and fire stale
 			// webhooks; "all" is opt-in for backfill/replay. Ignored once the
@@ -228,7 +239,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		}
 	}
 
-	app, err := CreateFiberApp(logger, repo, webhookCache, accessChecker, urlPolicy, settings, natsClient)
+	app, err := CreateFiberApp(logger, repo, webhookCache, apiChecker, urlPolicy, settings, natsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create fiber app: %w", err)
 	}
@@ -306,53 +317,17 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	if err != nil {
 		return nil, fmt.Errorf("failed to create webhook controller: %w", err)
 	}
-	webhookController.WithAudit(audit)
-	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit)
+	limits := webhook.Limits{Webhooks: settings.MaxWebhooksPerOwner, Subscriptions: settings.MaxSubscriptionsPerOwner, ConditionBytes: settings.MaxConditionBytes}
+	webhookController.WithAudit(audit).WithLimits(limits)
+	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit).WithLimits(limits)
 
-	app.Get("/health", func(c *fiber.Ctx) error {
-		body := fiber.Map{
-			"data": "Server is up and running",
-		}
-		healthy := true
-		// DB ping comes first. Without it a Postgres outage leaves the
-		// pod in service routing webhook creates that will fail at write,
-		// surfacing as 500s instead of a readiness-probe-driven drain.
-		ctx, cancel := context.WithTimeout(c.UserContext(), 2*time.Second)
-		defer cancel()
-		if err := repo.Ping(ctx); err != nil {
-			body["db"] = map[string]any{"healthy": false, "error": err.Error()}
-			healthy = false
-		} else {
-			body["db"] = map[string]any{"healthy": true}
-		}
-		if natsClient != nil {
-			natsHealthy := natsClient.Healthy()
-			streams := natsClient.StreamHealth(ctx)
-			streamsOK := natsHealthy
-			for _, status := range streams {
-				if status != "ok" {
-					streamsOK = false
-				}
-			}
-			body["nats"] = map[string]any{
-				"enabled": true,
-				"healthy": natsHealthy,
-				"streams": streams,
-				"mode":    settings.NATS.Mode,
-			}
-			if !streamsOK {
-				healthy = false
-			}
-		}
-		if !healthy {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(body)
-		}
-		return c.JSON(body)
+	registerHealth(app, logger, func(ctx context.Context) map[string]string {
+		return healthProblems(ctx, repo, natsClient)
 	})
 
 	// Everything below takes a dauth identity token under the DPoP scheme.
 	// The DID it names owns the webhooks it makes.
-	devJWTAuth := app.Use(auth.Middleware(settings))
+	devJWTAuth := app.Use(auth.Middleware(settings, logger))
 	// After auth, so the limit counts per verified caller DID.
 	devJWTAuth.Use(apiRateLimit(settings.APIRateLimitRPS, settings.APIRateLimitBurst))
 	// Webhook CRUD
@@ -414,10 +389,10 @@ func startWebhookCache(ctx context.Context, settings *config.Settings, repo *tri
 // state store for cooldown / previousValue lookups and hands fires off to
 // the supplied dispatcher. State and dispatcher are required for the
 // production path; only the unit test harness passes nil.
-func buildListener(settings *config.Settings, accessChecker triggerevaluator.AccessChecker, repo *triggersrepo.Repository, webhookCache *webhookcache.WebhookCache, state triggerevaluator.StateStore, dispatcher metriclistener.WebhookDispatcher, gate metriclistener.TriggerGate) *metriclistener.MetricListener {
+func buildListener(settings *config.Settings, accessChecker triggerevaluator.AccessChecker, webhookCache *webhookcache.WebhookCache, state triggerevaluator.StateStore, dispatcher metriclistener.WebhookDispatcher, gate metriclistener.TriggerGate) *metriclistener.MetricListener {
 	evaluator := triggerevaluator.NewTriggerEvaluator(accessChecker)
 	if state != nil {
 		evaluator = evaluator.WithStateStore(state)
 	}
-	return metriclistener.NewMetricsListener(webhookCache, repo, evaluator, dispatcher, gate, settings)
+	return metriclistener.NewMetricsListener(webhookCache, evaluator, dispatcher, gate, settings)
 }

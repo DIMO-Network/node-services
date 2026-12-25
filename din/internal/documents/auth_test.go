@@ -1,14 +1,16 @@
 package documents_test
 
 import (
-	"context"
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
@@ -22,9 +24,7 @@ const docsURL = "https://din.example/v2/documents"
 
 func newChecker(t *testing.T, d *dt.Dauth, publicURL string) *documents.Checker {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	c, err := documents.New(ctx, documents.Config{
+	c, err := documents.New(documents.Config{
 		IssuerURL: d.Issuer,
 		JWKSURL:   d.JWKSURL,
 		Audience:  "din",
@@ -230,6 +230,47 @@ func TestAuthenticate_RequestURL(t *testing.T) {
 	})
 }
 
+// din and dauth start together, so din can ask for dauth's keys too early, at its start
+// and for the first request. Documents must work soon after dauth answers.
+func TestAuthenticate_DauthStartsLater(t *testing.T) {
+	d := dt.NewDauth(t)
+	resp, err := http.Get(d.JWKSURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = was })
+	synctest.Test(t, func(t *testing.T) {
+		up := false
+		http.DefaultTransport = roundTrip(func(*http.Request) (*http.Response, error) {
+			if !up {
+				return nil, errors.New("down")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(keys))}, nil
+		})
+		c := newChecker(t, d, "")
+		key := dt.NewKey(t)
+		token := d.Sign(t, d.Claims(key.Thumbprint()))
+		if _, err := c.Authenticate(signed(t, key, docsURL, token)); err == nil {
+			t.Fatal("authenticated without dauth's keys")
+		}
+		up = true
+		time.Sleep(30 * time.Second)
+		if _, err := c.Authenticate(signed(t, key, docsURL, token)); err != nil {
+			t.Fatalf("dauth answers now: %v", err)
+		}
+	})
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestNew_RequiresConfig(t *testing.T) {
 	d := dt.NewDauth(t)
 	for name, cfg := range map[string]documents.Config{
@@ -238,7 +279,7 @@ func TestNew_RequiresConfig(t *testing.T) {
 		"no audience": {IssuerURL: d.Issuer, JWKSURL: d.JWKSURL},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := documents.New(context.Background(), cfg); err == nil {
+			if _, err := documents.New(cfg); err == nil {
 				t.Fatal("New should refuse an incomplete config")
 			}
 		})

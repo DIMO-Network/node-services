@@ -5,7 +5,7 @@
 // registration verification probe and the webhook sender must refuse to reach
 // internal addresses: loopback, RFC 1918, carrier-grade NAT, link-local
 // (including the cloud metadata endpoint 169.254.169.254), unique-local IPv6,
-// and the other special-purpose ranges in blockedPrefixes.
+// and the other special-purpose ranges in internal/publicdial.
 //
 // The real guard is a net.Dialer Control hook. It runs after DNS resolution,
 // on every connection attempt, with the IP actually being dialed. That covers
@@ -22,8 +22,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"syscall"
 	"time"
+
+	"github.com/DIMO-Network/node-services/internal/publicdial"
 )
 
 const (
@@ -40,63 +43,9 @@ var (
 	ErrUnresolvable = errors.New("hostname could not be resolved")
 )
 
-// blockedPrefixes are destination ranges outbound webhook traffic may never
-// reach (unless allowlisted). IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) are
-// unmapped before the check, so the IPv4 entries also cover their mapped forms.
-var blockedPrefixes = mustPrefixes(
-	// IPv4
-	"0.0.0.0/8",          // "this network", incl. 0.0.0.0
-	"10.0.0.0/8",         // RFC 1918
-	"100.64.0.0/10",      // RFC 6598 carrier-grade NAT
-	"127.0.0.0/8",        // loopback
-	"169.254.0.0/16",     // link-local, incl. cloud metadata 169.254.169.254
-	"172.16.0.0/12",      // RFC 1918
-	"192.0.0.0/24",       // IETF protocol assignments
-	"192.0.2.0/24",       // TEST-NET-1
-	"192.88.99.0/24",     // 6to4 relay anycast (deprecated)
-	"192.168.0.0/16",     // RFC 1918
-	"198.18.0.0/15",      // benchmarking
-	"198.51.100.0/24",    // TEST-NET-2
-	"203.0.113.0/24",     // TEST-NET-3
-	"224.0.0.0/4",        // multicast
-	"240.0.0.0/4",        // reserved
-	"255.255.255.255/32", // limited broadcast
-	// IPv6
-	"::/96",          // unspecified, loopback and deprecated IPv4-compatible
-	"64:ff9b::/96",   // NAT64 (embeds an IPv4 address)
-	"64:ff9b:1::/48", // local-use NAT64
-	"100::/64",       // discard-only
-	"2001::/32",      // Teredo (embeds an IPv4 address)
-	"2001:db8::/32",  // documentation
-	"2002::/16",      // 6to4 (embeds an IPv4 address)
-	"fc00::/7",       // unique local
-	"fe80::/10",      // link-local
-	"fec0::/10",      // site-local (deprecated)
-	"ff00::/8",       // multicast
-)
-
-func mustPrefixes(cidrs ...string) []netip.Prefix {
-	out := make([]netip.Prefix, len(cidrs))
-	for i, c := range cidrs {
-		out[i] = netip.MustParsePrefix(c)
-	}
-	return out
-}
-
-// IsBlocked reports whether addr is in a range that webhook traffic must not
-// reach. An invalid address is reported as blocked.
-func IsBlocked(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return true
-	}
-	addr = addr.WithZone("").Unmap()
-	for _, p := range blockedPrefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
-}
+// IsBlocked reports whether webhook traffic must not reach addr (unless
+// allowlisted): it is not on the public internet (publicdial.Public), or invalid.
+func IsBlocked(addr netip.Addr) bool { return !publicdial.Public(addr) }
 
 // Resolver looks up the IP addresses of a host. *net.Resolver implements it.
 type Resolver interface {
@@ -118,7 +67,7 @@ func WithResolver(r Resolver) Option {
 	return func(p *Policy) { p.resolver = r }
 }
 
-// NewPolicy returns a Policy that blocks the ranges in blockedPrefixes except
+// NewPolicy returns a Policy that blocks what IsBlocked does except
 // for the given allowlisted CIDRs (e.g. "10.1.2.0/24"). An empty allowlist,
 // the production default, blocks every internal range.
 func NewPolicy(allowedCIDRs []string, opts ...Option) (*Policy, error) {
@@ -222,6 +171,17 @@ func (p *Policy) Client(timeout time.Duration) *http.Client {
 		Transport:     p.Transport(),
 		CheckRedirect: checkRedirect,
 	}
+}
+
+// WithoutURL returns the reason of an error of http.Client.Do, without the URL that
+// it repeats. The path and query of a webhook's URL are often what lets one call it,
+// and errors go to the log.
+func WithoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 func checkRedirect(req *http.Request, via []*http.Request) error {

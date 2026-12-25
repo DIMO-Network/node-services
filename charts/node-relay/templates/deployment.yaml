@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "node-relay.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-relay.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "node-relay.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/envconfigmap.yaml") . | sha256sum }}
+        {{- range $key, $val := .Values.podAnnotations }}
+        {{ $key }}: {{ $val | toString | quote }}
+        {{- end }}
+      labels:
+        {{- include "node-relay.selectorLabels" . | nindent 8 }}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "node-relay.selectorLabels" . | nindent 14 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Longer than the program's own 15 s: what it holds is delivered or left to the other pod.
+      terminationGracePeriodSeconds: 45
+      serviceAccountName: {{ include "node-relay.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "node-relay.fullname" . }}-config
+            - secretRef:
+                name: {{ include "node-relay.secretName" . }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ include "node-relay.goMemLimit" . | quote }}
+          ports:
+            {{- toYaml .Values.ports | nindent 12 }}
+          # /live touches nothing: restarting the pods brings no database back.
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: mon-http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          # /ready needs the database and one loaded set of links, and never a node.
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: mon-http
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

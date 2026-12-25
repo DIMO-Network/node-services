@@ -153,9 +153,6 @@ func (p *Publisher) PublishOrg(ctx context.Context, org string) error {
 		if err := p.Store.SetPublishedSeq(ctx, org, after); err != nil {
 			return err
 		}
-		if len(commits) < batch {
-			return nil
-		}
 	}
 }
 

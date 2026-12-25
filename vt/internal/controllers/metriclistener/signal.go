@@ -38,8 +38,7 @@ func (m *MetricListener) HandleSignalPayload(ctx context.Context, payload []byte
 			errs = errors.Join(errs, err)
 		}
 	}
-	scope.finish(m.enqueued, errs)
-	return errs
+	return scope.finish(m.enqueued, errs)
 }
 
 // inferSignalValueType returns the value type for payload/CEL when the signal is not in the schema.
@@ -72,7 +71,7 @@ func (m *MetricListener) processSingleSignal(ctx context.Context, sig vss.Signal
 		VehicleDID: vehicleDID,
 		Def:        signalDef,
 		RawData:    rawPayload,
-		// One loader per inbound message: transition triggers in this fanout
+		// One loader per inbound message: an owner's transition triggers in this fanout
 		// share a single signal_history KV read instead of one per webhook
 		// (scale review #5). Strictly per-message — a fresh loader here is
 		// what keeps the memo from ever going stale across messages.
@@ -80,7 +79,7 @@ func (m *MetricListener) processSingleSignal(ctx context.Context, sig vss.Signal
 	}
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
 		m.triggerEvaluator.EvaluateSignalTrigger, m.createSignalPayload,
-		anyReferencesPrevious(webhooks), scope)
+		ownersWithPrevious(webhooks), scope)
 }
 
 func (m *MetricListener) createSignalPayload(trigger *models.Trigger, sigEval *triggerevaluator.SignalEvaluationData) (*cloudevent.CloudEvent[webhook.WebhookPayload], error) {
@@ -95,7 +94,7 @@ func (m *MetricListener) createSignalPayload(trigger *models.Trigger, sigEval *t
 	default:
 		return nil, fmt.Errorf("unsupported signal type: %s", sigEval.Def.ValueType)
 	}
-	payload := m.createWebhookPayload(trigger, sigEval.VehicleDID, sigEval.Signal.ID)
+	payload := m.createWebhookPayload(trigger, sigEval.VehicleDID, sigEval.Signal.ID, sigEval.Signal.Data.Timestamp)
 	payload.Data.Signal = &webhook.SignalData{
 		Name:      sigEval.Signal.Data.Name,
 		Source:    sigEval.Signal.Source,

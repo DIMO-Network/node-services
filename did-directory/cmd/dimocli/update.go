@@ -127,8 +127,7 @@ func runUpdate(args []string) {
 		fatal(err)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	ctx := context.Background()
 
 	// Get the latest CID from audit log.
@@ -139,7 +138,7 @@ func runUpdate(args []string) {
 	}
 
 	// The rotation key signs: from the keystore, or the Turnkey account that holds it.
-	signer, err := resolveSigner(ctx, tk, *didStr, currentOp, purposeUpdate)
+	signer, err := resolveSigner(ctx, c, tk, *didStr, currentOp, purposeUpdate)
 	if err != nil {
 		fatal(err)
 	}

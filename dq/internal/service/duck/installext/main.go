@@ -8,10 +8,10 @@ package main
 import (
 	"database/sql"
 	"flag"
-	"fmt"
 	"log"
 	"strings"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	_ "github.com/duckdb/duckdb-go/v2"
 )
 
@@ -30,22 +30,24 @@ func main() {
 	}
 	defer db.Close() //nolint:errcheck
 
-	if _, err := db.Exec(fmt.Sprintf("SET extension_directory = '%s'", strings.ReplaceAll(*dir, "'", "''"))); err != nil {
-		log.Fatalf("failed to set extension_directory: %v", err)
+	for _, q := range duckext.Setup(*dir) {
+		if _, err := db.Exec(q); err != nil {
+			log.Fatalf("%s: %v", q, err)
+		}
 	}
 
+	var names []string
 	for ext := range strings.SplitSeq(*extensions, ",") {
-		ext = strings.TrimSpace(ext)
-		if ext == "" {
-			continue
+		if ext = strings.TrimSpace(ext); ext != "" {
+			names = append(names, ext)
 		}
-		if _, err := db.Exec("INSTALL " + ext); err != nil {
-			log.Fatalf("failed to install extension %s: %v", ext, err)
-		}
-		// LOAD verifies the downloaded extension is usable on this platform.
-		if _, err := db.Exec("LOAD " + ext); err != nil {
-			log.Fatalf("failed to load extension %s: %v", ext, err)
-		}
-		log.Printf("installed %s into %s", ext, *dir)
 	}
+	// LOAD verifies that a downloaded extension is usable on this platform, and the last
+	// statement that each is the build the tests ran with.
+	for _, q := range duckext.Install(names...) {
+		if _, err := db.Exec(q); err != nil {
+			log.Fatalf("%s: %v", q, err)
+		}
+	}
+	log.Printf("installed %s into %s", strings.Join(names, ", "), *dir)
 }

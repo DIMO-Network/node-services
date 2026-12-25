@@ -12,6 +12,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 )
 
 // AuthorizeRequest is the body of the org host's POST /authorize (plan §3.3).
@@ -61,6 +62,25 @@ func (r *Refusal) Error() string {
 // a 5xx, or a body that does not parse. The exchange answers 502 for these.
 var ErrOrgHost = errors.New("org host unavailable")
 
+// ErrNotAccepted is an ErrOrgHost that answers, but takes no token of this dauth
+// (401): the host has no registration for a customer's node, as it is new or was
+// removed. It says nothing about the caller.
+var ErrNotAccepted = fmt.Errorf("%w: it does not accept this dauth", ErrOrgHost)
+
+// BusyError is the host asking dauth to come back later (httpmw.Busy): an ErrOrgHost that
+// passes on retry. A customer node's dauth shares its node's rate there.
+type BusyError struct {
+	// RetryAfter is the host's Retry-After, in seconds, as
+	// httpmw.ParseRetryAfter reads it.
+	RetryAfter int
+}
+
+func (e *BusyError) Error() string {
+	return fmt.Sprintf("%v: busy, retry after %ds", ErrOrgHost, e.RetryAfter)
+}
+
+func (e *BusyError) Is(target error) bool { return target == ErrOrgHost }
+
 // Authorizer asks the org host whether a caller may exercise a delegation.
 type Authorizer interface {
 	Authorize(ctx context.Context, req AuthorizeRequest) (*Coverage, error)
@@ -79,6 +99,10 @@ type OrgHost struct {
 	// HTTP is the client to send with; nil means http.DefaultClient.
 	HTTP *http.Client
 }
+
+// aboutDauth are the codes of a 403 that refuses dauth's own token, and says
+// nothing about the caller.
+var aboutDauth = map[string]bool{"issuer_scope": true, "insufficient_scope": true}
 
 // Authorize implements Authorizer.
 func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverage, error) {
@@ -115,6 +139,9 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 		return nil, fmt.Errorf("%w: reading response: %v", ErrOrgHost, err)
 	}
 
+	if httpmw.Busy(resp.StatusCode, data) {
+		return nil, &BusyError{RetryAfter: int(httpmw.ParseRetryAfter(resp.Header.Get("Retry-After")) / time.Second)}
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var cov Coverage
@@ -128,10 +155,12 @@ func (h *OrgHost) Authorize(ctx context.Context, req AuthorizeRequest) (*Coverag
 			Code      string   `json:"code"`
 			Suspended []string `json:"suspended"`
 		}
-		if err := json.Unmarshal(data, &body); err != nil || body.Code == "" {
+		if err := json.Unmarshal(data, &body); err != nil || body.Code == "" || aboutDauth[body.Code] {
 			return nil, fmt.Errorf("%w: %s: %s", ErrOrgHost, resp.Status, string(data))
 		}
 		return nil, &Refusal{Status: resp.StatusCode, Code: body.Code, Message: body.Error, Suspended: body.Suspended}
+	case http.StatusUnauthorized:
+		return nil, fmt.Errorf("%w: %s", ErrNotAccepted, string(data))
 	case http.StatusBadRequest:
 		// The caller's request, relayed, did not parse on the host: the caller's
 		// error, not an outage.

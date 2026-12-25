@@ -2,6 +2,8 @@ package triggerstate
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestKey(t *testing.T) {
@@ -26,5 +28,19 @@ func TestSanitize(t *testing.T) {
 		if got := sanitize(in); got != want {
 			t.Errorf("sanitize(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// What was sent to one owner is another's under no name, however alike the two are
+// written, and every key begins with its vehicle.
+func TestSignalMetric(t *testing.T) {
+	t.Parallel()
+	const car, metric = "did:dimo:car", "vss.speed"
+	seen := map[string]string{MetricKey(car, metric): "the record of an older version", MetricKey(car, EventMetric("e.vss.speed")): "an event"}
+	for _, owner := range []string{"", "did:dimo:a:b", "did:dimo:a_b", "did:dimo:a.b", "did:web:x.vss.speed", "did:key:z*>", "did:dimo:A:B"} {
+		key := MetricKey(car, SignalMetric(owner, metric))
+		require.Regexp(t, `^did_dimo_car\.owner\.[0-9a-f]{32}\.vss\.speed$`, key)
+		require.Empty(t, seen[key], owner)
+		seen[key] = "of " + owner
 	}
 }

@@ -7,11 +7,15 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/did"
+	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 	"github.com/DIMO-Network/node-services/vt/tests"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/aarondl/sqlboiler/v4/boil"
@@ -435,11 +439,11 @@ func TestUpdateTrigger(t *testing.T) {
 		require.NotNil(t, trigger)
 
 		// Update the trigger
-		trigger.Status = StatusDisabled
-		trigger.Description.String = "Updated speed alert"
-		trigger.CooldownPeriod = 20
-
-		err = repo.UpdateTrigger(ctx, trigger)
+		err = repo.UpdateTrigger(ctx, trigger.ID, devAddress, func(row *models.Trigger) {
+			row.Status = StatusDisabled
+			row.Description.String = "Updated speed alert"
+			row.CooldownPeriod = 20
+		})
 		require.NoError(t, err)
 
 		// Verify the update
@@ -468,11 +472,10 @@ func TestUpdateTrigger(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, trigger)
 
-		// Create a trigger with a different ID
-		nonExistentTrigger := trigger
-		nonExistentTrigger.ID = uuid.New().String()
-
-		err = repo.UpdateTrigger(ctx, nonExistentTrigger)
+		none := func(*models.Trigger) { t.Error("there is no row to change") }
+		err = repo.UpdateTrigger(ctx, trigger.ID, tests.RandomDID(t), none)
+		assert.ErrorIs(t, err, sql.ErrNoRows, "somebody else's")
+		err = repo.UpdateTrigger(ctx, uuid.New().String(), devAddress, none)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, sql.ErrNoRows)
 	})
@@ -491,13 +494,13 @@ func TestUpdateTrigger(t *testing.T) {
 		require.NotNil(t, trigger)
 
 		// Update multiple fields
-		trigger.Status = StatusDisabled
-		trigger.Description.String = "Updated temperature alert"
-		trigger.CooldownPeriod = 25
-		trigger.Condition = "valueNumber > 35"
-		trigger.TargetURI = "https://example.com/webhook3"
-
-		err = repo.UpdateTrigger(ctx, trigger)
+		err = repo.UpdateTrigger(ctx, trigger.ID, devAddress, func(row *models.Trigger) {
+			row.Status = StatusDisabled
+			row.Description.String = "Updated temperature alert"
+			row.CooldownPeriod = 25
+			row.Condition = "valueNumber > 35"
+			row.TargetURI = "https://example.com/webhook3"
+		})
 		require.NoError(t, err)
 
 		// Verify all updates
@@ -515,6 +518,40 @@ func TestUpdateTrigger(t *testing.T) {
 		assert.Equal(t, trigger.OwnerDid, updatedTrigger.OwnerDid)
 		assert.Equal(t, trigger.Service, updatedTrigger.Service)
 		assert.Equal(t, trigger.MetricName, updatedTrigger.MetricName)
+	})
+
+	t.Run("two at once keep each other's changes", func(t *testing.T) {
+		req := baseReq
+		req.OwnerDID = tests.RandomDID(t)
+		trigger, err := repo.CreateTrigger(ctx, req)
+		require.NoError(t, err)
+
+		second := make(chan error, 1)
+		err = repo.UpdateTrigger(ctx, trigger.ID, req.OwnerDID, func(row *models.Trigger) {
+			go func() {
+				second <- repo.UpdateTrigger(ctx, trigger.ID, req.OwnerDID, func(row *models.Trigger) { row.CooldownPeriod = 99 })
+			}()
+			time.Sleep(200 * time.Millisecond) // it waits for this one
+			row.Status = StatusDisabled
+		})
+		require.NoError(t, err)
+		require.NoError(t, <-second)
+		row, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, req.OwnerDID)
+		require.NoError(t, err)
+		assert.Equal(t, StatusDisabled, row.Status)
+		assert.Equal(t, 99, row.CooldownPeriod)
+	})
+
+	t.Run("a deleted one stays deleted", func(t *testing.T) {
+		req := baseReq
+		req.OwnerDID = tests.RandomDID(t)
+		trigger, err := repo.CreateTrigger(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, repo.DeleteTrigger(ctx, trigger.ID, req.OwnerDID))
+		err = repo.UpdateTrigger(ctx, trigger.ID, req.OwnerDID, func(row *models.Trigger) { row.Status = StatusEnabled })
+		assert.ErrorIs(t, err, sql.ErrNoRows)
+		_, err = repo.RotateSigningSecret(ctx, trigger.ID, req.OwnerDID)
+		assert.ErrorIs(t, err, sql.ErrNoRows)
 	})
 }
 
@@ -866,7 +903,7 @@ func TestCreateVehicleSubscription(t *testing.T) {
 		// Try to create duplicate subscription
 		_, err = repo.CreateVehicleSubscription(ctx, assetDid, trigger.ID)
 		require.Error(t, err)
-		assert.True(t, IsDuplicateKeyError(err))
+		require.ErrorIs(t, err, ErrAlreadySubscribed)
 
 		// Verify only one subscription exists
 		subscriptions, err := repo.GetVehicleSubscriptionsByTriggerID(ctx, trigger.ID)
@@ -1653,6 +1690,232 @@ func TestRepository_IncrementTriggerFailureCount(t *testing.T) {
 		assert.Equal(t, 5, updatedTrigger.FailureCount)
 		assert.Equal(t, StatusFailed, updatedTrigger.Status)
 	})
+
+	t.Run("a webhook that is not enabled counts nothing and keeps its status", func(t *testing.T) {
+		for _, status := range []string{StatusDisabled, StatusFailed} {
+			trigger := createTestTriggerWithFailures(t, repo, ctx, 5, status)
+
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, trigger, errors.New("webhook error"), 5))
+
+			updatedTrigger, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, trigger.OwnerDid)
+			require.NoError(t, err)
+			assert.Equal(t, 5, updatedTrigger.FailureCount, status)
+			assert.Equal(t, status, updatedTrigger.Status)
+		}
+	})
+}
+
+// The longest that the API and the settings let through, of characters that an
+// index can't compress.
+func TestTheLongestValuesFit(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	cipher, err := secrets.NewAESGCM(make([]byte, 32))
+	require.NoError(t, err)
+	repo.SetCipher(cipher)
+	long := func(prefix string, n int) string {
+		hex, err := randomHex(n)
+		require.NoError(t, err)
+		return prefix + hex[:n-len(prefix)]
+	}
+	req := CreateTriggerRequest{
+		Service: ServiceSignal, MetricName: long("vss.", 256), Condition: long("", 2048), TargetURI: long("https://", 2048),
+		Description: long("", 2048), DisplayName: long("", 256), OwnerDID: long("did:dimo:", did.MaxLen), Status: StatusEnabled, CooldownPeriod: 2592000,
+	}
+	made, err := repo.CreateTrigger(t.Context(), req)
+	require.NoError(t, err)
+	car := long("did:dimo:", did.MaxLen)
+	failed, err := repo.SubscribeVehicles(t.Context(), req.OwnerDID, made.ID, []string{car}, 0)
+	require.NoError(t, err)
+	require.Empty(t, failed)
+
+	row, err := repo.GetTriggerByIDAndOwner(t.Context(), made.ID, req.OwnerDID)
+	require.NoError(t, err)
+	require.Equal(t, [6]string{req.MetricName, req.Condition, req.TargetURI, req.Description, req.DisplayName, req.OwnerDID},
+		[6]string{row.MetricName, row.Condition, row.TargetURI, row.Description.String, row.DisplayName, row.OwnerDid})
+	subs, err := repo.GetVehicleSubscriptionsByTriggerID(t.Context(), made.ID)
+	require.NoError(t, err)
+	require.Equal(t, car, subs[0].AssetDid)
+	secret, err := repo.DecryptSigningSecret(row.SigningSecret.String)
+	require.NoError(t, err)
+	require.Equal(t, made.SigningSecret.String, secret)
+	require.NotEqual(t, secret, row.SigningSecret.String)
+}
+
+func TestCountsByOwner(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	ctx := context.Background()
+	hook := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled) // somebody else's
+	counts := func() [2]int {
+		t.Helper()
+		hooks, err := repo.CountTriggersByOwner(ctx, hook.OwnerDid)
+		require.NoError(t, err)
+		vehicles, err := repo.CountVehicleSubscriptionsByOwner(ctx, hook.OwnerDid)
+		require.NoError(t, err)
+		return [2]int{hooks, vehicles}
+	}
+	for _, car := range []string{"did:dimo:count-a", "did:dimo:count-b"} {
+		_, err := repo.CreateVehicleSubscription(ctx, car, hook.ID)
+		require.NoError(t, err)
+	}
+	require.Equal(t, [2]int{1, 2}, counts())
+	require.NoError(t, repo.DeleteTrigger(ctx, hook.ID, hook.OwnerDid))
+	require.Equal(t, [2]int{0, 0}, counts())
+}
+
+func TestRepository_InternalFailCondition(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	ctx := context.Background()
+	status := func(trigger *models.Trigger) string {
+		t.Helper()
+		row, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, trigger.OwnerDid)
+		require.NoError(t, err)
+		return row.Status
+	}
+
+	seen := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	require.NoError(t, repo.InternalFailCondition(ctx, seen))
+	assert.Equal(t, StatusFailed, status(seen))
+
+	disabled := createTestTriggerWithFailures(t, repo, ctx, 0, StatusDisabled)
+	require.NoError(t, repo.InternalFailCondition(ctx, disabled))
+	assert.Equal(t, StatusDisabled, status(disabled))
+
+	changed := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+	require.NoError(t, repo.UpdateTrigger(ctx, changed.ID, changed.OwnerDid, func(row *models.Trigger) { row.Condition = "valueNumber > 1" }))
+	require.NoError(t, repo.InternalFailCondition(ctx, changed))
+	assert.Equal(t, StatusEnabled, status(changed), "its owner has a new condition by now")
+
+	require.NoError(t, repo.DeleteTrigger(ctx, changed.ID, changed.OwnerDid))
+	require.NoError(t, repo.InternalFailCondition(ctx, changed))
+}
+
+// TestRepository_LateDeliveryOutcomes writes what became of deliveries that were
+// under way when the webhook's owner changed it. The owner's word stays.
+func TestRepository_LateDeliveryOutcomes(t *testing.T) {
+	t.Parallel()
+	tc := tests.SetupTestContainer(t)
+	repo := NewRepository(tc.DB)
+	ctx := context.Background()
+	after := func(t *testing.T, trigger *models.Trigger) *models.Trigger {
+		t.Helper()
+		row, err := repo.GetTriggerByIDAndOwner(ctx, trigger.ID, trigger.OwnerDid)
+		require.NoError(t, err)
+		return row
+	}
+
+	t.Run("switched off", func(t *testing.T) {
+		sent := createTestTriggerWithFailures(t, repo, ctx, 4, StatusEnabled)
+		change(t, repo, sent, func(row *models.Trigger) { row.Status, row.FailureCount = StatusDisabled, 0 })
+
+		for range 5 {
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
+		}
+		assert.Equal(t, StatusDisabled, after(t, sent).Status)
+		for _, failures := range []int{0, 2} {
+			change(t, repo, sent, func(row *models.Trigger) { row.FailureCount = failures })
+			require.NoError(t, repo.ResetTriggerFailureCount(ctx, sent))
+			assert.Equal(t, StatusDisabled, after(t, sent).Status)
+		}
+	})
+
+	t.Run("given another URL", func(t *testing.T) {
+		sent := createTestTriggerWithFailures(t, repo, ctx, 4, StatusEnabled)
+		change(t, repo, sent, func(row *models.Trigger) { row.TargetURI, row.FailureCount = "https://example.com/new", 0 })
+
+		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 1))
+		assert.Equal(t, StatusEnabled, after(t, sent).Status, "the old endpoint's failures switch off the new one")
+		assert.Zero(t, after(t, sent).FailureCount)
+
+		change(t, repo, sent, func(row *models.Trigger) { row.Status, row.FailureCount = StatusFailed, 5 })
+		require.NoError(t, repo.ResetTriggerFailureCount(ctx, sent))
+		assert.Equal(t, StatusFailed, after(t, sent).Status, "the old endpoint's success switches on the new one")
+	})
+
+	t.Run("changed since", func(t *testing.T) {
+		sent := createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled)
+		change(t, repo, sent, func(row *models.Trigger) { row.CooldownPeriod = 99 })
+		changed := after(t, sent)
+
+		require.NoError(t, repo.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
+		assert.Zero(t, after(t, sent).FailureCount)
+		// A failure is no change of the owner's: those that went by the row from before
+		// it count too.
+		for want := range 3 {
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, changed, errors.New("webhook error"), 5))
+			assert.Equal(t, want+1, after(t, sent).FailureCount)
+		}
+		assert.Equal(t, changed.UpdatedAt, after(t, sent).UpdatedAt)
+	})
+
+	// Its endpoint takes the new secret only, and a replica signs with the old one until
+	// it reads the row again.
+	t.Run("given another secret", func(t *testing.T) {
+		cached := after(t, createTestTriggerWithFailures(t, repo, ctx, 0, StatusEnabled))
+		_, err := repo.RotateSigningSecret(ctx, cached.ID, cached.OwnerDid)
+		require.NoError(t, err)
+		for range 5 {
+			require.NoError(t, repo.IncrementTriggerFailureCount(ctx, cached, errors.New("401"), 5))
+		}
+		assert.Equal(t, StatusEnabled, after(t, cached).Status)
+		assert.Zero(t, after(t, cached).FailureCount)
+	})
+
+	t.Run("several succeeded", func(t *testing.T) {
+		var all []*models.Trigger
+		for _, status := range []string{StatusEnabled, StatusFailed, StatusDisabled} {
+			for _, failures := range []int{0, 2} {
+				all = append(all, createTestTriggerWithFailures(t, repo, ctx, failures, status))
+			}
+		}
+		require.NoError(t, repo.ResetTriggerFailureCounts(ctx, all[:5]))
+		var got []string
+		for _, sent := range all {
+			row := after(t, sent)
+			got = append(got, fmt.Sprint(row.Status, row.FailureCount))
+		}
+		assert.Equal(t, []string{"enabled0", "enabled0", "enabled0", "enabled0", "disabled0", "disabled2"}, got)
+	})
+
+	t.Run("switched off after failures, then changed", func(t *testing.T) {
+		sent := createTestTriggerWithFailures(t, repo, ctx, 5, StatusFailed)
+		change(t, repo, sent, func(row *models.Trigger) { row.CooldownPeriod, row.FailureCount = 99, 0 })
+
+		require.NoError(t, repo.ResetTriggerFailureCount(ctx, sent))
+		assert.Equal(t, StatusEnabled, after(t, sent).Status, "a call that gets through switches it on, whatever the count is")
+	})
+
+	t.Run("deleted", func(t *testing.T) {
+		sent := createTestTriggerWithFailures(t, repo, ctx, 4, StatusEnabled)
+		require.NoError(t, repo.DeleteTrigger(ctx, sent.ID, sent.OwnerDid))
+
+		// One connection: a transaction that is left open takes it for good.
+		db, err := sql.Open("postgres", tc.Settings.BuildConnectionString(true))
+		require.NoError(t, err)
+		defer db.Close() //nolint:errcheck // fine for tests
+		db.SetMaxOpenConns(1)
+		single := NewRepository(db)
+		for range 3 {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			require.NoError(t, single.IncrementTriggerFailureCount(ctx, sent, errors.New("webhook error"), 5))
+			require.NoError(t, single.ResetTriggerFailureCount(ctx, sent))
+			cancel()
+		}
+		status := ""
+		require.NoError(t, tc.DB.QueryRowContext(ctx, "SELECT status FROM vt.triggers WHERE id = $1", sent.ID).Scan(&status))
+		assert.Equal(t, StatusDeleted, status)
+	})
+}
+
+func change(t *testing.T, repo *Repository, trigger *models.Trigger, to func(*models.Trigger)) {
+	t.Helper()
+	require.NoError(t, repo.UpdateTrigger(t.Context(), trigger.ID, trigger.OwnerDid, to))
 }
 
 // Helper function
@@ -1673,9 +1936,10 @@ func createTestTriggerWithFailures(t *testing.T, repo *Repository, ctx context.C
 
 	// Update failure count if needed
 	if failureCount > 0 {
-		trigger.FailureCount = failureCount
-		trigger.Status = status
-		err = repo.UpdateTrigger(ctx, trigger)
+		err = repo.UpdateTrigger(ctx, trigger.ID, trigger.OwnerDid, func(row *models.Trigger) {
+			row.FailureCount = failureCount
+			row.Status = status
+		})
 		require.NoError(t, err)
 	}
 

@@ -3,12 +3,12 @@ package lake
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,15 +21,12 @@ import (
 // expect zero commit conflicts on a quiet catalog; any conflict is tolerated as the
 // at-least-once contract (the sink would redeliver) but must never lose a committed row.
 //
-// Skips unless LAKE_TEST_PG_DSN points at a throwaway Postgres (file catalogs can't be
-// opened by two instances at once — the whole point is the shared Postgres catalog).
+// A file catalog can't be opened by two instances at once: the whole point is the
+// shared Postgres catalog.
 func TestWriter_MultiInstanceConcurrentAppend_Postgres(t *testing.T) {
-	dsn := os.Getenv("LAKE_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("set LAKE_TEST_PG_DSN to a throwaway Postgres to run the multi-pod append test")
-	}
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	dataPath := pgCatalogDataPath(t) // shared by both "pods" (and all PG-catalog tests)
+	dataPath := t.TempDir() // shared by both "pods"
 
 	open := func() *Lake {
 		l, err := Open(ctx, Config{CatalogDSN: dsn, DataPath: dataPath})
@@ -39,11 +36,7 @@ func TestWriter_MultiInstanceConcurrentAppend_Postgres(t *testing.T) {
 	}
 	l1, l2 := open(), open()
 
-	// Unique subject isolates this run's rows on a shared catalog; clean them up.
 	subject := "did:racetest:" + t.Name()
-	t.Cleanup(func() {
-		_, _ = l1.DB().ExecContext(ctx, "DELETE FROM lake.raw_events WHERE subject = ?", subject)
-	})
 
 	mkWriter := func(l *Lake) *Writer {
 		w, err := l.NewWriterN(ctx, RawTable, 2)

@@ -47,8 +47,7 @@ func runMove(args []string) {
 		os.Exit(1)
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	a := moveArgs{Car: *car, To: *to, NewKey: *newCustodyKey, Proof: *proof, Commitment: *commitment}
 	if err := executeMove(context.Background(), c, tk, a, os.Stdout); err != nil {
 		fatal(err)
@@ -110,7 +109,7 @@ func executeMove(ctx context.Context, c *client.Client, tk *turnkeyFlags, a move
 		return fmt.Errorf("%s is not a controlled DID", a.Car)
 	}
 
-	custodySigner, err := resolveSigner(ctx, tk, a.Car, currentOp, purposeMove)
+	custodySigner, err := resolveSigner(ctx, c, tk, a.Car, currentOp, purposeMove)
 	if err != nil {
 		return err
 	}

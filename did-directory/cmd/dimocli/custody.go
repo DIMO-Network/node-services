@@ -315,8 +315,7 @@ func runCustodyProof(args []string) {
 		}
 		req.Era = &n
 	}
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	r, err := makeCustodyProof(context.Background(), c, req)
 	if err != nil {
 		fatal(err)
@@ -336,4 +335,23 @@ func runCustodyProof(args []string) {
 	if *openingFile != "" {
 		fmt.Printf("Your opening is in %s: commit it to your repository (network.dimo.org.vehicleControl).\n", *openingFile)
 	}
+	fmt.Print(afterTakeover(*car, *keyFile, *openingFile))
+}
+
+// afterTakeover says where the commands that work with the keystore look for the custody
+// key of car and its opening. Nothing is put there before the car is the new controller's:
+// on a machine that both use, the old key is there, and has to sign first.
+func afterTakeover(car, keyFile, openingFile string) string {
+	out := "Once the car is yours, dimocli grant, relay connect and delete need this in place:\n"
+	line := func(from, to string) {
+		if from != to {
+			out += fmt.Sprintf("  cp %q %q\n", from, to)
+		}
+	}
+	line(keyFile, keyFilePath(car))
+	if openingFile == "" {
+		return out + fmt.Sprintf("and your control opening in %s: whoever made it has it.\n", openingFilePath(car))
+	}
+	line(openingFile, openingFilePath(car))
+	return out
 }

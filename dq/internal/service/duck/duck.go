@@ -9,9 +9,11 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/duckext"
 	"github.com/DIMO-Network/node-services/internal/gcsauth"
 	duckdb "github.com/duckdb/duckdb-go/v2"
 	zlog "github.com/rs/zerolog/log"
@@ -20,7 +22,7 @@ import (
 // Service wraps a DuckDB-backed *sql.DB.
 type Service struct {
 	db *sql.DB
-	// stopRefresh ends the GCS token refresher (gs:// DataPath only).
+	// stopRefresh ends the renewal of the storage credentials, where there is one.
 	stopRefresh context.CancelFunc
 	// poison is the driver-level poison recovery when Config.PoisonRecovery
 	// is set (nil otherwise); kept for tests to observe/override escalation.
@@ -42,11 +44,15 @@ type Service struct {
 }
 
 // gcsSecretPlaceholder marks where bootstrapQueries wants the GCS secret; the
-// connection init hook swaps in a statement carrying the current token.
+// first connection swaps in a statement carrying the current token.
 const gcsSecretPlaceholder = "-- gcs secret --"
 
+// createSecret begins every statement that writes a storage secret.
+const createSecret = "CREATE OR REPLACE SECRET"
+
 // NewService opens an in-memory DuckDB database and applies the bootstrap
-// configuration (pragmas, extensions, S3 or GCS secret) on every new connection.
+// configuration (pragmas, extensions, the lake) on every new connection. The storage
+// secret belongs to the database: the first connection writes it.
 func NewService(cfg Config) (*Service, error) {
 	cfg = cfg.withDefaults()
 	bootstrap := bootstrapQueries(cfg)
@@ -69,18 +75,41 @@ func NewService(cfg Config) (*Service, error) {
 		}
 	}
 
+	// The connections share one DuckDB and so one storage secret. The first connection
+	// writes it, before it attaches the lake, and refreshSecret or gcs.Run renews it. The
+	// others leave it alone: DuckDB fails the second of two that replace a secret at once,
+	// and a connection must neither wait for STS or Google nor fail with them while the
+	// credentials that DuckDB holds are good.
+	var secret sync.Mutex
+	secretWritten := false
+	writeSecret := func(execer driver.ExecerContext, query string) error {
+		secret.Lock()
+		defer secret.Unlock()
+		if secretWritten {
+			return nil
+		}
+		exec := func(stmt string) error {
+			_, err := execer.ExecContext(context.Background(), stmt, nil)
+			return err
+		}
+		var err error
+		if query == gcsSecretPlaceholder {
+			err = gcs.ExecWith(exec)
+		} else {
+			err = exec(query)
+		}
+		secretWritten = err == nil
+		return err
+	}
 	connector, err := duckdb.NewConnector("", func(execer driver.ExecerContext) error {
 		for _, query := range bootstrap {
-			if query == gcsSecretPlaceholder {
-				if err := gcs.ExecWith(func(stmt string) error {
-					_, err := execer.ExecContext(context.Background(), stmt, nil)
-					return err
-				}); err != nil {
-					return err
-				}
-				continue
+			var err error
+			if query == gcsSecretPlaceholder || strings.HasPrefix(query, createSecret) {
+				err = writeSecret(execer, query)
+			} else {
+				_, err = execer.ExecContext(context.Background(), query, nil)
 			}
-			if _, err := execer.ExecContext(context.Background(), query, nil); err != nil {
+			if err != nil {
 				if tempDirAlreadyPinned(execer, query, err, cfg.TempDirectory) {
 					continue
 				}
@@ -128,16 +157,41 @@ func NewService(cfg Config) (*Service, error) {
 	poolStats.track(label, db)
 
 	svc := &Service{db: db, poison: rec, profileReads: cfg.ProfileReads, slowRead: cfg.SlowReadThreshold, tempDir: cfg.TempDirectory}
-	if gcs != nil {
-		// New connections write the current token themselves; this keeps it
-		// fresh for connections that stay open past the token's hour.
-		ctx, cancel := context.WithCancel(context.Background())
-		svc.stopRefresh = cancel
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.stopRefresh = cancel
+	switch {
+	case gcs != nil:
 		go gcs.Run(ctx, db, cfg.GCSRefreshInterval, func(err error) {
 			zlog.Warn().Err(err).Msg("duck: GCS token refresh failed; retrying")
 		})
+	case cfg.S3Enabled && cfg.S3AWSAccessKeyID == "":
+		go refreshSecret(ctx, db, createS3SecretSQL(cfg), cfg.S3RefreshInterval)
 	}
 	return svc, nil
+}
+
+// defaultS3RefreshInterval leaves several tries before temporary credentials end: a
+// role's last an hour unless it is set otherwise, and never less than 15 minutes.
+const defaultS3RefreshInterval = 10 * time.Minute
+
+// refreshSecret writes the S3 secret again every interval until ctx ends, so that
+// DuckDB holds credentials with time left.
+func refreshSecret(ctx context.Context, db *sql.DB, query string, interval time.Duration) {
+	if interval <= 0 {
+		interval = defaultS3RefreshInterval
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := db.ExecContext(ctx, query); err != nil && ctx.Err() == nil {
+				zlog.Warn().Err(err).Msg("duck: renewing the S3 credentials failed; trying again")
+			}
+		}
+	}
 }
 
 // DB returns the underlying *sql.DB.
@@ -241,18 +295,16 @@ func bootstrapQueries(cfg Config) []string {
 	// (~168 lines/min at idle) until it was found on 2026-07-29. Keep profiling
 	// out of the bootstrap: the arm/disarm pair must stay on one owned connection.
 
-	// extension_directory must be set before INSTALL/LOAD so pre-baked
-	// extensions (see Dockerfile) are found.
-	if cfg.DuckDBExtensionDir != "" {
-		queries = append(queries, fmt.Sprintf("SET extension_directory = %s", sqlString(cfg.DuckDBExtensionDir)))
-	}
+	// Before any LOAD, so that the image's extensions (see Dockerfile) are found.
+	queries = append(queries, duckext.Setup(cfg.DuckDBExtensionDir)...)
+	load := func(names ...string) { queries = append(queries, duckext.Load(cfg.DuckDBExtensionDir, names...)...) }
 
 	// spatial backs the geofencing location filters (ST_Distance_Sphere / ST_Contains
 	// in aggregations.go). Read/query connections only — its RTreeIndexScanOptimizer
 	// crashes the materializer's DuckLake delta read (see Config.LoadSpatial). Baked
-	// into the image by installext; INSTALL is a no-op when present, LOAD per-connection.
+	// into the image by installext.
 	if cfg.LoadSpatial {
-		queries = append(queries, "INSTALL spatial", "LOAD spatial")
+		load("spatial")
 		// geometry_always_xy=true makes ST_Distance_Sphere read ST_Point(x, y) as
 		// (longitude, latitude) — the order haversineWithinSQL builds. Before DuckDB
 		// 2.0, spatial silently assumed [latitude, longitude] for that function, so
@@ -266,22 +318,18 @@ func bootstrapQueries(cfg Config) []string {
 	if gcsauth.IsGCSPath(cfg.DataPath) {
 		// GCS lake: a bearer-token secret minted from Workload Identity. Its
 		// token changes, so NewService writes it in place of the placeholder.
-		queries = append(queries, "INSTALL httpfs", "LOAD httpfs", gcsSecretPlaceholder)
+		load("httpfs")
+		queries = append(queries, gcsSecretPlaceholder)
 	} else if cfg.S3Enabled {
-		queries = append(queries,
-			"INSTALL httpfs",
-			"LOAD httpfs",
-			"INSTALL aws",
-			"LOAD aws",
-			createS3SecretSQL(cfg),
-		)
+		load("httpfs", "aws") // aws has the credential_chain of the secret
+		queries = append(queries, createS3SecretSQL(cfg))
 	}
 
 	if cfg.DuckLakeEnabled {
-		queries = append(queries, "INSTALL ducklake", "LOAD ducklake")
+		load("ducklake", "httpfs") // httpfs on a local disk too: DuckDB needs it to write an encrypted lake
 		if cfg.CatalogIsPostgres() {
 			// The catalog lives in Postgres; the postgres extension backs it.
-			queries = append(queries, "INSTALL postgres", "LOAD postgres")
+			load("postgres")
 		}
 		queries = append(queries, attachDuckLakeSQL(cfg))
 		// Attach the catalog's side database as "meta" so the materializer can
@@ -361,11 +409,19 @@ func createS3SecretSQL(cfg Config) string {
 			fmt.Sprintf("SECRET %s", sqlString(cfg.S3AWSSecretAccessKey)),
 		)
 	} else {
-		params = append(params, "PROVIDER credential_chain")
+		// A role's credentials run out, after an hour unless it is set otherwise, and
+		// DuckDB keeps those it got until refreshSecret writes the secret again.
+		// REFRESH is the net under that: a request refused for its credentials gets
+		// new ones and is sent again. It has holes: of several queries refused at once
+		// DuckDB lets one replace the secret, and fails the others.
+		params = append(params, "PROVIDER credential_chain", "REFRESH auto")
 	}
 
 	if cfg.S3AWSRegion != "" {
 		params = append(params, fmt.Sprintf("REGION %s", sqlString(cfg.S3AWSRegion)))
+	}
+	if cfg.S3KMSKeyID != "" {
+		params = append(params, fmt.Sprintf("KMS_KEY_ID %s", sqlString(cfg.S3KMSKeyID)))
 	}
 
 	if cfg.S3Endpoint != "" {
@@ -383,7 +439,7 @@ func createS3SecretSQL(cfg Config) string {
 		)
 	}
 
-	return fmt.Sprintf("CREATE OR REPLACE SECRET dq_s3 (%s)", strings.Join(params, ", "))
+	return fmt.Sprintf(createSecret+" dq_s3 (%s)", strings.Join(params, ", "))
 }
 
 // sqlString quotes a value as a single-quoted SQL string literal.

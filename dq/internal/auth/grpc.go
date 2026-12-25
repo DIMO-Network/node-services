@@ -34,7 +34,7 @@ import (
 // read (Unavailable, control_unavailable), and hands the RPC the clipped claim
 // when an earlier read vouches for part of it, as NewEraMiddleware does.
 func NewGRPCFetchAuthInterceptor(issuer, jwksURI, audience string, require bool, checker *era.Checker, log *zerolog.Logger) (grpc.UnaryServerInterceptor, error) {
-	jwtValidator, err := newValidator(issuer, jwksURI, audience)
+	jwtValidator, err := newValidator(issuer, jwksURI, audience, log)
 	if err != nil {
 		return nil, err
 	}

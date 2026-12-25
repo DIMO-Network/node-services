@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 )
 
@@ -20,7 +21,8 @@ type MemoryStore struct {
 	mu      sync.RWMutex
 	orgs    map[string]*memOrg
 	parties map[string]Party
-	pending map[string]Pending // org + "/" + id
+	pending map[string]Pending            // org + "/" + id
+	issuers map[string]IssuerRegistration // by node id
 }
 
 type memOrg struct {
@@ -39,8 +41,12 @@ type memHead struct {
 
 // NewMemoryStore creates an empty in-memory store.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{orgs: map[string]*memOrg{}, parties: map[string]Party{}, pending: map[string]Pending{}}
+	return &MemoryStore{orgs: map[string]*memOrg{}, parties: map[string]Party{}, pending: map[string]Pending{},
+		issuers: map[string]IssuerRegistration{}}
 }
+
+// Ping implements Store; memory is always there.
+func (s *MemoryStore) Ping(context.Context) error { return nil }
 
 func (s *MemoryStore) CreateOrg(_ context.Context, org Org) error {
 	if err := org.checkKey(); err != nil {
@@ -195,7 +201,7 @@ func (s *MemoryStore) AppendAfter(_ context.Context, expectedHead Head, commits 
 	return nil
 }
 
-func (s *MemoryStore) Current(_ context.Context, org, collection, rkey string) (*Stored, error) {
+func (s *MemoryStore) Current(ctx context.Context, org, collection, rkey string) (*Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -207,6 +213,9 @@ func (s *MemoryStore) Current(_ context.Context, org, collection, rkey string) (
 		return nil, ErrNotFound
 	}
 	st := o.stored(h)
+	if err := spend(ctx, len(st.Record)); err != nil {
+		return nil, err
+	}
 	return &st, nil
 }
 
@@ -231,7 +240,7 @@ func (o *memOrg) stored(h memHead) Stored {
 	return st
 }
 
-func (s *MemoryStore) List(_ context.Context, org, collection, afterRKey string, limit int) ([]Stored, error) {
+func (s *MemoryStore) List(ctx context.Context, org, collection, afterRKey string, limit int) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -256,10 +265,11 @@ func (s *MemoryStore) List(_ context.Context, org, collection, afterRKey string,
 	for _, k := range keys {
 		out = append(out, o.stored(o.heads[prefix+k]))
 	}
-	return out, nil
+	out, _, err := pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
+	return out, err
 }
 
-func (s *MemoryStore) Commits(_ context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error) {
+func (s *MemoryStore) Commits(ctx context.Context, org string, afterSeq int64, limit int) ([]repo.Committed, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -276,10 +286,24 @@ func (s *MemoryStore) Commits(_ context.Context, org string, afterSeq int64, lim
 			break
 		}
 	}
-	return out, nil
+	out, _, err := pageOf(ctx, out, func(c repo.Committed) int { return len(c.Record) })
+	return out, err
 }
 
-func (s *MemoryStore) KeyCommits(_ context.Context, org, collection, rkey string) ([]repo.Committed, error) {
+func (s *MemoryStore) KeySize(_ context.Context, org, collection, rkey string) (versions int, bytes int64, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if o, ok := s.orgs[org]; ok {
+		for _, c := range o.commits {
+			if c.Collection == collection && c.RKey == rkey {
+				versions, bytes = versions+1, bytes+int64(len(c.Record))
+			}
+		}
+	}
+	return versions, bytes, nil
+}
+
+func (s *MemoryStore) KeyCommits(ctx context.Context, org, collection, rkey string) ([]repo.Committed, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
@@ -289,6 +313,9 @@ func (s *MemoryStore) KeyCommits(_ context.Context, org, collection, rkey string
 	out := []repo.Committed{}
 	for _, c := range o.commits {
 		if c.Collection == collection && c.RKey == rkey {
+			if err := spend(ctx, len(c.Record)); err != nil {
+				return nil, err
+			}
 			out = append(out, cloneCommitted(c))
 		}
 	}
@@ -298,10 +325,19 @@ func (s *MemoryStore) KeyCommits(_ context.Context, org, collection, rkey string
 // each calls fn with the current state of every live record in collection
 // whose parsed body is wanted, in seq order, across the given orgs.
 func (o *memOrg) each(collection string, fn func(st Stored, rec map[string]any)) {
+	o.every(collection, func(st Stored, rec map[string]any) {
+		if st.Tombstone == nil {
+			fn(st, rec)
+		}
+	})
+}
+
+// every is each with the tombstoned records.
+func (o *memOrg) every(collection string, fn func(st Stored, rec map[string]any)) {
 	prefix := collection + "/"
 	var heads []memHead
 	for k, h := range o.heads {
-		if h.tombstone >= 0 || !strings.HasPrefix(k, prefix) {
+		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
 		heads = append(heads, h)
@@ -348,30 +384,18 @@ func parseTime(s string) (time.Time, bool) {
 
 // memberAt reports whether a membership record's interval contains at.
 func memberAt(rec map[string]any, at time.Time) bool {
-	joined, ok := parseTime(field(rec, "joinedAt"))
-	if !ok || at.Before(joined) {
-		return false
-	}
-	if left, ok := parseTime(field(rec, "leftAt")); ok && !at.Before(left) {
-		return false
-	}
-	return true
+	return intervalContains(field(rec, "joinedAt"), field(rec, "leftAt"), at)
 }
 
-func (s *MemoryStore) Memberships(_ context.Context, org, tag, vehicle string) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	o, ok := s.orgs[org]
-	if !ok {
-		return nil, ErrNotFound
+// intervalContains is whether [joined, left) holds at. A start that is not a
+// time holds nothing; an end that is not one is none.
+func intervalContains(joined, left string, at time.Time) bool {
+	from, ok := parseTime(joined)
+	if !ok || at.Before(from) {
+		return false
 	}
-	out := []Stored{}
-	o.each("network.dimo.org.tagMembership", func(st Stored, rec map[string]any) {
-		if field(rec, "tag") == tag && field(rec, "vehicle") == vehicle {
-			out = append(out, st)
-		}
-	})
-	return out, nil
+	to, ok := parseTime(left)
+	return !ok || at.Before(to)
 }
 
 func (s *MemoryStore) TagSize(_ context.Context, org, tag string, at time.Time) (int, error) {
@@ -390,7 +414,7 @@ func (s *MemoryStore) TagSize(_ context.Context, org, tag string, at time.Time) 
 	return len(vehicles), nil
 }
 
-func (s *MemoryStore) Custody(_ context.Context, org, vehicle, holder string) ([]Stored, error) {
+func (s *MemoryStore) Custody(ctx context.Context, org, vehicle, holder string) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := []Stored{}
@@ -403,36 +427,14 @@ func (s *MemoryStore) Custody(_ context.Context, org, vehicle, holder string) ([
 			out = append(out, st)
 		}
 	})
-	return out, nil
+	return spendAll(ctx, out)
 }
 
-func (s *MemoryStore) Roles(_ context.Context, org, member string) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	o, ok := s.orgs[org]
-	if !ok {
-		return nil, ErrNotFound
-	}
-	prefix := "network.dimo.org.role/"
-	var heads []memHead
-	for k, h := range o.heads {
-		if strings.HasPrefix(k, prefix) {
-			heads = append(heads, h)
-		}
-	}
-	sort.Slice(heads, func(i, j int) bool { return heads[i].record < heads[j].record })
-	out := []Stored{}
-	for _, h := range heads {
-		st := o.stored(h)
-		var rec map[string]any
-		if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == member {
-			out = append(out, st)
-		}
-	}
-	return out, nil
+func (s *MemoryStore) Assigned(ctx context.Context, collection, assignee string, after Place) ([]Stored, bool, error) {
+	return s.assigned(ctx, collection, assignee, after, func(Stored) bool { return true })
 }
 
-func (s *MemoryStore) Assigned(_ context.Context, collection, assignee string) ([]Stored, error) {
+func (s *MemoryStore) assigned(ctx context.Context, collection, assignee string, after Place, wanted func(Stored) bool) ([]Stored, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	orgs := make([]string, 0, len(s.orgs))
@@ -454,37 +456,18 @@ func (s *MemoryStore) Assigned(_ context.Context, collection, assignee string) (
 		for _, h := range heads {
 			st := o.stored(h)
 			var rec map[string]any
-			if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == assignee {
+			if json.Unmarshal(st.Record, &rec) == nil && field(rec, "assignee") == assignee && wanted(st) &&
+				(did > after.Org || did == after.Org && st.Seq > after.Seq) {
 				out = append(out, st)
 			}
 		}
 	}
-	return out, nil
-}
-
-func (s *MemoryStore) Exclusives(_ context.Context, vehicle string, at time.Time) ([]Stored, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	tags := map[string]bool{}
-	for _, o := range s.orgs {
-		o.each("network.dimo.org.tagMembership", func(_ Stored, rec map[string]any) {
-			if field(rec, "vehicle") == vehicle && memberAt(rec, at) {
-				tags[field(rec, "tag")] = true
-			}
-		})
+	more := len(out) > maxPageRecords
+	if more {
+		out = out[:maxPageRecords]
 	}
-	out := []Stored{}
-	for _, o := range s.orgs {
-		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
-			if ex, _ := rec["dimo:exclusive"].([]any); len(ex) == 0 {
-				return
-			}
-			if t := target(rec); t == vehicle || tags[t] {
-				out = append(out, st)
-			}
-		})
-	}
-	return out, nil
+	out, full, err := pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
+	return out, more || full, err
 }
 
 func (s *MemoryStore) DelegationsOver(_ context.Context, org, over string) ([]Stored, error) {
@@ -537,17 +520,12 @@ func (s *MemoryStore) TagVehicles(_ context.Context, org, tag string) ([]string,
 	return vehicles, nil
 }
 
-func (s *MemoryStore) DelegationsWithBasis(_ context.Context, uri string) ([]Stored, error) {
+func (s *MemoryStore) DelegationsWithBasis(_ context.Context, org, uri string) ([]Stored, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	orgs := make([]string, 0, len(s.orgs))
-	for did := range s.orgs {
-		orgs = append(orgs, did)
-	}
-	sort.Strings(orgs)
 	out := []Stored{}
-	for _, did := range orgs {
-		s.orgs[did].each("network.dimo.delegation", func(st Stored, rec map[string]any) {
+	if o, ok := s.orgs[org]; ok {
+		o.each("network.dimo.delegation", func(st Stored, rec map[string]any) {
 			basis, _ := rec["dimo:basis"].([]any)
 			if slices.Contains(basis, any(uri)) {
 				out = append(out, st)
@@ -557,12 +535,12 @@ func (s *MemoryStore) DelegationsWithBasis(_ context.Context, uri string) ([]Sto
 	return out, nil
 }
 
-func (s *MemoryStore) Authored(_ context.Context, org, member string, since time.Time) ([]Stored, error) {
+func (s *MemoryStore) Authored(ctx context.Context, org, member string, since time.Time, after int64) ([]Stored, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	o, ok := s.orgs[org]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	var heads []memHead
 	for _, h := range o.heads {
@@ -573,11 +551,11 @@ func (s *MemoryStore) Authored(_ context.Context, org, member string, since time
 	sort.Slice(heads, func(i, j int) bool { return heads[i].record < heads[j].record })
 	out := []Stored{}
 	for _, h := range heads {
-		if st := o.stored(h); st.CommittedBy == member && st.CommittedAt.After(since) {
+		if st := o.stored(h); st.CommittedBy == member && st.CommittedAt.After(since) && st.Seq > after {
 			out = append(out, st)
 		}
 	}
-	return out, nil
+	return pageOf(ctx, out, func(st Stored) int { return len(st.Record) })
 }
 
 func (s *MemoryStore) AddPending(_ context.Context, p Pending) error {
@@ -610,15 +588,16 @@ func (s *MemoryStore) GetPending(_ context.Context, org, id string) (*Pending, e
 	return &p, nil
 }
 
-func (s *MemoryStore) ListPending(_ context.Context, org string) ([]Pending, error) {
+func (s *MemoryStore) ListPending(ctx context.Context, org string, after PendingPlace) ([]Pending, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if _, ok := s.orgs[org]; !ok {
-		return nil, ErrNotFound
+		return nil, false, ErrNotFound
 	}
 	out := []Pending{}
 	for _, p := range s.pending {
-		if p.Org == org {
+		at := p.CreatedAt.Compare(after.CreatedAt)
+		if p.Org == org && (at > 0 || at == 0 && p.ID > after.ID) {
 			p.Record = slices.Clone(p.Record)
 			p.Reasons = slices.Clone(p.Reasons)
 			out = append(out, p)
@@ -630,7 +609,7 @@ func (s *MemoryStore) ListPending(_ context.Context, org string) ([]Pending, err
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out, nil
+	return pageOf(ctx, out, func(p Pending) int { return len(p.Record) })
 }
 
 func (s *MemoryStore) DeletePending(_ context.Context, org, id string) error {
@@ -680,4 +659,61 @@ func cloneCommitted(c repo.Committed) repo.Committed {
 	c.Sig = strings.Clone(c.Sig)
 	c.CID = strings.Clone(c.CID)
 	return c
+}
+
+// of returns the orgs that are here, once each and in order. s.mu is held.
+func (s *MemoryStore) of(dids []string) []*memOrg {
+	var out []*memOrg
+	for _, d := range slices.Compact(slices.Sorted(slices.Values(dids))) {
+		if o, ok := s.orgs[d]; ok {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// over is whether nothing can come of a delegation any more (GrantQuery).
+func over(st Stored, rec map[string]any, org string, at time.Time) bool {
+	if t := st.Tombstone; t != nil && !at.Before(t.At) {
+		by := t.By
+		if by == "" {
+			by = org
+		}
+		from, to := by == field(rec, "assigner"), by == field(rec, "assignee")
+		switch field(rec, "dimo:revocableBy") {
+		case "to":
+			return to
+		case "either":
+			return from || to
+		default:
+			return from
+		}
+	}
+	perms, _ := rec["permission"].([]any)
+	if len(perms) == 0 {
+		return false
+	}
+	perm, _ := perms[0].(map[string]any)
+	constraints, _ := perm["constraint"].([]any)
+	return slices.ContainsFunc(constraints, func(c any) bool {
+		m, _ := c.(map[string]any)
+		end, ok := parseTime(field(m, "rightOperand"))
+		return ok && field(m, "leftOperand") == odrl.LeftDateTime && field(m, "operator") == odrl.OpLTEQ && end.Before(at.Add(-24*time.Hour))
+	})
+}
+
+// AssignedOver implements Store.
+func (s *MemoryStore) AssignedOver(ctx context.Context, assignee, vehicle string, after Place) ([]Stored, bool, error) {
+	return s.assigned(ctx, collectionDelegation, assignee, after, func(st Stored) bool {
+		var rec struct {
+			Permission []struct {
+				Target string `json:"target"`
+			} `json:"permission"`
+		}
+		if json.Unmarshal(st.Record, &rec) != nil || len(rec.Permission) == 0 {
+			return true
+		}
+		t := rec.Permission[0].Target
+		return !strings.HasPrefix(t, "did:") || t == vehicle
+	})
 }

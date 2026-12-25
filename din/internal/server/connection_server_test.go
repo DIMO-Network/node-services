@@ -299,7 +299,7 @@ func TestCertSourceHandler_Direct(t *testing.T) {
 	leaf := ca.issueRelay(t)
 
 	var gotSource string
-	handler := certSourceHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := certSourceHandler(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotSource, _ = SourceFromContext(r.Context())
 	}))
 
@@ -549,4 +549,65 @@ func TestConnectionServer_RateLimitCountsAdmitEndToEnd(t *testing.T) {
 	assert.Equal(t, 0.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeUnavailable))-unavailable)
 	assert.Equal(t, 1.0, testutil.ToFloat64(AdmitTotal.WithLabelValues(OutcomeLimited))-admitLimited)
 	assert.Equal(t, 1.0, testutil.ToFloat64(httpRequests.WithLabelValues("connection", "429"))-limited)
+}
+
+// blockedBody is a request body whose reads never return until it is closed.
+type blockedBody struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (b *blockedBody) Read([]byte) (int, error) { <-b.closed; return 0, io.EOF }
+func (b *blockedBody) Close() error             { b.once.Do(func() { close(b.closed) }); return nil }
+
+// With a relay list, a certificate the CA issued is not enough: a DID off the
+// list is refused before its body is read, and told it is the relay that is
+// refused, not one vehicle's events.
+func TestConnection_AllowedRelays(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		allowed    []string
+		noDID      bool
+		wantStatus int
+	}{
+		"listed":             {allowed: []string{"did:dimo:other", testRelayDID}, wantStatus: http.StatusOK},
+		"unlisted":           {allowed: []string{"did:dimo:other"}, wantStatus: http.StatusForbidden},
+		"prefix of a listed": {allowed: []string{testRelayDID + "2"}, wantStatus: http.StatusForbidden},
+		"no list":            {wantStatus: http.StatusOK},
+		"no DID, no list":    {noDID: true, wantStatus: http.StatusForbidden},
+		"no DID, list":       {allowed: []string{testRelayDID}, noDID: true, wantStatus: http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ca, cfg := connectionTestSetup(t)
+			cfg.AllowedRelays = tc.allowed
+			var reached atomic.Bool
+			baseURL := startConnectionServer(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reached.Store(true)
+				w.WriteHeader(http.StatusOK)
+			}))
+			cert := ca.issueRelay(t)
+			if tc.noDID {
+				cert = ca.issue(t, testConnectionLicense, false)
+			}
+			// The body never arrives: an answer proves nobody waited for it.
+			// (Past 256 KiB net/http does not drain an unread body either.)
+			body := &blockedBody{closed: make(chan struct{})}
+			t.Cleanup(func() { _ = body.Close() })
+			req, err := http.NewRequest(http.MethodPost, baseURL+"/", body)
+			require.NoError(t, err)
+			req.ContentLength = 1 << 20
+			resp, err := newMTLSClient(ca, &cert).Do(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+
+			assert.Equal(t, tc.wantStatus, resp.StatusCode)
+			assert.Equal(t, tc.wantStatus == http.StatusOK, reached.Load(), "handler reached")
+			want := ""
+			if tc.wantStatus == http.StatusForbidden {
+				want = RefusalRelay
+			}
+			assert.Equal(t, want, resp.Header.Get(RefusalHeader))
+		})
+	}
 }

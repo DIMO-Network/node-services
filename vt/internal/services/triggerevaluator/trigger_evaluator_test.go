@@ -68,7 +68,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// previousValue source - any trigger fired previously with value 59
 		prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: 59}})
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -146,7 +146,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// so 60 > 0 matches) precedes the permission check and the cooldown
 		// read that ultimately fails.
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{}, false, nil)
 		mockTokenClient.EXPECT().
 			Check(ctx, trigger.OwnerDid, signalData.VehicleDID, signalData.Def.Permissions, gomock.Any()).
@@ -181,7 +181,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 		// prev-signal read happens.
 		prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: 60}})
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -211,7 +211,7 @@ func TestTriggerEvaluator_EvaluateSignalTrigger(t *testing.T) {
 			LastFire(ctx, trigger.ID, signalData.VehicleDID).
 			Return(triggerstate.Record{}, false, nil)
 		mockState.EXPECT().
-			LastMetric(ctx, signalData.VehicleDID, trigger.MetricName).
+			LastMetric(ctx, signalData.VehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, trigger.MetricName)).
 			Return(triggerstate.MetricRecord{}, false, nil)
 
 		result, err := evaluator.EvaluateSignalTrigger(ctx, trigger, program, true, signalData)
@@ -286,10 +286,10 @@ func TestTransitionConditions(t *testing.T) {
 			// conditions, so it always happens first.
 			if c.previous != nil {
 				prev := snapShotFromSignal(t, vss.Signal{Data: vss.SignalData{ValueNumber: *c.previous}})
-				mockState.EXPECT().LastMetric(ctx, vehicleDID, "vss.isIgnitionOn").
+				mockState.EXPECT().LastMetric(ctx, vehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, "vss.isIgnitionOn")).
 					Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
 			} else {
-				mockState.EXPECT().LastMetric(ctx, vehicleDID, "vss.isIgnitionOn").
+				mockState.EXPECT().LastMetric(ctx, vehicleDID, triggerstate.SignalMetric(trigger.OwnerDid, "vss.isIgnitionOn")).
 					Return(triggerstate.MetricRecord{}, false, nil)
 			}
 			// Permission and cooldown reads are only reached once the CEL
@@ -335,11 +335,11 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 
 		prev := snapShotFromEvent(t, vss.Event{Data: vss.EventData{DurationNs: 5, Name: "ignition"}})
 		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{LastSnapshot: prev}, true, nil)
+		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
-			Return(triggerstate.Record{
-				LastFiredAt:  time.Now().Add(-time.Hour),
-				LastSnapshot: prev,
-			}, true, nil)
+			Return(triggerstate.Record{LastFiredAt: time.Now().Add(-time.Hour)}, true, nil)
 
 		result, err := evaluator.EvaluateEventTrigger(ctx, trigger, program, true, eventData)
 		require.NoError(t, err)
@@ -395,6 +395,9 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 			Check(ctx, trigger.OwnerDid, eventData.VehicleDID, expectedPermissions, gomock.Any()).
 			Return(access.Allowed, nil)
 		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{}, false, nil)
+		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
 			Return(triggerstate.Record{LastFiredAt: time.Now().Add(-30 * time.Minute)}, true, nil)
 
@@ -424,6 +427,9 @@ func TestTriggerEvaluator_EvaluateEventTrigger(t *testing.T) {
 		mockTokenClient.EXPECT().
 			Check(ctx, trigger.OwnerDid, eventData.VehicleDID, expectedPermissions, gomock.Any()).
 			Return(access.Allowed, nil)
+		mockState.EXPECT().
+			LastMetric(ctx, eventData.VehicleDID, triggerstate.EventMetric(trigger.ID)).
+			Return(triggerstate.MetricRecord{}, false, nil)
 		mockState.EXPECT().
 			LastFire(ctx, trigger.ID, eventData.VehicleDID).
 			Return(triggerstate.Record{}, false, nil)
@@ -501,8 +507,7 @@ func createTestEventData() *EventEvaluationData {
 
 // The owner must be allowed the reading that fired, so the check is asked
 // about the reading's own timestamp. A grant that does not cover that time
-// stops the delivery without the vehicle being unsubscribed, which
-// PermissionDenied would do.
+// stops the delivery.
 func TestTriggerEvaluator_ChecksAccessAtTheDataTimestamp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -549,4 +554,51 @@ func TestTriggerEvaluator_ChecksAccessAtTheDataTimestamp(t *testing.T) {
 		assert.True(t, result.NotCovered)
 		assert.False(t, result.PermissionDenied)
 	})
+}
+
+// A call that waited is allowed if the owner may still be sent this very reading: the
+// check is for its abilities and its own time, and a grant that doesn't reach it is
+// not enough.
+func TestTriggerEvaluator_StillAllowed(t *testing.T) {
+	t.Parallel()
+	taken := time.Date(2026, 6, 1, 8, 30, 0, 0, time.UTC)
+	trigger := createTestTrigger()
+	signal, event := createTestSignalData(), createTestEventData()
+	signal.Signal.Data.Timestamp, event.Event.Data.Timestamp = taken, taken
+	onSignal, err := celcondition.PrepareSignalCondition("true", signal.Def.ValueType)
+	require.NoError(t, err)
+	onEvent, err := celcondition.PrepareEventCondition("true")
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		vehicle   string
+		abilities []string
+		evaluate  func(e *TriggerEvaluator) (*TriggerEvaluationResult, error)
+	}{
+		"signal": {signal.VehicleDID, signal.Def.Permissions, func(e *TriggerEvaluator) (*TriggerEvaluationResult, error) {
+			return e.EvaluateSignalTrigger(t.Context(), trigger, onSignal, false, signal)
+		}},
+		"event": {event.VehicleDID, signals.DefaultPermissions, func(e *TriggerEvaluator) (*TriggerEvaluationResult, error) {
+			return e.EvaluateEventTrigger(t.Context(), trigger, onEvent, false, event)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checker := NewMockAccessChecker(gomock.NewController(t))
+			answer := func(d access.Decision, err error) {
+				checker.EXPECT().Check(gomock.Any(), trigger.OwnerDid, tc.vehicle, tc.abilities, taken).Return(d, err)
+			}
+			answer(access.Allowed, nil)
+			result, err := tc.evaluate(NewTriggerEvaluator(checker).WithStateStore(noState{}))
+			require.NoError(t, err)
+			require.NotNil(t, result.StillAllowed)
+			for decision, want := range map[access.Decision]bool{access.Allowed: true, access.Outside: false, access.Denied: false} {
+				answer(decision, nil)
+				got, err := result.StillAllowed(t.Context())
+				require.NoError(t, err)
+				assert.Equal(t, want, got, decision)
+			}
+			answer(access.Denied, errors.New("away"))
+			_, err = result.StillAllowed(t.Context())
+			require.Error(t, err)
+		})
+	}
 }

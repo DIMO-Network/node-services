@@ -32,8 +32,7 @@ func (m *MetricListener) HandleEventPayload(ctx context.Context, payload []byte)
 			errs = errors.Join(errs, err)
 		}
 	}
-	scope.finish(m.enqueued, errs)
-	return errs
+	return scope.finish(m.enqueued, errs)
 }
 
 func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event, scope *messageScope) error {
@@ -56,17 +55,14 @@ func (m *MetricListener) processSingleEvent(ctx context.Context, event vss.Event
 		VehicleDID: vehicleDID,
 		RawData:    rawPayload,
 	}
-	// historyReferenced is always false on the event path: an event
-	// transition trigger's previous value comes from trigger_state (keyed
-	// per trigger, always written by RecordFire), never from signal_history
-	// - so an event fire's signal_history Put had zero readers and is
-	// skipped unconditionally (scale review #17a).
+	// No sibling reads what a trigger sent, so whether an event is kept is
+	// each webhook's own question (evalAndFire).
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
-		m.triggerEvaluator.EvaluateEventTrigger, m.createEventPayload, false, scope)
+		m.triggerEvaluator.EvaluateEventTrigger, m.createEventPayload, nil, scope)
 }
 
 func (m *MetricListener) createEventPayload(trigger *models.Trigger, eventEval *triggerevaluator.EventEvaluationData) (*cloudevent.CloudEvent[webhook.WebhookPayload], error) {
-	payload := m.createWebhookPayload(trigger, eventEval.VehicleDID, eventEval.Event.ID)
+	payload := m.createWebhookPayload(trigger, eventEval.VehicleDID, eventEval.Event.ID, eventEval.Event.Data.Timestamp)
 	payload.Data.Event = &webhook.EventData{
 		Name:       eventEval.Event.Data.Name,
 		Timestamp:  eventEval.Event.Data.Timestamp,

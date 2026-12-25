@@ -70,8 +70,8 @@ type RateLimit struct {
 // Rate limit defaults: generous for reads, which are what DID resolution
 // does, and tighter for writes, which each verify a signed operation.
 const (
-	DefaultRateLimitRPS        = 100
-	DefaultRateLimitBurst      = 200
+	DefaultRateLimitRPS        = 200
+	DefaultRateLimitBurst      = 400
 	DefaultWriteRateLimitRPS   = 10
 	DefaultWriteRateLimitBurst = 20
 )

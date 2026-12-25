@@ -3,6 +3,7 @@ package webhook
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -115,6 +116,36 @@ func TestWebhookController_RegisterWebhook(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "test-trigger-id", response.ID)
 		assert.Equal(t, "Webhook registered successfully", response.Message)
+	})
+
+	// The status may be left out, and nothing but the two is taken when it is not.
+	t.Run("status", func(t *testing.T) {
+		testServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, "test-token")
+		}))
+		defer testServer.Close()
+		for sent, want := range map[string]string{
+			``: "enabled", `"status":"",`: "enabled", `"status":"enabled",`: "enabled", `"status":"disabled",`: "disabled",
+			`"status":"Disabled",`: "", `"status":"failed",`: "", `"status":"deleted",`: "",
+		} {
+			controller, mockRepo, _ := newWebhookControllerAndMocks(t)
+			app := newApp()
+			app.Use(tokenInjector("did:dimo:owner1234567890abcdef"))
+			app.Post("/webhooks", controller.RegisterWebhook)
+			status := fiber.StatusBadRequest
+			if want != "" {
+				status = fiber.StatusCreated
+				mockRepo.EXPECT().CreateTrigger(gomock.Any(), gomock.Cond(func(r triggersrepo.CreateTriggerRequest) bool { return r.Status == want })).
+					Return(&models.Trigger{ID: "id", Status: want}, nil).Times(1)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/webhooks", strings.NewReader(`{`+sent+`"service":"signals","metricName":"vss.speed","condition":"valueNumber > 55",
+				"coolDownPeriod":30,"targetURL":"`+testServer.URL+`","verificationToken":"test-token"}`))
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := app.Test(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			assert.Equal(t, status, resp.StatusCode, sent)
+		}
 	})
 
 	t.Run("invalid request payload", func(t *testing.T) {
@@ -538,6 +569,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 		wantStatus      int
 		wantMsg         string
 		wantProbes      int32
+		stored          string // the condition the webhook has, a good one if empty
 		// wantSaved is the target URL that must be saved; empty means no save.
 		wantSaved func(currentURL, newURL string) string
 	}{
@@ -613,6 +645,24 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			wantSaved:  func(currentURL, _ string) string { return currentURL },
 		},
 		{
+			name: "a webhook whose condition can't be used is not switched on",
+			payload: func(_, _ string) UpdateWebhookRequest {
+				return UpdateWebhookRequest{Status: ref("enabled")}
+			},
+			stored:     "[1,2,3,4,5,6,7,8,9].all(a, [1,2,3,4,5,6,7,8,9].all(b, [1,2,3,4,5,6,7,8,9].all(c, true)))",
+			wantStatus: fiber.StatusBadRequest,
+			wantMsg:    "cost limit",
+		},
+		{
+			name: "it is, with one that can",
+			payload: func(_, _ string) UpdateWebhookRequest {
+				return UpdateWebhookRequest{Status: ref("enabled"), Condition: ref("valueNumber > 60")}
+			},
+			stored:     "[1,2,3,4,5,6,7,8,9].all(a, [1,2,3,4,5,6,7,8,9].all(b, [1,2,3,4,5,6,7,8,9].all(c, true)))",
+			wantStatus: fiber.StatusOK,
+			wantSaved:  func(currentURL, _ string) string { return currentURL },
+		},
+		{
 			name: "resending the current URL needs no verificationToken",
 			payload: func(currentURL, _ string) UpdateWebhookRequest {
 				return UpdateWebhookRequest{TargetURL: &currentURL, Status: ref("disabled")}
@@ -650,6 +700,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			app.Put("/webhooks/:webhookId", controller.UpdateWebhook)
 
 			triggerID := uuid.New().String()
+			stored := cmp.Or(tt.stored, "valueNumber > 55")
 			mockRepo.EXPECT().
 				GetTriggerByIDAndOwner(gomock.Any(), triggerID, owner).
 				Return(&models.Trigger{
@@ -657,7 +708,7 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 					OwnerDid:       owner,
 					Service:        triggersrepo.ServiceSignal,
 					MetricName:     "vss.speed",
-					Condition:      "valueNumber > 55",
+					Condition:      stored,
 					TargetURI:      currentURL,
 					Status:         "enabled",
 					CooldownPeriod: 30,
@@ -667,10 +718,24 @@ func TestWebhookController_UpdateWebhook(t *testing.T) {
 			if tt.wantSaved != nil {
 				wantURL := tt.wantSaved(currentURL, newURL)
 				mockRepo.EXPECT().
-					UpdateTrigger(gomock.Any(), gomock.Any()).
-					DoAndReturn(func(_ context.Context, trigger *models.Trigger) error {
-						assert.Equal(t, wantURL, trigger.TargetURI)
-						assert.Equal(t, 0, trigger.FailureCount)
+					UpdateTrigger(gomock.Any(), triggerID, owner, gomock.Any()).
+					DoAndReturn(func(_ context.Context, _, _ string, change func(*models.Trigger)) error {
+						// The row as it is by now: other requests changed it
+						// while this one verified its URL.
+						row := &models.Trigger{
+							ID: triggerID, OwnerDid: owner, TargetURI: currentURL, FailureCount: 5,
+							Status: triggersrepo.StatusFailed, SigningSecret: null.StringFrom("rotated"), CooldownPeriod: 99,
+						}
+						change(row)
+						assert.Equal(t, wantURL, row.TargetURI)
+						assert.Equal(t, 0, row.FailureCount)
+						assert.Equal(t, "rotated", row.SigningSecret.String)
+						assert.Equal(t, 99, row.CooldownPeriod)
+						if s := tt.payload(currentURL, newURL).Status; s != nil {
+							assert.Equal(t, *s, row.Status)
+						} else {
+							assert.Equal(t, triggersrepo.StatusFailed, row.Status, "a status that the request doesn't name")
+						}
 						return nil
 					}).
 					Times(1)

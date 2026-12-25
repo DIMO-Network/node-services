@@ -1,10 +1,9 @@
 package duck
 
 import (
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/pgdsn"
 	"golang.org/x/oauth2"
 )
 
@@ -74,6 +73,9 @@ type Config struct {
 	S3AWSAccessKeyID string `yaml:"S3_AWS_ACCESS_KEY_ID"`
 	// S3AWSSecretAccessKey is the secret for S3AWSAccessKeyID.
 	S3AWSSecretAccessKey string `yaml:"S3_AWS_SECRET_ACCESS_KEY"`
+	// S3KMSKeyID is the KMS key (ARN) of the files DuckDB writes. Empty means the
+	// bucket's default.
+	S3KMSKeyID string `yaml:"S3_KMS_KEY_ID"`
 	// S3Endpoint is a custom S3 endpoint (e.g. MinIO). May include an
 	// http:// or https:// scheme; http disables SSL. When set, url_style=path is used.
 	S3Endpoint string `yaml:"S3_ENDPOINT"`
@@ -98,6 +100,9 @@ type Config struct {
 	// GCSEndpoint points httpfs at a GCS-compatible endpoint other than
 	// storage.googleapis.com (tests and emulators only).
 	GCSEndpoint string `yaml:"-"`
+	// S3RefreshInterval is how often the S3 secret is written again when no keys are
+	// set; zero means defaultS3RefreshInterval. Tests shorten it.
+	S3RefreshInterval time.Duration `yaml:"-"`
 	// GCSRefreshInterval is how often the token is checked; zero means
 	// gcsauth.DefaultInterval.
 	GCSRefreshInterval time.Duration `yaml:"-"`
@@ -158,95 +163,13 @@ func (c Config) EffectiveCatalogDSN() string {
 // (no "postgres:" prefix) — same convention as din's LAKE_CATALOG_DSN, so an
 // operator sets one DSN format for both services attaching the catalog.
 func (c Config) CatalogIsPostgres() bool {
-	return IsPostgresDSN(c.EffectiveCatalogDSN())
-}
-
-// IsPostgresDSN reports whether dsn is a Postgres connection string (URL or
-// libpq keyword form) rather than a catalog file path.
-func IsPostgresDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") ||
-		strings.Contains(dsn, "host=") || strings.Contains(dsn, "dbname=")
-}
-
-// pgCatalogConnectTimeout bounds the libpq connect on the catalog/meta ATTACH (seconds).
-const pgCatalogConnectTimeout = 10
-
-// catalogConnOptions are the libpq options withCatalogConnectTimeout adds to a
-// Postgres catalog DSN when the DSN doesn't already set them, in this order.
-//
-//   - connect_timeout: a boot against an unreachable catalog fails in seconds
-//     (pod restarts + retries) instead of blocking on the OS TCP timeout.
-//   - keepalives*: TCP keepalives detect a dead peer or a dropped network
-//     path on an idle connection (catalog host gone, failover to a new
-//     address, a NAT or conntrack entry dropped) and turn it into an error in
-//     about a minute (30s idle + 3 probes 10s apart) instead of the OS
-//     default of hours. They do not help when the peer's TCP stack is alive
-//     but Postgres doesn't answer (a paused or wedged PG still ACKs the
-//     probes), nor while unacknowledged data is in flight (tcp_user_timeout
-//     covers that). The postgres extension passes them through to libpq, in
-//     URL and keyword form alike.
-var catalogConnOptions = []struct{ key, value string }{
-	{"connect_timeout", strconv.Itoa(pgCatalogConnectTimeout)},
-	{"keepalives", "1"},
-	{"keepalives_idle", "30"},
-	{"keepalives_interval", "10"},
-	{"keepalives_count", "3"},
-}
-
-// dsnHasOption reports whether a URL query or keyword DSN already sets key.
-// The key must start the DSN or follow a separator, so "keepalives" doesn't
-// match inside "keepalives_idle=".
-func dsnHasOption(dsn, key string) bool {
-	for i := 0; ; {
-		j := strings.Index(dsn[i:], key)
-		if j < 0 {
-			return false
-		}
-		start, end := i+j, i+j+len(key)
-		before := start == 0 || strings.ContainsRune(" \t\n?&", rune(dsn[start-1]))
-		after := strings.TrimLeft(dsn[end:], " \t")
-		if before && strings.HasPrefix(after, "=") {
-			return true
-		}
-		i = end
-	}
-}
-
-// withCatalogConnectTimeout adds catalogConnOptions (connect_timeout and TCP
-// keepalives) to a Postgres catalog DSN, keeping any of them the DSN already
-// sets. No-op for a file catalog. din's lake.withCatalogConnectTimeout adds
-// only connect_timeout; the extra options don't change which database either
-// attaches. Uses IsPostgresDSN (not CatalogIsPostgres) to stay a pure DSN→DSN transform.
-func withCatalogConnectTimeout(dsn string) string {
-	if !IsPostgresDSN(dsn) {
-		return dsn
-	}
-	isURL := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
-	var b strings.Builder
-	b.WriteString(dsn)
-	hasQuery := strings.ContainsRune(dsn, '?')
-	for _, o := range catalogConnOptions {
-		if dsnHasOption(dsn, o.key) {
-			continue
-		}
-		switch {
-		case !isURL:
-			b.WriteByte(' ')
-		case hasQuery:
-			b.WriteByte('&')
-		default:
-			b.WriteByte('?')
-			hasQuery = true
-		}
-		b.WriteString(o.key + "=" + o.value)
-	}
-	return b.String()
+	return pgdsn.Is(c.EffectiveCatalogDSN())
 }
 
 // catalogURI maps the DSN onto a ducklake ATTACH URI, matching din.catalogURI.
 func (c Config) catalogURI() string {
 	if c.CatalogIsPostgres() {
-		return "ducklake:postgres:" + withCatalogConnectTimeout(c.EffectiveCatalogDSN())
+		return "ducklake:postgres:" + pgdsn.WithTimeouts(c.EffectiveCatalogDSN())
 	}
 	return "ducklake:" + c.EffectiveCatalogDSN()
 }
@@ -257,7 +180,7 @@ func (c Config) catalogURI() string {
 // exactly so both attach the same database.
 func (c Config) MetaTarget() string {
 	if c.CatalogIsPostgres() {
-		return withCatalogConnectTimeout(c.EffectiveCatalogDSN())
+		return pgdsn.WithTimeouts(c.EffectiveCatalogDSN())
 	}
 	return c.EffectiveCatalogDSN() + ".progress.db"
 }

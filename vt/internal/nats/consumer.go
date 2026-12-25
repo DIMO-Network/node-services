@@ -60,6 +60,13 @@ func backOffLadder(ackWait time.Duration, steps int) []time.Duration {
 	return ladder
 }
 
+// dlqAttempts is how many deliveries the server makes past MaxDeliver. PullLoop
+// dead-letters a message on delivery MaxDeliver; if the process stops during
+// that delivery, or the dead letter cannot be written, JetStream would never
+// deliver the message again and it would be lost. The deliveries after it are
+// only for writing the dead letter.
+const dlqAttempts = 10
+
 // consumerConfig normalizes a ConsumerSpec into the jetstream.ConsumerConfig
 // EnsureConsumer submits. Split out so the AckWait/BackOff interaction is unit
 // testable without a live JetStream.
@@ -105,7 +112,7 @@ func consumerConfig(spec ConsumerSpec) (jetstream.ConsumerConfig, bool) {
 		DeliverPolicy:  spec.DeliverPolicy,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
-		MaxDeliver:     spec.MaxDeliver,
+		MaxDeliver:     spec.MaxDeliver + dlqAttempts,
 		MaxAckPending:  spec.MaxAckPending,
 		BackOff:        spec.BackOff,
 		FilterSubjects: spec.FilterSubjects,

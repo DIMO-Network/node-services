@@ -1,0 +1,213 @@
+{{- /*
+Every alert on node-relay's own metrics (relay/internal/metrics). Alertmanager drops namespace dev and sends the rest to Discord, so each expr
+keeps the label `namespace`. Each also selects its release's own namespace: dev's and prod's copies of this file sit in one Prometheus. Both
+pods report a node's series, so each takes the worse of the two.
+
+What takes the alerts to Discord prints each one's `description`. Without one Discord refuses the message, and nobody hears of it. It is made at
+the end of this file.
+
+What is wrong with one node is an alert for that node, so that a node in trouble for weeks doesn't hide the next, and can be silenced alone. Over 15
+at once, as after an outage, make one alert with their number: Discord takes 25 alerts and 6,000 characters in a message, and refuses all of a
+longer one.
+*/ -}}
+{{- define "node-relay.eachNode" -}}
+({{ . }}) unless on (namespace) count by (namespace) ({{ . }}) > 15
+or
+count by (namespace) ({{ . }}) > 15
+{{- end -}}
+{{- define "node-relay.prometheusrule" -}}
+{{- $ns := .Release.Namespace }}
+{{- $name := include "node-relay.fullname" . -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "node-relay.fullname" . }}-alerts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-relay.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: node-relay
+      rules:
+        - alert: NodeRelayDown
+          expr: sum by (namespace) (kube_deployment_status_replicas_available{namespace="{{ $ns }}",deployment="{{ $name }}"}) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'No node-relay pod is available. No customer node gets data from DIMO; Kafka keeps 72 hours of it.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydown
+        - alert: NodeRelayNodeBehind
+          expr: |
+            {{- include "node-relay.eachNode" (printf `max by (namespace, node) (node_relay_oldest_unsent_seconds{namespace="%s"}) > 3600` $ns) | nindent 12 }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Node {{ "{{" }} . {{ "}}" }} has not taken data for {{ "{{" }} $value | humanizeDuration {{ "}}" }}.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes have not taken data for over an hour.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodebehind
+        - alert: NodeRelayNearLoss
+          expr: |
+            {{- include "node-relay.eachNode" (printf `max by (namespace, node) (node_relay_oldest_unsent_seconds{namespace="%s"}) > 48 * 3600` $ns) | nindent 12 }}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Node {{ "{{" }} . {{ "}}" }} has not taken data for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. After 72 hours it is lost.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes have not taken data for over 48 hours. After 72 hours it is lost.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearloss
+        # The node is up: it takes other vehicles' data.
+        - alert: NodeRelayVehiclesWaiting
+          expr: |
+            {{- include "node-relay.eachNode" (printf `sum by (namespace, node, why) (node_relay_waiting_vehicles{namespace="%s"}) > 0` $ns) | nindent 12 }}
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Node {{ "{{" }} . {{ "}}" }} takes data, but not that of {{ "{{" }} $value {{ "}}" }} vehicles. It says: {{ "{{" }} $labels.why {{ "}}" }}. The relay''s log names them.{{ "{{" }} else {{ "}}" }}In {{ "{{" }} $value {{ "}}" }} cases a node takes data, but not that of some vehicles. The relay''s log names them.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayvehicleswaiting
+        # increase() never sees the first count of a series, so a new one counts by itself.
+        - alert: NodeRelayDataLost
+          expr: |
+            {{- include "node-relay.eachNode" (printf `sum by (namespace, node) (increase(node_relay_lost_records_total{namespace="%s"}[15m])) > 0 or sum by (namespace, node) (node_relay_lost_records_total{namespace="%s"} unless node_relay_lost_records_total{namespace="%s"} offset 15m) > 0` $ns $ns $ns) | nindent 12 }}
+          labels:
+            severity: critical
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Records left Kafka before node {{ "{{" }} . {{ "}}" }} took them.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes had records leave Kafka before they took them.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaydatalost
+        - alert: NodeRelayRefusedByNode
+          expr: |
+            {{- include "node-relay.eachNode" (printf `max by (namespace, node) (node_relay_node_refuses_relay{namespace="%s"}) > 0` $ns) | nindent 12 }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Node {{ "{{" }} . {{ "}}" }} does not accept DIMO''s relay. Its data waits.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes do not accept DIMO''s relay. Their data waits.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+        - alert: NodeRelayRefusedByMost
+          expr: |
+            (count by (namespace) (max by (namespace, node) (node_relay_node_refuses_relay{namespace="{{ $ns }}"}) > 0) >= 2)
+              > 0.5 * count by (namespace) (max by (namespace, node) (node_relay_node_refuses_relay{namespace="{{ $ns }}"}))
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Over half the nodes refuse DIMO''s relay: its own DID or key is wrong.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayrefusedbynode
+        - alert: NodeRelayCertificateExpiring
+          expr: |
+            {{- include "node-relay.eachNode" (printf `min by (namespace, node) (max by (namespace, node, pod) (node_relay_certificate_not_after_seconds{namespace="%s"})) - time() < 72 * 3600` $ns) | nindent 12 }}
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}The relay''s certificate for node {{ "{{" }} . {{ "}}" }} runs out in {{ "{{" }} $value | humanizeDuration {{ "}}" }} and is not being renewed.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} of the relay''s certificates run out within 72 hours and are not being renewed.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycertificateexpiring
+        - alert: NodeRelayCheckBlind
+          expr: max by (namespace, check) (node_relay_check_age_seconds{namespace="{{ $ns }}"}) > 1800
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'No complete check of the vehicles'' {{ "{{" }} $labels.check {{ "}}" }} for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. After an hour the relay stops sending.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaycheckblind
+        # identity-api answers from what it has read of the chain. Its consumer can stand still while every answer comes, and every check of the
+        # owners with it, so only its place in Kafka tells. It counts the events that were there 30 minutes ago (the group's place then, and its lag)
+        # and are not read yet: a small lag that comes and goes is none. The metrics are Strimzi's, of the Kafka in the same namespace.
+        - alert: NodeRelayOwnersBehind
+          expr: |
+            max by (namespace) (
+              max by (namespace, topic, partition) (kafka_consumergroup_current_offset{namespace="{{ $ns }}",consumergroup="identity-api"} offset 30m
+                + kafka_consumergroup_lag{namespace="{{ $ns }}",consumergroup="identity-api"} offset 30m)
+              - max by (namespace, topic, partition) (kafka_consumergroup_current_offset{namespace="{{ $ns }}",consumergroup="identity-api"})
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'identity-api is over 30 minutes behind the chain ({{ "{{" }} $value {{ "}}" }} events older than that wait). Data of a vehicle that is sold goes on to the node of who sold it.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelayownersbehind
+        # A node that is down holds the only delivery there is, and Kafka is not asked meanwhile: then the oldest unsent event is as old.
+        - alert: NodeRelayNoKafka
+          expr: |
+            (time() - max by (namespace) (node_relay_last_record_timestamp_seconds{namespace="{{ $ns }}"}) > 900)
+              and on (namespace) max by (namespace) (node_relay_oldest_unsent_seconds{namespace="{{ $ns }}"}) < 900
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Kafka has given the relay no record for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. No customer node gets data from DIMO.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynokafka
+        - alert: NodeRelayNoNodeList
+          expr: max by (namespace) (node_relay_node_list_age_seconds{namespace="{{ $ns }}"}) > 1800
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'node-control has not given the relay its node list for {{ "{{" }} $value | humanizeDuration {{ "}}" }}. It goes on with the last one; after 72 hours a pod that starts sends nothing.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynonodelist
+        - alert: NodeRelayNodeUnlisted
+          expr: |
+            {{- include "node-relay.eachNode" (printf `max by (namespace, node) (node_relay_unlisted_vehicles{namespace="%s"}) > 0` $ns) | nindent 12 }}
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}Node {{ "{{" }} . {{ "}}" }} is not on node-control''s list, and {{ "{{" }} $value {{ "}}" }} vehicles are connected to it. Nothing of theirs is sent, and a day after it left the list each has to be connected again.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes with connected vehicles are not on node-control''s list. Nothing is sent to them, and a day after a node left the list its vehicles have to be connected again.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+        # An empty list is all of them.
+        - alert: NodeRelayMostUnlisted
+          expr: |
+            max by (namespace) (node_relay_links{namespace="{{ $ns }}",state="node-unlisted"})
+              > 0.5 * sum by (namespace) (max by (namespace, state) (node_relay_links{namespace="{{ $ns }}",state!="stopped"}))
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'node-control lists no node for over half of the connected vehicles ({{ "{{" }} $value {{ "}}" }}): it lost them. Nothing of theirs is sent.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynodeunlisted
+        # Every connected vehicle counts, whether it sends or not: the relay refuses the next one when there are as many as its settings allow.
+        - alert: NodeRelayNearlyFull
+          expr: |
+            sum by (namespace) (max by (namespace, state) (node_relay_links{namespace="{{ $ns }}",state!="stopped"})) > 0.8 * {{ int .Values.env.MAX_VEHICLES }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} $value {{ "}}" }} vehicles are connected, and the relay takes {{ int .Values.env.MAX_VEHICLES }} in all. After that nobody can connect one.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+        - alert: NodeRelayNodeNearlyFull
+          expr: |
+            {{- include "node-relay.eachNode" (printf `max by (namespace, node) (node_relay_linked_vehicles{namespace="%s"}) > 0.8 * %d` $ns (int .Values.env.MAX_VEHICLES_PER_NODE)) | nindent 12 }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ "{{" }} with $labels.node {{ "}}" }}{{ "{{" }} $value {{ "}}" }} vehicles are connected to node {{ "{{" }} . {{ "}}" }}, and the relay takes {{ int .Values.env.MAX_VEHICLES_PER_NODE }} for one node.{{ "{{" }} else {{ "}}" }}{{ "{{" }} $value {{ "}}" }} nodes have over 80% of the {{ int .Values.env.MAX_VEHICLES_PER_NODE }} vehicles that the relay takes for one node.{{ "{{" }} end {{ "}}" }}'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaynearlyfull
+        - alert: NodeRelayMemory
+          expr: |
+            max by (namespace, pod) (container_memory_working_set_bytes{namespace="{{ $ns }}",container="node-relay",pod=~"{{ $name }}-.*"})
+              > 0.8 * max by (namespace, pod) (kube_pod_container_resource_limits{namespace="{{ $ns }}",container="node-relay",resource="memory"})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} has little memory left. Each node takes up to 55 MiB: raise the limit in the chart.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
+        - alert: NodeRelayTooManyNodes
+          expr: |
+            count by (namespace, pod) (node_relay_oldest_unsent_seconds{namespace="{{ $ns }}"}) > {{ include "node-relay.nodes" . }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Pod {{ "{{" }} $labels.pod {{ "}}" }} delivers to {{ "{{" }} $value {{ "}}" }} nodes, and its memory is for {{ include "node-relay.nodes" . }}. After an outage it may not start again: raise the limit in the chart.'
+            runbook_url: https://github.com/DIMO-Network/node-control/blob/main/docs/runbooks/node-relay.md#noderelaymemory
+{{- end -}}
+{{- $doc := include "node-relay.prometheusrule" . | fromYaml -}}
+{{- range $doc.spec.groups }}
+{{- range .rules }}
+{{- $_ := set .annotations "description" (printf "%s\n%s" .annotations.summary .annotations.runbook_url) }}
+{{- end }}
+{{- end }}
+{{- toYaml $doc }}

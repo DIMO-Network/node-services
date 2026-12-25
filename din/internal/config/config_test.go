@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,6 +353,22 @@ func TestLoad_SourcesAdmissionBounds(t *testing.T) {
 	} {
 		if _, err := loadWithRequiredEnvErr(t, map[string]string{tc.key: tc.val}); err == nil {
 			t.Errorf("%s=%s loaded, want an error", tc.key, tc.val)
+		}
+	}
+}
+
+func TestLoad_SourcesRelayDIDs(t *testing.T) {
+	if s := loadWithRequiredEnv(t, nil); len(s.SourcesRelayDIDs) != 0 {
+		t.Fatalf("default = %v, want none", s.SourcesRelayDIDs)
+	}
+	s := loadWithRequiredEnv(t, map[string]string{"SOURCES_RELAY_DIDS": "did:dimo:a, did:web:b.example ,"})
+	if want := []string{"did:dimo:a", "did:web:b.example"}; !slices.Equal(s.SourcesRelayDIDs, want) {
+		t.Fatalf("list = %q, want %q", s.SourcesRelayDIDs, want)
+	}
+	// A list that holds no DID must not read as "any relay".
+	for _, bad := range []string{"0xabc", "did:dimo:a,dimo:b", "did:", ",", " "} {
+		if _, err := loadWithRequiredEnvErr(t, map[string]string{"SOURCES_RELAY_DIDS": bad}); err == nil {
+			t.Errorf("SOURCES_RELAY_DIDS=%q loaded, want an error", bad)
 		}
 	}
 }

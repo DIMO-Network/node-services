@@ -17,7 +17,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +31,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
+	"github.com/DIMO-Network/node-services/internal/testenv"
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -233,7 +233,7 @@ func (d *fakeDirectory) set(did string, st *control.State) {
 func stores(t *testing.T) map[string]store.Store {
 	t.Helper()
 	out := map[string]store.Store{"memory": store.NewMemoryStore()}
-	if url := os.Getenv(store.TestDatabaseURLEnv); url != "" {
+	if url := testenv.Want(t, store.TestDatabaseURLEnv); url != "" {
 		pg, err := store.NewPostgresStore(t.Context(), url, zerolog.Nop())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = pg.Close() })
@@ -244,10 +244,10 @@ func stores(t *testing.T) map[string]store.Store {
 
 // newHost builds a host over st that knows the booking commit policy, as the
 // binary does.
-func newHost(t *testing.T, st store.Store) *host {
+func newHost(t *testing.T, st store.Store, opts ...func(*Options)) *host {
 	t.Helper()
 	booking := agreement.CommitPolicy()
-	return newHostWith(t, st, Policies{booking.Name: booking})
+	return newHostWith(t, st, Policies{booking.Name: booking}, opts...)
 }
 
 func newHostWith(t *testing.T, st store.Store, policies Policies, opts ...func(*Options)) *host {
@@ -908,6 +908,9 @@ func TestScopes(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	status, _ = send(http.MethodGet, "/me/delegations", "read", nil)
 	assert.Equal(t, http.StatusOK, status)
+	status, body = send(http.MethodPut, "/parties/"+org, "read", map[string]any{"kind": "org"})
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "insufficient_scope", body["code"])
 	status, body = send(http.MethodPut, tags+"/fleet", "read", tag)
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, "insufficient_scope", body["code"])

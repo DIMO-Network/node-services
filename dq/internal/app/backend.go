@@ -70,6 +70,7 @@ func duckConfigFromSettings(settings *config.Settings) duck.Config {
 		S3AWSRegion:                settings.S3AWSRegion,
 		S3AWSAccessKeyID:           settings.S3AWSAccessKeyID,
 		S3AWSSecretAccessKey:       settings.S3AWSSecretAccessKey,
+		S3KMSKeyID:                 settings.S3KMSKeyID,
 		S3Endpoint:                 settings.LakeS3Endpoint(),
 		// DuckLake is the only backend — always attach the catalog.
 		DuckLakeEnabled:  true,
@@ -523,7 +524,7 @@ func buildDuckLakeMaterializer(settings *config.Settings, pollInterval time.Dura
 	}
 	cfg := duckConfigFromSettings(settings)
 	// duckConfigFromSettings already sets DuckLakeEnabled. The materializer reads the
-	// DuckLake delta (ducklake_table_changes); spatial's RTreeIndexScanOptimizer
+	// DuckLake delta (ducklake_table_insertions); spatial's RTreeIndexScanOptimizer
 	// crashes the planner on that read, so never load it here.
 	cfg.LoadSpatial = false
 	// The decode loop's Runner already carries the calibrated two-strike poison

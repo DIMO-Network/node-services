@@ -38,19 +38,134 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
-      # Suites that need S3, MinIO or other services skip cleanly without their env vars.
-      - run: go test ./...
+      - name: Install versitygw, the S3 server that tests start
+        env:
+          VERSION: 1.12.0
+          SHA256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
+        run: |
+          curl -fsSL "https://github.com/versity/versitygw/releases/download/v$VERSION/versitygw_v${VERSION}_Linux_x86_64.tar.gz" -o /tmp/versitygw.tar.gz
+          echo "$SHA256  /tmp/versitygw.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/versitygw.tar.gz -C /usr/local/bin --strip-components=1 "versitygw_v${VERSION}_Linux_x86_64/versitygw"
+      # A test that lacks a database, Docker or an S3 server here fails instead of being
+      # skipped (internal/testenv).
+      - run: go test -timeout 20m ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          ORG_HOST_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          DID_DIRECTORY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   race:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install versitygw, the S3 server that tests start
+        env:
+          VERSION: 1.12.0
+          SHA256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
+        run: |
+          curl -fsSL "https://github.com/versity/versitygw/releases/download/v$VERSION/versitygw_v${VERSION}_Linux_x86_64.tar.gz" -o /tmp/versitygw.tar.gz
+          echo "$SHA256  /tmp/versitygw.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/versitygw.tar.gz -C /usr/local/bin --strip-components=1 "versitygw_v${VERSION}_Linux_x86_64/versitygw"
+      # One test asks some 20,000 questions, one after the other: the job above asks
+      # them, and here they would take minutes and find no race. The org host's other
+      # tests took nearly 20 minutes here without it.
+      - run: go test -race -timeout 40m -skip '^TestAuthorize_AsWithEverybodysRecords$' ./...
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          ORG_HOST_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          DID_DIRECTORY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+
+  relay-enrolment:
+    # relaycert against a real step-ca, dauth and did-directory. A module of its
+    # own, which the jobs above don't see, so step-ca's dependencies stay out of
+    # the root go.mod. -mod=mod: its go.mod may lag the root's after a dependency
+    # bump there, and the build then takes the newer versions.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go test -race ./...
+      - run: go test -race -mod=mod ./... -count=1
+        working-directory: did-directory/pkg/relaycert/stepcatest
+
+  relay-e2e:
+    # node-relay against this repository's own services, a real step-ca and a
+    # node's lake. Its own module, like relay-enrolment's.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install versitygw, the S3 server that tests start
+        env:
+          VERSION: 1.12.0
+          SHA256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
+        run: |
+          curl -fsSL "https://github.com/versity/versitygw/releases/download/v$VERSION/versitygw_v${VERSION}_Linux_x86_64.tar.gz" -o /tmp/versitygw.tar.gz
+          echo "$SHA256  /tmp/versitygw.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/versitygw.tar.gz -C /usr/local/bin --strip-components=1 "versitygw_v${VERSION}_Linux_x86_64/versitygw"
+      - run: go test -mod=mod ./... -count=1
+        working-directory: relay/e2e
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      # The same with the images themselves, run as a node's pods are: read-only, without
+      # privileges, and with nothing outside to reach. The programs above run on a machine
+      # with a home directory and the internet, which hides what an image lacks.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: docker buildx bake --set '*.platform=linux/amd64' --load dauth din dq vt node-relay
+      - run: |
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+          go test -mod=mod -run '^(TestNodeOnAWS|TestBinary)$' -count=1 .
+        working-directory: relay/e2e
+        env:
+          E2E_IMAGES: dimozone/%s:dev
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+
+  chart:
+    # node-relay runs in DIMO's own cluster, so its chart is here. The other
+    # services' are dimo-node's.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install promtool
+        env:
+          VERSION: 3.5.0
+        run: |
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v$VERSION/prometheus-$VERSION.linux-amd64.tar.gz" -o /tmp/prometheus.tar.gz
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v$VERSION/sha256sums.txt" | grep " prometheus-$VERSION.linux-amd64.tar.gz$" | sed 's# .*#  /tmp/prometheus.tar.gz#' | sha256sum -c -
+          sudo tar -xzf /tmp/prometheus.tar.gz -C /usr/local/bin --strip-components=1 "prometheus-$VERSION.linux-amd64/promtool"
+      - run: charts/node-relay/tests/check.sh
 
   lint:
     runs-on: ubuntu-latest

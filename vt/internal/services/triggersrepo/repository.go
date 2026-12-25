@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
 	"github.com/rs/zerolog"
@@ -55,10 +56,14 @@ func IsEventService(service string) bool {
 type Repository struct {
 	db     *sql.DB
 	cipher secrets.Cipher
+	// lockWait is ownerLockWait, but for tests.
+	lockWait time.Duration
+	// maxConditionBytes is SetMaxConditionBytes's.
+	maxConditionBytes int
 }
 
 func NewRepository(db *sql.DB) *Repository {
-	return &Repository{db: db, cipher: secrets.Plaintext{}}
+	return &Repository{db: db, cipher: secrets.Plaintext{}, lockWait: ownerLockWait}
 }
 
 // Ping verifies the database connection is alive. Used by /health so K8s
@@ -81,6 +86,10 @@ func (r *Repository) SetCipher(c secrets.Cipher) {
 	}
 	r.cipher = c
 }
+
+// SetMaxConditionBytes bounds the conditions of all of an owner's webhooks together.
+// 0 is no limit. An owner over it keeps what it has, and can make it less.
+func (r *Repository) SetMaxConditionBytes(n int) { r.maxConditionBytes = n }
 
 // encryptSecret applies the wired cipher to a freshly generated secret
 // before it lands in the trigger row. Used by CreateTrigger and

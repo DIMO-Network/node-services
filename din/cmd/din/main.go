@@ -164,9 +164,45 @@ func runSubcommand(args []string, log zerolog.Logger) error {
 			return errors.New("usage: din lake-backfill <s3://bucket/prefix/ | gs://bucket/prefix/ | /abs/dir>")
 		}
 		return lakeBackfill(args[1], log)
+	case "replay":
+		return replay(log)
 	default:
 		return fmt.Errorf("unknown subcommand %q", args[0])
 	}
+}
+
+// replay has the running ingest process store every event again that is still in the
+// WAL. It is for the hour after the catalog's database was restored, see
+// docs/catalog-backup-restore.md. It is a command and not a setting, so that it can't
+// stay on.
+func replay(log zerolog.Logger) error {
+	settings, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if settings.NATSMode == "embedded" {
+		return errors.New("replay needs NATS_MODE=external: only din itself reaches its embedded NATS")
+	}
+	conn, err := nats.Connect(settings.NATSURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	done, err := stream.Replay(ctx, js, settings.NATSStreamPartitions)
+	for _, r := range done {
+		evt := log.Info().Str("stream", r.Stream).Uint64("events", r.Events)
+		if r.Events > 0 {
+			evt = evt.Time("oldest_came_in", r.Oldest)
+		}
+		evt.Msg("din stores the events of this stream again, the oldest first")
+	}
+	return err
 }
 
 // lakeBackfill lists parquet bundles under source and registers them into
@@ -310,7 +346,7 @@ func checkEraseNATS(settings config.Settings) error {
 
 // eraseConfig builds the eraser config from settings.
 func eraseConfig(settings config.Settings) erase.Config {
-	return erase.Config{Interval: settings.EraseInterval, Settle: settings.EraseSettle, SnapshotRetention: settings.LakeSnapshotKeep}
+	return erase.Config{Interval: settings.EraseInterval, Settle: settings.EraseSettle, SnapshotRetention: settings.LakeSnapshotKeep, BlobPrefix: settings.BlobPrefix}
 }
 
 // eraseHTTPTimeout bounds every call to did-directory (export pages, /control).
@@ -327,6 +363,7 @@ func newEraser(ctx context.Context, settings config.Settings, lk *lake.Lake, js 
 		HTTP:    &http.Client{Timeout: eraseHTTPTimeout},
 		Control: dirclient.New(settings.EraseDirectoryURL),
 		DB:      lk.DB(),
+		Log:     log.With().Str("component", "eraser").Logger(),
 	}
 	partitions := settings.NATSStreamPartitions
 	wal := func(ctx context.Context, subject string) (bool, error) {
@@ -418,6 +455,7 @@ func maintConfig(settings config.Settings) lake.MaintConfig {
 		SnapshotKeep:           settings.LakeSnapshotKeep,
 		ConsumerStaleness:      settings.LakeConsumerStaleness,
 		OrphanRetention:        settings.LakeOrphanRetention,
+		SweepOlderFiles:        settings.LakeSweepOlderFiles,
 		FileCleanupGrace:       settings.LakeCleanupGrace,
 		MergeMaxFilesPerCall:   settings.LakeMergeMaxFilesPerCall,
 		RewriteDeleteThreshold: settings.LakeRewriteDeleteThreshold,
@@ -564,25 +602,13 @@ func run(log zerolog.Logger) error {
 		DocumentsRequestTimeout:  documentsRequestTimeout,
 	}
 
-	documentsHandler, err := documentsRoute(ctx, settings, handlers, log)
+	documentsHandler, err := documentsRoute(settings, handlers, log)
 	if err != nil {
 		return err
 	}
 
 	connectionBudget, documentsBudget := newBodyBudgets(settings, onBodyBudgetReject)
-	connectionSrv, err := server.NewConnectionServer(server.ConnectionConfig{
-		Addr:           settings.ConnectionAddr,
-		TLSCertFile:    settings.TLSCertFile,
-		TLSKeyFile:     settings.TLSKeyFile,
-		ClientCAFiles:  []string{settings.TLSClientCAFile},
-		MaxBodyBytes:   settings.MaxBodyBytes,
-		BodyBudget:     connectionBudget,
-		RateLimitRPS:   settings.RateLimitRPS,
-		RateLimitBurst: settings.RateLimitBurst,
-		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
-		WriteTimeout:   connectionWriteTimeout,
-		Logger:         log,
-	}, postOnly(handlers.Connection()))
+	connectionSrv, err := server.NewConnectionServer(connectionConfig(settings, connectionBudget, log), postOnly(handlers.Connection()))
 	if err != nil {
 		return err
 	}
@@ -625,10 +651,7 @@ func run(log zerolog.Logger) error {
 	// own writer connections; concurrent raw appends commit independently (a
 	// catalog snapshot collision is resolved by DuckLake's commit retry).
 	for i, rawStream := range rawStreams {
-		durable := "parquet-sink"
-		if len(rawStreams) > 1 {
-			durable = fmt.Sprintf("parquet-sink-p%03d", i)
-		}
+		durable := stream.SinkConsumer(i, len(rawStreams))
 		sinkConsumer, err := rawStream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{
 			Durable:       durable,
 			AckPolicy:     jetstream.AckExplicitPolicy,
@@ -718,11 +741,11 @@ func run(log zerolog.Logger) error {
 // v2 documents about did:dimo cars, written under a dauth /exchange token.
 // It is nil, leaving the route off, when DOCUMENTS_TOKEN_JWK_KEY_SET_URL is
 // unset.
-func documentsRoute(ctx context.Context, settings config.Settings, handlers *handler.Handlers, log zerolog.Logger) (http.Handler, error) {
+func documentsRoute(settings config.Settings, handlers *handler.Handlers, log zerolog.Logger) (http.Handler, error) {
 	if settings.DocumentsJWKSURL == "" {
 		return nil, nil
 	}
-	checker, err := documents.New(ctx, documents.Config{
+	checker, err := documents.New(documents.Config{
 		IssuerURL: settings.DocumentsIssuerURL,
 		JWKSURL:   settings.DocumentsJWKSURL,
 		Audience:  settings.DocumentsAudience,
@@ -814,5 +837,23 @@ func serveHTTP(ctx context.Context, srv *http.Server, useTLS bool, log zerolog.L
 			log.Warn().Err(err).Str("addr", srv.Addr).Msg("graceful shutdown failed")
 		}
 		return nil
+	}
+}
+
+// connectionConfig is the relays' listener as the settings ask for it.
+func connectionConfig(settings config.Settings, budget *httpmw.BodyBudget, log zerolog.Logger) server.ConnectionConfig {
+	return server.ConnectionConfig{
+		Addr:           settings.ConnectionAddr,
+		TLSCertFile:    settings.TLSCertFile,
+		TLSKeyFile:     settings.TLSKeyFile,
+		ClientCAFiles:  []string{settings.TLSClientCAFile},
+		MaxBodyBytes:   settings.MaxBodyBytes,
+		AllowedRelays:  settings.SourcesRelayDIDs,
+		BodyBudget:     budget,
+		RateLimitRPS:   settings.RateLimitRPS,
+		RateLimitBurst: settings.RateLimitBurst,
+		OnRateLimited:  func() { rateLimited.WithLabelValues("connection").Inc() },
+		WriteTimeout:   connectionWriteTimeout,
+		Logger:         log,
 	}
 }

@@ -5,6 +5,7 @@
 package split
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -25,6 +26,10 @@ const (
 	DefaultThreshold = 1 << 20 // 1 MiB
 	// DefaultPrefix is the object key prefix for externalized blobs.
 	DefaultPrefix = "cloudevent/blobs/"
+	// maxInline is the most bytes that an inline event may take as a message. NATS
+	// takes 1 MiB, and counts the message's headers, which have most of the event's
+	// header a second time.
+	maxInline = 1<<20 - 2*convert.MaxHeaderBytes
 )
 
 // ObjectStore persists externalized payload blobs.
@@ -58,15 +63,16 @@ func New(store ObjectStore, prefix string, threshold int) *Splitter {
 }
 
 // MaybeSplit returns the event unchanged when its data payload is at or
-// below the threshold. Otherwise it uploads the raw payload bytes to the
+// below the threshold and fits in a message. Otherwise it uploads the raw payload bytes to the
 // object store under the key buildBlobKey derives from the event and returns
 // the event with data stripped and DataIndexKey set to the blob key. The
-// threshold applies to the decoded `data` payload only, never the header.
+// threshold applies to the decoded `data` payload only, never the header; what
+// fits in a message is for the event as it is sent, in base64 if its data is.
 //
 // An undecodable data_base64 is the sender's fault (convert.ErrValidation); a
 // failed upload is objstore.ErrUnavailable, which the sender retries.
 func (s *Splitter) MaybeSplit(ctx context.Context, event cloudevent.RawEvent) (cloudevent.StoredEvent, error) {
-	if dataPayloadLen(&event) <= s.threshold {
+	if dataPayloadLen(&event) <= s.threshold && fitsInline(&event) {
 		return cloudevent.StoredEvent{RawEvent: event}, nil
 	}
 
@@ -92,6 +98,14 @@ func (s *Splitter) MaybeSplit(ctx context.Context, event cloudevent.RawEvent) (c
 	}, nil
 }
 
+func fitsInline(ev *cloudevent.RawEvent) bool {
+	if len(ev.Data)+len(ev.DataBase64) < maxInline/2 {
+		return true // data that isn't JSON is sent in base64, a third longer
+	}
+	message, err := ev.MarshalJSON()
+	return err != nil || len(message) <= maxInline
+}
+
 func dataPayloadLen(ev *cloudevent.RawEvent) int {
 	if ev.DataBase64 != "" {
 		return base64.StdEncoding.DecodedLen(len(ev.DataBase64))
@@ -114,11 +128,20 @@ func decodePayload(ev *cloudevent.RawEvent) ([]byte, error) {
 // instead of leaving an orphan no row references (and erasure never finds).
 // The digest keeps a sender that reuses a header with different data from
 // overwriting bytes a stored row already points at. Readers (dq, the eraser)
-// only check the prefix and fetch the stored key verbatim; nothing parses the
-// path.
+// only check the prefix and fetch the stored key verbatim. For blobs that no row
+// names the eraser lists the subject's folder, and compares the dates (BlobDay).
 func buildBlobKey(prefix, subject string, eventTime time.Time, msgID string, data []byte) string {
-	t := eventTime.UTC()
 	sum := sha256.Sum256(data)
-	return fmt.Sprintf("%s%s/%d/%02d/%02d/%s-%s",
-		prefix, subject, t.Year(), int(t.Month()), t.Day(), msgID, hex.EncodeToString(sum[:16]))
+	return fmt.Sprintf("%s%s-%s", BlobDay(prefix, subject, eventTime), msgID, hex.EncodeToString(sum[:16]))
+}
+
+// BlobFolder is what the keys of a subject's blobs begin with, and of no other's.
+func BlobFolder(prefix, subject string) string {
+	return cmp.Or(prefix, DefaultPrefix) + subject + "/"
+}
+
+// BlobDay is what the keys of a subject's blobs of one day (UTC) begin with. The keys
+// of later days sort after it.
+func BlobDay(prefix, subject string, day time.Time) string {
+	return BlobFolder(prefix, subject) + day.UTC().Format("2006/01/02/")
 }

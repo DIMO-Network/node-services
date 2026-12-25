@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
 func runRotate(args []string) {
@@ -29,8 +28,7 @@ func runRotate(args []string) {
 		fatal(fmt.Errorf("--to-turnkey needs --turnkey-org, --turnkey-wallet and a Turnkey credential"))
 	}
 
-	c := client.New(*server)
-	c.SetVerbose(isVerbose())
+	c := newDirectory(*server)
 	ctx := context.Background()
 
 	// Get the latest CID and operation.
@@ -49,9 +47,9 @@ func runRotate(args []string) {
 	// wherever the flags say it lives.
 	var oldSigner opSigner
 	if *toTurnkey {
-		oldSigner, err = resolveSigner(ctx, &turnkeyFlags{}, *didStr, currentOp, purposeUpdate)
+		oldSigner, err = resolveSigner(ctx, c, &turnkeyFlags{}, *didStr, currentOp, purposeUpdate)
 	} else {
-		oldSigner, err = resolveSigner(ctx, tk, *didStr, currentOp, purposeUpdate)
+		oldSigner, err = resolveSigner(ctx, c, tk, *didStr, currentOp, purposeUpdate)
 	}
 	if err != nil {
 		fatal(err)
@@ -63,7 +61,7 @@ func runRotate(args []string) {
 	if len(currentOp.RotationKeys) > 0 {
 		current = currentOp.RotationKeys[0]
 	}
-	newDIDKey, saveNew, err := newCustodyLike(ctx, tk, current)
+	newDIDKey, kept, err := newCustodyLike(ctx, tk, current)
 	if err != nil {
 		fatal(err)
 	}
@@ -77,7 +75,7 @@ func runRotate(args []string) {
 		fatal(err)
 	}
 
-	resp, err := c.Submit(ctx, *didStr, op)
+	resp, err := submitSuccessor(ctx, c, *didStr, op, successor{Signer: kept})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error submitting rotation: %v\n", err)
 		os.Exit(1)
@@ -91,10 +89,6 @@ func runRotate(args []string) {
 			fmt.Printf("The old keystore key at %s no longer signs for this DID; remove it once you have confirmed the move.\n", keyFilePath(*didStr))
 		}
 		return
-	}
-	// Save the NEW key to keystore (overwriting old).
-	if err := saveNew(*didStr); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save new key: %v\n", err)
 	}
 	fmt.Printf("New key stored at: %s\n", keyFilePath(*didStr))
 }

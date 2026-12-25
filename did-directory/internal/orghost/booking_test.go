@@ -147,12 +147,13 @@ func TestBookingServiceDrivesTheHost(t *testing.T) {
 			})
 
 			// The device syncs the pickup: an open custody leg. The grants are
-			// recommitted, and the leg is written under its own key.
+			// as they were, and the leg is written under its own key.
 			b.a.Custody = []agreement.Custody{{Start: day(10)}}
 			b.a.State = agreement.StatePickedUp
 			res = b.sync(day(11))
 			assert.Equal(t, []string{legKey + " create"}, ops(res.Custody))
-			assert.Equal(t, []string{"bk-1:rental:custody update", "bk-1:rental:history update"}, ops(res.Grants))
+			assert.Equal(t, []string{"bk-1:rental:custody unchanged", "bk-1:rental:history unchanged"}, ops(res.Grants))
+			assert.NotEmpty(t, res.Grants[0].CID)
 			assert.Empty(t, res.Revoked)
 			status, body = h.do(http.MethodGet, "/orgs/"+org+"/"+delegation.CollectionCustody+"/"+legKey, backend, nil)
 			require.Equal(t, http.StatusOK, status, body)
@@ -166,7 +167,7 @@ func TestBookingServiceDrivesTheHost(t *testing.T) {
 			b.a.Services = append(b.a.Services, agreement.Service{Code: "roadside"})
 			b.a.Incidents = []agreement.Incident{{ID: "inc-1", Responder: roadside, OpenedAt: day(11).Add(6 * time.Hour)}}
 			res = b.sync(day(11).Add(7 * time.Hour))
-			assert.Equal(t, []string{"bk-1:rental:custody update", "bk-1:rental:history update", "bk-1:roadside:roadside:inc-1 create"}, ops(res.Grants))
+			assert.Equal(t, []string{"bk-1:rental:custody unchanged", "bk-1:rental:history unchanged", "bk-1:roadside:roadside:inc-1 create"}, ops(res.Grants))
 			assert.Empty(t, res.Revoked)
 			t.Run("roadside can locate the car while the incident is open", func(t *testing.T) {
 				status, body := h.authorize(day(11).Add(8*time.Hour), roadsideURI, roadside, car, "location:precise")
@@ -222,10 +223,10 @@ func TestBookingServiceDrivesTheHost(t *testing.T) {
 				assert.Equal(t, CodeNotValid, body["code"])
 			})
 
-			// Syncing the same state again is harmless: the live records are
-			// recommitted and there is nothing left to revoke.
+			// Syncing the same state again writes nothing, and there is nothing
+			// left to revoke.
 			res = b.sync(day(14))
-			assert.Equal(t, []string{"bk-1:rental:history update"}, ops(res.Grants))
+			assert.Equal(t, []string{"bk-1:rental:history unchanged"}, ops(res.Grants))
 			assert.Empty(t, res.Revoked)
 
 			// Once retention has run out the history grant drops out too, and the
@@ -351,4 +352,40 @@ func TestBookingServicePending(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, body)
 	raw, _ := json.Marshal(body["chain"])
 	assert.Equal(t, `["`+custodyURI+`"]`, string(raw))
+}
+
+// A booking service may sync on a timer. Only what changed is written, so a key never
+// gets to its limit of versions, and the return ends the renter's access.
+func TestBookingServiceOnATimer(t *testing.T) {
+	h := newHost(t, store.NewMemoryStore())
+	org := newOrgDID()
+	car := carOf(org)
+	h.fleet(org)
+	b := newBookingService(h, org, backend)
+	b.a.Duties[0].FulfilledAt = tp(day(2))
+	b.a.Target.Vehicle, b.a.Target.AssignedAt = car, tp(day(10))
+	b.a.Custody = []agreement.Custody{{Start: day(10)}}
+	b.a.State = agreement.StatePickedUp
+	seq := func() int64 {
+		head, err := h.repo.Store.Head(t.Context(), org)
+		require.NoError(t, err)
+		return head.Seq
+	}
+	b.sync(day(10))
+	first, at := seq(), day(10)
+	for range 50 {
+		at = at.Add(5 * time.Minute)
+		b.sync(at)
+	}
+	assert.Equal(t, first, seq())
+	custodyURI := "at://" + org + "/" + delegation.CollectionDelegation + "/bk-1:rental:custody"
+	status, body := h.authorize(at, custodyURI, renter, car, "command:unlock")
+	require.Equal(t, http.StatusOK, status, body)
+
+	b.a.Custody[0].End, b.a.State = tp(at), agreement.StateReturned
+	res := b.sync(at.Add(5 * time.Minute))
+	assert.Equal(t, []string{booking.CustodyKey("bk-1", day(10)) + " update"}, ops(res.Custody))
+	assert.Equal(t, []string{"bk-1:rental:custody tombstone"}, ops(res.Revoked))
+	status, body = h.authorize(at.Add(10*time.Minute), custodyURI, renter, car, "command:unlock")
+	assert.Equal(t, http.StatusForbidden, status, body)
 }

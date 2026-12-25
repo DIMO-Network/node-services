@@ -224,3 +224,39 @@ func TestLoadTrustedProxies(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not-an-ip")
 }
+
+func TestLoad_RelayAudience(t *testing.T) {
+	const cae = "https://cae.node.example/1.0/sign"
+	for name, tt := range map[string]struct {
+		audience, dids, allowed, def string
+		wantErr                      string
+	}{
+		"unset":                      {},
+		"both":                       {audience: cae, dids: "did:dimo:a, did:dimo:b"},
+		"audience only":              {audience: cae, wantErr: "set together"},
+		"DIDs only":                  {dids: "did:dimo:a", wantErr: "set together"},
+		"only separators as DIDs":    {audience: cae, dids: " , ", wantErr: "set together"},
+		"open to every DID":          {audience: cae, dids: "did:dimo:a", allowed: "x," + cae, wantErr: "SIGNIN_ALLOWED_AUDIENCES"},
+		"the default, open to every": {audience: cae, dids: "did:dimo:a", def: "dimo," + cae, wantErr: "JWT_AUDIENCE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setMinimalEnv(t)
+			t.Setenv("SIGNIN_RELAY_AUDIENCE", tt.audience)
+			t.Setenv("SIGNIN_RELAY_DIDS", tt.dids)
+			t.Setenv("SIGNIN_ALLOWED_AUDIENCES", tt.allowed)
+			if tt.def != "" {
+				t.Setenv("JWT_AUDIENCE", tt.def)
+			}
+			s, err := Load()
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.audience, s.RelayAudience)
+			if tt.dids != "" {
+				assert.Equal(t, []string{"did:dimo:a", "did:dimo:b"}, s.RelayDIDs)
+			}
+		})
+	}
+}

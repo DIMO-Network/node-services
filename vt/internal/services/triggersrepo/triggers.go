@@ -1,6 +1,7 @@
 package triggersrepo
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/migrations"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/did"
 	"github.com/DIMO-Network/server-garage/pkg/richerrors"
@@ -29,6 +31,8 @@ type CreateTriggerRequest struct {
 	CooldownPeriod int
 	// OwnerDID is the DID that signed in to make the webhook.
 	OwnerDID string
+	// MaxPerOwner is how many the owner may have with this one; 0 is no limit.
+	MaxPerOwner int
 }
 
 func (req CreateTriggerRequest) Validate() error {
@@ -56,7 +60,8 @@ func (req CreateTriggerRequest) Validate() error {
 	return nil
 }
 
-// CreateTrigger creates a new trigger/webhook.
+// CreateTrigger creates a new trigger/webhook. The returned one has its signing
+// secret as the owner uses it, not as it is stored.
 func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest) (*models.Trigger, error) {
 	if err := req.Validate(); err != nil {
 		return nil, richerrors.Error{
@@ -109,7 +114,32 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 		UpdatedAt:      currTime,
 	}
 
-	if err := trigger.Insert(ctx, r.db, boil.Infer()); err != nil {
+	insert := func(db boil.ContextExecutor) error { return trigger.Insert(ctx, db, boil.Infer()) }
+	if req.MaxPerOwner > 0 || r.maxConditionBytes > 0 {
+		err = r.underOwnerLock(ctx, req.OwnerDID, func(tx *sql.Tx) error {
+			n, err := countTriggers(ctx, tx, req.OwnerDID)
+			if err != nil {
+				return err
+			}
+			if req.MaxPerOwner > 0 && n >= req.MaxPerOwner {
+				return &OverLimitError{Have: n, Max: req.MaxPerOwner}
+			}
+			if err := r.roomForCondition(ctx, tx, req.OwnerDID, "", req.Condition); err != nil {
+				return err
+			}
+			return insert(tx)
+		})
+	} else {
+		err = insert(r.db)
+	}
+	if _, ok := richerrors.AsRichError(err); ok {
+		return nil, err // it says what its caller may know
+	}
+	var over *OverLimitError
+	if errors.As(err, &over) {
+		return nil, over
+	}
+	if err != nil {
 		if isDuplicateDisplayNameError(err) {
 			return nil, richerrors.Error{
 				ExternalMsg: "Display name must be unique",
@@ -124,6 +154,8 @@ func (r *Repository) CreateTrigger(ctx context.Context, req CreateTriggerRequest
 		}
 	}
 
+	// For the answer to the owner, who gets it only here.
+	trigger.SigningSecret = null.StringFrom(plaintextSecret)
 	return trigger, nil
 }
 
@@ -157,6 +189,26 @@ func (r *Repository) GetTriggersByOwner(ctx context.Context, owner string) ([]*m
 	return triggers, nil
 }
 
+// CountTriggersByOwner is how many webhooks owner has.
+func (r *Repository) CountTriggersByOwner(ctx context.Context, owner string) (int, error) {
+	return countTriggers(ctx, r.db, owner)
+}
+
+func countTriggers(ctx context.Context, db boil.ContextExecutor, owner string) (int, error) {
+	n, err := models.Triggers(
+		models.TriggerWhere.OwnerDid.EQ(owner),
+		models.TriggerWhere.Status.NEQ(StatusDeleted),
+	).Count(ctx, db)
+	if err != nil {
+		return 0, richerrors.Error{
+			ExternalMsg: "Error getting triggers",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
+		}
+	}
+	return int(n), nil
+}
+
 // GetTriggerByIDAndOwner retrieves a specific trigger by ID and developer license.
 func (r *Repository) GetTriggerByIDAndOwner(ctx context.Context, triggerID string, owner string) (*models.Trigger, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -181,25 +233,6 @@ func (r *Repository) GetTriggerByIDAndOwner(ctx context.Context, triggerID strin
 		}
 	}
 	return trigger, nil
-}
-
-// GetTriggerByIDAndOwnerForUpdate retrieves a specific trigger by ID and developer license in the given transaction for update.
-func (r *Repository) GetTriggerByIDAndOwnerForUpdate(ctx context.Context, triggerID string, owner string) (*models.Trigger, *sql.Tx, error) {
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{
-		Isolation: sql.LevelReadCommitted,
-	})
-	if err != nil {
-		return nil, nil, richerrors.Error{
-			ExternalMsg: "Error starting transaction",
-			Err:         err,
-			Code:        http.StatusInternalServerError,
-		}
-	}
-	trigger, err := r.getTriggerByIDAndOwner(tx, ctx, triggerID, owner, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	return trigger, tx, nil
 }
 
 func (r *Repository) getTriggerByIDAndOwner(tx *sql.Tx, ctx context.Context, triggerID string, owner string, forUpdate bool) (*models.Trigger, error) {
@@ -245,8 +278,50 @@ func (r *Repository) getTriggerByIDAndOwner(tx *sql.Tx, ctx context.Context, tri
 	return trigger, nil
 }
 
-func (r *Repository) UpdateTrigger(ctx context.Context, trigger *models.Trigger) error {
-	tx, err := r.db.BeginTx(ctx, nil)
+// UpdateTrigger changes a trigger of the owner's. change gets the row as it is
+// now, locked, and sets only what is to be different: whatever another request
+// or a delivery has written since the caller read the row stays.
+func (r *Repository) UpdateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger)) error {
+	return r.underOwnerLock(ctx, owner, func(tx *sql.Tx) error {
+		var tooMuch error
+		err := r.updateTriggerIn(ctx, tx, triggerID, owner, func(row *models.Trigger) bool {
+			before := row.Condition
+			change(row)
+			row.UpdatedAt = time.Now().UTC()
+			if row.Condition != before {
+				tooMuch = r.roomForCondition(ctx, tx, owner, before, row.Condition)
+			}
+			return tooMuch == nil
+		})
+		return cmp.Or(tooMuch, err)
+	})
+}
+
+// roomForCondition refuses a condition with which the owner's would be over
+// maxConditionBytes, all together. It takes the place of before.
+func (r *Repository) roomForCondition(ctx context.Context, tx *sql.Tx, owner, before, condition string) error {
+	if r.maxConditionBytes <= 0 || len(condition) <= len(before) {
+		return nil
+	}
+	var have int
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT coalesce(sum(octet_length(condition)), 0) FROM %s.%s WHERE owner_did = $1 AND status <> $2",
+		migrations.SchemaName, models.TableNames.Triggers), owner, StatusDeleted).Scan(&have); err != nil {
+		return ownerLockError(err)
+	}
+	if would := have - len(before) + len(condition); would > r.maxConditionBytes {
+		return richerrors.Error{
+			ExternalMsg: fmt.Sprintf("The conditions of your webhooks would have %d bytes, all together, and may have %d here. Delete webhooks that you no longer need, or make their conditions shorter.", would, r.maxConditionBytes),
+			Err:         &OverLimitError{Have: would, Max: r.maxConditionBytes},
+			Code:        http.StatusBadRequest,
+		}
+	}
+	return nil
+}
+
+// updateTrigger writes the row if change says that it changed it. It leaves UpdatedAt,
+// which is when the owner last did.
+func (r *Repository) updateTrigger(ctx context.Context, triggerID, owner string, change func(row *models.Trigger) bool) error {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return richerrors.Error{
 			ExternalMsg: "Error starting transaction",
@@ -255,12 +330,10 @@ func (r *Repository) UpdateTrigger(ctx context.Context, trigger *models.Trigger)
 		}
 	}
 	defer RollbackTx(ctx, tx)
-	err = r.updateTrigger(tx, ctx, trigger)
-	if err != nil {
+	if err := r.updateTriggerIn(ctx, tx, triggerID, owner, change); err != nil {
 		return err
 	}
-	err = tx.Commit()
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return richerrors.Error{
 			ExternalMsg: "Failed to commit Update.",
 			Err:         err,
@@ -270,19 +343,20 @@ func (r *Repository) UpdateTrigger(ctx context.Context, trigger *models.Trigger)
 	return nil
 }
 
-func (r *Repository) UpdateTriggerWithTx(ctx context.Context, tx *sql.Tx, trigger *models.Trigger) error {
-	return r.updateTrigger(tx, ctx, trigger)
-}
-
-func (r *Repository) updateTrigger(tx *sql.Tx, ctx context.Context, trigger *models.Trigger) error {
-	trigger.UpdatedAt = time.Now().UTC()
-	ret, err := trigger.Update(ctx, tx, boil.Blacklist(models.TriggerColumns.ID,
-		models.TriggerColumns.ID,
+func (r *Repository) updateTriggerIn(ctx context.Context, tx *sql.Tx, triggerID, owner string, change func(row *models.Trigger) bool) error {
+	trigger, err := r.getTriggerByIDAndOwner(tx, ctx, triggerID, owner, true)
+	if err != nil {
+		return err
+	}
+	if !change(trigger) {
+		return nil
+	}
+	// SkipTimestamps: Update sets UpdatedAt itself otherwise.
+	if _, err := trigger.Update(boil.SkipTimestamps(ctx), tx, boil.Blacklist(models.TriggerColumns.ID,
 		models.TriggerColumns.OwnerDid,
 		models.TriggerColumns.Service,
 		models.TriggerColumns.CreatedAt,
-	))
-	if err != nil {
+	)); err != nil {
 		if isDuplicateDisplayNameError(err) {
 			return richerrors.Error{
 				ExternalMsg: "Display name must be unique",
@@ -295,13 +369,6 @@ func (r *Repository) updateTrigger(tx *sql.Tx, ctx context.Context, trigger *mod
 			ExternalMsg: "Error updating trigger",
 			Err:         err,
 			Code:        http.StatusInternalServerError,
-		}
-	}
-	if ret == 0 {
-		return richerrors.Error{
-			ExternalMsg: "Webhook not found",
-			Err:         sql.ErrNoRows,
-			Code:        http.StatusNotFound,
 		}
 	}
 	return nil

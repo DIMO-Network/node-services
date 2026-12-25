@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/din/internal/stall"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -344,6 +345,51 @@ func TestMaintainer_MergeOOMBacksOffWithoutFailingCycle(t *testing.T) {
 	assert.Equal(t, rampBefore, m.mergeRamp, "a non-OOM error must not move the ramp")
 }
 
+// A step that hangs in the catalog never fails. The cycle must say so, and a cycle of
+// many steps that all go on must not.
+func TestMaintainer_NoticesAStalledStep(t *testing.T) {
+	// Not Parallel: mutates the package-level fault hook.
+	l, _ := openTestLake(t)
+	stalled := make(chan string, 1)
+	m := NewMaintainer(l, MaintConfig{Stalled: func(what string) { stalled <- what }}, zerolog.Nop())
+	m.stallLimit = 2 * time.Second
+	defer func() { mergeExecFaultHook = nil }()
+
+	mergeExecFaultHook = func(subCall int) (int, error) {
+		time.Sleep(300 * time.Millisecond)
+		return max(0, 10-subCall), nil
+	}
+	require.NoError(t, m.Cycle(t.Context()))
+	require.Empty(t, stalled, "ten steps in 3 s, none of them long")
+
+	// The steps beside the merge, too.
+	func() {
+		m.guard = stall.Watch("steps", m.stallLimit, m.cfg.Stalled)
+		defer m.guard.Stop()
+		for range 5 {
+			_, err := m.runStepWith(t.Context(), maintStep{"slow", ""}, func(context.Context, string) (int, error) {
+				time.Sleep(600 * time.Millisecond)
+				return 0, nil
+			})
+			require.NoError(t, err)
+		}
+	}()
+	require.Empty(t, stalled, "five steps in 3 s, none of them long")
+
+	resume := make(chan struct{})
+	mergeExecFaultHook = func(int) (int, error) { <-resume; return 0, nil }
+	done := make(chan error, 1)
+	go func() { done <- m.Cycle(t.Context()) }()
+	select {
+	case what := <-stalled:
+		assert.Equal(t, "lake maintenance", what)
+	case <-time.After(20 * time.Second):
+		t.Error("nobody noticed")
+	}
+	close(resume)
+	require.NoError(t, <-done)
+}
+
 // DuckDB 1.5.x's compactor refuses a partition that mixes hive and flat file
 // paths with an INTERNAL error carrying a full C++ stack trace. That failure is
 // deterministic, so every cycle hits it again: the maintainer must explain the
@@ -571,6 +617,49 @@ func TestMaintainer_CleanupGraceKeepsSupersededFiles(t *testing.T) {
 		"negative grace restores immediate cleanup")
 }
 
+// The grace of a file that expiry releases counts from when the file was replaced, also
+// when din ended between the two steps.
+func TestMaintainer_DatesReleasedFiles(t *testing.T) {
+	t.Parallel()
+	for _, crash := range []bool{false, true} {
+		l, _ := openTestLake(t)
+		ctx := context.Background()
+		count := func(from string) (n int) {
+			require.NoError(t, l.DB().QueryRowContext(ctx, "SELECT count(*) FROM __ducklake_metadata_lake."+from).Scan(&n))
+			return n
+		}
+		for _, q := range []string{"CREATE TABLE lake.t AS SELECT range AS c FROM range(5000)", "DELETE FROM lake.t WHERE c < 4000",
+			"DELETE FROM lake.t WHERE c < 4500", "DELETE FROM lake.t", "CREATE TABLE lake.quiet AS SELECT range AS c FROM range(5000)",
+			"UPDATE __ducklake_metadata_lake.ducklake_snapshot SET snapshot_time = snapshot_time - INTERVAL 80 HOUR"} {
+			_, err := l.DB().ExecContext(ctx, q)
+			require.NoError(t, err)
+		}
+		var last string
+		require.NoError(t, l.DB().QueryRowContext(ctx, `SELECT f.path FROM __ducklake_metadata_lake.ducklake_data_file f
+			JOIN __ducklake_metadata_lake.ducklake_table USING (table_id) WHERE table_name = 'quiet'`).Scan(&last))
+		for _, q := range []string{"DELETE FROM lake.quiet", "INSERT INTO lake.t SELECT range FROM range(5000)"} {
+			_, err := l.DB().ExecContext(ctx, q)
+			require.NoError(t, err)
+		}
+		m := NewMaintainer(l, MaintConfig{FileCleanupGrace: 100 * time.Hour}, zerolog.Nop())
+		released := count("ducklake_data_file WHERE end_snapshot IS NOT NULL") + count("ducklake_delete_file WHERE end_snapshot IS NOT NULL")
+		released-- // quiet's
+		require.Positive(t, released)
+		if crash {
+			_, err := l.DB().ExecContext(ctx, "CREATE TABLE meta.din_replaced_files (id BIGINT, replaced_at TIMESTAMP WITH TIME ZONE)")
+			require.NoError(t, err)
+			require.NoError(t, m.noteReplacedFiles(ctx))
+			_, err = m.execCount(ctx, "CALL ducklake_expire_snapshots('lake', older_than => now() - INTERVAL 72 HOUR)")
+			require.NoError(t, err)
+			require.Zero(t, count("ducklake_files_scheduled_for_deletion WHERE schedule_start < now() - INTERVAL 79 HOUR"), "DuckLake takes the time of the call")
+		}
+		require.NoError(t, m.Cycle(ctx))
+		assert.Equal(t, released, count("ducklake_files_scheduled_for_deletion WHERE schedule_start < now() - INTERVAL 79 HOUR"), "crash: %v", crash)
+		assert.Equal(t, 1, count("ducklake_files_scheduled_for_deletion WHERE path LIKE '%"+last+"' AND schedule_start > now() - INTERVAL 1 HOUR"),
+			"replaced only now, though no snapshot of the last 72 hours needs it")
+	}
+}
+
 // TestMaintainer_OrphanSweepWindowAndDisable pins the B6 disaster-recovery
 // guard: the orphan sweep must honor LAKE_ORPHAN_RETENTION — a young orphan
 // (inside the window) survives, a negative window disables the sweep entirely
@@ -612,4 +701,76 @@ func TestMaintainer_OrphanSweepWindowAndDisable(t *testing.T) {
 	m = NewMaintainer(l, MaintConfig{OrphanRetention: time.Nanosecond}, zerolog.Nop())
 	require.NoError(t, m.Cycle(ctx))
 	assert.False(t, exists(), "orphan past the window is deleted")
+}
+
+// A merge writes its partition anew, so a cycle must leave alone what is large, and take
+// it up again only when four hours or the day are over. The limits hold at any hour.
+func TestMaintainer_MergesLargeFilesRarely(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	l, _ := openTestLake(t)
+	start := time.Now()
+	_, err := l.DB().ExecContext(ctx, `CREATE TABLE lake.monthly (ts TIMESTAMPTZ, v VARCHAR) PARTITIONED BY (year(ts), month(ts))`)
+	require.NoError(t, err)
+	insert := func(rows int) {
+		t.Helper()
+		_, err := l.DB().ExecContext(ctx, fmt.Sprintf(`INSERT INTO lake.monthly SELECT TIMESTAMPTZ '2026-06-10 00:00:00Z', uuid()::VARCHAR FROM range(%d)`, rows))
+		require.NoError(t, err)
+	}
+	files := func() (ids []int64) {
+		t.Helper()
+		rows, err := l.DB().QueryContext(ctx, `SELECT f.data_file_id FROM __ducklake_metadata_lake.ducklake_data_file f
+			JOIN ducklake_table_info('lake') t ON t.table_id = f.table_id WHERE t.table_name = 'monthly' AND f.end_snapshot IS NULL ORDER BY 1`)
+		require.NoError(t, err)
+		defer rows.Close() //nolint:errcheck
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	m := NewMaintainer(l, MaintConfig{}, zerolog.Nop())
+	merge := func(at time.Time) (subCalls int) {
+		t.Helper()
+		m.now = func() time.Time { return at }
+		subCalls, err := m.runBoundedMerge(ctx)
+		require.NoError(t, err)
+		return subCalls
+	}
+
+	insert(50_000) // well over the limit
+	large := files()
+	require.Len(t, large, 1)
+	for range 3 {
+		insert(100)
+		insert(100)
+		merge(start)
+		now := files()
+		require.Len(t, now, 2, "the small ones are merged")
+		assert.Equal(t, large[0], now[0], "the large one is as it was")
+	}
+
+	later := start.Add(24 * time.Hour)
+	assert.Positive(t, merge(later))
+	assert.Len(t, files(), 1, "the day is over")
+	for h := range 24 { // every hour of a day has limits that DuckLake accepts
+		assert.Zero(t, merge(later.Add(time.Duration(h)*time.Hour)), "nothing is left to merge")
+	}
+	var n int
+	require.NoError(t, l.DB().QueryRowContext(ctx, "SELECT count(*) FROM lake.monthly").Scan(&n))
+	assert.Equal(t, 50_600, n)
+}
+
+func TestMergePasses(t *testing.T) {
+	t.Parallel()
+	passes := mergePasses(time.Date(2026, 6, 10, 9, 30, 0, 0, time.UTC))
+	assert.Equal(t, []string{
+		"'raw_events', max_file_size => 1000000",
+		"max_file_size => 64000",
+		fmt.Sprintf("newer_than => make_timestamptz(%d), older_than => make_timestamptz(%d)",
+			time.Date(2026, 6, 9, 23, 59, 59, 999_999_000, time.UTC).UnixMicro(), time.Date(2026, 6, 10, 8, 0, 0, 0, time.UTC).UnixMicro()),
+		fmt.Sprintf("older_than => make_timestamptz(%d)", time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	}, passes)
 }

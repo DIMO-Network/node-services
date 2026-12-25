@@ -40,31 +40,27 @@ func (r *Repository) InternalGetAllVehicleSubscriptions(ctx context.Context) ([]
 	return subs, nil
 }
 
-// InternalGetTriggerByID retrieves a specific trigger by ID with no developer
-// scoping. Used by the dispatcher and cache to rehydrate trigger rows after
-// a CRUD-broadcast invalidation. Never call from a request handler; use
-// GetTriggerByIDAndOwner for owner-scoped reads.
-func (r *Repository) InternalGetTriggerByID(ctx context.Context, triggerID string) (*models.Trigger, error) {
-	if triggerID == "" {
-		return nil, richerrors.Error{
-			ExternalMsg: "Webhook id is required",
-			Err:         ValidationError,
-			Code:        http.StatusBadRequest,
-		}
-	}
-
-	trigger, err := models.Triggers(
-		models.TriggerWhere.ID.EQ(triggerID),
+// InternalGetSubscribedTriggers returns the trigger of every subscription that
+// InternalGetAllVehicleSubscriptions returns, each once. The cache reads them
+// again at every rebuild, so that it goes by what they say now. Never call from
+// a request handler: it has no owner scoping.
+func (r *Repository) InternalGetSubscribedTriggers(ctx context.Context) ([]*models.Trigger, error) {
+	triggers, err := models.Triggers(
 		models.TriggerWhere.Status.NEQ(StatusDeleted),
-	).One(ctx, r.db)
-
+		qm.Where(fmt.Sprintf("%s LIKE 'did:%%'", models.TriggerTableColumns.OwnerDid)),
+		qm.Where(fmt.Sprintf("EXISTS (SELECT 1 FROM %s.%s WHERE %s = %s)",
+			migrations.SchemaName,
+			models.TableNames.VehicleSubscriptions,
+			models.VehicleSubscriptionTableColumns.TriggerID,
+			models.TriggerTableColumns.ID,
+		)),
+	).All(ctx, r.db)
 	if err != nil {
 		return nil, richerrors.Error{
-			ExternalMsg: "Error getting trigger",
-			Err:         err,
+			ExternalMsg: "Failed to get the subscribed triggers",
+			Err:         fmt.Errorf("failed to get the subscribed triggers: %w", err),
 			Code:        http.StatusInternalServerError,
 		}
 	}
-
-	return trigger, nil
+	return triggers, nil
 }

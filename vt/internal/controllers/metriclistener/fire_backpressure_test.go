@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/DIMO-Network/cloudevent"
+	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/controllers/webhook"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	vtnats "github.com/DIMO-Network/node-services/vt/internal/nats"
@@ -14,6 +16,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhookcache"
 	"github.com/DIMO-Network/node-services/vt/internal/services/webhookdispatcher"
+	"github.com/DIMO-Network/server-garage/pkg/richerrors"
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -51,7 +54,7 @@ func TestFanoutAndFire_PropagatesBackpressure(t *testing.T) {
 	m := &MetricListener{dispatcher: &fakeDispatcher{err: webhookdispatcher.ErrQueueFull}, maxFailureCount: 100}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
 		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{},
-		fireResult(nil), okBuild, false, nil)
+		fireResult(nil), okBuild, nil, nil)
 	require.Error(t, err, "a full dispatch queue must NOT be swallowed (that would ACK + silently drop the fire)")
 	assert.True(t, errors.Is(err, vtnats.ErrBackpressure), "must wrap ErrBackpressure so the consumer NAKs + redelivers")
 }
@@ -65,6 +68,22 @@ func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 		return nil, errors.New("bad CEL condition")
 	}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
-		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, failEval, okBuild, false, nil)
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, failEval, okBuild, nil, nil)
 	assert.NoError(t, err, "a per-webhook eval failure must be swallowed, not NAK the whole message")
+}
+
+// The org host not answering fails the evaluation, not the webhook: the message
+// must come back, or the fire is lost. This is the error as the evaluator
+// returns it.
+func TestFanoutAndFire_PropagatesOrgHostOutage(t *testing.T) {
+	m := &MetricListener{dispatcher: &fakeDispatcher{}, maxFailureCount: 100}
+	limited := func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+		return nil, richerrors.Error{
+			Err:         fmt.Errorf("%w: %w: org host: 503", access.ErrUnavailable, vtnats.ErrUpstream),
+			ExternalMsg: "failed to check permissions for signal trigger",
+		}
+	}
+	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
+		json.RawMessage("{}"), &triggerevaluator.SignalEvaluationData{}, limited, okBuild, nil, nil)
+	assert.ErrorIs(t, err, vtnats.ErrUpstream)
 }

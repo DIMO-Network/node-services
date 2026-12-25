@@ -43,6 +43,36 @@ func (m *MockRepository) EXPECT() *MockRepositoryMockRecorder {
 	return m.recorder
 }
 
+// CountTriggersByOwner mocks base method.
+func (m *MockRepository) CountTriggersByOwner(ctx context.Context, owner string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountTriggersByOwner", ctx, owner)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountTriggersByOwner indicates an expected call of CountTriggersByOwner.
+func (mr *MockRepositoryMockRecorder) CountTriggersByOwner(ctx, owner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountTriggersByOwner", reflect.TypeOf((*MockRepository)(nil).CountTriggersByOwner), ctx, owner)
+}
+
+// CountVehicleSubscriptionsByOwner mocks base method.
+func (m *MockRepository) CountVehicleSubscriptionsByOwner(ctx context.Context, owner string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountVehicleSubscriptionsByOwner", ctx, owner)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountVehicleSubscriptionsByOwner indicates an expected call of CountVehicleSubscriptionsByOwner.
+func (mr *MockRepositoryMockRecorder) CountVehicleSubscriptionsByOwner(ctx, owner any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountVehicleSubscriptionsByOwner", reflect.TypeOf((*MockRepository)(nil).CountVehicleSubscriptionsByOwner), ctx, owner)
+}
+
 // CreateTrigger mocks base method.
 func (m *MockRepository) CreateTrigger(ctx context.Context, req triggersrepo.CreateTriggerRequest) (*models.Trigger, error) {
 	m.ctrl.T.Helper()
@@ -56,21 +86,6 @@ func (m *MockRepository) CreateTrigger(ctx context.Context, req triggersrepo.Cre
 func (mr *MockRepositoryMockRecorder) CreateTrigger(ctx, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateTrigger", reflect.TypeOf((*MockRepository)(nil).CreateTrigger), ctx, req)
-}
-
-// CreateVehicleSubscription mocks base method.
-func (m *MockRepository) CreateVehicleSubscription(ctx context.Context, assetDID, triggerID string) (*models.VehicleSubscription, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateVehicleSubscription", ctx, assetDID, triggerID)
-	ret0, _ := ret[0].(*models.VehicleSubscription)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// CreateVehicleSubscription indicates an expected call of CreateVehicleSubscription.
-func (mr *MockRepositoryMockRecorder) CreateVehicleSubscription(ctx, assetDID, triggerID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateVehicleSubscription", reflect.TypeOf((*MockRepository)(nil).CreateVehicleSubscription), ctx, assetDID, triggerID)
 }
 
 // DeleteAllVehicleSubscriptionsForTrigger mocks base method.
@@ -192,18 +207,33 @@ func (mr *MockRepositoryMockRecorder) RotateSigningSecret(ctx, triggerID, owner 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RotateSigningSecret", reflect.TypeOf((*MockRepository)(nil).RotateSigningSecret), ctx, triggerID, owner)
 }
 
-// UpdateTrigger mocks base method.
-func (m *MockRepository) UpdateTrigger(ctx context.Context, trigger *models.Trigger) error {
+// SubscribeVehicles mocks base method.
+func (m *MockRepository) SubscribeVehicles(ctx context.Context, owner, triggerID string, assetDIDs []string, max int) (map[string]error, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateTrigger", ctx, trigger)
+	ret := m.ctrl.Call(m, "SubscribeVehicles", ctx, owner, triggerID, assetDIDs, max)
+	ret0, _ := ret[0].(map[string]error)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SubscribeVehicles indicates an expected call of SubscribeVehicles.
+func (mr *MockRepositoryMockRecorder) SubscribeVehicles(ctx, owner, triggerID, assetDIDs, max any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeVehicles", reflect.TypeOf((*MockRepository)(nil).SubscribeVehicles), ctx, owner, triggerID, assetDIDs, max)
+}
+
+// UpdateTrigger mocks base method.
+func (m *MockRepository) UpdateTrigger(ctx context.Context, triggerID, owner string, change func(*models.Trigger)) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateTrigger", ctx, triggerID, owner, change)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UpdateTrigger indicates an expected call of UpdateTrigger.
-func (mr *MockRepositoryMockRecorder) UpdateTrigger(ctx, trigger any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) UpdateTrigger(ctx, triggerID, owner, change any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTrigger", reflect.TypeOf((*MockRepository)(nil).UpdateTrigger), ctx, trigger)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateTrigger", reflect.TypeOf((*MockRepository)(nil).UpdateTrigger), ctx, triggerID, owner, change)
 }
 
 // MockWebhookCache is a mock of WebhookCache interface.

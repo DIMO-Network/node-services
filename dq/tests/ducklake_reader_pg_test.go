@@ -1,134 +1,107 @@
 package tests
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
-	"os"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestDuckLakePostgres_ReadDuringMaterialize is the multi-pod QUERY proof: several reader
-// pods (separate DuckDB services on the shared Postgres catalog) query signals_latest
-// WHILE one materializer pod commits batches. The rollup refresh is a DELETE+INSERT that
-// runs inside the single commit transaction, so DuckLake snapshot isolation must give
-// readers old-complete or new-complete — never the post-DELETE/pre-INSERT empty state. A
-// reader that ever sees the subject's rollup drop back to empty after it was populated has
-// caught a torn read (the single-transaction guarantee regressed). Runs under -race to
-// also exercise concurrent reader+writer catalog access. Skips unless PG_CATALOG_DSN set.
+// TestDuckLakePostgres_ReadDuringMaterialize is what a node does all day: query
+// pods (separate DuckDB services on the shared Postgres catalog) read a vehicle
+// while the materializer pod decodes new readings, folds settled days into
+// signals_latest and recomputes the vehicle after a late reading. A fold and a
+// recompute each DELETE and INSERT the vehicle's row in one transaction, so a
+// reader sees exactly one row at every moment, and neither the row's newest
+// reading nor the number of decoded readings ever goes back.
 func TestDuckLakePostgres_ReadDuringMaterialize(t *testing.T) {
-	dsn := pgCatalogDSN(t)
-	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	t.Parallel()
+	dsn := pgtest.URL(t)
+	ctx := t.Context()
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:77", vehicleNFT.Hex())
-	day := time.Now().UTC().AddDate(0, 0, -2).Truncate(24 * time.Hour)
+	const days, perDay = 6, 10
+	first := time.Now().UTC().AddDate(0, 0, -days-1).Truncate(24 * time.Hour)
+	day := func(d int) time.Time { return first.AddDate(0, 0, d) }
 
-	seed := newPGLakeService(t, dsn, dataPath)
-	db := seed.DB()
-	// Append-only (no DROP) + a unique subject, so this coexists with the other PG-catalog
-	// tests on a shared catalog: a DROP+recreate of raw_events would leave a materializer's
-	// delta read spanning a version where the table is gone. Clean up this subject's rows.
-	_, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-		id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-		extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		for _, tbl := range []string{"raw_events", "signals", "signals_latest"} {
-			_, _ = db.ExecContext(ctx, fmt.Sprintf("DELETE FROM lake.%s WHERE subject = ?", tbl), subject)
+	db := newPGLakeService(t, dsn, dataPath).DB()
+	createRawEvents(t, db)
+	seedDay := func(d, from, to int) {
+		for i := from; i < to; i++ {
+			at := day(d).Add(time.Duration(i) * time.Minute)
+			seedRawStatus(t, db, fmt.Sprintf("rd-%d-%d", d, i), subject, at, speedAt(at, float64(i)))
 		}
-	})
-
-	const events = 200
-	for i := range events {
-		ts := day.Add(time.Duration(i) * time.Minute)
-		seedRawStatus(t, db, fmt.Sprintf("rd-%d", i), subject, ts, speedAt(ts, float64(i)))
 	}
 
-	// Open all services on the test goroutine (the helpers use require, which is only
-	// safe here) — the spawned goroutines just use the *sql.DB / runner.
-	matSvc := newPGLakeService(t, dsn, dataPath)
-	mat, err := materializer.NewDuckLakeMaterializer(ctx, matSvc.DB(), zerolog.Nop())
+	mat, err := materializer.NewDuckLakeMaterializer(ctx, newPGLakeService(t, dsn, dataPath).DB(), zerolog.Nop())
 	require.NoError(t, err)
 	runner := materializer.New(materializer.Config{ChainID: 137, VehicleNFTAddress: vehicleNFT}, zerolog.Nop()).
 		WithDuckLake(mat)
+
+	// The first refresh fills an empty rollup bucket by bucket; from then on the
+	// vehicle has its row.
+	seedDay(0, 0, perDay)
+	drainNoFlush(t, ctx, runner)
+	refreshRollup(t, ctx, mat, day(1))
 
 	const readers = 3
 	readerDBs := make([]*sql.DB, readers)
 	for i := range readerDBs {
 		readerDBs[i] = newPGLakeService(t, dsn, dataPath).DB()
 	}
-
-	matDone := make(chan struct{})
-	var matErr error
-	go func() {
-		defer close(matDone)
-		for {
-			n, e := runner.RunOnce(ctx)
-			if e != nil {
-				matErr = e
-				return
-			}
-			// signals_latest is maintained off the decode commit now; flush it each
-			// pass (per-bucket DELETE+INSERT in one txn) so concurrent readers observe
-			// the rollup being populated and atomically swapped, which is what the
-			// torn-read assertion below checks.
-			if fe := runner.FlushRollup(ctx); fe != nil {
-				matErr = fe
-				return
-			}
-			if n == 0 {
-				return
-			}
-		}
-	}()
-
+	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	var tornReads int64
-	for _, rdb := range readerDBs {
-		wg.Add(1)
-		go func(rdb *sql.DB) {
-			defer wg.Done()
-			sawPositive := false
+	reads := make([]int, readers)
+	for r, rdb := range readerDBs {
+		wg.Go(func() {
+			var newest time.Time
+			decoded := 0
 			for {
 				select {
-				case <-matDone:
+				case <-stop:
 					return
 				default:
 				}
-				var c int
-				// A transient error during a concurrent commit/attach is not the
-				// assertion — only a clean 0-after-positive is a torn read.
-				if err := rdb.QueryRowContext(ctx,
-					"SELECT count(*) FROM lake.signals_latest WHERE subject = ? AND name = 'speed'", subject).Scan(&c); err != nil {
-					continue
+				var rows, n int
+				var at sql.NullTime
+				if !assert.NoError(t, rdb.QueryRowContext(ctx,
+					`SELECT count(*), max("timestamp") FROM lake.signals_latest WHERE subject = ? AND name = 'speed'`, subject).Scan(&rows, &at)) ||
+					!assert.NoError(t, rdb.QueryRowContext(ctx,
+						`SELECT count(*) FROM lake.signals WHERE subject = ? AND name = 'speed'`, subject).Scan(&n)) ||
+					!assert.Equal(t, 1, rows, "the vehicle has one row in signals_latest") ||
+					!assert.False(t, at.Time.Before(newest), "newest reading went back from %s to %s", newest, at.Time) ||
+					!assert.GreaterOrEqual(t, n, decoded, "decoded readings went missing") {
+					return
 				}
-				if c > 0 {
-					sawPositive = true
-				} else if sawPositive {
-					atomic.AddInt64(&tornReads, 1)
-				}
+				newest, decoded = at.Time, n
+				reads[r]++
 			}
-		}(rdb)
+		})
 	}
-	wg.Wait()
+	stopReaders := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	defer stopReaders()
 
-	require.NoError(t, matErr)
-	assert.Zero(t, atomic.LoadInt64(&tornReads),
-		"a reader saw signals_latest drop to empty mid-materialize — the rollup recompute is not atomic")
+	for d := 1; d < days; d++ {
+		seedDay(d, 0, perDay)
+		seedDay(d-1, perDay, perDay+1) // late: that day is in the rollup already
+		drainNoFlush(t, ctx, runner)
+		require.NoError(t, mat.RunDailyRollupRefresh(ctx, day(d+1)))
+	}
+	stopReaders()
+	for r := range reads {
+		assert.Greater(t, reads[r], days, "reader %d read while the materializer worked", r)
+	}
 
-	var rows int
-	require.NoError(t, db.QueryRowContext(ctx,
-		"SELECT count(*) FROM lake.signals_latest WHERE subject = ? AND name = 'speed'", subject).Scan(&rows))
-	assert.Equal(t, 1, rows, "exactly one latest speed row after the materializer drains")
+	const total = days*perDay + days - 1
+	assert.Equal(t, total, countSpeed(t, db, subject, time.Time{}))
+	got := dumpRollupMap(t, ctx, db)[subject+"|speed"]
+	assert.EqualValues(t, total, got.count)
+	assert.True(t, got.timestamp.Equal(day(days-1).Add((perDay-1)*time.Minute)), "newest reading: %s", got.timestamp)
 }

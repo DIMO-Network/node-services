@@ -18,8 +18,10 @@ import (
 //   - Record(trigger, reason) just increments an in-memory counter keyed by
 //     trigger ID and remembers the most recent reason. No DB touch.
 //   - A single flusher goroutine wakes every flushInterval, snapshots the
-//     accumulated counts, zeros the map, and emits one UPDATE per
-//     distinct trigger with the accumulated count.
+//     accumulated counts, zeros the map, and writes each trigger's failures.
+//   - A success forgets its trigger's failures. The flusher asks the database
+//     once for all triggers with a success which of them have failures there,
+//     and resets those.
 //
 // Trade: a pod crash between flushes loses up to flushInterval worth of
 // failure-count writes. Acceptable: the circuit-breaker recovers on the
@@ -32,7 +34,7 @@ type failureCoalescer struct {
 	log           zerolog.Logger
 
 	mu      sync.Mutex
-	pending map[string]*pendingFailure
+	pending map[string]*pendingFailure // by GateKey: the repository counts no failure from before a change
 
 	stop chan struct{}
 	done chan struct{}
@@ -40,8 +42,10 @@ type failureCoalescer struct {
 
 type pendingFailure struct {
 	trigger *models.Trigger
-	count   int
-	reason  error
+	// reset: a delivery succeeded, and failed is how many failed after it.
+	reset  bool
+	failed int
+	reason error
 }
 
 func newFailureCoalescer(repo FailureRepo, maxFailures int, flushInterval time.Duration, log zerolog.Logger) *failureCoalescer {
@@ -101,13 +105,22 @@ func (c *failureCoalescer) Record(trigger *models.Trigger, reason error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	p, ok := c.pending[trigger.ID]
+	p, ok := c.pending[GateKey(trigger)]
 	if !ok {
 		p = &pendingFailure{trigger: trigger}
-		c.pending[trigger.ID] = p
+		c.pending[GateKey(trigger)] = p
 	}
-	p.count++
+	p.failed++
 	p.reason = reason
+}
+
+// RecordSuccess forgets the failures so far. The database's count is reset at
+// the next flush, by the same goroutine that writes the failures, so that none
+// of them is written after it.
+func (c *failureCoalescer) RecordSuccess(trigger *models.Trigger) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pending[GateKey(trigger)] = &pendingFailure{trigger: trigger, reset: true}
 }
 
 func (c *failureCoalescer) flush(ctx context.Context) {
@@ -120,6 +133,17 @@ func (c *failureCoalescer) flush(ctx context.Context) {
 	c.pending = make(map[string]*pendingFailure)
 	c.mu.Unlock()
 
+	var succeeded []*models.Trigger
+	for _, p := range batch {
+		if p.reset {
+			succeeded = append(succeeded, p.trigger)
+		}
+	}
+	if len(succeeded) > 0 {
+		if err := c.repo.ResetTriggerFailureCounts(ctx, succeeded); err != nil {
+			c.log.Error().Err(err).Msg("failurecoalescer: reset failed")
+		}
+	}
 	for _, p := range batch {
 		// Apply the accumulated count by calling Increment once per failure.
 		// IncrementTriggerFailureCount does a fetch-for-update + write per
@@ -128,7 +152,7 @@ func (c *failureCoalescer) flush(ctx context.Context) {
 		// and amortise the row-lock contention. A future optimisation
 		// could add a repo method that takes a delta and applies it in
 		// one statement; for now we keep the existing interface.
-		for i := 0; i < p.count; i++ {
+		for range p.failed {
 			if err := c.repo.IncrementTriggerFailureCount(ctx, p.trigger, p.reason, c.maxFailures); err != nil {
 				c.log.Error().Err(err).Str("triggerId", p.trigger.ID).Msg("failurecoalescer: increment failed")
 				break

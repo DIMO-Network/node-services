@@ -2,10 +2,10 @@ package lake
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -13,26 +13,15 @@ import (
 // TestConsumerProgress_Postgres exercises the prod transport that the
 // file-catalog tests can't: the `meta` database attached directly to the
 // catalog Postgres, with the progress table created and upserted through
-// DuckDB's postgres extension. Skips unless LAKE_TEST_PG_DSN points at a
-// throwaway Postgres (e.g. host=localhost port=15432 dbname=ducklake
-// user=postgres password=pw).
+// DuckDB's postgres extension.
 func TestConsumerProgress_Postgres(t *testing.T) {
-	dsn := os.Getenv("LAKE_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("set LAKE_TEST_PG_DSN to a throwaway Postgres to run the catalog-transport test")
-	}
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	l, err := Open(ctx, Config{CatalogDSN: dsn, DataPath: pgCatalogDataPath(t)})
+	l, err := Open(ctx, Config{CatalogDSN: dsn, DataPath: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
 
-	// Unique names so the test is isolated on a shared DB; clean up after.
-	a, b := "pgtest-a-"+t.Name(), "pgtest-b-"+t.Name()
-	t.Cleanup(func() {
-		_, _ = l.DB().ExecContext(ctx,
-			"DELETE FROM meta.din_consumer_progress WHERE consumer IN (?, ?)", a, b)
-	})
-
+	const a, b = "slow", "fast"
 	require.NoError(t, l.RecordConsumerProgress(ctx, a, 100))
 	require.NoError(t, l.RecordConsumerProgress(ctx, b, 250))
 

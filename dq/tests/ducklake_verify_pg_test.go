@@ -1,18 +1,18 @@
 // ducklake_verify_pg_test.go — verification loops 9-10: the #1c pagination
 // exactly-once path under real-Postgres concurrency with MORE than two writers and a
 // mid-span crash of one writer while the others drain, verified through a full
-// rollup recompute over the deduped base. Gated on PG_CATALOG_DSN.
+// rollup recompute over the deduped base.
 package tests
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/dq/internal/materializer"
+	"github.com/DIMO-Network/node-services/internal/pgtest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,28 +21,16 @@ import (
 // V9 — three independent materializers drain the same paginated fat snapshot; exactly-once
 // base rows AND an exact rollup recompute over them.
 func TestVerify09_PG_ThreeConcurrentPaginated(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	t.Parallel()
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:57", vehicleNFT.Hex())
 	base := time.Now().UTC().AddDate(0, 0, -2).Truncate(time.Hour)
 
 	seed := newPGLakeService(t, dsn, dataPath)
 	db := seed.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.signals_latest", "DROP TABLE IF EXISTS lake.events_latest",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
+	createRawEvents(t, db)
 	const events = 60
 	tx, err := db.Begin()
 	require.NoError(t, err)
@@ -92,28 +80,16 @@ func TestVerify09_PG_ThreeConcurrentPaginated(t *testing.T) {
 // the idempotent windows + cursor-coupled final commit still yield exactly-once base rows
 // (and so an exact rollup recompute).
 func TestVerify10_PG_CrashOneWriterMidSpan(t *testing.T) {
-	dsn := pgCatalogDSN(t)
+	t.Parallel()
+	dsn := pgtest.URL(t)
 	ctx := context.Background()
-	dataPath := os.Getenv("PG_DATA_PATH")
-	if dataPath == "" {
-		dataPath = t.TempDir()
-	}
+	dataPath := t.TempDir()
 	subject := fmt.Sprintf("did:erc721:137:%s:58", vehicleNFT.Hex())
 	base := time.Now().UTC().AddDate(0, 0, -2).Truncate(time.Hour)
 
 	seed := newPGLakeService(t, dsn, dataPath)
 	db := seed.DB()
-	for _, q := range []string{
-		"DROP TABLE IF EXISTS lake.signals", "DROP TABLE IF EXISTS lake.events",
-		"DROP TABLE IF EXISTS lake.signals_latest", "DROP TABLE IF EXISTS lake.events_latest",
-		"DROP TABLE IF EXISTS lake.ingest_progress", "DROP TABLE IF EXISTS lake.raw_events",
-		`CREATE TABLE lake.raw_events (subject VARCHAR, "time" TIMESTAMP WITH TIME ZONE, type VARCHAR,
-			id VARCHAR, source VARCHAR, producer VARCHAR, data_content_type VARCHAR, data_version VARCHAR,
-			extras VARCHAR, data VARCHAR, data_base64 BLOB, data_index_key VARCHAR, voids_id VARCHAR)`,
-	} {
-		_, err := db.ExecContext(ctx, q)
-		require.NoError(t, err, q)
-	}
+	createRawEvents(t, db)
 	const events = 60
 	tx, err := db.Begin()
 	require.NoError(t, err)

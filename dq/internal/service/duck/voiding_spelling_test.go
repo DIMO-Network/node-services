@@ -85,9 +85,10 @@ func TestVoidingClause_PicksSpellingByTimeBound(t *testing.T) {
 	assert.Contains(t, bounded, "(e.voids_id IS NULL OR e.voids_id = '')")
 	assert.Contains(t, bounded, "t.voids_id IS NOT NULL AND t.voids_id <> ''")
 
-	// The materializer's raw_types_latest recompute scans the whole table with
-	// no time bound, so it takes the unbounded spelling.
-	assert.Contains(t, RawTypesRollupSelect(), voidingClause(lakeRawEvents, false))
+	// The materializer's raw_types_latest rebuild goes by time, its recompute of a car
+	// doesn't.
+	assert.Contains(t, RawTypesRollupSelect("TRUE", true), voidingClause(lakeRawEvents, true))
+	assert.Contains(t, RawTypesRollupSelect("TRUE", false), voidingClause(lakeRawEvents, false))
 }
 
 func queryTriples(t *testing.T, svc *Service, q string, args ...any) []string {

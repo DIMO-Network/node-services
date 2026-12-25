@@ -6,8 +6,10 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 )
 
@@ -38,15 +41,20 @@ func main() {
 		zerolog.SetGlobalLevel(level)
 	}
 
+	if limit := limitMemory(); limit > 0 {
+		log.Info().Int64("bytes", limit).Msg("Memory limit, from the container's")
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 
 	if cfg.Signer != "local" && cfg.Signer != "kms" {
 		log.Fatal().Str("value", cfg.Signer).Msg("ORG_SIGNER must be local or kms")
 	}
-	// Contract 5: the host's URLs are checked before anything else is opened.
+	// Contract 5: the host's URLs, and its ops address, are checked before
+	// anything else is opened.
 	if err := cfg.Validate(); err != nil {
-		log.Fatal().Err(err).Msg("Bad host URL")
+		log.Fatal().Err(err).Msg("Bad settings")
 	}
 
 	var st store.Store
@@ -120,6 +128,26 @@ func main() {
 	}
 	auth.UseProofStore(proofs, cfg.DPoPMaxProofsPerSubject, cfg.IssuerDIDs)
 
+	// The customer nodes registered at runtime, whose dauths' tokens may call
+	// /authorize. Both stores keep them.
+	issuers, ok := st.(store.IssuerStore)
+	if !ok {
+		log.Fatal().Msg("The store keeps no issuer registry")
+	}
+	registry := orghost.NewIssuerRegistry(issuers, log, orghost.RegistryReloadInterval)
+	if err := registry.Reload(ctx); err != nil {
+		log.Fatal().Err(err).Msg("Failed to load the issuer registry")
+	}
+	if err := registry.RegisterMetrics(prometheus.DefaultRegisterer); err != nil {
+		log.Fatal().Err(err).Msg("Failed to register the issuer registry's metrics")
+	}
+	auth.UseRegistry(registry)
+	go registry.Run(ctx)
+	log.Info().Int("registered_issuers", registry.Len()).Int("issuer_admins", len(cfg.IssuerAdminDIDs)).
+		Int("node_rps", cfg.NodeRateLimitRPS).Int("node_burst", cfg.NodeRateLimitBurst).Int("all_nodes_rps", cfg.AllNodesRateLimitRPS).
+		Int("authorize_concurrency", cfg.AuthorizeConcurrency).
+		Msg("Registered customer nodes may call /authorize; issuer admins may change which")
+
 	if cfg.DirectoryURL == "" {
 		log.Fatal().Msg("DIRECTORY_URL is required: /authorize reads control state from the directory")
 	}
@@ -130,7 +158,7 @@ func main() {
 		}
 	}
 	if len(cfg.IssuerDIDs) == 0 {
-		log.Warn().Msg("No ISSUER_DIDS configured: nothing may call /authorize")
+		log.Warn().Msg("No ISSUER_DIDS configured: only registered issuers may call /authorize")
 	}
 	for name, v := range map[string]int{
 		"REGISTER_RATE_LIMIT_PER_MINUTE":            cfg.RegisterRateLimitPerMinute,
@@ -209,24 +237,17 @@ func main() {
 	}
 
 	directory := client.New(cfg.DirectoryURL)
-	app := orghost.New(orghost.Options{
-		Repo:                               repo,
-		Auth:                               auth,
-		Control:                            directory,
-		Documents:                          directory,
-		PublicURL:                          publicURL,
-		RegisterPerMinute:                  cfg.RegisterRateLimitPerMinute,
-		RegisterPerCallerPerMinute:         cfg.RegisterRateLimitPerCallerPerMinute,
-		RegisterMaxPerDay:                  cfg.RegisterMaxPerDay,
-		RegisterAttemptsPerCallerPerMinute: cfg.RegisterAttemptsPerCallerPerMinute,
-		Issuers:                            cfg.IssuerDIDs,
-		Admins:                             cfg.AdminDIDs,
-		FeedReaders:                        cfg.FeedReaderDIDs,
-		Policies:                           policies,
-		PageSize:                           cfg.PageSize,
-		ControlCacheTTL:                    controlTTL,
-		Log:                                log,
-	})
+	o := options(cfg)
+	o.Repo = repo
+	o.Auth = auth
+	o.Control = directory
+	o.Documents = directory
+	o.PublicURL = publicURL
+	o.Registry = registry
+	o.Policies = policies
+	o.ControlCacheTTL = controlTTL
+	o.Log = log
+	app := orghost.New(o)
 
 	go func() {
 		if err := app.Listen(fmt.Sprintf(":%d", cfg.Port)); err != nil {
@@ -235,9 +256,45 @@ func main() {
 	}()
 	log.Info().Int("port", cfg.Port).Msg("org-host listening")
 
+	var ops *http.Server
+	if cfg.OpsAddress != "" {
+		ops = orghost.NewOpsServer(cfg.OpsAddress, prometheus.DefaultGatherer)
+		go func() {
+			if err := ops.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatal().Err(err).Msg("Ops server failed")
+			}
+		}()
+		log.Info().Str("address", cfg.OpsAddress).Msg("Serving metrics")
+	}
+
 	<-ctx.Done()
 	log.Info().Msg("Shutting down")
 	if err := app.Shutdown(); err != nil {
 		log.Error().Err(err).Msg("Server shutdown error")
+	}
+	if ops != nil {
+		if err := ops.Close(); err != nil {
+			log.Error().Err(err).Msg("Ops server shutdown error")
+		}
+	}
+}
+
+// options is what the settings say about the server.
+func options(cfg *orghost.Settings) orghost.Options {
+	return orghost.Options{
+		RegisterPerMinute:                  cfg.RegisterRateLimitPerMinute,
+		RegisterPerCallerPerMinute:         cfg.RegisterRateLimitPerCallerPerMinute,
+		RegisterMaxPerDay:                  cfg.RegisterMaxPerDay,
+		RegisterAttemptsPerCallerPerMinute: cfg.RegisterAttemptsPerCallerPerMinute,
+		Issuers:                            cfg.IssuerDIDs,
+		Admins:                             cfg.AdminDIDs,
+		FeedReaders:                        cfg.FeedReaderDIDs,
+		IssuerAdmins:                       cfg.IssuerAdminDIDs,
+		StaticIssuer:                       cfg.IdentityIssuer,
+		NodeRatePerSecond:                  cfg.NodeRateLimitRPS,
+		NodeBurst:                          cfg.NodeRateLimitBurst,
+		AllNodesRatePerSecond:              cfg.AllNodesRateLimitRPS,
+		AuthorizeConcurrency:               cfg.AuthorizeConcurrency,
+		PageSize:                           cfg.PageSize,
 	}
 }

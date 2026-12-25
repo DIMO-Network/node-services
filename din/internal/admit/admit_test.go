@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,7 +295,7 @@ func TestOrgHost(t *testing.T) {
 	uri, err := host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
 	require.NoError(t, err)
 	assert.Equal(t, grant, uri)
-	assert.Equal(t, authorizeRequest{AnyGrant: true, Caller: relay, Vehicle: car, Abilities: []string{"telemetry:write"}}, got)
+	assert.Equal(t, authorizeRequest{AnyGrant: true, Caller: relay, Vehicle: car, Abilities: []string{"telemetry:write"}, Background: true}, got)
 
 	status, answer = http.StatusForbidden, `{"error":"no grant","code":"not_covered"}`
 	_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
@@ -303,10 +304,252 @@ func TestOrgHost(t *testing.T) {
 	assert.Equal(t, "not_covered", refusal.Code)
 
 	// The host refusing din itself is din's problem, not the source's.
-	status, answer = http.StatusForbidden, `{"error":"only a configured issuer may call /authorize"}`
+	for _, answer = range []string{
+		`{"error":"only a configured issuer may call /authorize"}`,
+		`{"error":"a registered issuer's token may only call /authorize","code":"issuer_scope"}`,
+		`{"error":"this needs a token with scope read","code":"insufficient_scope"}`,
+	} {
+		_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
+		assert.ErrorIs(t, err, ErrUnavailable, answer)
+		assert.ErrorIs(t, err, ErrNotIssuer, answer)
+		assert.False(t, errors.As(err, &refusal), answer)
+	}
+	// So is one that doesn't know this node, whatever code comes with it.
+	status, answer = http.StatusUnauthorized, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`
 	_, err = host.Authorize(context.Background(), relay, car, []string{"telemetry:write"})
 	assert.ErrorIs(t, err, ErrUnavailable)
+	assert.ErrorIs(t, err, ErrNotIssuer)
 	assert.False(t, errors.As(err, &refusal))
+}
+
+// The org host limits a customer node to a rate of its own, so din waits a 429
+// out within the time its check has. When it cannot, that is an outage the
+// relay retries, and is not remembered as a refusal.
+func TestAdmit_OrgHostRateLimit(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	var calls, busy atomic.Int32
+	var proofs sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, used := proofs.LoadOrStore(r.Header.Get("DPoP"), true)
+		assert.False(t, used, "each try has a proof of its own")
+		if busy.Add(-1) >= 0 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":"too many requests from this node","code":"too_many_requests"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	f := newFixture(t)
+	host := &OrgHost{BaseURL: srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
+	f.admit.Authorizer = host
+
+	busy.Store(1)
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event(car)).json()))
+	require.NoError(t, err, "waited out")
+	assert.Equal(t, int32(2), calls.Load())
+
+	calls.Store(0)
+	busy.Store(1000)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err = host.Authorize(ctx, relay, car, []string{"telemetry:write"})
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.False(t, errorsAsRefusal(err))
+	assert.Equal(t, int32(1), calls.Load(), "a wait that cannot fit is not started")
+
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event("did:dimo:car2")).json()))
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.NotErrorIs(t, err, ErrForbidden)
+	assert.Equal(t, int32(1+1+maxBusyRetries), calls.Load(), "and it gives up")
+	busy.Store(0)
+	_, err = f.admit.Admit(t.Context(), relay, []byte(f.signed(f.event("did:dimo:car2")).json()))
+	assert.NoError(t, err, "nothing was remembered against the car")
+}
+
+// Every request to the org host takes a turn from the pace of all of din's
+// calls, retries included, and checks refused together do not come back
+// together.
+func TestOrgHost_RetriesArePacedAndSpread(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	var mu sync.Mutex
+	var retried []time.Duration
+	started := time.Now()
+	seen := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req authorizeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		defer mu.Unlock()
+		if !seen[req.Vehicle] {
+			seen[req.Vehicle] = true
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		retried = append(retried, time.Since(started))
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	var turns atomic.Int32
+	host := &OrgHost{BaseURL: srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil },
+		Turn: func(context.Context) error { turns.Add(1); return nil }}
+	const checks = 40
+	var wg sync.WaitGroup
+	for i := range checks {
+		wg.Go(func() {
+			_, err := host.Authorize(t.Context(), relay, fmt.Sprintf("did:dimo:car%d", i), []string{"telemetry:write"})
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	assert.Equal(t, int32(checks), turns.Load())
+	assert.GreaterOrEqual(t, slices.Min(retried), time.Second, "Retry-After is kept")
+	assert.Greater(t, slices.Max(retried)-slices.Min(retried), 200*time.Millisecond)
+
+	host.Turn = func(context.Context) error { return ErrUnavailable }
+	mu.Lock()
+	clear(seen)
+	mu.Unlock()
+	_, err = host.Authorize(t.Context(), relay, car, []string{"telemetry:write"})
+	assert.ErrorIs(t, err, ErrUnavailable, "no turn, no retry")
+}
+
+// Whatever Retry-After the org host, or something in front of it, sends, the
+// wait is from a second to a minute, and a check is never brought down by it.
+func TestOrgHost_RetryAfterIsBounded(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	for header, seconds := range map[string]int{
+		"": 1, "0": 1, "-5": 1, "7": 7, " 7 ": 7, "60": 60, "61": 60, "1000000000000": 60,
+		"9223372036854775807": 60, "99999999999999999999999": 60, "-99999999999999999999999": 1,
+		"soon": 1, "1.5": 1, "Wed, 21 Oct 2065 07:28:00 GMT": 1,
+	} {
+		t.Run(header, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 {
+					w.Header().Set("Retry-After", header)
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+			}))
+			defer srv.Close()
+			host := &OrgHost{BaseURL: srv.URL, Key: key, Identity: func(context.Context) (string, error) { return "din-token", nil }}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			started := time.Now()
+			_, err := host.Authorize(ctx, relay, car, []string{"telemetry:write"})
+			if seconds > 3 {
+				assert.ErrorIs(t, err, ErrBusy)
+				assert.Less(t, time.Since(started), time.Second, "a wait past the deadline is not started")
+				return
+			}
+			assert.NoError(t, err)
+			assert.GreaterOrEqual(t, time.Since(started), time.Second)
+		})
+	}
+}
+
+// The relay a retry is charged to is the one that sent the batch: it reaches
+// the shared check, which outlives the request, and a check two requests wait
+// on is retried, and charged, once.
+func TestAdmit_RetryIsChargedToTheRelay(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	f := newFixture(t)
+	never := rate.Every(time.Hour)
+	p := NewPacer(never, 100, never, 10, 100)
+	f.admit.Upstream = p
+	f.admit.Authorizer = &OrgHost{BaseURL: srv.URL, Key: key, Turn: p.takeTurn,
+		Identity: func(context.Context) (string, error) { return "din-token", nil }}
+	joined := make(chan struct{}, 2)
+	f.admit.waiting = func() { joined <- struct{}{} }
+	body := []byte(f.signed(f.event(car)).json())
+
+	leaderCtx, leave := context.WithCancel(t.Context())
+	leader, follower := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := f.admit.Admit(leaderCtx, relay, body); leader <- err }()
+	<-joined
+	go func() { _, err := f.admit.Admit(t.Context(), relay, body); follower <- err }()
+	<-joined
+	leave()
+	assert.Error(t, <-leader)
+	require.NoError(t, <-follower)
+	assert.Equal(t, int32(2), calls.Load())
+	assert.InDelta(t, 10-3, p.sources.get(relay).Tokens(), 0.1, "one for each request that asked, and one for the retry")
+	assert.InDelta(t, 100-2, p.global.Tokens(), 0.1, "one for each call")
+	assert.Equal(t, 1, p.sources.len(), "nobody else is charged")
+}
+
+// A relay the org host keeps limiting pays for its retries out of its own share
+// of the pace, so another relay's checks go through as if it were not there.
+func TestAdmit_LimitedRelayDoesNotSlowAnother(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	require.NoError(t, err)
+	const relayB = "did:dimo:relayb"
+	var limited, granted atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req authorizeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Caller == relay {
+			limited.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		granted.Add(1)
+		_, _ = w.Write([]byte(`{"chain":["` + grant + `"]}`))
+	}))
+	defer srv.Close()
+	// All together 50 a second, one at a time; a relay 5, after a burst of 100.
+	p := NewPacer(50, 1, 5, 100, 100)
+	a := &Admitter{Upstream: p, Authorizer: &OrgHost{
+		BaseURL: srv.URL, Key: key, Turn: p.takeTurn,
+		Identity: func(context.Context) (string, error) { return "din-token", nil },
+	}}
+	ctxA, cancel := context.WithCancel(withSource(t.Context(), relay))
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	const checks = 100
+	begun := time.Now()
+	for i := range checks {
+		wg.Go(func() {
+			_, _ = a.authorize(ctxA, relay, fmt.Sprintf("did:dimo:a%d", i), "telemetry:write")
+		})
+	}
+	// Every first try is through, two seconds of the pace; what is left is
+	// retries.
+	require.Eventually(t, func() bool { return limited.Load() >= checks }, 10*time.Second, 5*time.Millisecond)
+	started := time.Now()
+	var slowest time.Duration
+	for i := range 20 {
+		asked := time.Now()
+		_, err := a.authorize(withSource(t.Context(), relayB), relayB, fmt.Sprintf("did:dimo:b%d", i), "telemetry:write")
+		require.NoError(t, err)
+		slowest = max(slowest, time.Since(asked))
+	}
+	took := time.Since(started)
+	assert.Less(t, took, time.Second, "20 checks at 50 a second")
+	// The limited relay's share refills to about ten turns while its first
+	// tries go through: 200 ms of the pace, once.
+	assert.Less(t, slowest, 400*time.Millisecond)
+	assert.LessOrEqual(t, float64(limited.Load()), checks+5*time.Since(begun).Seconds()+3, "past its burst the limited relay asks at its own rate, retries included")
 }
 
 // timed is f.event(car) sent at t, signed.

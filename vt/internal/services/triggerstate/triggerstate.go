@@ -3,16 +3,20 @@
 //
 // Two buckets are used:
 //
-//   - trigger_state (per trigger + vehicle): last fire timestamp and the
-//     payload snapshot from that fire. Drives the cooldown check and the
-//     "previous value for THIS trigger" CEL input on the event path. TTL is
-//     configurable (NATS_TRIGGER_STATE_TTL, default 7d) and bounds storage at
-//     the longest reasonable cooldown window.
+//   - trigger_state (per trigger + vehicle): last fire timestamp. Drives the
+//     cooldown check. TTL is configurable (NATS_TRIGGER_STATE_TTL, default
+//     63d) and at least twice the longest cooldown, so nothing of the
+//     vehicle's data belongs here: signal_history holds that.
 //
-//   - signal_history (per vehicle + metric): payload snapshot from the most
-//     recent fire of ANY trigger on this metric for this vehicle. Drives the
-//     "previous value across triggers" CEL input on the signal path. TTL
-//     bounded similarly.
+//   - signal_history (per vehicle + owner + metric): payload snapshot from the
+//     most recent fire of any of the owner's triggers on this metric for this
+//     vehicle, under SignalMetric(owner, metric). Drives the "previous value
+//     across triggers" CEL input on the signal path. Another owner's is not used:
+//     a condition would tell its owner about data that was never the owner's to
+//     have. The event
+//     path compares with the last event of the same trigger, kept here under
+//     EventMetric(triggerID) in place of a metric. TTL
+//     NATS_SIGNAL_HISTORY_TTL, default 7d: the longest a vehicle's data stays.
 //
 // Writes happen synchronously after a successful webhook delivery so any
 // replica reading next sees the new state. Reads are best-effort: a KV miss
@@ -23,6 +27,8 @@ package triggerstate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,16 +49,15 @@ const allowableTimeSkew = 5 * time.Minute
 type Store interface {
 	LastFire(ctx context.Context, triggerID string, vehicleDID string) (Record, bool, error)
 	LastMetric(ctx context.Context, vehicleDID string, metricName string) (MetricRecord, bool, error)
-	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, stateSnapshot, historySnapshot json.RawMessage) error
+	RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, snapshot json.RawMessage) error
 }
 
 // Record is the JSON payload stored per (trigger, vehicle) key in the
 // trigger_state bucket.
 type Record struct {
-	LastFiredAt  time.Time       `json:"lastFiredAt"`
-	TriggerID    string          `json:"triggerId"`
-	AssetDID     string          `json:"assetDid"`
-	LastSnapshot json.RawMessage `json:"lastSnapshot,omitempty"`
+	LastFiredAt time.Time `json:"lastFiredAt"`
+	TriggerID   string    `json:"triggerId"`
+	AssetDID    string    `json:"assetDid"`
 }
 
 // MetricRecord is the JSON payload stored per (vehicle, metric) key in the
@@ -89,6 +94,20 @@ func TriggerKey(triggerID string, vehicleDID string) string {
 func MetricKey(vehicleDID string, metricName string) string {
 	return sanitize(vehicleDID) + "." + sanitize(metricName)
 }
+
+// SignalMetric stands in for the metric in signal_history where the last reading
+// is kept that owner's webhooks sent: "owner.<hash of the owner>.<metric>". It is
+// a hash because sanitize makes different DIDs the same. A key without the prefix
+// is from a version that kept one reading for all owners, and is never read.
+func SignalMetric(owner, metric string) string {
+	sum := sha256.Sum256([]byte(owner))
+	return "owner." + hex.EncodeToString(sum[:16]) + "." + metric
+}
+
+// EventMetric stands in for the metric in signal_history where an event
+// trigger keeps its own last event: triggers on one event compare each with
+// what they themselves sent.
+func EventMetric(triggerID string) string { return "event." + triggerID }
 
 // Key is kept as an alias for the trigger key for backwards compatibility
 // with the CLI and earlier call sites.
@@ -179,21 +198,15 @@ func (s *KVStore) LastMetric(ctx context.Context, vehicleDID string, metricName 
 //
 // metricName may be empty when the caller does not have a per-metric concept
 // (unit tests) or when no subscriber on the metric references a previous
-// value; in that case the signal_history write is skipped.
-//
-// The two snapshots are separate arguments because they have different
-// readers (R3 #17b): stateSnapshot feeds trigger_state (read only by the
-// events path's lookupPreviousEvent — nil for signal fires, whose cooldown
-// needs only LastFiredAt), while historySnapshot feeds signal_history (the
-// previousValue() baseline — never dropped when the history write happens).
-func (s *KVStore) RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, stateSnapshot, historySnapshot json.RawMessage) error {
+// value; in that case the signal_history write, the only one that takes
+// snapshot, is skipped.
+func (s *KVStore) RecordFire(ctx context.Context, triggerID, metricName string, vehicleDID string, at time.Time, snapshot json.RawMessage) error {
 	now := at.UTC()
 	if s != nil && s.state != nil {
 		body, err := json.Marshal(Record{
-			LastFiredAt:  now,
-			TriggerID:    triggerID,
-			AssetDID:     vehicleDID,
-			LastSnapshot: stateSnapshot,
+			LastFiredAt: now,
+			TriggerID:   triggerID,
+			AssetDID:    vehicleDID,
 		})
 		if err != nil {
 			return fmt.Errorf("kv encode trigger_state: %w", err)
@@ -219,7 +232,7 @@ func (s *KVStore) RecordFire(ctx context.Context, triggerID, metricName string, 
 		LastFiredAt:  now,
 		AssetDID:     vehicleDID,
 		MetricName:   metricName,
-		LastSnapshot: historySnapshot,
+		LastSnapshot: snapshot,
 	})
 	if err != nil {
 		return fmt.Errorf("kv encode signal_history: %w", err)
@@ -228,7 +241,7 @@ func (s *KVStore) RecordFire(ctx context.Context, triggerID, metricName string, 
 	// not delivery time). When either side has no parseable timestamp we
 	// degrade to the old last-writer-wins rather than silently wedging the
 	// baseline on one bad record.
-	incomingTS := snapshotTimestamp(historySnapshot)
+	incomingTS := snapshotTimestamp(snapshot)
 	guard := func(current []byte) bool {
 		if incomingTS.IsZero() {
 			return true

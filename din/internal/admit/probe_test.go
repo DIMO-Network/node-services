@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 func probeAdmitter(t *testing.T, status int, body string, identity func(context.Context) (string, error)) *Admitter {
@@ -42,6 +44,9 @@ func TestProbe(t *testing.T) {
 		{"not covered means a working issuer", 403, `{"error":"no grant","code":"not_covered"}`, nil, true, ""},
 		{"a grant is fine", 200, `{"chain":["` + grant + `"]}`, nil, true, ""},
 		{"403 without a code: not an issuer", 403, `{"error":"only a configured issuer may call /authorize"}`, nil, false, ReasonOrgHostNotIssuer},
+		{"401: the node is not registered", 401, `{"error":"unauthenticated: unknown issuer","code":"invalid_token"}`, nil, false, ReasonOrgHostNotIssuer},
+		{"429: host busy", 429, `{"error":"too many requests from this node","code":"too_many_requests"}`, nil, false, ReasonOrgHostBusy},
+		{"503: host busy", 503, `{"error":"busy, retry later","code":"busy"}`, nil, false, ReasonOrgHostBusy},
 		{"5xx: host down", 503, `busy`, nil, false, ReasonOrgHostDown},
 		{"dauth down", 200, `{}`, func(context.Context) (string, error) { return "", errors.New("dauth 500") }, false, ReasonDauth},
 	}
@@ -65,6 +70,8 @@ func TestProbe_HostUnreachable(t *testing.T) {
 // The probe takes one turn from the global pace and none from a relay's share.
 func TestProbe_PacedGlobally(t *testing.T) {
 	a := probeAdmitter(t, 403, `{"code":"not_covered"}`, nil)
+	never := rate.Every(time.Hour) // so a slow run does not refill what was taken
+	a.Upstream = NewPacer(never, 10, never, 10, 10)
 	before := a.Upstream.global.Tokens()
 	a.Probe(withSource(context.Background(), "did:dimo:relay"))
 	assert.Less(t, a.Upstream.global.Tokens(), before)

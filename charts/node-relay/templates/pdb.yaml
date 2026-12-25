@@ -1,0 +1,15 @@
+{{- /* 0 is a value here (dev runs one replica), so test for unset, never for empty. */ -}}
+{{- if not (kindIs "invalid" .Values.pdb.minAvailable) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "node-relay.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "node-relay.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "node-relay.selectorLabels" . | nindent 6 }}
+{{- end }}

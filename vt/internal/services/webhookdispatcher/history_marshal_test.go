@@ -3,11 +3,15 @@ package webhookdispatcher
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
+	"github.com/DIMO-Network/node-services/vt/internal/services/triggerstate"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,7 +23,7 @@ type recordingState struct {
 	metrics []string
 }
 
-func (s *recordingState) RecordFire(_ context.Context, _, metricName string, _ string, _ time.Time, _, _ json.RawMessage) error {
+func (s *recordingState) RecordFire(_ context.Context, _, metricName string, _ string, _ time.Time, _ json.RawMessage) error {
 	s.mu.Lock()
 	s.metrics = append(s.metrics, metricName)
 	s.mu.Unlock()
@@ -60,7 +64,7 @@ func TestDispatcher_HistorySkippedWhenUnreferenced(t *testing.T) {
 
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	require.Equal(t, []string{"", "vss.speed"}, state.metrics,
+	require.Equal(t, []string{"", triggerstate.SignalMetric(job.Trigger.OwnerDid, "vss.speed")}, state.metrics,
 		"unreferenced metric must skip the history Put (empty metricName); referenced must write it")
 }
 
@@ -108,55 +112,25 @@ func (s *captureBodySender) SendWebhookBody(_ context.Context, _ *models.Trigger
 	return nil
 }
 
-// snapshotRecordingState captures the state- and history-snapshot bytes
-// RecordFire receives, separately.
-type snapshotRecordingState struct {
-	mu        sync.Mutex
-	states    []json.RawMessage
-	histories []json.RawMessage
-}
-
-func (s *snapshotRecordingState) RecordFire(_ context.Context, _, _ string, _ string, _ time.Time, stateSnapshot, historySnapshot json.RawMessage) error {
-	s.mu.Lock()
-	s.states = append(s.states, stateSnapshot)
-	s.histories = append(s.histories, historySnapshot)
-	s.mu.Unlock()
-	return nil
-}
-
-// TestDispatcher_SignalTriggersSkipTriggerStateSnapshot pins scale-review R3
-// #17b: the trigger_state snapshot is only ever READ by the events path
-// (lookupPreviousEvent); the signal path's cooldown reads LastFiredAt and its
-// previous VALUE comes from signal_history. Storing the full signal JSON in
-// trigger_state for signal-service triggers was therefore a dead write —
-// (trigger x vehicle) keys x 63d TTL x R=3 of payload nothing reads. Signal
-// fires now record a timestamp-only trigger_state entry; event fires keep
-// their snapshot (it IS the previous-event baseline). The signal_history
-// snapshot is NOT touched by #17b — it is the live previousValue() baseline
-// and must ride through untouched for BOTH services.
-func TestDispatcher_SignalTriggersSkipTriggerStateSnapshot(t *testing.T) {
+// What is sent of a vehicle is kept in signal_history, which forgets it after 7
+// days, and never in trigger_state, which has to outlast twice the longest
+// cooldown. An event trigger has a record of its own there, because it compares
+// with the last event that it sent itself.
+func TestDispatcher_StateHoldsNoVehicleData(t *testing.T) {
 	t.Parallel()
-	state := &snapshotRecordingState{}
-	sender := &fakeSender{}
-	d := New(Config{Workers: 0, QueueSize: 1, MaxFailureCount: 5}, sender, state, nil, nil, zerolog.Nop())
+	state := &recordingState{}
+	d := New(Config{Workers: 0, QueueSize: 1, MaxFailureCount: 5}, &fakeSender{}, state, nil, nil, zerolog.Nop())
 
 	job := sampleJob()
-	job.Trigger.Service = "signals"
-	job.Snapshot = json.RawMessage(`{"name":"speed","value":88}`)
+	job.Trigger.Service, job.Trigger.MetricName = triggersrepo.ServiceEvent, "HarshBraking"
 	require.NoError(t, d.Enqueue(t.Context(), job))
-
-	job.Trigger.Service = "events"
-	job.Snapshot = json.RawMessage(`{"name":"harshBraking"}`)
+	job.HistoryReferenced = true
 	require.NoError(t, d.Enqueue(t.Context(), job))
+	assert.Equal(t, []string{"", triggerstate.EventMetric(job.Trigger.ID)}, state.metrics)
 
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	require.Len(t, state.states, 2)
-	require.Len(t, state.histories, 2)
-	assert.Empty(t, state.states[0], "signal-service fires must not store the dead trigger_state snapshot")
-	assert.JSONEq(t, `{"name":"speed","value":88}`, string(state.histories[0]),
-		"signal-service fires MUST keep the signal_history snapshot — it is the previousValue() baseline")
-	assert.JSONEq(t, `{"name":"harshBraking"}`, string(state.states[1]),
-		"event-service fires must keep the trigger_state snapshot (the previous-event baseline)")
-	assert.JSONEq(t, `{"name":"harshBraking"}`, string(state.histories[1]))
+	rec, err := json.Marshal(triggerstate.Record{})
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(rec, &fields))
+	assert.ElementsMatch(t, []string{"lastFiredAt", "triggerId", "assetDid"}, slices.Collect(maps.Keys(fields)))
 }

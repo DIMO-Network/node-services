@@ -123,6 +123,9 @@ func (r *recorder) Roles(ctx context.Context, org, member string) ([]delegation.
 }
 
 func (r *recorder) ControlState(ctx context.Context, vehicle string) (*control.State, error) {
+	if r.control != nil { // the one vehicle, and one state for all of the proof
+		return r.control, nil
+	}
 	state, err := r.Resolver.ControlState(ctx, vehicle)
 	if err == nil {
 		r.control = state
@@ -139,7 +142,7 @@ func (r *recorder) Opening(ctx context.Context, vehicle string, era uint64, cont
 		return nil, resolveErr(err)
 	}
 	r.keepCommits(used...)
-	return o, nil
+	return o, r.found(ctx, vehicle, o)
 }
 
 func (r *recorder) Party(ctx context.Context, did string) (delegation.Party, error) {
@@ -151,9 +154,13 @@ func (r *recorder) Party(ctx context.Context, did string) (delegation.Party, err
 }
 
 func (r *recorder) Exclusives(ctx context.Context, vehicle string, at time.Time) ([]delegation.ExclusiveHold, error) {
-	sts, err := r.Store.Exclusives(ctx, vehicle, at)
+	state, err := r.ControlState(ctx, vehicle)
 	if err != nil {
-		return nil, resolveErr(err)
+		return nil, err
+	}
+	sts, err := r.exclusives(ctx, state, vehicle, r.at, nil)
+	if err != nil {
+		return nil, err
 	}
 	r.keep(sts...)
 	return holdsOf(sts, at)
@@ -250,12 +257,13 @@ func (r *recorder) commitAt(ctx context.Context, org string, seq int64) (*repo.C
 // and so may the org. An evaluation that refuses answers as /authorize would,
 // with the code; there is no proof of what was not granted.
 func (s *Server) proof(c *fiber.Ctx) error {
+	ctx := c.Context()
 	org, _, rkey := params(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
 	if !isDID(vehicle) {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "vehicle must be a DID"})
 	}
-	cur, err := s.repo.Get(c.Context(), org, delegation.CollectionDelegation, rkey)
+	cur, err := s.repo.Get(ctx, org, delegation.CollectionDelegation, rkey)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -263,17 +271,17 @@ func (s *Server) proof(c *fiber.Ctx) error {
 	if err != nil {
 		return s.fail(c, err)
 	}
-	if err := s.partyTo(c.Context(), org, caller(c), &st.Record); err != nil {
+	if err := s.partyTo(ctx, org, caller(c), &st.Record); err != nil {
 		return s.fail(c, err)
 	}
 
 	rec := s.recorder(s.repo.now())
 	ev := &delegation.Evaluator{Resolver: rec}
-	cov, err := ev.Coverage(c.Context(), st.URI, vehicle, rec.at)
+	cov, err := ev.Coverage(ctx, st.URI, vehicle, rec.at)
 	if err != nil {
-		return s.refuse(c, st.URI, err)
+		return s.refuse(c, s.log, st.URI, err)
 	}
-	p, err := rec.proof(c.Context(), s.repo.Signer, st.URI, vehicle, cov)
+	p, err := rec.proof(ctx, s.repo.Signer, st.URI, vehicle, cov)
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -330,8 +338,8 @@ type Descendant struct {
 // recipient that passed the grant on sees what it passed on. That shows the
 // recipient nothing it does not already reach: a descendant that evaluates
 // was issued by the recipient or below one of its grants. A descendant that
-// no longer evaluates is still listed, with the reason, since a record that
-// names the grant is part of what either party is entitled to see.
+// no longer evaluates is still listed, with the reason, since what the recipient
+// wrote under the grant is part of what either party is entitled to see.
 func (s *Server) descendants(c *fiber.Ctx) error {
 	org, _, rkey := params(c)
 	vehicle := strings.Clone(c.Query("vehicle"))
@@ -351,7 +359,7 @@ func (s *Server) descendants(c *fiber.Ctx) error {
 	}
 
 	at := s.repo.now()
-	out, err := s.walkDescendants(c.Context(), []string{cur.URI}, vehicle, at, map[string]bool{cur.URI: true})
+	out, err := s.walkDescendants(c.Context(), s.evaluator(), []Descendant{{URI: cur.URI, To: st.Record.To}}, vehicle, at, map[string]bool{cur.URI: true})
 	if err != nil {
 		return s.fail(c, err)
 	}
@@ -392,22 +400,32 @@ func (s *Server) vehicles(c *fiber.Ctx) error {
 	ev := s.evaluator()
 	after, limit := c.Query("after"), s.limit(c)
 	out := []*delegation.Coverage{}
-	for _, vehicle := range candidates {
-		if vehicle <= after {
-			continue
-		}
+	resp := fiber.Map{"delegation": st.URI, "at": at}
+	from := sort.Search(len(candidates), func(i int) bool { return candidates[i] > after })
+	for i := from; i < len(candidates); i++ {
+		vehicle := candidates[i]
 		cov, err := ev.Coverage(c.Context(), st.URI, vehicle, at)
+		tooMany := errors.Is(err, store.ErrTooMany)
 		switch {
+		case tooMany && i > from:
+			// Those before it may have left it too little: the next page begins with it.
+			resp["next"] = candidates[i-1]
+		case tooMany:
+			resp["unread"] = []string{vehicle}
 		case err == nil:
 			out = append(out, cov)
 		case errors.Is(err, ErrResolve):
 			return s.fail(c, err)
 		}
-		if len(out) == limit {
+		if tooMany || len(out) == limit {
+			if resp["next"] == nil && i+1 < len(candidates) {
+				resp["next"] = vehicle
+			}
 			break
 		}
 	}
-	return c.JSON(fiber.Map{"delegation": st.URI, "at": at, "vehicles": out})
+	resp["vehicles"] = out
+	return c.JSON(resp)
 }
 
 // candidates is every vehicle rec could cover, sorted: its vehicle, its tag's
@@ -453,16 +471,17 @@ func (s *Server) candidates(ctx context.Context, rec *delegation.Record, depth i
 
 // walkDescendants lists every delegation on this host that chains from the
 // roots, breadth first to the chain depth limit, each resolved over vehicle
-// at time at. seen holds what is already listed, the roots included, so a
+// at time at. Below each are the records of whom it is to, as nobody else can
+// pass it on, and what another org wrote under its name isn't read. seen holds what is already listed, the roots included, so a
 // record reached twice is listed once.
-func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
+func (s *Server) walkDescendants(ctx context.Context, ev *delegation.Evaluator, roots []Descendant, vehicle string, at time.Time, seen map[string]bool) ([]Descendant, error) {
 	maxDepth := delegation.DefaultPolicy().MaxChainDepth
 	out := []Descendant{}
 	frontier := roots
 	for depth := 2; depth <= maxDepth && len(frontier) > 0; depth++ {
-		var next []string
-		for _, uri := range frontier {
-			sts, err := s.repo.Store.DelegationsWithBasis(ctx, uri)
+		var next []Descendant
+		for _, above := range frontier {
+			sts, err := s.repo.Store.DelegationsWithBasis(ctx, above.To, above.URI)
 			if err != nil {
 				return nil, err
 			}
@@ -471,12 +490,12 @@ func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle st
 					continue
 				}
 				seen[sts[i].URI] = true
-				d, err := s.resolveOver(ctx, &sts[i], depth, vehicle, at)
+				d, err := s.resolveOver(ctx, ev, &sts[i], depth, vehicle, at)
 				if err != nil {
 					return nil, err
 				}
 				out = append(out, d)
-				next = append(next, d.URI)
+				next = append(next, d)
 			}
 		}
 		frontier = next
@@ -486,7 +505,7 @@ func (s *Server) walkDescendants(ctx context.Context, roots []string, vehicle st
 
 // resolveOver describes one delegation and what it gives over vehicle at time
 // at, or why it gives nothing.
-func (s *Server) resolveOver(ctx context.Context, sto *store.Stored, depth int, vehicle string, at time.Time) (Descendant, error) {
+func (s *Server) resolveOver(ctx context.Context, ev *delegation.Evaluator, sto *store.Stored, depth int, vehicle string, at time.Time) (Descendant, error) {
 	org, _, _, err := delegation.ParseURI(sto.URI)
 	if err != nil {
 		return Descendant{}, err
@@ -499,7 +518,7 @@ func (s *Server) resolveOver(ctx context.Context, sto *store.Stored, depth int, 
 		URI: st.URI, From: st.Record.From, To: st.Record.To, Depth: depth,
 		Basis: st.Record.Basis, Covers: st.Record.Covers, Abilities: st.Record.Abilities, Purpose: st.Record.Purpose,
 	}
-	cov, err := s.evaluator().Coverage(ctx, st.URI, vehicle, at)
+	cov, err := ev.Coverage(ctx, st.URI, vehicle, at)
 	switch {
 	case err == nil:
 		d.Coverage = cov
@@ -540,9 +559,10 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 	}
 
 	at := s.repo.now()
+	ev := s.evaluator()
 	out := []Descendant{}
 	seen := map[string]bool{}
-	var roots []string
+	var roots []Descendant
 	for _, target := range append([]string{vehicle}, tags...) {
 		sts, err := s.repo.Store.DelegationsOver(c.Context(), org, target)
 		if err != nil {
@@ -553,15 +573,15 @@ func (s *Server) vehicleAccess(c *fiber.Ctx) error {
 				continue
 			}
 			seen[sts[i].URI] = true
-			d, err := s.resolveOver(c.Context(), &sts[i], 1, vehicle, at)
+			d, err := s.resolveOver(c.Context(), ev, &sts[i], 1, vehicle, at)
 			if err != nil {
 				return s.fail(c, err)
 			}
 			out = append(out, d)
-			roots = append(roots, d.URI)
+			roots = append(roots, d)
 		}
 	}
-	below, err := s.walkDescendants(c.Context(), roots, vehicle, at, seen)
+	below, err := s.walkDescendants(c.Context(), ev, roots, vehicle, at, seen)
 	if err != nil {
 		return s.fail(c, err)
 	}

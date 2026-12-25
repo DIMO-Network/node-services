@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/internal/gcsauth/gcsauthtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -69,6 +70,23 @@ func TestApplyWritesOnlyNewTokens(t *testing.T) {
 	ts.set("t2")
 	require.NoError(t, s.Apply(context.Background(), db))
 	assert.Equal(t, 2, db.count())
+	assert.Contains(t, db.stmts[1], "'t2'")
+}
+
+// On GKE: asked from ten minutes before the token's end, the metadata server gives the
+// same one until its last minutes. Nothing is written until it gives the next.
+func TestApplyAsTheMetadataServerAnswers(t *testing.T) {
+	ts := gcsauthtest.NewTokens("t1")
+	s, err := New(context.Background(), Options{Name: "n", TokenSource: ts})
+	require.NoError(t, err)
+	db := &recordExec{}
+	for range 3 {
+		require.NoError(t, s.Apply(context.Background(), db))
+	}
+	assert.Equal(t, 1, db.count())
+	ts.Set("t2")
+	require.NoError(t, s.Apply(context.Background(), db))
+	require.Equal(t, 2, db.count(), "the next look has it")
 	assert.Contains(t, db.stmts[1], "'t2'")
 }
 
