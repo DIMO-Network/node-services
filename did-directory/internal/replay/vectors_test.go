@@ -384,8 +384,8 @@ func (s *stream) requireOutcome(want string) *mirror {
 // specReplay are the replay vectors of spec §8.5, in its order, and then those of
 // its count note, with the outcomes that the spec gives them.
 //
-// records are the lines after the first two, as describe puts them, and clock is
-// the mirror's. For a stream that is not taken, defect says whether its last line
+// records are the lines after the two that set the receipt key and the sunset, as
+// describe puts them, and clock is the mirror's. For a stream that is not taken, defect says whether its last line
 // has what the spec refuses it for, since most of the errors have other causes
 // too, and repair undoes that and nothing else. The repaired stream must be
 // accepted. One case has a second defect, its receipt, by design: after repair it
@@ -543,7 +543,11 @@ var specReplay = []struct {
 		repair:  func(s *stream) { s.seal("PQ-R2") }},
 	{name: "x/createdAt-five-minutes-ahead", expect: "accept", clock: "2027-03-01T11:55:00.000000Z",
 		records: "op(wallet):PQ-R op(wallet):PQ-R"},
+	// The one stream without entry 2.
+	{name: noSunset, expect: "accept", clock: atPre, records: "op(wallet):PQ-R"},
 }
+
+const noSunset = "x/no-sunset"
 
 func ptr[T any](v T) *T { return &v }
 
@@ -578,7 +582,7 @@ func TestReplayVectors(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 14, len(f.Cases)-extra)
-	assert.Equal(t, 13, extra)
+	assert.Equal(t, 14, extra)
 	require.Equal(t, len(specReplay), len(f.Cases))
 
 	for i := range f.Cases {
@@ -633,18 +637,23 @@ func (s *stream) checkLines(v *replayVector, records string) {
 	}
 
 	// Entries 1 and 2: PQ-R signs the receipts, and the sunset is set.
-	require.Greater(t, len(s.lines), 2)
-	first, second := s.lines[0].Entry, s.lines[1].Entry
-	require.NotNil(t, first)
-	require.NotNil(t, second)
-	assert.Equal(t, did.RegistryEntry{N: 1, Network: "prod", Kind: "receiptKey", Key: ptr(s.key("PQ-R"))}, first.Entry)
-	assert.Equal(t, did.RegistryEntry{N: 2, Network: "prod", Prev: s.hash(1), Kind: "pqSunset", Value: ptr("2029-07-01T00:00:00Z")}, second.Entry)
+	start := []did.RegistryEntry{{N: 1, Network: "prod", Kind: "receiptKey", Key: ptr(s.key("PQ-R"))}}
+	records = "receiptKey(ROOT):PQ-R " + records
+	if v.Name != noSunset {
+		start = append(start, did.RegistryEntry{N: 2, Network: "prod", Prev: s.hash(1), Kind: "pqSunset", Value: ptr("2029-07-01T00:00:00Z")})
+		records = strings.Replace(records, " ", " pqSunset(ROOT):PQ-R ", 1)
+	}
+	require.Greater(t, len(s.lines), len(start))
+	for i, want := range start {
+		require.NotNil(t, s.lines[i].Entry)
+		assert.Equal(t, want, s.lines[i].Entry.Entry)
+	}
 
 	got := make([]string, len(s.lines))
 	for i, l := range s.lines {
 		got[i] = s.describe(l)
 	}
-	assert.Equal(t, "receiptKey(ROOT):PQ-R pqSunset(ROOT):PQ-R "+records, strings.Join(got, " "))
+	assert.Equal(t, records, strings.Join(got, " "))
 
 	// Both roots sign from entry 1 on, but where a pin is what the case is about.
 	pins := []did.RootPin{{Key: s.key("ROOT"), FromN: 1}, {Key: s.key("ROOT2"), FromN: 1}}
@@ -802,6 +811,20 @@ func TestAcceptedReplayVectorsAreTheSpecs(t *testing.T) {
 		assert.Equal(t, did.RegistryEntry{N: 3, Network: "prod", Prev: s.hash(2), Kind: "receiptRecovery",
 			Value: ptr("2027-03-01T12:00:00Z"), Key: ptr(s.key("PQ-R2")), LastSeq: ptr(int64(3))}, s.lines[3].Entry.Entry)
 		assert.Equal(t, atPre, s.lines[3].CreatedAt())
+	})
+
+	// The line says null, and what the receipt key signs says none (spec §5.3).
+	t.Run(noSunset, func(t *testing.T) {
+		s := f.named(t, noSunset)
+		assert.Contains(t, s.texts()[1], `"pqSunset":null`)
+		signed := receiptText(t, s.texts()[1])
+		require.True(t, strings.HasSuffix(signed, "\npqSunset=none\n"))
+		for _, other := range []string{"null", ""} {
+			var err error
+			s.op().Receipt, err = f.signers["PQ-R"].SignDomain(ctx, "did:dimo/receipt/v1", []byte(strings.TrimSuffix(signed, "none\n")+other+"\n"))
+			require.NoError(t, err)
+			s.requireOutcome("halt: ErrReceipt")
+		}
 	})
 
 	t.Run("x/createdAt-five-minutes-ahead", func(t *testing.T) {

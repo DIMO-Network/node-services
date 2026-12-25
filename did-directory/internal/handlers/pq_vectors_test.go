@@ -1078,7 +1078,7 @@ var specRefused = []struct {
 	// CTRL's next operation is there, and PQ-B, who signs, is still a key of it.
 	{"control-reveal-stale-controller-head", "ErrStaleControllerHead",
 		func(r *pqRepair) bool {
-			return r.names(0, 0) && r.log[2].DID == r.log[0].DID && r.hasKeys(r.log[2].operation(r.t), "PQ-B", "PQ-A")
+			return r.names(0, 0) && r.signer == "PQ-B" && r.log[2].DID == r.log[0].DID && r.hasKeys(r.log[2].operation(r.t), "PQ-B", "PQ-A")
 		},
 		func(r *pqRepair) { r.ControlReveal.ControllerHead = r.log[2].CID }, ""},
 }

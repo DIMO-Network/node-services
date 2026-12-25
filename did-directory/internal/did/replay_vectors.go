@@ -76,7 +76,8 @@ func GenerateReplayVectors() (f ReplayVectorFile, err error) {
 }
 
 // replayCase is a case as it is written below. want is "accept", or "halt" or
-// "pause" and the name of the error. stream adds the lines after the first two.
+// "pause" and the name of the error. stream adds the lines after the first two,
+// which set the receipt key and the sunset.
 type replayCase struct {
 	name, want string
 	stream     func(l *replayLog)
@@ -376,6 +377,13 @@ var replayCases = []replayCase{
 	}},
 	{"x/old-key-after-recovery", "halt ErrReceiptRevoked", func(l *replayLog) { l.goOnAfterRecovery("PQ-R") }},
 	spoiled("x/createdAt-five-minutes-ahead", "accept", func(l *replayLog, _ *OpLine) { l.clock = pqPreAt.Add(-5 * time.Minute) }),
+	// The state of every record until a sunset is set. The line says null, and what
+	// the receipt key signs says none.
+	{"x/no-sunset", "accept", func(l *replayLog) {
+		l.lines, l.last, l.sunset = l.lines[:1], &l.lines[0].Entry.Entry, nil // entry 1 alone
+		l.at = pqPreAt
+		l.op(nil, l.personIn(StateClassical), "wallet")
+	}},
 }
 
 // strandRecord retires PQ-R at a seq below the last one that it signed. The
