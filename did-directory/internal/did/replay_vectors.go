@@ -236,7 +236,8 @@ func oneEntry(name, want string, e func(l *replayLog) *SignedEntry) replayCase {
 
 // replayCases are the cases of spec §8.5, and after them those of its count note.
 // Each stream that is not taken has a single defect, in its last line: with that
-// repaired, it is accepted.
+// repaired, it is accepted. Only x/entry-rule-and-receipt-bad has two, to show which
+// of them a mirror names.
 var replayCases = []replayCase{
 	{"receipt-valid", "accept", func(l *replayLog) { l.goodStream() }},
 	// By a microsecond. A reader that keeps milliseconds makes the old text of it
@@ -328,14 +329,7 @@ var replayCases = []replayCase{
 		l.op(ctrl, l.become(ctrl, "PQ-D"), "PQ-A")
 	}},
 
-	{"x/retire-strands-record", "halt ErrRegistryEntry", func(l *replayLog) {
-		l.entry(l.signEntry(l.addKey(KindReceiptKey, "PQ-R2"), "ROOT"))
-		added := l.nextSeq() - 1
-		// The old key signs one more record, which the retirement does not reach.
-		l.op(nil, l.personIn(StateClassical), "wallet")
-		l.at, l.receiptKey = pqPreAt, "PQ-R2"
-		l.entry(l.signEntry(l.retireKey(KindReceiptKey, "PQ-R", added), "ROOT"))
-	}},
+	{"x/retire-strands-record", "halt ErrRegistryEntry", func(l *replayLog) { l.strandRecord("PQ-R2") }},
 	// Its prev is the hash of entry 1.
 	oneEntry("x/entry-prev-mismatch", "halt ErrRegistryEntry", func(l *replayLog) *SignedEntry {
 		e := sunsetEntry(replaySunset)
@@ -359,26 +353,65 @@ var replayCases = []replayCase{
 		// microsecond earlier, and could then vouch for classical operations there.
 		l.op(nil, l.personIn(StateClassical), "wallet")
 		l.at = pqBoundaryAt
-		l.addRecovery(pqSunsetAt)
+		l.addRecovery(pqSunsetAt, l.nextSeq()-1)
 	}},
-	{"x/root-rotation", "accept", func(l *replayLog) {
-		l.entry(l.signEntry(l.addKey(KindRootKey, "PQ-C"), "ROOT", "ROOT2"))
-		l.entry(l.signEntry(l.retireKey(KindRootKey, "ROOT", l.nextSeq()-1), "ROOT", "ROOT2"))
+	{"x/root-rotation", "accept", func(l *replayLog) { l.rotateRoot("PQ-C") }},
+	{"x/receipt-recovery", "accept", func(l *replayLog) { l.goOnAfterRecovery("PQ-R2") }},
+
+	// Each of the rest is for a mistake that the cases above let pass. Here it is to
+	// look at an entry's receipt before its rules.
+	{"x/entry-rule-and-receipt-bad", "halt ErrRegistryEntry", func(l *replayLog) { l.strandRecord("PQ-D") }},
+	{"x/recovery-moved-in-log", "halt ErrRegistryEntry", func(l *replayLog) {
+		// The roots signed it for a log that ended with the record at this very seq.
+		// Whoever has the new key hides that one and puts the entry in its place.
+		l.op(nil, l.personIn(StateClassical), "wallet")
 		l.at = pqPreAt
-		l.entry(l.signEntry(sunsetEntry(replaySunset), "PQ-C"))
+		l.addRecovery(pqPreAt, l.nextSeq())
 	}},
-	{"x/receipt-recovery", "accept", func(l *replayLog) {
-		head := l.op(nil, l.personIn(StateClassical), "wallet")
-		l.at = pqPreAt
-		l.addRecovery(pqPreAt)
-		l.op(head, head.update(), "wallet")
+	// Its pin has no end, and yet the log has retired it.
+	{"x/retired-root-signs", "halt ErrRegistryEntry", func(l *replayLog) { l.rotateRoot("ROOT") }},
+	{"x/entry-postpone-after-passing", "halt ErrSunsetChange", func(l *replayLog) {
+		l.at = pqSunsetAt
+		l.entry(l.signEntry(sunsetEntry("2030-01-01T00:00:00Z"), "ROOT"))
 	}},
+	{"x/old-key-after-recovery", "halt ErrReceiptRevoked", func(l *replayLog) { l.goOnAfterRecovery("PQ-R") }},
+	spoiled("x/createdAt-five-minutes-ahead", "accept", func(l *replayLog, _ *OpLine) { l.clock = pqPreAt.Add(-5 * time.Minute) }),
 }
 
-// addRecovery adds a receiptRecovery to PQ-R2 that the roots signed at a time, for the
-// log as it is.
-func (l *replayLog) addRecovery(signedAt time.Time) {
-	e := l.retireKey(KindReceiptRecovery, "PQ-R2", l.nextSeq()-1)
+// strandRecord retires PQ-R at a seq below the last one that it signed. The
+// entry's receipt is by the key given.
+func (l *replayLog) strandRecord(receiptKey string) {
+	l.entry(l.signEntry(l.addKey(KindReceiptKey, "PQ-R2"), "ROOT"))
+	added := l.nextSeq() - 1
+	// The old key signs one more record, which the retirement does not reach.
+	l.op(nil, l.personIn(StateClassical), "wallet")
+	l.at, l.receiptKey = pqPreAt, receiptKey
+	l.entry(l.signEntry(l.retireKey(KindReceiptKey, "PQ-R", added), "ROOT"))
+}
+
+// rotateRoot puts PQ-C in the place of ROOT, and adds an entry that the root given
+// signs.
+func (l *replayLog) rotateRoot(signer string) {
+	l.entry(l.signEntry(l.addKey(KindRootKey, "PQ-C"), "ROOT", "ROOT2"))
+	l.entry(l.signEntry(l.retireKey(KindRootKey, "ROOT", l.nextSeq()-1), "ROOT", "ROOT2"))
+	l.at = pqPreAt
+	l.entry(l.signEntry(sunsetEntry(replaySunset), signer))
+}
+
+// goOnAfterRecovery replaces PQ-R by PQ-R2 with a recovery, and adds an operation
+// whose receipt is by the key given.
+func (l *replayLog) goOnAfterRecovery(receiptKey string) {
+	head := l.op(nil, l.personIn(StateClassical), "wallet")
+	l.at = pqPreAt
+	l.addRecovery(pqPreAt, l.nextSeq()-1)
+	l.receiptKey = receiptKey
+	l.op(head, head.update(), "wallet")
+}
+
+// addRecovery adds a receiptRecovery to PQ-R2 that the roots signed at a time, for a
+// log that ends at lastSeq.
+func (l *replayLog) addRecovery(signedAt time.Time, lastSeq int64) {
+	e := l.retireKey(KindReceiptRecovery, "PQ-R2", lastSeq)
 	e.Value = new(signedAt.Format(valueLayout))
 	l.receiptKey = "PQ-R2"
 	l.entry(l.signEntry(e, "ROOT", "ROOT2"))

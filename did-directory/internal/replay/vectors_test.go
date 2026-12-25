@@ -388,48 +388,50 @@ func (s *stream) requireOutcome(want string) *mirror {
 // the mirror's. For a stream that is not taken, defect says whether its last line
 // has what the spec refuses it for, since most of the errors have other causes
 // too, and repair undoes that and nothing else. The repaired stream must be
-// accepted.
+// accepted. One case has a second defect, its receipt, by design: after repair it
+// is ErrReceipt, and accepted once repairReceipt has undone that as well.
 var specReplay = []struct {
-	name, expect string
-	records      string
-	clock        string
-	defect       func(*stream) bool
-	repair       func(*stream)
-	fromValid    bool // the repaired stream is that of receipt-valid, byte for byte
+	name, expect  string
+	records       string
+	clock         string
+	defect        func(*stream) bool
+	repair        func(*stream)
+	repairReceipt func(*stream)
+	twin          string // the case whose stream the repaired one is, byte for byte
 }{
 	{name: "receipt-valid", expect: "accept", clock: atPre,
 		records: "op(wallet):PQ-R op(wallet):PQ-R"},
 	// Only the last digit of the time is another one, which a reader that keeps
 	// milliseconds does not see.
-	{name: "receipt-tampered-createdAt", expect: "halt: ErrReceipt", clock: atPre, fromValid: true,
+	{name: "receipt-tampered-createdAt", expect: "halt: ErrReceipt", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):-",
 		defect:  func(s *stream) bool { return s.op().CreatedAt == "2027-03-01T12:00:00.000001Z" },
 		repair:  func(s *stream) { s.op().CreatedAt = atPre }},
-	{name: "receipt-missing", expect: "halt: ErrReceipt", clock: atPre, fromValid: true,
+	{name: "receipt-missing", expect: "halt: ErrReceipt", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):-",
 		defect:  func(s *stream) bool { return s.op().Receipt == "" },
 		repair:  func(s *stream) { s.seal("PQ-R") }},
 	// The wallet signed the operation twice. records says that the sig is good, and
 	// the receipt is for the other one, or the repaired line would not be.
-	{name: "receipt-sig-swapped", expect: "halt: ErrReceipt", clock: atPre, fromValid: true,
+	{name: "receipt-sig-swapped", expect: "halt: ErrReceipt", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):-",
 		defect:  func(s *stream) bool { return s.op().Operation.Sig != s.walletSig() },
 		repair:  func(s *stream) { s.op().Operation.Sig = s.walletSig() }},
 	// The receipt vouches for a line that says no sunset is set.
-	{name: "receipt-pqsunset-not-in-force", expect: "halt: ErrReceipt", clock: atPre, fromValid: true,
+	{name: "receipt-pqsunset-not-in-force", expect: "halt: ErrReceipt", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):PQ-R",
 		defect:  func(s *stream) bool { return s.op().PQSunset == nil },
 		repair:  func(s *stream) { s.op().PQSunset = ptr("2029-07-01T00:00:00Z"); s.seal("PQ-R") }},
-	{name: "createdAt-equal", expect: "halt: ErrCreatedAtOrder", clock: atPre, fromValid: true,
+	{name: "createdAt-equal", expect: "halt: ErrCreatedAtOrder", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):PQ-R",
 		defect:  func(s *stream) bool { return s.op().CreatedAt == s.lines[len(s.lines)-2].CreatedAt() },
 		repair:  func(s *stream) { s.op().CreatedAt = atPre; s.seal("PQ-R") }},
 	// The form of Date.prototype.toISOString.
-	{name: "createdAt-noncanonical", expect: "halt: ErrCreatedAtFormat", clock: atPre, fromValid: true,
+	{name: "createdAt-noncanonical", expect: "halt: ErrCreatedAtFormat", clock: atPre, twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):PQ-R",
 		defect:  func(s *stream) bool { return s.op().CreatedAt == "2027-03-01T12:00:00.000Z" },
 		repair:  func(s *stream) { s.op().CreatedAt = atPre; s.seal("PQ-R") }},
-	{name: "createdAt-future", expect: "pause: ErrCreatedAtFuture", clock: "2027-03-01T11:50:00.000000Z", fromValid: true,
+	{name: "createdAt-future", expect: "pause: ErrCreatedAtFuture", clock: "2027-03-01T11:50:00.000000Z", twin: "receipt-valid",
 		records: "op(wallet):PQ-R op(wallet):PQ-R",
 		defect:  func(s *stream) bool { return s.op().CreatedAt == atPre },
 		repair:  func(s *stream) { s.clock = s.clock.Add(5 * time.Minute) }},
@@ -500,6 +502,47 @@ var specReplay = []struct {
 		records: "rootKey(ROOT,ROOT2):PQ-R rootKey(ROOT,ROOT2):PQ-R pqSunset(PQ-C):PQ-R"},
 	{name: "x/receipt-recovery", expect: "accept", clock: "2027-03-01T12:00:00.000001Z",
 		records: "op(wallet):PQ-R receiptRecovery(ROOT,ROOT2):PQ-R2 op(wallet):PQ-R2"},
+
+	// The entry of x/retire-strands-record with a stranger's receipt. The rules come
+	// first (spec §5.4).
+	{name: "x/entry-rule-and-receipt-bad", expect: "halt: ErrRegistryEntry", clock: atPre,
+		records: "receiptKey(ROOT):PQ-R op(wallet):PQ-R receiptKey(ROOT):PQ-D",
+		defect: func(s *stream) bool {
+			e := s.entry().Entry
+			return *e.Key == s.key("PQ-R") && *e.LastSeq == 3 && s.lines[3].Op != nil && s.lines[3].Seq() == 4
+		},
+		repair:        func(s *stream) { s.entry().Entry.LastSeq = ptr(int64(4)); s.sign("PQ-D", "ROOT") },
+		repairReceipt: func(s *stream) { s.seal("PQ-R2") }},
+	// It was signed for a log that ends at seq 4, and stands there itself: the record
+	// that was there is hidden. A seq may be skipped, so the place after it is good.
+	{name: "x/recovery-moved-in-log", expect: "halt: ErrRegistryEntry", clock: atPre,
+		records: "op(wallet):PQ-R receiptRecovery(ROOT,ROOT2):PQ-R2",
+		defect: func(s *stream) bool {
+			e := s.entry().Entry
+			return *e.Key == s.key("PQ-R2") && *e.LastSeq == 4 && s.entry().Seq == 4 &&
+				*e.Value == "2027-03-01T12:00:00Z" && s.entry().CreatedAt == atPre
+		},
+		repair: func(s *stream) { s.entry().Seq = 5; s.seal("PQ-R2") }},
+	{name: "x/retired-root-signs", expect: "halt: ErrRegistryEntry", clock: atPre, twin: "x/root-rotation",
+		records: "rootKey(ROOT,ROOT2):PQ-R rootKey(ROOT,ROOT2):PQ-R pqSunset(ROOT):PQ-R",
+		defect: func(s *stream) bool {
+			retire := s.lines[3].Entry.Entry
+			return *retire.Key == s.key("ROOT") && *retire.LastSeq == 3
+		},
+		repair: func(s *stream) { s.sign("PQ-R", "PQ-C") }},
+	// At the very time of the sunset, to a time that is still to come.
+	{name: "x/entry-postpone-after-passing", expect: "halt: ErrSunsetChange", clock: atSunset,
+		records: "pqSunset(ROOT):PQ-R",
+		defect: func(s *stream) bool {
+			return *s.entry().Entry.Value == "2030-01-01T00:00:00Z" && s.entry().CreatedAt == atSunset
+		},
+		repair: func(s *stream) { s.entry().CreatedAt = atBoundary; s.seal("PQ-R") }},
+	{name: "x/old-key-after-recovery", expect: "halt: ErrReceiptRevoked", clock: "2027-03-01T12:00:00.000001Z", twin: "x/receipt-recovery",
+		records: "op(wallet):PQ-R receiptRecovery(ROOT,ROOT2):PQ-R2 op(wallet):PQ-R",
+		defect:  func(s *stream) bool { return *s.lines[3].Entry.Entry.LastSeq == 3 && s.op().Seq == 5 },
+		repair:  func(s *stream) { s.seal("PQ-R2") }},
+	{name: "x/createdAt-five-minutes-ahead", expect: "accept", clock: "2027-03-01T11:55:00.000000Z",
+		records: "op(wallet):PQ-R op(wallet):PQ-R"},
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -535,8 +578,8 @@ func TestReplayVectors(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 14, len(f.Cases)-extra)
-	assert.Equal(t, 7, extra)
-	require.Len(t, f.Cases, len(specReplay))
+	assert.Equal(t, 13, extra)
+	require.Equal(t, len(specReplay), len(f.Cases))
 
 	for i := range f.Cases {
 		v, want := &f.Cases[i], specReplay[i]
@@ -611,29 +654,36 @@ func (s *stream) checkLines(v *replayVector, records string) {
 	assert.Equal(t, pins, s.pins)
 }
 
-// Each stream that is not taken has the defect it is named for and no other: with
-// that undone it is accepted.
+// Each stream that is not taken has the defect it is named for and no other, but
+// for the one that is there for having two: with that undone it is accepted.
 func TestRefusedReplayVectorsHaveOneDefect(t *testing.T) {
 	f := readReplayVectors(t)
-	require.Len(t, f.Cases, len(specReplay))
-	good := f.Cases[0]
-	require.Equal(t, "receipt-valid", good.Name)
+	require.Equal(t, len(specReplay), len(f.Cases))
+	two := 0
 	for i, want := range specReplay {
 		if want.expect == "accept" {
 			assert.Nil(t, want.defect, want.name)
 			continue
+		}
+		if want.repairReceipt != nil {
+			two++
 		}
 		t.Run(want.name, func(t *testing.T) {
 			t.Parallel()
 			s := f.stream(t, &f.Cases[i])
 			require.True(t, want.defect(s), "the last line doesn't have the defect that the case is there for")
 			want.repair(s)
+			if want.repairReceipt != nil {
+				s.requireOutcome("halt: ErrReceipt")
+				want.repairReceipt(s)
+			}
 			s.requireOutcome("accept")
-			if want.fromValid {
-				assert.Equal(t, good.Lines, s.texts())
+			if want.twin != "" {
+				assert.Equal(t, f.named(t, want.twin).texts(), s.texts())
 			}
 		})
 	}
+	assert.Equal(t, 1, two)
 }
 
 func (f *replayVectors) named(t *testing.T, name string) *stream {
@@ -667,25 +717,14 @@ func TestRefusedReplayVectorsVaried(t *testing.T) {
 		s.requireOutcome("accept")
 	})
 
-	// The mirror waits at the line and then takes it, from five minutes on.
+	// The mirror that waited at the line takes it once the clock has moved on.
 	t.Run("the clock moves on", func(t *testing.T) {
 		s := f.named(t, "createdAt-future")
 		m := s.requireOutcome("pause: ErrCreatedAtFuture")
 		texts := s.texts()
-		last := texts[len(texts)-1]
-		start := s.clock
-		s.clock = start.Add(5*time.Minute - time.Microsecond)
-		assert.Equal(t, "pause: ErrCreatedAtFuture", outcome(m.next(last)))
-		s.clock = start.Add(5 * time.Minute)
-		assert.Equal(t, "accept", outcome(m.next(last)))
+		s.clock = s.clock.Add(5 * time.Minute)
+		assert.Equal(t, "accept", outcome(m.next(texts[len(texts)-1])))
 		m.holds(texts)
-	})
-
-	t.Run("a passed sunset that is moved and not cleared", func(t *testing.T) {
-		s := f.named(t, "entry-loosen-after-passing")
-		s.entry().Entry.Value = ptr("2029-07-01T00:00:01Z")
-		s.sign("PQ-R", "ROOT")
-		s.requireOutcome("halt: ErrSunsetChange")
 	})
 
 	// The stream is good for whoever has not pinned that hash.
@@ -695,19 +734,26 @@ func TestRefusedReplayVectorsVaried(t *testing.T) {
 		s.requireOutcome("accept")
 	})
 
-	// The same entry moved back in the log, to where the operation at seq 3 was,
-	// which is hidden. It keeps the time that it was signed at.
-	t.Run("a recovery moved back in the log", func(t *testing.T) {
-		s := f.named(t, "x/recovery-moved-back")
-		s.lines = append(s.lines[:2], s.lines[3])
-		s.entry().Seq, s.entry().CreatedAt = 3, atSunset
-		s.clock = s.clock.Add(time.Microsecond)
-		s.seal("PQ-R2")
+	// The other way: a record was stored after the roots had signed.
+	t.Run("a recovery moved on in the log", func(t *testing.T) {
+		s := f.named(t, "x/recovery-moved-in-log")
+		s.entry().Entry.LastSeq = ptr(int64(2))
+		s.sign("PQ-R2", "ROOT", "ROOT2")
 		s.requireOutcome("halt: ErrRegistryEntry")
+		s.entry().Entry.LastSeq = ptr(int64(3))
+		s.sign("PQ-R2", "ROOT", "ROOT2")
+		s.requireOutcome("accept")
 	})
 
-	// An entry's rules come first (spec §5.4): one that breaks a rule and has no
-	// good receipt either is a bad entry.
+	// With a good receipt it is the case that is about the rule alone.
+	t.Run("a rule and a receipt, with the receipt repaired", func(t *testing.T) {
+		s := f.named(t, "x/entry-rule-and-receipt-bad")
+		s.seal("PQ-R2")
+		assert.Equal(t, f.named(t, "x/retire-strands-record").texts(), s.texts())
+	})
+
+	// Each of the rules comes before the receipt, and not just the one that
+	// x/entry-rule-and-receipt-bad breaks.
 	for i, want := range specReplay {
 		if !strings.HasSuffix(want.expect, "ErrRegistryEntry") && !strings.HasSuffix(want.expect, "ErrSunsetChange") {
 			continue
@@ -749,9 +795,6 @@ func TestAcceptedReplayVectorsAreTheSpecs(t *testing.T) {
 		add, retire := s.lines[2].Entry.Entry, s.lines[3].Entry.Entry
 		assert.Equal(t, did.RegistryEntry{N: 3, Network: "prod", Prev: s.hash(2), Kind: "rootKey", Key: ptr(s.key("PQ-C"))}, add)
 		assert.Equal(t, did.RegistryEntry{N: 4, Network: "prod", Prev: s.hash(3), Kind: "rootKey", Key: ptr(s.key("ROOT")), LastSeq: ptr(int64(3))}, retire)
-		// The new root signs, though no pin has it, and the old one no longer.
-		s.sign("PQ-R", "ROOT")
-		s.requireOutcome("halt: ErrRegistryEntry")
 	})
 
 	t.Run("x/receipt-recovery", func(t *testing.T) {
@@ -759,9 +802,14 @@ func TestAcceptedReplayVectorsAreTheSpecs(t *testing.T) {
 		assert.Equal(t, did.RegistryEntry{N: 3, Network: "prod", Prev: s.hash(2), Kind: "receiptRecovery",
 			Value: ptr("2027-03-01T12:00:00Z"), Key: ptr(s.key("PQ-R2")), LastSeq: ptr(int64(3))}, s.lines[3].Entry.Entry)
 		assert.Equal(t, atPre, s.lines[3].CreatedAt())
-		// The old key signs nothing after it.
-		s.seal("PQ-R")
-		s.requireOutcome("halt: ErrReceiptRevoked")
+	})
+
+	t.Run("x/createdAt-five-minutes-ahead", func(t *testing.T) {
+		s := f.named(t, "x/createdAt-five-minutes-ahead")
+		assert.Equal(t, f.named(t, "receipt-valid").texts(), s.texts())
+		assert.Equal(t, atPre, s.op().CreatedAt)
+		s.clock = s.clock.Add(-time.Microsecond)
+		s.requireOutcome("pause: ErrCreatedAtFuture")
 	})
 }
 
