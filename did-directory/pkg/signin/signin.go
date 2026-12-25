@@ -4,19 +4,20 @@
 // it for people at a terminal, and services such as din use Client to keep a
 // token for calling the org host.
 //
-// The key signs only a challenge it has checked. A sign-in signature has the
-// same form as the signature on a directory operation (SHA-256, ECDSA r||s,
-// base64url), and a DID's #signing key is often its rotation key too, so a
-// hostile or spoofed dauth that passed off an operation payload as the
-// challenge would get a rotation to its own key signed. SignIn signs the
-// challenge only when it is dauth's sign-in text for exactly this request:
-// this DID, this DPoP key, the nonce dauth returned, and the scope and
-// audience asked for. Anything else fails with ErrInvalidChallenge before the
-// key is used.
+// The challenge is signed under did:dimo/signin/v1 (didkey.DomainSignIn), so the
+// signature is good for a sign-in and nothing else: a dauth that passed off a
+// directory operation as the challenge would get no signature that the directory
+// takes. It is still signed only once it has been checked, because a good
+// signature on another sign-in's challenge signs somebody else in: a hostile or
+// spoofed dauth could pass on the challenge of a request of its own, for its own
+// DPoP key, a wider scope or another audience. SignIn signs the challenge only
+// when it is dauth's sign-in text for exactly this request: this DID, this DPoP
+// key, the nonce dauth returned, and the scope and audience asked for. Anything
+// else fails with ErrInvalidChallenge before the key is used.
 //
-// A DID whose key is not an in-process P-256 key (secp256k1 in Turnkey, a KMS)
-// sets Signer, which signs the challenge text, and DPoPKey, a separate P-256 key
-// for the DPoP proofs. dauth only needs the DPoP proof's key to match the
+// A DID whose key is not an in-process P-256 key (ML-DSA, secp256k1 in Turnkey, a
+// KMS) sets Signer, which signs the challenge text, and DPoPKey, a separate P-256
+// key for the DPoP proofs. dauth only needs the DPoP proof's key to match the
 // thumbprint the challenge names, and checks the challenge signature against the
 // DID's verification method on its own. The challenge is checked before Signer
 // is called, as it is before Key signs.
@@ -43,7 +44,7 @@ import (
 	"sync"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
 )
@@ -83,10 +84,10 @@ type Request struct {
 	DID         string
 	Key         *ecdsa.PrivateKey
 	KeyFragment string
-	// Signer, when set, signs the challenge in place of Key (base64url r||s
-	// over the SHA-256 of the data, as dimocrypto.SignOperation does), and
-	// DPoPKey is then required: the DPoP proofs come from it, not from Key.
-	Signer  func(ctx context.Context, data []byte) (string, error)
+	// Signer, when set, signs the challenge in place of Key, and DPoPKey is
+	// then required whatever kind of key Signer has: the DPoP proofs, which are
+	// ES256, come from it, not from Key.
+	Signer  didkey.Signer
 	DPoPKey *ecdsa.PrivateKey
 	// Audience and Scope are what the token is asked for. An empty Audience
 	// takes dauth's default. Scope is a scope claim (see identity.ParseScope);
@@ -109,12 +110,15 @@ type Token struct {
 // proof from it. A challenge that is not the sign-in text for this request is
 // refused unsigned, with an error wrapping ErrInvalidChallenge.
 func SignIn(ctx context.Context, r Request) (Token, error) {
-	dpopPriv := r.Key
-	if r.Signer != nil {
-		if r.DPoPKey == nil {
-			return Token{}, errors.New("a Signer needs a DPoPKey for the DPoP proofs")
+	signer, dpopPriv := r.Signer, r.DPoPKey
+	if signer == nil {
+		var err error
+		if signer, err = didkey.NewECDSASigner(r.Key); err != nil {
+			return Token{}, fmt.Errorf("sign-in key: %w", err)
 		}
-		dpopPriv = r.DPoPKey
+		dpopPriv = r.Key
+	} else if dpopPriv == nil {
+		return Token{}, errors.New("a Signer needs a DPoPKey for the DPoP proofs")
 	}
 	key, err := dpop.NewKey(dpopPriv)
 	if err != nil {
@@ -150,12 +154,7 @@ func SignIn(ctx context.Context, r Request) (Token, error) {
 		return Token{}, err
 	}
 
-	var sig string
-	if r.Signer != nil {
-		sig, err = r.Signer(ctx, []byte(challenge.Challenge))
-	} else {
-		sig, err = dimocrypto.SignOperation(r.Key, []byte(challenge.Challenge))
-	}
+	sig, err := signer.SignDomain(ctx, didkey.DomainSignIn, []byte(challenge.Challenge))
 	if err != nil {
 		return Token{}, fmt.Errorf("sign challenge: %w", err)
 	}
@@ -193,9 +192,9 @@ func SignIn(ctx context.Context, r Request) (Token, error) {
 //	Expiration Time: <time>
 //
 // The domain and times are dauth's own; everything else must be what was
-// asked and what dauth answered. The first line rules out a directory
-// operation payload, which is JSON. An empty audience asks for dauth's
-// default, so then any For: line will do.
+// asked and what dauth answered. The first line rules out text that is no
+// sign-in at all, such as a directory operation, which is JSON. An empty
+// audience asks for dauth's default, so then any For: line will do.
 func checkChallenge(text, nonce, did, jkt, scope string, audience []string) error {
 	bad := func(why string) error { return fmt.Errorf("%w: %s", ErrInvalidChallenge, why) }
 	lines := strings.Split(text, "\n")
@@ -306,7 +305,7 @@ func (c *Client) Token(ctx context.Context) (string, error) {
 }
 
 // signIn runs r's sign-in and hands its result to the Client and to every
-// caller waiting on r. A panic (SignIn on a Request with no key) is returned
+// caller waiting on r. A panic (in the caller's own Signer, say) is returned
 // as r's error: it happens on this goroutine, where it would end the process.
 func (c *Client) signIn(ctx context.Context, r *refresh) {
 	var (

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -242,14 +243,19 @@ func TestClientToken_StuckSignInIsBounded(t *testing.T) {
 	g.waitArrived(t, 2)
 }
 
-// A misconfigured Request (no key) makes SignIn panic. The sign-in runs in its
-// own goroutine, where a panic would kill the process, so it comes back as an
-// error instead.
+type panickingSigner struct{ didkey.Signer }
+
+func (panickingSigner) SignDomain(context.Context, string, []byte) (string, error) {
+	panic("the signer broke")
+}
+
+// The sign-in runs in its own goroutine, where a panic, here the caller's own
+// Signer's, would kill the process. It comes back as an error instead.
 func TestClientToken_PanicIsAnError(t *testing.T) {
 	stubSleep(t)
 	g := newGatedDauth(t, newKey(t))
 	g.release()
-	c := &Client{Request: Request{Dauth: g.url, DID: testDID, Scope: "read"}}
+	c := &Client{Request: Request{Dauth: g.url, DID: testDID, Signer: panickingSigner{}, DPoPKey: newKey(t), Scope: "read"}}
 	r := await(t, callToken(context.Background(), c), 5*time.Second)
 	require.Error(t, r.err)
 	assert.Contains(t, r.err.Error(), "panic")

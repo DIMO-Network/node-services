@@ -349,7 +349,7 @@ func (h *Handlers) Token() http.Handler {
 		// the DID's current document, before anything is spent. A key rotated
 		// out since the challenge was issued no longer signs in, which is the
 		// point of resolving at token time.
-		signer, err := h.Verifier.VerifyMethod(ctx, ch.DID, fragment, []byte(ch.Message), req.Signature)
+		signer, err := h.Verifier.VerifySignIn(ctx, ch.DID, fragment, []byte(ch.Message), req.Signature)
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrDirectory):

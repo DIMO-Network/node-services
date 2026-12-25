@@ -328,7 +328,7 @@ func registerOnHost(ctx context.Context, dauth, host, org string, signer rootSig
 		return "", err
 	}
 	t, err := signin.SignIn(ctx, signin.Request{
-		Dauth: dauth, DID: org, Signer: signer.SignChallenge, DPoPKey: dpopKey, KeyFragment: "signing",
+		Dauth: dauth, DID: org, Signer: signer, DPoPKey: dpopKey, KeyFragment: "signing",
 		Audience: []string{host}, Scope: identity.ScopeRead + " " + identity.ScopeApprove,
 	})
 	if err != nil {

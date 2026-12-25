@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,7 +22,6 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/identity"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,7 +139,7 @@ func (f *fakeDauth) token(w http.ResponseWriter, r *http.Request) {
 	if failNext(w, &f.tokenFails) {
 		return
 	}
-	if att.Nonce != testNonce || f.pub.Verify([]byte(f.issued), att.Signature) != nil {
+	if att.Nonce != testNonce || f.pub.VerifyDomain(didkey.DomainSignIn, []byte(f.issued), att.Signature) != nil {
 		answer(w, http.StatusUnauthorized, "", map[string]any{"error": "invalid_grant"})
 		return
 	}
@@ -434,58 +433,95 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-// A DID whose key is secp256k1 and held elsewhere signs the challenge through
-// Signer; DPoP uses its own P-256 key.
-func TestSignInWithSignerAndSeparateDPoPKey(t *testing.T) {
-	stubSleep(t)
+// recordingSigner records what it is asked to sign, and under which domain.
+type recordingSigner struct {
+	didkey.Signer
+	domains, texts []string
+}
+
+func (r *recordingSigner) SignDomain(ctx context.Context, domain string, msg []byte) (string, error) {
+	r.domains, r.texts = append(r.domains, domain), append(r.texts, string(msg))
+	return r.Signer.SignDomain(ctx, domain, msg)
+}
+
+// signers returns a signer of every algorithm a DID may sign in with.
+func signers(t *testing.T) map[string]*recordingSigner {
+	t.Helper()
+	out := map[string]*recordingSigner{}
+	add := func(s didkey.Signer, err error) {
+		require.NoError(t, err)
+		out[s.Algorithm()] = &recordingSigner{Signer: s}
+	}
+	add(didkey.NewECDSASigner(newKey(t)))
 	k1, err := secp256k1.GeneratePrivateKey()
 	require.NoError(t, err)
-	f := newFakeDauth(t, newKey(t))
-	f.pub = didkey.FromSecp256k1(k1.PubKey())
-
-	var signed []string
-	signer := func(_ context.Context, data []byte) (string, error) {
-		signed = append(signed, string(data))
-		h := sha256.Sum256(data)
-		sig := dcrecdsa.Sign(k1, h[:])
-		r, s := sig.R(), sig.S()
-		rb, sb := r.Bytes(), s.Bytes()
-		return base64.RawURLEncoding.EncodeToString(append(rb[:], sb[:]...)), nil
+	add(didkey.NewSecp256k1Signer(k1), nil)
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		key, err := mldsa.GenerateKey(params)
+		require.NoError(t, err)
+		add(didkey.NewMLDSASigner(key))
 	}
-	dpopKey := newKey(t)
-	tok, err := SignIn(context.Background(), Request{
-		Dauth: f.url, DID: testDID, Signer: signer, DPoPKey: dpopKey, Scope: "read",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "id-token", tok.Token)
-	require.Len(t, signed, 1)
-	assert.Equal(t, f.issued, signed[0])
-	jkt, err := dpop.NewKey(dpopKey)
-	require.NoError(t, err)
-	assert.Equal(t, jkt.Thumbprint(), f.challenges[0].JKT, "the challenge names the DPoP key's thumbprint")
+	return out
+}
+
+// A DID whose key isn't an in-process P-256 key signs the challenge through
+// Signer, under did:dimo/signin/v1; DPoP uses its own P-256 key.
+func TestSignInWithSignerAndSeparateDPoPKey(t *testing.T) {
+	stubSleep(t)
+	for alg, signer := range signers(t) {
+		t.Run(alg, func(t *testing.T) {
+			f := newFakeDauth(t, newKey(t))
+			var err error
+			f.pub, err = didkey.Decode(signer.DIDKey())
+			require.NoError(t, err)
+			dpopKey := newKey(t)
+			tok, err := SignIn(context.Background(), Request{
+				Dauth: f.url, DID: testDID, Signer: signer, DPoPKey: dpopKey, Scope: "read",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "id-token", tok.Token)
+			assert.Equal(t, []string{"did:dimo/signin/v1"}, signer.domains)
+			assert.Equal(t, []string{f.issued}, signer.texts, "the text itself, and once")
+			jkt, err := dpop.NewKey(dpopKey)
+			require.NoError(t, err)
+			assert.Equal(t, jkt.Thumbprint(), f.challenges[0].JKT, "the challenge names the DPoP key's thumbprint")
+		})
+	}
 }
 
 func TestSignInSignerNotCalledForHostileChallenge(t *testing.T) {
 	stubSleep(t)
-	f := newFakeDauth(t, newKey(t))
-	f.text = func(challengeRequest, string) string { return `{"type":"create"}` }
-	called := false
-	_, err := SignIn(context.Background(), Request{
-		Dauth: f.url, DID: testDID, DPoPKey: newKey(t), Scope: "read",
-		Signer: func(context.Context, []byte) (string, error) { called = true; return "", nil },
-	})
-	require.ErrorIs(t, err, ErrInvalidChallenge)
-	assert.False(t, called)
-	assert.Empty(t, f.tokens)
+	for alg, signer := range signers(t) {
+		t.Run(alg, func(t *testing.T) {
+			f := newFakeDauth(t, newKey(t))
+			f.text = func(challengeRequest, string) string { return `{"type":"create"}` }
+			_, err := SignIn(context.Background(), Request{Dauth: f.url, DID: testDID, DPoPKey: newKey(t), Scope: "read", Signer: signer})
+			require.ErrorIs(t, err, ErrInvalidChallenge)
+			assert.Empty(t, signer.texts)
+			assert.Empty(t, f.tokens)
+		})
+	}
 }
 
+// DPoP proofs are ES256, so a Signer, and an ML-DSA one above all, comes with a
+// P-256 key for them. Key doesn't stand in for it.
 func TestSignInSignerNeedsDPoPKey(t *testing.T) {
+	for alg, signer := range signers(t) {
+		t.Run(alg, func(t *testing.T) {
+			f := newFakeDauth(t, newKey(t))
+			for _, key := range []*ecdsa.PrivateKey{nil, newKey(t)} {
+				_, err := SignIn(context.Background(), Request{Dauth: f.url, DID: testDID, Scope: "read", Signer: signer, Key: key})
+				assert.ErrorContains(t, err, "DPoPKey")
+			}
+			assert.Empty(t, f.challenges, "fails before dauth is called")
+			assert.Empty(t, signer.texts)
+		})
+	}
+}
+
+func TestSignInNeedsAKey(t *testing.T) {
 	f := newFakeDauth(t, newKey(t))
-	_, err := SignIn(context.Background(), Request{
-		Dauth: f.url, DID: testDID, Scope: "read",
-		Signer: func(context.Context, []byte) (string, error) { return "", nil },
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "DPoPKey")
-	assert.Empty(t, f.challenges, "fails before dauth is called")
+	_, err := SignIn(context.Background(), Request{Dauth: f.url, DID: testDID, Scope: "read"})
+	assert.ErrorContains(t, err, "sign-in key")
+	assert.Empty(t, f.challenges)
 }
