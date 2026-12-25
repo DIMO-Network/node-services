@@ -2,6 +2,7 @@ package signui
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,8 +17,8 @@ import (
 // terminal breaks it into rows, which its writer has made to look like the program's own.
 //
 // So everything that the program did not make itself is shown by Quote, Name or Line,
-// which escape and cut it, and goes out through Wrap, which breaks the rows. What is
-// signed is the text as it was.
+// which escape and cut it, or by Whole, which only escapes it, and goes out through Wrap,
+// which breaks the rows. What is signed is the text as it was.
 
 const (
 	// columns is the most that a row takes. Some terminals of 80 go to the next row once
@@ -26,6 +27,9 @@ const (
 	// goesOn begins every row that is not the start of a line. No line of a program
 	// begins with it.
 	goesOn = "    | "
+
+	// ofTheirs begins every line of Whole.
+	ofTheirs = "  > "
 
 	// longestQuote and longestLine are how much is shown of one text.
 	longestQuote = 300
@@ -65,6 +69,18 @@ func Name(s string) string {
 func Line(s string) string {
 	shown, cut := show(s, longestLine, false)
 	return shown + cut
+}
+
+// Whole shows all of a text that somebody else wrote, however long it is, to a person who
+// has to agree to every word of it. Each of its lines stands after a mark, so that none can
+// pass for one of the program's own. Otherwise it is as Line shows it.
+func Whole(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		shown, _ := show(l, math.MaxInt, false)
+		lines[i] = ofTheirs + shown
+	}
+	return strings.Join(lines, "\n")
 }
 
 // show escapes s and stops before most characters are full. cut then says so.

@@ -46,10 +46,28 @@ type walletAccount struct {
 type ErrConsensusNeeded struct {
 	ActivityID  string
 	Fingerprint string
+
+	// What the activity signs, which turnkeySigner adds: Message under Domain, and the
+	// Payload that Turnkey got for it. An activity that signs nothing has none of them.
+	Domain  string
+	Message []byte
+	Payload []byte
 }
 
 func (e *ErrConsensusNeeded) Error() string {
 	return fmt.Sprintf("waiting for approval: %s (activity %s)", signui.Name(e.Fingerprint), signui.Name(e.ActivityID))
+}
+
+// Approval is Error for the people who approve. Turnkey shows them the payload, which is
+// hex, and so says nothing to a person. This says what it stands for, and how to see that
+// it does. The payload is in one line, to be searched for and compared as it is.
+func (e *ErrConsensusNeeded) Approval() string {
+	if e.Domain == "" {
+		return e.Error() + "\n"
+	}
+	return e.Error() + "\n" + signui.Wrap("\nTo be signed, with the purpose (context) "+signui.Name(e.Domain)+":\n"+signui.Whole(string(e.Message))) +
+		"\n\nApprove it only if this is the payload that Turnkey shows for the request:\n" + hex.EncodeToString(e.Payload) +
+		"\nIn hex: a zero byte, the length of the context, the context and then the text.\n"
 }
 
 // turnkeySigner signs with one wallet account.
@@ -81,8 +99,13 @@ func (s *turnkeySigner) SignDomain(ctx context.Context, domain string, msg []byt
 	if err := didkey.CheckDomain(domain); err != nil {
 		return "", err
 	}
-	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, didkey.Frame(domain, msg))
+	payload := didkey.Frame(domain, msg)
+	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, payload)
 	if err != nil {
+		var cn *ErrConsensusNeeded
+		if errors.As(err, &cn) {
+			cn.Domain, cn.Message, cn.Payload = domain, msg, payload
+		}
 		return "", err
 	}
 	raw, err := joinRS(r, sv)

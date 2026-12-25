@@ -1207,6 +1207,16 @@ To sign, take a `didkey.Signer`: `NewECDSASigner` (P-256), `NewSecp256k1Signer`,
 | AWS KMS, ECDSA | The SHA-256 of the frame, as `DIGEST`, with `ECDSA_SHA_256` | From DER to `r` and `s`, then `didkey.NormalizeLowS` |
 | Turnkey | The frame in hex, with `PAYLOAD_ENCODING_HEXADECIMAL` and `HASH_FUNCTION_SHA256` | `didkey.NormalizeLowS` |
 
+**If a signature in Turnkey needs an approval,** the person who approves sees the payload there, and hex says nothing to them. So the tool that asks for the signature has to show them the rest, as dimocli does: the context, the text, and the payload to compare with the one in Turnkey. To read a payload without that tool: it is a zero byte, the length of the context, the context and then the text, so this shows it:
+
+```sh
+printf %s "$PAYLOAD" | xxd -r -p | cat -v
+```
+
+```text
+^@^Ndid:dimo/op/v1{"type":"plc_operation","rotationKeys":[...
+```
+
 **Never sign a hash that somebody hands you, and never ask anybody to sign one.** Nobody can tell from a digest or a μ which operation it stands for. The tool that shows the operation to a person must be the one that computes the hash from it. So a service hands out operations, and its API has no field for a hash.
 
 Mistakes that the vectors catch: `pq-ops.json#ecdsa-unframed`, `pq-ops.json#mldsa-empty-context`, `pq-ops.json#mldsa-signin-context`, `pq-ops.json#ecdsa-high-s`, `pq-ops.json#sig-padding-bits`.
@@ -1540,7 +1550,7 @@ KEY2=arn:aws:kms:eu-central-1:444455556666:key/9e8f...
 dimocli pq prove --nonce G-llAS3PNhx31XLz2m6UR8VsYtNxbvX2lI_5XaHNAJ0 --kms-key "$KEY1"
 ```
 
-**3. Lock the DID.** Whoever has the classical key so far does this once. Here it is in dimocli's keystore. The `--turnkey` flags, which `-h` lists, are for one in Turnkey.
+**3. Lock the DID.** Whoever has the classical key so far does this once. Here it is in dimocli's keystore. The `--turnkey` flags, which `-h` lists, are for one in Turnkey. If an approval is needed there, dimocli prints what the approver has to see, and exits with 3.
 
 ```sh
 export DIRECTORY_URL=https://THE-REGISTRY

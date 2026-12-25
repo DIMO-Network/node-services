@@ -54,6 +54,17 @@ func TestALongTextIsCut(t *testing.T) {
 	assert.Equal(t, strings.Repeat("a", 600)+" (cut: the first 600 of 601 characters)", Line(strings.Repeat("a", 601)))
 }
 
+func TestWhole(t *testing.T) {
+	long := strings.Repeat("a", 5000)
+	assert.Equal(t, "  > "+long, Whole(long), "none of it is cut")
+	assert.Equal(t, "  > one\n  > \n  > "+signuitest.Shown[:strings.Index(signuitest.Shown, `\n`)]+"\n  > "+signuitest.Shown[strings.Index(signuitest.Shown, `\n`)+2:],
+		Whole("one\n\n"+signuitest.Hostile), "each line after a mark")
+	assert.Equal(t, `  > \x20\x20a \x20{"b":"\u00e9"}`, Whole("  a  {\"b\":\"\u00e9\"}"))
+	for _, text := range []string{signuitest.Hostile, signuitest.Flood, signuitest.Padded(80, 0, "x"), signuitest.Padded(100, 4, "x")} {
+		signuitest.Check(t, Wrap(Whole(text+"\n"+text)))
+	}
+}
+
 func TestWrap(t *testing.T) {
 	own := strings.Repeat("a", 79) + "\n\n  two rows of its own\n"
 	assert.Equal(t, own, Wrap(own))

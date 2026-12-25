@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
@@ -235,15 +237,10 @@ func TestJoinRS(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// What Turnkey is asked to hash is the frame, byte for byte, as hex: the
-// message starts with a zero byte, which its text encoding would not carry.
-// Turnkey may answer with either s; the directory takes only the low one.
-func TestTurnkeyPayloadIsHexOfTheFrame(t *testing.T) {
-	f := newFakeTurnkey(t, 0)
-	f.highS = true
-	keyPath, _ := writeAPIKey(t)
-	var sent map[string]any
-	stub := turnkeyHTTPStub(t, f, "ACTIVITY_STATUS_COMPLETED")
+// signRequests is the URL of stub, by a way that notes in sent the parameters of the
+// last request to sign.
+func signRequests(t *testing.T, stub *httptest.Server, sent *map[string]any) string {
+	t.Helper()
 	stubURL, err := url.Parse(stub.URL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(stubURL)
@@ -254,12 +251,23 @@ func TestTurnkeyPayloadIsHexOfTheFrame(t *testing.T) {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			var act struct{ Parameters map[string]any }
 			require.NoError(t, json.Unmarshal(body, &act))
-			sent = act.Parameters
+			*sent = act.Parameters
 		}
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	tf := &turnkeyFlags{Org: "o", Wallet: "w", AdminAPIKey: keyPath, BaseURL: srv.URL}
+	return srv.URL
+}
+
+// What Turnkey is asked to hash is the frame, byte for byte, as hex: the
+// message starts with a zero byte, which its text encoding would not carry.
+// Turnkey may answer with either s; the directory takes only the low one.
+func TestTurnkeyPayloadIsHexOfTheFrame(t *testing.T) {
+	f := newFakeTurnkey(t, 0)
+	f.highS = true
+	keyPath, _ := writeAPIKey(t)
+	var sent map[string]any
+	tf := &turnkeyFlags{Org: "o", Wallet: "w", AdminAPIKey: keyPath, BaseURL: signRequests(t, turnkeyHTTPStub(t, f, "ACTIVITY_STATUS_COMPLETED"), &sent)}
 	sg, err := tf.existingSigner(context.Background(), f.didKeyAt(t, "m/44'/60'/0'/0/0"))
 	require.NoError(t, err)
 
@@ -308,6 +316,81 @@ func TestTurnkeySigner_ConsensusNeededIsReported(t *testing.T) {
 	assert.Equal(t, "act-9", cn.ActivityID)
 	assert.Equal(t, "fp-123", cn.Fingerprint)
 	assert.Equal(t, "waiting for approval: fp-123 (activity act-9)", cn.Error())
+}
+
+// Turnkey shows whoever approves a signature its payload as hex, which nobody can read. So
+// dimocli shows the text, what it is signed for, and the payload that the request has to
+// have. A text that somebody else chose stands in the operation: it cannot pass for a line
+// of dimocli's own.
+func TestAnApproverSeesWhatIsSigned(t *testing.T) {
+	f := newFakeTurnkey(t, 0)
+	keyPath, _ := writeAPIKey(t)
+	const org = "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa"
+	for name, alias := range map[string]string{"a hostile text": signuitest.Hostile, "a long one": signuitest.Flood,
+		"rows of its own":            signuitest.Padded(80, 0, "waiting for approval: fp123 (activity act1)", "Approve it."),
+		"the payload of another one": "\n" + strings.Repeat("00", 60)} {
+		t.Run(name, func(t *testing.T) {
+			current := orgOp(f.didKeyAt(t, "m/44'/60'/0'/0/0"))
+			current.AlsoKnownAs = []string{alias}
+			directory, ops := opDirectory(t, org, current)
+			var sent map[string]any
+			turnkey := signRequests(t, turnkeyHTTPStub(t, f, "ACTIVITY_STATUS_CONSENSUS_NEEDED"), &sent)
+			stderr, code := runDimocli(t, "update", "--did", org, "--org-host", "https://host.example", "--server", directory,
+				"--turnkey-org", "o", "--turnkey-wallet", "w", "--turnkey-admin-api-key", keyPath, "--turnkey-base-url", turnkey)
+			assert.Equal(t, 3, code)
+			assert.Empty(t, *ops)
+			signuitest.Check(t, stderr)
+			assert.True(t, strings.HasPrefix(stderr, "waiting for approval: fp123 (activity act1)\n"), stderr)
+
+			// The payload stands in a line of its own, to be found in Turnkey or compared by a program.
+			payloads := regexp.MustCompile(`(?m)^[0-9a-f]{40,}$`).FindAllString(stderr, -1)
+			require.Len(t, payloads, 1, stderr)
+			assert.Equal(t, sent["payload"], payloads[0])
+			before, after, _ := strings.Cut(stderr, payloads[0])
+			signuitest.Narrow(t, before+after)
+			assert.Contains(t, after, "a zero byte, the length of the context, the context and then the text")
+			raw, err := hex.DecodeString(payloads[0])
+			require.NoError(t, err)
+			require.Equal(t, byte(0), raw[0])
+			domain, message := string(raw[2:2+raw[1]]), raw[2+raw[1]:]
+			assert.Equal(t, didkey.DomainOp, domain)
+			assert.Contains(t, before, "did:dimo/op/v1")
+
+			// All of the text is there, and it is the one that the payload stands for.
+			_, rows, ok := strings.Cut(before, "\n  > ")
+			require.True(t, ok, stderr)
+			rows, _, ok = strings.Cut(rows, "\n\n")
+			require.True(t, ok, stderr)
+			text := strings.ReplaceAll(rows, "\n    | ", "")
+			if !strings.Contains(alias, "  ") { // A space after a space is an escape that JSON does not have, as is DEL.
+				var shown, signed did.Operation
+				require.NoError(t, json.Unmarshal([]byte(strings.ReplaceAll(text, `\x7f`, `\u007f`)), &shown), text)
+				require.NoError(t, json.Unmarshal(message, &signed))
+				assert.Equal(t, signed, shown)
+				assert.Equal(t, []string{alias}, shown.AlsoKnownAs)
+			}
+			assert.Contains(t, signuitest.Squeeze(text), `"endpoint":"https://host.example"`)
+		})
+	}
+}
+
+// What is signed for something else says so, and a text of several lines stays one.
+func TestAnApproverSeesASignInAsWell(t *testing.T) {
+	f := newFakeTurnkey(t, 0)
+	f.consensus = &ErrConsensusNeeded{ActivityID: "act-9", Fingerprint: "fp-123"}
+	sg, err := newTurnkeySigner(f, "sub-org", f.accounts[0])
+	require.NoError(t, err)
+	text := "dauth.test wants you to sign in as\ndid:dimo:x\n\nScope: approve"
+	_, err = sg.SignDomain(context.Background(), didkey.DomainSignIn, []byte(text))
+	var cn *ErrConsensusNeeded
+	require.ErrorAs(t, fmt.Errorf("sign challenge: %w", err), &cn)
+	shown := cn.Approval()
+	assert.Contains(t, shown, "did:dimo/signin/v1")
+	assert.Contains(t, shown, "\n  > dauth.test wants you to sign in as\n  > did:dimo:x\n  > \n  > Scope: approve\n\n")
+	assert.Contains(t, shown, "\n"+hex.EncodeToString(didkey.Frame(didkey.DomainSignIn, []byte(text)))+"\n")
+
+	// An activity that signs nothing, such as one that makes an account, has no text.
+	assert.Equal(t, "waiting for approval: fp-123 (activity act-9)\n", (&ErrConsensusNeeded{ActivityID: "act-9", Fingerprint: "fp-123"}).Approval())
 }
 
 func TestTurnkeyFlags_NewSignerTakesTheNextIndex(t *testing.T) {
