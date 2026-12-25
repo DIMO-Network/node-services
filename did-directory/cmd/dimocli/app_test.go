@@ -64,6 +64,14 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 				_ = json.NewEncoder(w).Encode(doc)
 				return
 			}
+			if strings.HasSuffix(r.URL.Path, "/control") {
+				ops := make([]did.Operation, len(recs))
+				for i := range recs {
+					ops[i] = recs[i].Operation
+				}
+				_ = json.NewEncoder(w).Encode(did.ResolveControlState(d, ops))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(recs)
 		}
 	}))

@@ -504,7 +504,7 @@ func (f *fleet) controls(ctx context.Context, car string) (*time.Time, error) {
 		return nil, fmt.Errorf("its control opening: %w", err)
 	}
 	if !opens(opening) {
-		return nil, fmt.Errorf("%s %w, or the opening of its present era isn't in %s", f.Controller, errNotOurs, keystoreDir())
+		return nil, fmt.Errorf("%s %w, or the opening of its present era isn't in %s", f.Controller, errNotOurs, openingFilePath(car))
 	}
 	if err := f.write(ctx, delegation.CollectionVehicleControl, car, opening); err != nil {
 		return nil, fmt.Errorf("write its control record: %w", err)
