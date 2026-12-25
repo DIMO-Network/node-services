@@ -82,9 +82,10 @@ jobs:
           curl -fsSL "https://github.com/versity/versitygw/releases/download/v$VERSION/versitygw_v${VERSION}_Linux_x86_64.tar.gz" -o /tmp/versitygw.tar.gz
           echo "$SHA256  /tmp/versitygw.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/versitygw.tar.gz -C /usr/local/bin --strip-components=1 "versitygw_v${VERSION}_Linux_x86_64/versitygw"
-      # One test asks a Postgres store some 10,000 questions, one after the other: the
-      # job above asks them, and here they would take minutes and find no race.
-      - run: go test -race -timeout 20m -skip '^TestAuthorize_AsWithEverybodysRecords$/^postgres$' ./...
+      # One test asks some 20,000 questions, one after the other: the job above asks
+      # them, and here they would take minutes and find no race. The org host's other
+      # tests took nearly 20 minutes here without it.
+      - run: go test -race -timeout 40m -skip '^TestAuthorize_AsWithEverybodysRecords$' ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
           ORG_HOST_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
