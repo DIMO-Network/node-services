@@ -18,6 +18,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -108,7 +109,7 @@ func TestLifeOfAPerson(t *testing.T) {
 	d := r.person(wallet)
 	assert.Equal(t, did.StateClassical, r.state(d))
 
-	res := r.ok("pq", "commit", d, "--key-file", r.pqFile(0x01), "--key", bare.DIDKey(), "--openings", r.path("openings.json"))
+	res := r.ok("pq", "commit", d, "--key-file", r.pqFile(0x01), "--key", bare.DIDKey(), "--openings", r.path("openings.json"), "--yes")
 	assert.Equal(t, did.StateCommitted, r.state(d))
 	shows(t, res.stderr, "C (classical) -> K (committed)")
 	shows(t, res.stderr, "NOT CHECKED: that anybody has the private half of these keys")
@@ -160,7 +161,7 @@ func TestRevealWithAKeyInKMS(t *testing.T) {
 			r := newRig(t)
 			ref := r.kmsKey(0x05)
 			d := r.person(walletOf(t, 0x11))
-			res := r.ok("pq", "commit", d, "--kms-key", ref, "--openings", r.path("openings.json"))
+			res := r.ok("pq", "commit", d, "--kms-key", ref, "--openings", r.path("openings.json"), "--yes")
 			showsNot(t, res.stderr, "NOT CHECKED", "the key has signed a nonce")
 			f := r.readOpenings(r.path("openings.json"))
 			require.Len(t, f.Openings, 1)
@@ -208,7 +209,7 @@ func TestOpeningsAreWrittenBeforeSubmitting(t *testing.T) {
 		http.Error(w, `{"error":"on fire"}`, http.StatusInternalServerError)
 		return true
 	})
-	args := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", path}
+	args := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", path, "--yes"}
 	res := r.refused(args, "on fire", "The openings stay in "+path)
 	require.NotNil(t, sent)
 	cid, err := did.ComputeCID(sent)
@@ -223,7 +224,7 @@ func TestOpeningsAreWrittenBeforeSubmitting(t *testing.T) {
 
 	// Without a place for them nothing is submitted.
 	sent = nil
-	r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("no/such/dir")}, "Nothing was submitted")
+	r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("no/such/dir"), "--yes"}, "Nothing was submitted")
 	r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1)}, "--openings is required")
 	assert.Nil(t, sent)
 }
@@ -252,7 +253,7 @@ func TestCommitDetectsASwap(t *testing.T) {
 		})
 	}
 	thief(func(op *did.Operation) { op.PQCommits = []string{theirs} })
-	res := r.run("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("1.json"))
+	res := r.run("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("1.json"), "--yes")
 	require.Error(t, res.err)
 	for _, want := range []string{"does not carry the commitments", theirs, "your classical key is stolen", "dimocli rotate --did " + d, "dimocli pq lock " + d} {
 		assert.Contains(t, res.err.Error(), want)
@@ -281,12 +282,39 @@ func TestCommitDetectsASwap(t *testing.T) {
 	require.ErrorContains(t, res.err, "reading it back failed")
 }
 
+// A DID is committed only when somebody says so who saw to what, the first time too: that
+// one key file links two DIDs is said above the question, and nothing takes it back.
+func TestCommitAsksTheFirstTime(t *testing.T) {
+	r := newRig(t)
+	d := r.person(walletOf(t, 0x11))
+	args := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("1.json")}
+	const note, question = "Everybody can then see that the two DIDs belong together", "Commit the DID to these keys?"
+	shows(t, r.refused(args, "not confirmed").stderr, note)
+	assert.NoFileExists(t, r.path("1.json"))
+
+	r.terminal, r.stdin = true, "\n"
+	res := r.refused(args, "not confirmed")
+	shows(t, res.stderr, question)
+	assert.Less(t, strings.Index(res.stderr, "NOTE: the salt"), strings.Index(res.stderr, question))
+	assert.NoFileExists(t, r.path("1.json"))
+	assert.Equal(t, did.StateClassical, r.state(d))
+
+	r.stdin = "yes\n"
+	r.ok(args...)
+	assert.Equal(t, did.StateCommitted, r.state(d))
+
+	r.terminal, r.stdin = false, ""
+	other := r.person(walletOf(t, 0x12))
+	r.ok("pq", "commit", other, "--key-file", r.pqFile(2), "--openings", r.path("2.json"), "--yes")
+	assert.Equal(t, did.StateCommitted, r.state(other))
+}
+
 // The DID's commitments are replaced only when somebody says so who saw which go, and a
 // salt is never used twice.
 func TestCommitAsksBeforeItDropsCommitments(t *testing.T) {
 	r := newRig(t)
 	d := r.person(walletOf(t, 0x11))
-	r.ok("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("1.json"))
+	r.ok("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("1.json"), "--yes")
 	old := r.head(d).Operation.PQCommits
 
 	again := func(name string) []string {
@@ -300,7 +328,7 @@ func TestCommitAsksBeforeItDropsCommitments(t *testing.T) {
 	assert.NoFileExists(t, r.path("2.json"))
 
 	r.stdin = "yes\n"
-	r.ok(again("2.json")...)
+	shows(t, r.ok(again("2.json")...).stderr, "Drop the commitments that the DID has, and commit it to these keys?")
 	f := r.readOpenings(r.path("2.json"))
 	assert.Equal(t, uint32(1), *f.Openings[0].SeedIndex)
 	assert.Equal(t, []string{f.Openings[0].Commitment}, r.head(d).Operation.PQCommits)
@@ -339,7 +367,7 @@ func TestLock(t *testing.T) {
 	r := newRig(t)
 	wallet := walletOf(t, 0x11)
 	d := r.person(wallet)
-	r.ok("pq", "commit", d, "--key-file", r.pqFile(3), "--openings", r.path("openings.json"))
+	r.ok("pq", "commit", d, "--key-file", r.pqFile(3), "--openings", r.path("openings.json"), "--yes")
 	bare := pqKey(t, 2)
 
 	r.refused([]string{"pq", "lock", d}, "are required")
@@ -450,7 +478,7 @@ func TestCommitAndLockWithATurnkeyRoot(t *testing.T) {
 	require.NoError(t, err)
 	d := r.submit(signer, "", person(root))
 
-	commit := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("openings.json")}
+	commit := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("openings.json"), "--yes"}
 	r.refused(append(slices.Clone(commit), flags("--turnkey-api-key")...), errOnboardingCarsOnly)
 	r.ok(append(commit, flags("--turnkey-admin-api-key")...)...)
 	assert.Equal(t, did.StateCommitted, r.state(d))
@@ -516,7 +544,7 @@ func TestLifeOfACar(t *testing.T) {
 func TestAnUnknownSunsetHasNotPassed(t *testing.T) {
 	r := newRig(t)
 	d := r.person(walletOf(t, 0x11))
-	r.ok("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("openings.json"))
+	r.ok("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("openings.json"), "--yes")
 	r.sunsetIn(time.Second)
 	r.wait(time.Minute)
 	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
@@ -595,7 +623,7 @@ func TestPQShowsNothingRaw(t *testing.T) {
 		return string(raw)
 	}
 	answer(http.MethodPost, d, http.StatusBadRequest, signuitest.Hostile)
-	r.refused(commit(), signuitest.Shown, "The openings stay in")
+	r.refused(commit(), signuitest.Shown, "nothing was stored")
 	answer(http.MethodPost, d, http.StatusOK, text(map[string]string{"cid": signuitest.Hostile}))
 	r.refused(commit(), `says that it stored another operation than the one sent: "`+signuitest.Shown+`"`)
 
@@ -696,7 +724,7 @@ func TestAnswerOfADirectoryDrawsNoRows(t *testing.T) {
 				return req.Method == http.MethodPost
 			})
 			n++
-			r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path(fmt.Sprintf("o-%d.json", n))}, "The openings stay in")
+			r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path(fmt.Sprintf("o-%d.json", n)), "--yes"}, "nothing was stored")
 		}
 	}
 }
@@ -739,7 +767,7 @@ func TestCommitSaysWhatASaltFromTheSeedShows(t *testing.T) {
 	r := newRig(t)
 	first, second, third := r.person(walletOf(t, 0x11)), r.person(walletOf(t, 0x12)), r.person(walletOf(t, 0x13))
 	commit := func(d string, more ...string) ran {
-		return r.ok(append([]string{"pq", "commit", d, "--openings", r.path(d[9:] + ".json")}, more...)...)
+		return r.ok(append([]string{"pq", "commit", d, "--openings", r.path(d[9:] + ".json"), "--yes"}, more...)...)
 	}
 	const note = "Another DID that is committed with the same key file shows the same commitment"
 	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
@@ -770,7 +798,7 @@ func TestASubmissionThatFailsSaysHowToLook(t *testing.T) {
 	r := newRig(t)
 	controller := r.lockedPerson(pqKey(t, 1))
 	d := r.person(walletOf(t, 0x11))
-	r.ok("pq", "commit", d, "--key-file", r.pqFile(3), "--openings", r.path("openings.json"))
+	r.ok("pq", "commit", d, "--key-file", r.pqFile(3), "--openings", r.path("openings.json"), "--yes")
 	car, o := r.car(walletOf(t, 0x21), controller)
 	opening := r.file("o.json", o)
 	lost := func(on string, args ...string) {
@@ -796,6 +824,88 @@ func TestASubmissionThatFailsSaysHowToLook(t *testing.T) {
 	r.wait(time.Minute)
 	lost(d, "pq", "reveal", d, "--key-file", r.pqFile(3), "--yes")
 	lost(car, "pq", "control-reveal", car, "--opening-file", opening, "--key-file", r.pqFile(1), "--yes")
+}
+
+// An answer that says no is clear: nothing was stored, and nobody has to look for it.
+func TestARefusalSaysThatNothingWasStored(t *testing.T) {
+	r := newRig(t)
+	d := r.person(walletOf(t, 0x11))
+	n := 0
+	run := func(status int, body string) string {
+		t.Helper()
+		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+			if req.Method != http.MethodPost {
+				return false
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+			return true
+		})
+		defer r.onRequest(nil)
+		n++
+		file := r.path(fmt.Sprintf("o-%d.json", n))
+		err := r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", file, "--yes"},
+			fmt.Sprintf("submit failed (status %d)", status), file).err
+		r.readOpenings(file)
+		lock := r.refused([]string{"pq", "lock", d, "--key-file", r.pqFile(1), "--one-key", "--yes"}, "submit failed").err
+		for _, text := range []string{"may be stored all the same", "nothing was stored"} {
+			assert.Equal(t, strings.Contains(signuitest.Squeeze(err.Error()), signuitest.Squeeze(text)),
+				strings.Contains(signuitest.Squeeze(lock.Error()), signuitest.Squeeze(text)), "both commands say the same")
+		}
+		return err.Error()
+	}
+	reason := func(err error) string { return `{"error":"` + err.Error() + `"}` }
+	for _, c := range []struct {
+		status int
+		body   string
+	}{
+		{400, `{"error":"no"}`}, {413, ""}, {422, `{"error":"operation log is full"}`}, {429, "slow down"},
+		// The registry stores nothing when it gives one of these reasons.
+		{503, reason(store.ErrClassicalFrozen)}, {503, reason(store.ErrWriteGate)}, {503, reason(store.ErrClockSkew)}, {503, reason(store.ErrReceiptKeyNotInForce)},
+	} {
+		text := run(c.status, c.body)
+		shows(t, text, "nothing was stored", "%d %s", c.status, c.body)
+		showsNot(t, text, "may be stored", "%d %s", c.status, c.body)
+		showsNot(t, text, "If the operation is stored", "%d %s", c.status, c.body)
+	}
+	for _, c := range []struct {
+		status int
+		body   string
+	}{
+		{500, `{"error":"failed to store operation"}`}, {502, ""}, {503, ""}, {503, "upstream reset after headers"}, {503, `{"error":"no healthy upstream"}`}, {504, ""}, {408, ""},
+		// Whatever is on the way may have sent it twice, and the first one is the head now.
+		{409, `{"error":"prev CID does not match current head"}`},
+	} {
+		text := run(c.status, c.body)
+		shows(t, text, "may be stored all the same", "%d %s", c.status, c.body)
+		shows(t, text, "delete them only once you have seen that it is not", "%d %s", c.status, c.body)
+		showsNot(t, text, "nothing was stored", "%d %s", c.status, c.body)
+	}
+}
+
+// A script that reads stdout gets each line whole, however long the name of a file is. On
+// a terminal the lines are broken, as everywhere. Neither gets anything raw.
+func TestResultsAreBrokenOnATerminalOnly(t *testing.T) {
+	r := newRig(t)
+	d := r.person(walletOf(t, 0x11))
+	commit := func(name string) (string, string) {
+		path := r.path(name)
+		return path, r.ok("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", path, "--yes").stdout
+	}
+	long := strings.Repeat("a", 100) + ".json"
+	path, out := commit("pipe-" + long)
+	assert.Contains(t, out, "\nOpenings: "+path+"\n")
+	r.outTerm = true
+	path, out = commit("terminal-" + long)
+	assert.NotContains(t, out, path)
+	shows(t, out, "Openings: "+path)
+	signuitest.Narrow(t, out)
+
+	r.outTerm = false
+	_, out = commit("odd\nCommitted: \x1b[2J" + long)
+	assert.Contains(t, out, `odd\nCommitted: \x1b[2J`+long+"\"\n")
+	assert.Equal(t, 1, strings.Count(out, "\nOpenings: "))
+	signuitest.Printable(t, out)
 }
 
 // Not even --controller-not-locked takes an opening that names no DID.

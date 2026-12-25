@@ -67,9 +67,14 @@ func (t *signTool) note(format string, args ...any) {
 // help writes a text without anything from outside in it.
 func (t *signTool) help(text string) { _, _ = io.WriteString(t.stderr, text) }
 
-// say writes to stdout what a command has done, for a person.
+// say writes to stdout what a command has done, for a person. Where a program reads it, no
+// line is broken: the name of a file would come apart.
 func (t *signTool) say(format string, args ...any) error {
-	_, err := io.WriteString(t.stdout, signui.Wrap(fmt.Sprintf(format, args...)))
+	text := fmt.Sprintf(format, args...)
+	if t.outTerminal {
+		text = signui.Wrap(text)
+	}
+	_, err := io.WriteString(t.stdout, text)
 	return err
 }
 

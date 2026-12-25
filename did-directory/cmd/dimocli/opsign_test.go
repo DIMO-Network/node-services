@@ -16,12 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -81,6 +83,8 @@ Rotation keys, which can change the DID
   removes  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
   adds     a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
   adds     f8e9-eaa5-09c8-5e46-495a  (ML-DSA-65, did:key:z5FbTvv1...SiBxRUyU)
+  first    a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
+           is the first one now
 
 Verification methods, which sign in and sign data as the DID
   keeps    #signing
@@ -99,14 +103,17 @@ the scope approve only to a sign-in with a rotation key, so it will refuse that
 to this DID.
 
 NOTE: what the directory says is its word alone. The signatures of every
-operation that it showed were checked here, so it can't have made one up. It
-can hold back newer ones, and it can be wrong about the sunset.
+operation that it showed were checked here, so without a key of the operation's
+DID it can't have made one up. It can hold back newer ones, and it can be wrong
+about the sunset.
 
 WARNING: the keys that change, once more. Compare each with the one you expect.
 Rotation keys, which can change the DID
   removes  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
   adds     a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
   adds     f8e9-eaa5-09c8-5e46-495a  (ML-DSA-65, did:key:z5FbTvv1...SiBxRUyU)
+  first    a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
+           is the first one now
 
 Signed. Nothing was submitted.
 `, r.ok(r.signOp(d, op, "--key-file", keyFilePath(d), "--yes")...).stderr)
@@ -155,8 +162,9 @@ after the sunset. Each one that is added must be yours: your openings file
 lists them.
 
 NOTE: what the directory says is its word alone. The signatures of every
-operation that it showed were checked here, so it can't have made one up. It
-can hold back newer ones, and it can be wrong about the sunset.
+operation that it showed were checked here, so without a key of the operation's
+DID it can't have made one up. It can hold back newer ones, and it can be wrong
+about the sunset.
 
 Signed. Nothing was submitted.
 `, r.ok(r.signOp(d, op, "--key-file", keyFilePath(d), "--yes")...).stderr)
@@ -217,8 +225,9 @@ NOTE: the registry takes this operation only until 2027-03-01T12:05:00Z, 5
 minutes after its effective time.
 
 NOTE: what the directory says is its word alone. The signatures of every
-operation that it showed were checked here, so it can't have made one up. It
-can hold back newer ones, and it can be wrong about the sunset.
+operation that it showed were checked here, so without a key of the operation's
+DID it can't have made one up. It can hold back newer ones, and it can be wrong
+about the sunset.
 
 WARNING: the keys that change, once more. Compare each with the one you expect.
 Rotation keys, which can change the DID
@@ -1079,14 +1088,27 @@ func TestOpSignShowsOrderAndEqualEntries(t *testing.T) {
 	genesis.AlsoKnownAs = []string{"at://a", "at://a", "at://b", "at://c"}
 	d := r.submit(pqKey(t, 1), "", genesis)
 	one, two := signui.DescribeKey(pqKey(t, 1).DIDKey()), signui.DescribeKey(pqKey(t, 2).DIDKey())
+	three, describe := pqKey(t, 3).DIDKey(), signui.DescribeKey
 	const nothing = "this operation changes nothing"
+	const goesBy = "           is the first one now"
 	for name, c := range map[string]struct {
 		edit         func(op *did.Operation)
 		want, absent []string
 	}{
 		"nothing": {func(*did.Operation) {}, []string{nothing}, []string{"the order changes", "once more", "removes", "adds"}},
 		"the rotation keys the other way round": {func(op *did.Operation) { slices.Reverse(op.RotationKeys) },
-			[]string{"Rotation keys, which can change the DID\n  the order changes\n  keeps    " + two + "\n  keeps    " + one, "once more"}, []string{nothing}},
+			[]string{"Rotation keys, which can change the DID\n  the order changes\n  first    " + two + "\n" + goesBy + "\n  keeps    " + two + "\n  keeps    " + one, "once more"}, []string{nothing}},
+		"a key in front": {func(op *did.Operation) { op.RotationKeys = append([]string{three}, op.RotationKeys...) },
+			[]string{"Rotation keys, which can change the DID\n  adds     " + describe(three) + "\n  first    " + describe(three) + "\n" + goesBy + "\n  keeps    " + one,
+				"expect.\nRotation keys, which can change the DID\n  adds     " + describe(three) + "\n  first    " + describe(three) + "\n" + goesBy + "\n"}, []string{nothing, "the order changes"}},
+		"a key at the end": {func(op *did.Operation) { op.RotationKeys = append(op.RotationKeys, three) },
+			[]string{"adds     " + describe(three)}, []string{nothing, "first "}},
+		"the first one goes": {func(op *did.Operation) { op.RotationKeys = []string{op.RotationKeys[1], three} },
+			[]string{"  first    " + two + "\n" + goesBy + "\n"}, []string{nothing}},
+		"classical keys": {func(op *did.Operation) {
+			op.RotationKeys = []string{walletOf(t, 0x11).DIDKey(), walletOf(t, 0x12).DIDKey()}
+		}, []string{"  first    " + describe(walletOf(t, 0x11).DIDKey()) + "\n" + goesBy + ", and dimocli rotate goes by the first\n"}, []string{nothing}},
+		"one is left": {func(op *did.Operation) { op.RotationKeys = op.RotationKeys[1:] }, []string{"removes  " + one, "keeps    " + two}, []string{nothing, "first "}},
 		"names in another order": {func(op *did.Operation) { op.AlsoKnownAs = []string{"at://a", "at://a", "at://c", "at://b"} },
 			[]string{"Also known as\n  the order changes"}, []string{nothing, "once more"}},
 		"one of two": {func(op *did.Operation) { op.AlsoKnownAs = op.AlsoKnownAs[1:] },
@@ -1130,6 +1152,58 @@ func TestOpSignOfManyEntries(t *testing.T) {
 	assert.Less(t, strings.Count(shown, "\n"), 100)
 	rows := strings.Split(strings.TrimSpace(shown), "\n")
 	assert.Equal(t, "  adds     "+signui.DescribeKey(pqKey(t, 2).DIDKey()), rows[len(rows)-3], "the last row before the answer")
+}
+
+// However many services an operation adds, those that mean something are in view, and those
+// that only look as if they did come after them.
+func TestOpSignShowsServicesWithAMeaningFirst(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	op := r.next(d)
+	op.Services = map[string]did.Service{"dimo_app": {Type: app.ServiceType, Endpoint: "Shop"}, OrgHostServiceID: {Type: OrgHostServiceType, Endpoint: "https://h.example"},
+		"dimo_redirect_10": {Type: app.RedirectServiceType, Endpoint: "https://shop.example/cb"}, "dimo_zz": {Type: "X", Endpoint: "x"}}
+	op.Services["dimo_redirect_1"] = did.Service{Type: app.RedirectServiceType, Endpoint: "https://shop.example/cb1"}
+	for i := range 40 {
+		op.Services[fmt.Sprintf("a%02d", i)] = did.Service{Type: "X", Endpoint: "x"}
+	}
+	first := "Services\n  adds     #dimo_app  "
+	shown := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...).stderr
+	assert.Contains(t, shown, first)
+	for _, id := range []string{"dimo_org_host", "dimo_redirect_1", "dimo_redirect_10", "dimo_zz", "a00"} {
+		assert.Contains(t, shown, "  adds     #"+id+"  ")
+	}
+	assert.Contains(t, shown, "  adds     13 more, which are not shown\n")
+
+	for i := range 40 {
+		op.Services[fmt.Sprintf("dimo_%02d", i)] = did.Service{Type: "X", Endpoint: "x"}
+	}
+	shown = r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...).stderr
+	assert.Contains(t, shown, first)
+	for _, id := range []string{"dimo_org_host", "dimo_redirect_1", "dimo_redirect_10"} {
+		assert.Contains(t, shown, "  adds     #"+id+"  ")
+	}
+}
+
+// How many operations a DID may have is a setting of the registry, and dimocli does not
+// know it. A log that is there already is not too long.
+func TestALogLongerThanTheDefaultLimit(t *testing.T) {
+	key := pqKey(t, 1)
+	genesis := person(key.DIDKey())
+	optest.Sign(t, key, genesis)
+	d, err := did.DeriveFromGenesis(genesis)
+	require.NoError(t, err)
+	log := make([]store.OperationRecord, config.DefaultMaxOperationsPerDID+500)
+	for i := range log {
+		log[i] = store.OperationRecord{DID: d, CID: fmt.Sprint("cid ", i), Operation: *genesis}
+	}
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	view := &registryView{network: did.NetworkProd, logs: map[string][]store.OperationRecord{d: log}}
+	op := *genesis
+	op.Prev = &log[len(log)-1].CID
+	op.AlsoKnownAs = []string{"at://new"}
+	require.NoError(t, view.preview(context.Background(), d, op.ToUnsigned(), key.DIDKey(), now))
+	optest.Sign(t, key, &op)
+	require.NoError(t, view.check(context.Background(), d, &op, now))
 }
 
 // The keys that go and the keys that come are the last thing before the question, and the

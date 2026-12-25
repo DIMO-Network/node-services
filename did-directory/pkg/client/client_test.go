@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,20 @@ func TestTypedErrors(t *testing.T) {
 
 // Network reads the directory's /health. One that names none would leave a
 // genesis on the wrong network, so that is an error.
+func TestSubmitGivesTheWholeRefusal(t *testing.T) {
+	body := strings.Repeat("x", 2000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL).Submit(context.Background(), "did:x:1", &did.Operation{})
+	assert.EqualError(t, err, "submit failed (status 409): "+body)
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, StatusError{Status: http.StatusConflict, Body: body}, *se)
+}
+
 func TestNetwork(t *testing.T) {
 	status, body := 200, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

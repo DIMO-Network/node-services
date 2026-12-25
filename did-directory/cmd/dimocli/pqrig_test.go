@@ -157,7 +157,7 @@ func (r *rig) run(args ...string) ran {
 		all += err.Error()
 		shown += errorText(err)
 	}
-	if strings.Count(res.stdout, "\n") > 1 { // One line is for a program.
+	if r.outTerm { // Otherwise a program reads it, line by line.
 		shown += res.stdout
 	}
 	signuitest.Check(r.t, shown)

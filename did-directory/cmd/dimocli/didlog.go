@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -74,7 +75,7 @@ func (r *registryView) log(ctx context.Context, d string) ([]store.OperationReco
 // last ones.
 func (r *registryView) verify(ctx context.Context, d string, log []store.OperationRecord) error {
 	past := &registryView{network: r.network, logs: map[string][]store.OperationRecord{}}
-	rules := handlers.NewValidator(past, r.network, len(log))
+	rules := handlers.NewValidator(past, r.network, anyLength)
 	for i := range log {
 		op := &log[i].Operation
 		past.logs[d] = log[:i]
@@ -251,15 +252,20 @@ func (r *registryView) eras(ctx context.Context, d string) (*control.State, erro
 	return did.ResolveControlState(d, ops), nil
 }
 
+// anyLength is the most operations that a log may have here. How many the registry takes is
+// a setting of its own (MAX_OPERATIONS_PER_DID), which it does not tell: a log that it has
+// is no longer than that, and one that is full it refuses to add to by itself.
+const anyLength = math.MaxInt
+
 // preview says why the registry would refuse op once signer, a did:key, has signed it,
 // nil if it would not.
 func (r *registryView) preview(ctx context.Context, d string, op *did.UnsignedOperation, signer string, now time.Time) error {
-	return refusal(handlers.NewValidator(r, r.network, 0).Preview(ctx, d, op, signer, now, r.sunset.at))
+	return refusal(handlers.NewValidator(r, r.network, anyLength).Preview(ctx, d, op, signer, now, r.sunset.at))
 }
 
 // check is preview for a signed operation, and checks the signature too.
 func (r *registryView) check(ctx context.Context, d string, op *did.Operation, now time.Time) error {
-	_, err := handlers.NewValidator(r, r.network, 0).CheckSubmission(ctx, d, op, now, r.sunset.at)
+	_, err := handlers.NewValidator(r, r.network, anyLength).CheckSubmission(ctx, d, op, now, r.sunset.at)
 	return refusal(err)
 }
 

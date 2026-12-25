@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -179,7 +180,7 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	names := bindNewKeyFlags(fs)
 	openings := fs.String("openings", "", "the new file for what opens the commitments, 0600 (required)")
 	random := fs.Bool("random-salt", false, "take no salt from the seed of a --key-file: only the openings file opens the commitment then")
-	yes := fs.Bool("yes", false, "replace the commitments that the DID has without asking")
+	yes := fs.Bool("yes", false, "commit without asking")
 	tk := bindTurnkeyFlags(fs)
 	d, err := parseOne(fs, args, "one DID")
 	if err != nil {
@@ -253,15 +254,11 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 			"that the two DIDs belong together, and nothing takes that back. A key file of its own for each DID avoids it, and so does "+
 			"--random-salt."))
 	}
-	if err := t.show(p); err != nil {
-		return err
-	}
+	question := "Commit the DID to these keys?"
 	if len(head.Operation.PQCommits) > 0 {
-		if err := t.prompt.Confirm(*yes, "Drop the commitments that the DID has, and commit it to these keys?"); err != nil {
-			return err
-		}
+		question = "Drop the commitments that the DID has, and commit it to these keys?"
 	}
-	op, err := t.sign(ctx, p, signer)
+	op, err := t.confirmed(ctx, p, signer, *yes, question)
 	if err != nil {
 		return err
 	}
@@ -271,8 +268,12 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	}
 	cid, err := submit(ctx, c, d, op)
 	if err != nil {
-		return fmt.Errorf("%w\n%s", err, paragraph("If the operation is stored, the openings are what opens the commitments: delete them only once "+
-			"you have seen that it is not. The openings stay in", signui.Name(*openings)))
+		own := "If the operation is stored, the openings are what opens the commitments: delete them only once you have seen that it is not. " +
+			"The openings stay in"
+		if saysNo(err) {
+			own = "The openings that were made for it open nothing. They are in"
+		}
+		return fmt.Errorf("%w\n%s", err, paragraph(own, signui.Name(*openings)))
 	}
 	if err := t.say("Committed: %s\nCID: %s\nOpenings: %s\n", d, cid, signui.Name(*openings)); err != nil {
 		return err
@@ -340,8 +341,9 @@ func hint(err error, d string, car bool) error {
 	}
 }
 
-// submit sends a signed operation and returns its CID. If that fails, the directory may
-// have stored the operation before the answer was lost, so the error says how to look.
+// submit sends a signed operation and returns its CID. If that fails without a clear no,
+// the directory may have stored the operation before the answer was lost, so the error says
+// how to look.
 func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) (string, error) {
 	cid, err := did.ComputeCID(op)
 	if err != nil {
@@ -350,6 +352,9 @@ func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) 
 	look := paragraph("The operation may be stored all the same, so look before you run this again. If it is, this address shows this cid:",
 		signui.Name(c.BaseURL())+"/"+d+"/data", cid)
 	resp, err := c.Submit(ctx, d, op)
+	if saysNo(err) {
+		return "", fmt.Errorf("%w.\nThe directory refused the operation, and nothing was stored.", signui.Outside(err))
+	}
 	if err != nil {
 		return "", fmt.Errorf("%w.\n%s", signui.Outside(err), look)
 	}
@@ -357,6 +362,32 @@ func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) 
 		return "", fmt.Errorf("the directory says that it stored another operation than the one sent:\n%s.\n%s", signui.Name(resp.CID), look)
 	}
 	return cid, nil
+}
+
+// saysNo reports whether err is an answer after which the operation is certainly not
+// stored: a refusal, or one of the reasons for which a registry takes no write.
+//
+// Any other 5xx can come from what stands between, after the registry has stored it. So can
+// a 408. A 409 says that the DID has another head by now, and that is this very operation if
+// something on the way sent it twice.
+func saysNo(err error) bool {
+	var answer *client.StatusError
+	if !errors.As(err, &answer) {
+		return false
+	}
+	switch answer.Status {
+	case http.StatusRequestTimeout, http.StatusConflict:
+		return false
+	case http.StatusServiceUnavailable:
+		var body struct {
+			Error string `json:"error"`
+		}
+		return json.Unmarshal([]byte(answer.Body), &body) == nil && slices.ContainsFunc(
+			[]error{store.ErrWriteGate, store.ErrClassicalFrozen, store.ErrClockSkew, store.ErrReceiptKeyNotInForce},
+			func(reason error) bool { return body.Error == reason.Error() })
+	default:
+		return answer.Status >= 400 && answer.Status < 500
+	}
 }
 
 // readBack checks that the DID still says what the operation cid just set. Whoever has

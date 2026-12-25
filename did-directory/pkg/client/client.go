@@ -42,6 +42,15 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("directory returned status %d: %s", e.Status, e.Body)
 }
 
+// submitFailed is a StatusError in the words of Submit.
+type submitFailed struct{ *StatusError }
+
+func (e submitFailed) Error() string {
+	return fmt.Sprintf("submit failed (status %d): %s", e.Status, e.Body)
+}
+
+func (e submitFailed) Unwrap() error { return e.StatusError }
+
 // statusErr maps a non-2xx response to its typed error.
 func statusErr(status int, body []byte, didStr string) error {
 	switch status {
@@ -145,7 +154,8 @@ type SubmitResponse struct {
 	Seq int64  `json:"seq"`
 }
 
-// Submit sends a signed operation to the directory.
+// Submit sends a signed operation to the directory. An answer other than 200 is a
+// StatusError.
 func (c *Client) Submit(ctx context.Context, didStr string, op *did.Operation) (*SubmitResponse, error) {
 	body, err := json.Marshal(op)
 	if err != nil {
@@ -165,7 +175,7 @@ func (c *Client) Submit(ctx context.Context, didStr string, op *did.Operation) (
 	}
 
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("submit failed (status %d): %s", status, string(respBody))
+		return nil, submitFailed{&StatusError{Status: status, Body: string(respBody)}}
 	}
 
 	var result SubmitResponse

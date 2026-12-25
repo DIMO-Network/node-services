@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/pqcommit"
 )
@@ -111,10 +113,13 @@ type entry struct{ value, shown string }
 type section struct {
 	title, short  string
 	before, after []entry
+	// first says what is so about the first entry, "" if it is one like the others.
+	first string
 }
 
-// rows says what the operation does to the list: what goes, what comes, and what stays.
-// cut is true if there is more of one of them than is shown.
+// rows says what the operation does to the list: what goes, what comes, what stays, and
+// which entry is the first one from now on if that counts. cut is true if there is more of
+// one of them than is shown.
 func (s *section) rows() (changes, stays []string, cut bool) {
 	was, is := counts(s.before), counts(s.after)
 	add := func(rows []string, verb string, list []entry, belongs func(value string) (more string, ok bool)) []string {
@@ -158,6 +163,9 @@ func (s *section) rows() (changes, stays []string, cut bool) {
 	}
 	if !slices.Equal(kept(s.before), kept(s.after)) {
 		changes = append(changes, "  the order changes")
+	}
+	if s.first != "" && len(was) > 0 && len(is) > 1 && s.before[0].value != s.after[0].value {
+		changes = append(changes, "  first    "+s.after[0].shown+indent+s.first)
 	}
 	return changes, stays, cut
 }
@@ -255,9 +263,13 @@ func (p *proposal) describe(now time.Time) (string, error) {
 			"  %s, in era %d,\n  by the keys of its operation %s\n", s.quote(r.Controller), r.Era, s.name(r.ControllerHead))
 	}
 
-	rotation := section{"Rotation keys, which can change the DID", "rotation keys",
-		each(before.RotationKeys, signui.DescribeKey), each(op.RotationKeys, signui.DescribeKey)}
-	signing := section{"Verification methods, which sign in and sign data as the DID", "verification methods", s.methods(before), s.methods(op)}
+	rotation := section{title: "Rotation keys, which can change the DID", short: "rotation keys",
+		before: each(before.RotationKeys, signui.DescribeKey), after: each(op.RotationKeys, signui.DescribeKey), first: "is the first one now"}
+	if did.StateOf(op) != did.StateLocked { // It takes no ML-DSA key.
+		rotation.first += ", and dimocli rotate goes by the first"
+	}
+	signing := section{title: "Verification methods, which sign in and sign data as the DID", short: "verification methods",
+		before: s.methods(before), after: s.methods(op)}
 	var none []string
 	var final strings.Builder // the keys that change
 	same := p.head != nil && op.Type == did.OpTypeCreate && op.PQReveal == nil && op.ControlReveal == nil
@@ -273,18 +285,18 @@ func (p *proposal) describe(now time.Time) (string, error) {
 	if op.IsTombstone() {
 		// It has no other state (did.ErrTombstoneState).
 		fmt.Fprintf(&b, "\n%s\n", signui.Fill("The DID ends with it: its keys, names, services and commitments count for nothing after it"))
-		list(section{"How the car is deleted", "delete marker", nil, s.services(op)})
+		list(section{title: "How the car is deleted", short: "delete marker", after: s.services(op)})
 	} else {
 		list(rotation)
-		list(section{"Commitments to post-quantum keys, which can take the DID over after the sunset", "commitments",
-			each(before.PQCommits, s.name), each(op.PQCommits, s.name)})
+		list(section{title: "Commitments to post-quantum keys, which can take the DID over after the sunset", short: "commitments",
+			before: each(before.PQCommits, s.name), after: each(op.PQCommits, s.name)})
 		if op.IsControlled() || before.IsControlled() {
-			list(section{"Control commitment, which hides who controls the car", "control commitment",
-				s.commitment(before.ControlCommitment, p.before), s.commitment(op.ControlCommitment, p.after)})
+			list(section{title: "Control commitment, which hides who controls the car", short: "control commitment",
+				before: s.commitment(before.ControlCommitment, p.before), after: s.commitment(op.ControlCommitment, p.after)})
 		}
 		list(signing)
-		list(section{"Services", "services", s.services(before), s.services(op)})
-		list(section{"Also known as", "other names", each(before.AlsoKnownAs, s.quote), each(op.AlsoKnownAs, s.quote)})
+		list(section{title: "Services", short: "services", before: s.services(before), after: s.services(op)})
+		list(section{title: "Also known as", short: "other names", before: each(before.AlsoKnownAs, s.quote), after: each(op.AlsoKnownAs, s.quote)})
 		// The rotation keys are the last, so nothing at all stands between them and the question.
 		for _, l := range []section{signing, rotation} {
 			if changes, _, _ := l.rows(); len(changes) > 0 {
@@ -375,9 +387,23 @@ func (s *screen) methods(op *did.Operation) []entry {
 	return out
 }
 
+// services lists those that DIMO's programs act on first. Not all of a long list is shown,
+// and whoever wrote the operation must not be able to push one of them out of view.
 func (s *screen) services(op *did.Operation) []entry {
+	rank := func(id string) int {
+		switch {
+		case id == control.DeleteServiceID, id == control.PriorEraServiceID, id == OrgHostServiceID, id == app.ServiceID, app.IsRedirectServiceID(id):
+			return 0
+		case strings.HasPrefix(id, "dimo_"): // It may mean something to a newer program than this.
+			return 1
+		default:
+			return 2
+		}
+	}
 	out := make([]entry, 0, len(op.Services))
-	for _, id := range slices.Sorted(maps.Keys(op.Services)) {
+	for _, id := range slices.SortedFunc(maps.Keys(op.Services), func(a, b string) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), strings.Compare(a, b))
+	}) {
 		v := op.Services[id]
 		out = append(out, entry{fmt.Sprintf("%q %q %q", id, v.Type, v.Endpoint),
 			fmt.Sprintf("#%s  %s  %s", s.name(id), s.quote(v.Type), s.quote(v.Endpoint))})
@@ -487,8 +513,8 @@ func (p *proposal) warnings(now time.Time) []string {
 	case p.from != "":
 		out = append(out, p.unasked())
 	case p.view.c != nil && (p.head != nil || p.after != nil):
-		note("what the directory says is its word alone. The signatures of every operation that it showed were checked here, so it " +
-			"can't have made one up. It can hold back newer ones, and it can be wrong about the sunset.")
+		note("what the directory says is its word alone. The signatures of every operation that it showed were checked here, so " +
+			"without a key of the operation's DID it can't have made one up. It can hold back newer ones, and it can be wrong about the sunset.")
 	}
 	return out
 }
