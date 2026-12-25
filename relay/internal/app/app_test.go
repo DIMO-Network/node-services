@@ -217,6 +217,7 @@ func TestNew_ProductionsLimits(t *testing.T) {
 	assert.Equal(t, 5*time.Minute, w.GrantHold)
 	assert.Equal(t, deliver.DefaultLimits, w.Limits)
 	assert.Equal(t, 24*time.Hour, noGrantLimit)
+	assert.Equal(t, time.Second, links.ReloadEvery, "the README's 3 seconds rest on it")
 	assert.Equal(t, uint64(137), w.ChainID)
 	assert.Equal(t, contract, w.Contract)
 	assert.Equal(t, intervals{feed: time.Second, sweep: time.Hour, owners: 10 * time.Minute, grants: 5 * time.Minute, tidy: 10 * time.Minute, lead: 10 * time.Second, retry: time.Minute}, a.every)
