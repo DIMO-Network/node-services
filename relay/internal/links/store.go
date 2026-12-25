@@ -308,13 +308,16 @@ func (s *Store) OwnersOK(ctx context.Context) error {
 
 // GrantsOK records a complete grant pass. Every link whose grant wasn't seen for limit
 // is one without a grant from now on, until it is seen again (GrantFound); stopped is
-// how many are new. When the pass before is longer ago than limit, nothing was sent for
-// want of a pass, and nobody could see a grant: half of limit counts of all that time, so
-// that one unanswered question stops no link, and passes that are always late do.
+// how many are new. Of the time since the pass before, in which nobody could see a
+// grant, no more than half of limit counts, so that one unanswered question after it
+// stops no link, and passes that are always late do. That holds from half of limit on
+// and not only past limit, where nothing was sent either: the relay may have been away
+// for a little less, and a time just under limit must not count for more than one just
+// over it.
 func (s *Store) GrantsOK(ctx context.Context, limit time.Duration) (stopped int64, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE links SET grant_ok_at = LEAST(now(), grant_ok_at + (now() - grants_ok_at - $1::interval / 2))
-			FROM checks WHERE state = 'linked' AND grants_ok_at < now() - $1::interval`, limit); err != nil {
+			FROM checks WHERE state = 'linked' AND grants_ok_at < now() - $1::interval / 2`, limit); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE links SET refused_since = now(), updated_at = now()

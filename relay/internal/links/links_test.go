@@ -3,6 +3,7 @@ package links
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -319,6 +320,50 @@ func TestStore_GrantsUnseen(t *testing.T) {
 		back("links", "grant_ok_at", 61*time.Minute)
 		back("checks", "grants_ok_at", 61*time.Minute)
 		n += stopped()
+	}
+	assert.EqualValues(t, 1, n)
+}
+
+// The time without a pass counts by half an hour whatever its length: a little under
+// the hour is not worth more than a little over it.
+func TestStore_GrantsUnseenAfterAGap(t *testing.T) {
+	s := newStore(t)
+	require.NoError(t, s.StartFeed(t.Context(), 0))
+	back := func(table, column string, d time.Duration) {
+		t.Helper()
+		_, err := s.pool.Exec(t.Context(), `UPDATE `+table+` SET `+column+` = `+column+` - $1::interval`, d)
+		require.NoError(t, err)
+	}
+	stopped := func() int64 {
+		t.Helper()
+		n, err := s.GrantsOK(t.Context(), time.Hour)
+		require.NoError(t, err)
+		return n
+	}
+	// Seen three minutes before the last complete pass ended, and not in the first one
+	// after the gap.
+	for _, gap := range []time.Duration{31 * time.Minute, 45 * time.Minute, 54 * time.Minute, 58 * time.Minute, time.Hour, 61 * time.Minute, 2 * time.Hour} {
+		t.Run(fmt.Sprint(gap), func(t *testing.T) {
+			connect(t, s, link(1, "a"))
+			require.Zero(t, stopped())
+			back("links", "grant_ok_at", 3*time.Minute+gap)
+			back("checks", "grants_ok_at", gap)
+			assert.Zero(t, stopped(), "one unanswered question after the gap")
+			// Nobody ever answers for it: the next pass that is as late stops it.
+			back("links", "grant_ok_at", gap)
+			back("checks", "grants_ok_at", gap)
+			assert.EqualValues(t, 1, stopped(), "the second")
+		})
+	}
+	// Passes that come in time get nothing.
+	connect(t, s, link(1, "a"))
+	n := int64(0)
+	for i := range 4 {
+		back("links", "grant_ok_at", 29*time.Minute)
+		back("checks", "grants_ok_at", 29*time.Minute)
+		if n += stopped(); i < 2 {
+			assert.Zero(t, n, "after %d minutes", 29*(i+1))
+		}
 	}
 	assert.EqualValues(t, 1, n)
 }

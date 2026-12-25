@@ -55,7 +55,7 @@ One pod at a time, holding a lock in Postgres, does these for all:
 
 If no owner pass, no address check, or no check of the grants has completed for 60 minutes, or a pod couldn't read the links for 5, it stops sending altogether. Nothing is skipped meanwhile: Kafka keeps the data for 72 hours. A pod that starts sends nothing until it has seen all three less than 15 minutes old, so after a time without the relay they come before the first event. For 1,500 vehicles the grants take a bit over a minute then.
 
-**One vehicle that the org host can't answer about** is sent for one to two hours more, and then stops until there is an answer (`grant_ok_at`). A time in which nobody could be asked doesn't count, as nothing is sent in it either. Its driver can cause that with too many records of their own, and nobody else's data may stop for it. The log says how many there are.
+**One vehicle that the org host can't answer about** is sent for one to two hours more, and then stops until there is an answer (`grant_ok_at`). A time in which nobody could be asked doesn't count, as nothing is sent in it either: of every pass that comes over half an hour after the one before, half an hour counts. So it can be three hours when all passes come that late, and a vehicle that goes unanswered once after each of two such times in a row stops, and what Kafka kept for it from the second is skipped. Its driver can cause that with too many records of their own, and nobody else's data may stop for it. The log says how many there are.
 
 **What the node says about grants stops nothing for good.** Its "no grant" only leaves the car out for 5 minutes. Whether there is one is the org host's word alone (`refused_since`).
 
