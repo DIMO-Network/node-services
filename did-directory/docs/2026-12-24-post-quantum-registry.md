@@ -2,6 +2,8 @@
 
 This is for whoever runs the DID registry (`did-directory`) or a mirror of it, on call included. It says what each procedure is for, which commands to run in which order, what they print, and what to check afterwards.
 
+If you write a client, a service or a verifier that uses the registry, go to [For integrators](#for-integrators).
+
 If something is wrong right now, start with the table below.
 
 | What you see or suspect | Go to |
@@ -121,7 +123,7 @@ kubectl -n NAMESPACE delete pod did-directory-once
 - **If `create` says `AlreadyExists`**, a pod of an earlier run is still there, and its log is that run's. Delete it, and create it again. `kubectl apply` would change nothing and not tell you.
 - **Another command** goes into `args`, one word for each item: `["registry", "apply", "--after-restore"]`.
 - **Another setting**: put `value: '...'` in the place of `valueFrom`, for example the old value of `RECEIPT_KEY_KMS_CIPHERTEXT`. For new pins, `jq -c . new-roots.json` prints them in one line. They hold double quotes, so the quotes around them have to be single ones: `value: '[{"key":"did:key:z...","fromN":1}]'`.
-- **Another database** needs a secret, never a `value`: everybody who may look at pods would read its password. A mirror's has one already. For a backup that was just restored, write `url=postgres://...` into a file, make the secret with `kubectl -n NAMESPACE create secret generic did-directory-restored --from-env-file=FILE`, and name that one, with the key `url`.
+- **Another database** needs a secret, never a `value`: everybody who may look at pods would read its password. A mirror's has one already. For a backup that was just restored, write `url=postgres://...` into a file, make the secret with `kubectl -n NAMESPACE create secret generic did-directory-restored --from-env-file=FILE`, and name that one, with the key `url`. Delete the file as soon as the secret is made, since it holds the database's password. Delete the secret when you no longer need the pod.
 - **What else the deployment gives its pods**, this one needs too: a settings file under `/config`, for example, or `AWS_REGION`.
 - **A command that asks something** waits for you. Read what it says with `kubectl logs`, then `kubectl -n NAMESPACE attach -it did-directory-once`, type `yes` and press Enter.
 - **If a network policy guards the database**, it has to let this pod in too, by a label of its own.
@@ -696,7 +698,7 @@ If it prints `false`, one of your entries never got into the log, because the th
 **If the stolen root cannot sign any more**, because the thief had its KMS key deleted for example, a recovery with it is impossible. Then the pins come first:
 
 1. Do steps 1 and 2 above, and then stop the registry's pods.
-2. Make new pins as for [a lost root key](#a-lost-root-key), steps 1 to 4: the stolen root ends at the last entry of the log, the thief's included, and a new root begins at the next. In the last check, `registry status` cannot say `takes writes` yet. It has to say `takes no writes: the receipt key is not in force at the next seq`, and nothing about the pins. Ship them to every mirror. In the registry's chart, change them without a sync.
+2. Make new pins as for [a lost root key](#a-lost-root-key), steps 1 to 4: the stolen root ends at the last entry of the log, the thief's included, and a new root begins at the next. In the last check, `registry status` cannot say `takes writes` yet. It has to list the two roots, not the stolen one, and say `takes no writes: the receipt key is not in force at the next seq`. With the right pins it can also say `no receipt key is set`, when the pod cannot unwrap the old receipt key, or `another entry 2 is stored than the one listed`, when the pod still reads the chart's old list. Anything about a pin or a root means that the new pins are wrong. Ship them to every mirror. In the registry's chart, change them without a sync.
 3. Sign the recovery with the root that you have left and the new one, with the new pins in `REGISTRY_ROOT_KEYS_FILE`, and deploy it together with the new pins. The stolen root is out already. Go on with steps 5 and 6.
 
 ### A lost root key
@@ -911,7 +913,7 @@ If the restored registry has taken writes already, its database has records that
 psql "$OLD_DATABASE_URL" -Atc 'SELECT DISTINCT did FROM operations WHERE seq > 3'
 ```
 
-If the old one cannot be read, no list is complete, because a mirror names only what it had copied. Then look up when the last record that you keep was stored. The writes from then until the loss are the ones in doubt:
+If the old one cannot be read, or only a part of it, no list is complete: a damaged database leaves records out without saying so, and a mirror names only what it had copied. Then look up when the last record that you keep was stored. The writes from then until the loss are the ones in doubt:
 
 ```sh
 psql "$DATABASE_URL" -Atc 'SELECT max(created_at) FROM operations WHERE seq <= 3'
@@ -995,9 +997,9 @@ The jump should be about as many records as the backup lost. If it is far more, 
 
 **11. Check** that `registry status` says `the same as in the list` and `takes writes`, that `pqSunset` on `/health` is the time that was announced, and that `classicalFrozen` is what it should be. Turn auto-sync on again.
 
-**12. Now the mirrors.** Restart each one that halted. One that holds nothing but what the registry has goes on by itself. That is every other mirror after a promotion of the one that was furthest. One that holds a record that the registry lacks does not. Its log says `the upstream's head seq N is below the M that it has shown`, and after `MIRROR_MAX_LAG` it halts again. Or, if the registry's log is longer by now, it halts with `the upstream has another record at seq N`, or stays `"stale": true` with `the upstream shows no record at seq N`. If the old database could not be read, run the first query of step 4 on this mirror's. Then [empty it](#emptying-a-database) and start it again.
+**12. Now the mirrors.** Restart each one that halted. One that holds nothing but what the registry has goes on by itself. That is every other mirror after a promotion of the one that was furthest. One that holds a record that the registry lacks does not. Its log says `the upstream's head seq N is below the M that it has shown`, and after `MIRROR_MAX_LAG` it halts again. Or, if the registry's log is longer by now, it halts with `the upstream has another record at seq N`, or stays `"stale": true` with `the upstream shows no record at seq N`. If the old database could not be read, or was damaged, run the first query of step 4 on this mirror's. Then [empty it](#emptying-a-database) and start it again.
 
-**13. Tell the owners.** The lost records are gone. The owners of the DIDs that you found have to submit again what they changed. If the old database could not be read, you have not found them all: announce the time from the last record that you kept until the loss, and that every change made in it has to be checked.
+**13. Tell the owners.** The lost records are gone. The owners of the DIDs that you found have to submit again what they changed. If the old database could not be read, or was damaged, you may not have found them all: announce the time from the last record that you kept until the loss, and that every change made in it has to be checked.
 
 ### If the old receipt key is gone
 
@@ -1013,6 +1015,8 @@ jq '[.[] | select(.entry.n < 2)]' entries.old.json > entries.json
 If a pin is closed (`toN`) at entry 2 or later, its hash is that of an entry which is gone, and `sign` refuses any other in its place. Take `toN` and `hashAtToN` out of that pin for now, in your `roots.json` and in the registry's settings. If the entry that added the root is cut off as well, take out the whole pin.
 
 **2. Sign the recovery**, as in [A lost receipt key](#a-lost-receipt-key), steps 2 to 4, with a new receipt key. `--head-seq` is the end of the restored log. It takes two roots that were in force at the cut: `registry status` on the restored database lists them. Add it to the list.
+
+One of those two may be a root that you replaced since, and whose key is gone. Then treat it as [a lost root key](#a-lost-root-key) in the restored log, before you sign: its pin ends at the last entry of that log, and a root that you still have is pinned from the next entry on. The recovery is then signed by the root that is left and the new one.
 
 **3. Sign the sunset again.** See what the old list had after the cut:
 
@@ -1139,4 +1143,370 @@ These hold until signed checkpoints exist (chapter 5 of the program):
 
 ## For integrators
 
-The contracts for consumers of the registry (dauth, the org host, din, the SDK) are not written yet. They will be added here.
+This half is for an engineer who writes something that uses the registry: a client that changes DIDs, a service that checks signatures, or a verifier. The first five sections are for everybody. After them, read the one of your service.
+
+The Go packages named here are in `did-directory/pkg`. For any other language the contract is the test vectors in `did-directory/testdata/vectors`. Here `pq-ops.json#update-c-to-l-pre` means the case of that name in that file. A test in this folder checks that each case named here exists, that the examples are what the case holds, and that the error texts are the real ones.
+
+Some of what the design asks of you has nothing to call yet. [What is not there yet](#what-is-not-there-yet) lists it.
+
+### Who can change a DID
+
+| State | What the DID has | Before the sunset | From the sunset on |
+|---|---|---|---|
+| **C**, classical | Classical rotation keys | A rotation key | Nobody, ever again |
+| **K**, committed | Classical rotation keys, and 1 to 3 `pqCommits` | A rotation key | Whoever has a key it is committed to, with a `pqReveal` |
+| **K**, a car | Classical rotation keys, and a `controlCommitment` | A rotation key | Its controller, with a `controlReveal`, if the controller is L |
+| **L**, locked | ML-DSA rotation keys | One of them | One of them. For a car also its controller, as above |
+
+- No field holds the state. Work it out from `rotationKeys`, `pqCommits` and `controlCommitment` of `GET /<did>/data`. Rotation keys are all classical or all ML-DSA, never both.
+- **A lock protects at once. A commitment protects only from the sunset on.** Before that, whoever can forge the classical key of a K DID can replace its commitments, or lock it to a key of their own.
+- A locked DID can go back to classical keys, but only by its ML-DSA key and only before the sunset: `pq-ops.json#update-l-to-c-pre`, `pq-ops.json#l-to-c-post`.
+- After the sunset a new DID starts as K or L.
+- These rules are about operations. The verification methods, which sign in and sign data, can be of any kind in every state. A DID can have at most 4 ML-DSA ones.
+
+### What a signature covers
+
+Each signature names what it is for, its **context**, so that none can be used for something else. What is signed is a frame:
+
+```text
+0x00 | length of the context, one byte | context | message
+```
+
+- **ML-DSA** (FIPS 204, pure, not pre-hashed): give the library the message, and the context as its context string. It builds the frame itself, so never give it one.
+- **ECDSA**: sign the SHA-256 of the frame. The signature is `r` and `s`, 32 bytes each, with the low `s`.
+- Both are written as base64url without padding, in the one spelling that decodes and encodes to itself.
+
+| Context | Go constant | The message | Whose key |
+|---|---|---|---|
+| `did:dimo/op/v1` | `didkey.DomainOp` | An operation, as JSON without `sig` | A key that may change the DID |
+| `did:dimo/signin/v1` | `didkey.DomainSignIn` | dauth's challenge text, byte for byte | A verification method |
+| `did:dimo/repo/v1` | `didkey.DomainRepo` | A commit of an org's repository, as canonical JSON without `sig` | The org's `#dimo_org` |
+| `did:dimo/keyproof/v1` | `didkey.DomainKeyProof` | The 32 bytes of a nonce | A key whose holder has to show that they have it |
+| `did:dimo/custody/v1` | `didkey.DomainCustody` | The text of a custody acceptance | The car's new custody key |
+| `did:dimo/receipt/v1`, `did:dimo/registry/v1` | `didkey.DomainReceipt`, `didkey.DomainRegistry` | Receipts and registry entries | The registry's own keys, never yours |
+| `did:dimo/checkpoint/v1` | `didkey.DomainCheckpoint` | Nothing yet | |
+
+A **JWS** is the exception: a DPoP proof, a client assertion, the signature on an event. It has no context. An ECDSA one covers the bare signing input, and an ML-DSA one has an empty context (RFC 9964). `Verify` in `didkey` is for a JWS alone. Check everything else with `VerifyDomain`, which also refuses second spellings.
+
+To sign, take a `didkey.Signer`: `NewECDSASigner` (P-256), `NewSecp256k1Signer`, `NewMLDSASigner`, or `kmssigner.New` for a key in AWS KMS. The last one checks what KMS answers. If you talk to the remote signer yourself, send it this:
+
+| Signer | What to send | What to do with the answer |
+|---|---|---|
+| AWS KMS, ML-DSA (key spec `ML_DSA_65` or `ML_DSA_87`) | The 64 bytes of `didkey.MLDSAMu`, as `EXTERNAL_MU`, with `ML_DSA_SHAKE_256` | Nothing |
+| AWS KMS, ECDSA | The SHA-256 of the frame, as `DIGEST`, with `ECDSA_SHA_256` | From DER to `r` and `s`, then `didkey.NormalizeLowS` |
+| Turnkey | The frame in hex, with `PAYLOAD_ENCODING_HEXADECIMAL` and `HASH_FUNCTION_SHA256` | `didkey.NormalizeLowS` |
+
+**Never sign a hash that somebody hands you, and never ask anybody to sign one.** Nobody can tell from a digest or a μ which operation it stands for. The tool that shows the operation to a person must be the one that computes the hash from it. So a service hands out operations, and its API has no field for a hash.
+
+Mistakes that the vectors catch: `pq-ops.json#ecdsa-unframed`, `pq-ops.json#mldsa-empty-context`, `pq-ops.json#mldsa-signin-context`, `pq-ops.json#ecdsa-high-s`, `pq-ops.json#sig-padding-bits`.
+
+### Changing a DID
+
+1. **Read the latest state** with `client.Data`, or `GET /<did>/data` with `Cache-Control: no-cache`. With that header a mirror answers with what the registry has now.
+2. **Write down the whole new state.** An operation replaces everything, so what you leave out is gone. Whoever leaves out `pqCommits` takes the DID's commitments away, and the registry says nothing about it. `prev` is the `cid` that you read. Some fields belong to one operation alone, so never copy them from the one before: `network`, `pqReveal`, `controlReveal`, `effectiveAt`, `revokeSince`, and the service `dimo_prior_era`.
+3. **Sign it** with `operation.Sign`, which sets `alg`. The algorithm is part of what is signed.
+4. **Send it** with `client.Submit`, or `POST /<did>`. A 200 has the `cid`, the `seq` and the `createdAt`.
+5. **Read it back**, and compare `rotationKeys` and `pqCommits` with what you sent.
+
+The examples show the fields that matter here, and cut long texts off. The case that is named has all of it.
+
+A lock is an ordinary change of the rotation keys, signed by the old key. This is `pq-ops.json#update-c-to-l-pre`:
+
+```json
+{
+  "type": "plc_operation",
+  "rotationKeys": ["did:key:z5FbZMHEfmNb3jxZ..."],
+  "prev": "QmdBSm6XHw5dptkXnCTo5U3GrbDanjwESydwS1TSG1VDCk",
+  "alg": "ES256K",
+  "sig": "0C0WKUI61F0SmfOv..."
+}
+```
+
+A commitment is added with the classical key too, as in `pq-ops.json#update-c-to-k-pre`:
+
+```json
+{
+  "type": "plc_operation",
+  "rotationKeys": ["did:key:zQ3shjyJXUaRJC2G..."],
+  "pqCommits": ["zQmPvKbe6QrTEcoFJotT5K5q1BFAL6vgZhrA9JoyHdtouwB"],
+  "alg": "ES256K"
+}
+```
+
+After the sunset the committed key takes the DID over. It signs, and shows itself and its salt, as in `pq-ops.json#m/update-uncontrolled/K/r/post`:
+
+```json
+{
+  "type": "plc_operation",
+  "rotationKeys": ["did:key:z5FbZMHEfmNb3jxZ..."],
+  "pqReveal": {"key": "did:key:z5FbZMHEfmNb3jxZ...", "salt": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8"},
+  "alg": "ML-DSA-65"
+}
+```
+
+For a car, its controller does it. The signer is an ML-DSA rotation key of the controller, and `controllerHead` is the CID of the controller's latest operation. `era` and `salt` come from the opening of the car's `controlCommitment`. In `pq-ops.json#x/move-car/K/r/post` the car also gets a new commitment:
+
+```json
+{
+  "type": "dimo_move",
+  "rotationKeys": ["did:key:z5Fbjs3BjrmjBz65..."],
+  "controlCommitment": "sha256:O-50ozPvbEag-eh4fxurRij8c-Pgt9XqB-uyy3M5lvc",
+  "controlReveal": {
+    "controller": "did:dimo:iwtb26lezehsbd3js2j66te3",
+    "controllerHead": "QmT2XkfsEgb8Abfo6MYc5PXNbxqsyaUQxAGTBvQp3UxC27",
+    "era": 0,
+    "salt": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
+  },
+  "alg": "ML-DSA-65"
+}
+```
+
+What a reveal shows is public from then on. A `controlReveal` tells everybody who controlled that car.
+
+**Making a commitment.** `pqcommit.Commit(didKey, salt)` returns one. It is `z` and the base58 of `0x12 0x20` and `SHA-256("did:dimo/pqcommit/v1" | key as in its did:key, codec first | salt)`. The list is sorted by its bytes and has no value twice.
+
+- Each of up to three commitments is enough to take the DID. They are alternatives, not shares.
+- Keep the opening: the key and its 32-byte salt. Without the salt the commitment is worth nothing. For a key with a seed, `pqcommit.DeriveSalt` makes salts that `pqcommit.FindSalt` finds again from the seed alone, and `pqcommit.NextIndex` says which one is next. A key in KMS has no seed, so its salt (`pqcommit.NewSalt`) has to be stored.
+- **Do not use one recovery key for two DIDs.** With the same salt both have the same commitment, and everybody sees that they belong together. With different salts it shows at the second reveal.
+- Lock with two keys that are kept apart. Nobody can help a locked DID whose keys are all lost.
+- **Lock the controller before its cars.** The controller's keys can take a car back after the sunset, even a locked one. So whoever forged the classical key of a controller that is not locked has its locked cars too. The registry can't see who controls a car, so your client has to ask, and refuse.
+
+### When the sunset is
+
+`client.Sunset` reads it, from `pqSunset` of `GET /health`:
+
+| `pqSunset` | `client.Sunset` | What it means |
+|---|---|---|
+| A time | The time | Classical signatures end then, or have ended. At exactly that time they no longer count. |
+| `null` | `nil`, no error | None is set. |
+| `"unknown"`, or it is missing | `ErrSunsetUnknown` | The mirror is not up to date. |
+| No answer | Another error | The same: you do not know. |
+
+**Never treat "unknown" as "no sunset".** Whoever can keep your mirror from answering could then make you accept a forged classical signature. Ask again every 60 seconds at least, because the sunset can be brought forward at any time. While there is no good answer, go on with the last one that you had. If you never had one, refuse what depends on it. A sunset that has passed is final, so that one you can keep for good.
+
+`classicalFrozen: true` in the same answer means that the registry refuses classical signatures right now, whatever the sunset is.
+
+### What an error means
+
+The registry answers with a status and `{"error": "..."}`. Over HTTP there is no code, only the text, and it can stand after a prefix such as `invalid update operation: `. So look for the text inside it. In Go, errors that you get from the packages themselves match the names below with `errors.Is`, and `client.Submit` gives you a `*client.StatusError` with the body.
+
+| Status | What happened | What to do |
+|---|---|---|
+| 400, 413 | The operation breaks a rule. Nothing was stored. | Do not send it again as it is. |
+| 409 | Another operation came first. `expected` is the CID of the latest one. | If that is the CID of the one that you sent, yours is stored and only the answer was lost. If not, read the DID again and decide again, because you may be undoing somebody's change. |
+| 422 | The DID's log is full. Only a tombstone still fits. | |
+| 429 | Too many requests. | Wait as long as `Retry-After` says. |
+| 503 | The registry takes no writes now, or none of this kind. | See the second table below. |
+| Any other 5xx, or no answer | It may be stored all the same. | Read the DID before you do anything else. |
+
+These are refusals with a 400, or a 413 for the last one:
+
+| Error | Text | What it means |
+|---|---|---|
+| `ErrUnknownField` | `unknown, wrong-case or duplicate field` | Every field has to be known, spelled exactly, and there once. |
+| `ErrUnknownAlg` | `unknown signature algorithm` | `alg` is missing or none of `ES256`, `ES256K`, `ML-DSA-65`, `ML-DSA-87`. |
+| `ErrNonCanonical` | `not canonical` | A second spelling of a signature, a salt or a `controlCommitment`, or an ECDSA signature with the high `s`. |
+| `ErrBadSignature` | `invalid signature` | It has the wrong length, or it verifies with no key that may sign now. Most often the frame or the context is wrong. |
+| `ErrNoKeyForAlg` | `no authorized key has the operation's alg` | None of the keys that may sign now is of that kind. Often an ML-DSA key signed for a K DID and the reveal is missing, or the classical key signed a reveal. |
+| `ErrInvalidKey` | `invalid key` | A `did:key` does not decode, or is of a kind that is not taken, such as ML-DSA-44. |
+| `ErrMixedRotationKeys` | `rotation keys must be all classical or all post-quantum` | |
+| `ErrTooManyPQKeys` | `too many post-quantum verification methods` | At most 4. |
+| `ErrBadID` | `malformed id` | The name of a verification method or a service has 1 to 64 characters: letters, digits, `.`, `_` and `-`. |
+| `ErrNetwork` | `wrong network` | The genesis was made for another network. `client.Network` says which one this is. Or a later operation has a `network`, which only a genesis has. |
+| `ErrTombstoneState` | `a tombstone carries no state` | |
+| `ErrTransferKeepsKeys` | `a transfer must replace every rotation key` | A seller keeps no key of the car. |
+| `ErrBadPQCommit` | `malformed pqCommits` | More than 3, not sorted, one twice, or one that is no commitment. |
+| `ErrCommitOnLockedDID` | `pqCommits need classical rotation keys` | A locked DID needs no commitment. |
+| `ErrPQCommitOnControlled` | `a controlled DID carries no pqCommits` | A car has its controller for that. |
+| `ErrClassicalOnLocked` | `a DID with post-quantum rotation keys takes no classical signature` | If you did not lock this DID, somebody else did: raise an alarm. |
+| `ErrClassicalAfterSunset` | `classical signatures ended at the sunset` | Sign with an ML-DSA key: a rotation key, or one that the DID is committed to. |
+| `ErrNoPQPath` | `the DID would have no post-quantum key or commitment after the sunset` | Nobody could change the DID afterwards. Give it an ML-DSA key or a commitment. |
+| `ErrRevealBeforeSunset` | `a commitment opens only after the sunset` | Do not send reveals early. Nothing was stored, but the registry has seen the key and the salt. |
+| `ErrBadPQReveal` | `malformed reveal` | Both reveals at once, a classical key, a salt of the wrong length, or a controller or `controllerHead` that is none. |
+| `ErrRevealOnGenesis` | `a genesis has nothing to reveal` | |
+| `ErrNothingToReveal` | `the DID has no commitment this reveal could open` | A `pqReveal` on a car, or a `controlReveal` on a DID that is none. |
+| `ErrRevealMismatch` | `the reveal opens no commitment of the DID` | Wrong key, salt, controller or era. Or the commitments were replaced: compare them with yours. |
+| `ErrStaleControllerHead` | `controllerHead is not the controller's current head` | The controller changed in the meantime. Read it again and sign again. |
+| `ErrControllerNotLocked` | `the controller has no post-quantum rotation keys` | The controller is not L. If it is K, reveal there first. |
+| `ErrOperationTooLarge` | `operation too large` | More than 64 KiB. |
+
+And these come with a 503. Nothing was stored, and the same operation can be sent again later:
+
+| Error | Text | What it means |
+|---|---|---|
+| `ErrClassicalFrozen` | `the registry takes no classical signature while it is frozen` | Operations with ML-DSA signatures go on. Tell the user that it is not their fault, and do not try every second. |
+| `ErrWriteGate` | `the registry's entries are not all in place` | The registry is being set up or repaired. |
+| `ErrReceiptKeyNotInForce` | `the receipt key is not in force at the next seq` | The same. |
+| `ErrClockSkew` | `the database clock and this process's differ` | The same. |
+
+A 503 with any other text can come from something in between, which knows nothing about what was stored.
+
+### dauth and signing in
+
+**To sign in from Go**, call `signin.SignIn`. `Request.Signer` can hold a key of any of the four algorithms. A `Signer` also needs a `DPoPKey`, because DPoP proofs are always P-256. It refuses to sign a text that is not the challenge it asked for (`ErrInvalidChallenge`). A client in another language has to check that too, before it signs under `did:dimo/signin/v1`.
+
+- dauth answers 401 `invalid_grant` when the signature or the key is wrong, and the challenge is then used up. It answers 403 `key_not_allowed` when `approve` was asked for with a key that is no rotation key.
+- A lock changes the rotation keys and leaves the verification methods as they are. The person still signs in with their classical key, but gets no `approve` with it any more. For that, the ML-DSA rotation key has to be a verification method as well.
+- dauth still takes ECDSA signatures over the bare text, from clients that do not frame yet. That will end. ML-DSA was never accepted like that.
+- `/signin/token` takes a body of up to 16 KiB. The longest signature, of ML-DSA-87, is 6,170 characters.
+
+**To work on dauth:** `Verifier.VerifySignIn` does the above. Three things are left. `approve` for a classical rotation key has to end at the sunset, with the rules of [When the sunset is](#when-the-sunset-is): with an unknown sunset and no earlier value, refuse. Client assertions are ES256 only, and dauth compares the `alg` of the header with that name and not with the kind of the key: it has to be the key's `Algorithm()`. And the bare form of the sign-in has to go once the SDK signs with the context.
+
+### The org host
+
+- Commits are signed by `repo.Sign` and checked by `repo.Verify` and `repo.VerifyLog`, under `did:dimo/repo/v1`. `alg` is part of a commit, and one that is not the algorithm of the org's `#dimo_org` key is refused:
+
+| Error | Text | What it means |
+|---|---|---|
+| `ErrAlgMismatch` | `alg is not the key's algorithm` | From `pkg/didkey`. A commit names another algorithm than the key's, or none. All commits from before this change name none, so those repositories have to be made again. |
+
+- The host asks KMS to sign for its own org keys alone. It computes the hash from the commit that it has just written, and never takes one from a caller.
+- **The openings in `network.dimo.org.vehicleControl` are what a `controlReveal` needs.** Whoever loses them can't change those cars after the sunset, unless the car itself is locked. Back them up as carefully as keys, and take them along when you move a host.
+- Not built: org keys other than P-256 (`KMSSigner` refuses an ML-DSA key today), an export of all openings for an admin, and the check that a car's rotation keys belong to the org that claims to control it. The host doesn't look at a car's rotation keys at all today. A buyer's software should do so right after a transfer, and find exactly the keys that it gave.
+
+### din and signed events
+
+An event's `sourcesignature` and `producersignature` are detached JWS. `provenance.Signer` makes them and `provenance.Verify` checks them. `kid` is `<did>#<verification method>`, and `alg` has to be the algorithm of that key.
+
+`Verify` knows classical keys only so far, and `Signer` P-256 alone. An ML-DSA key fails with `signature does not verify`. So a DID whose events din takes needs a classical verification method for them, also when it is locked. The sunset does not end those signatures. A service that wants to stop taking them has to do that itself.
+
+### An SDK in another language
+
+Go through every case of `did-ops.json` and `pq-ops.json`. A case has the steps in between, to show where yours goes wrong first:
+
+| Field | What it is |
+|---|---|
+| `payloadHex` | The message, which is the JSON without `sig`. The order of the fields is the one below. Map keys are sorted, there is no white space, and `<`, `>` and `&` are escaped as Go does it (`did-ops.json#genesis-services-escaping`). |
+| `framedHex` | The frame, for an ECDSA signature. A case with an ML-DSA one has none, because the library builds it. |
+| `cborHex` | What the CID and the DID are made from. |
+| `cid` | The CID, which the next operation has as `prev`. It does not cover the signature. |
+
+The order is `type`, `network`, `rotationKeys`, `verificationMethods`, `alsoKnownAs`, `services`, `controlCommitment`, `pqCommits`, `pqReveal`, `controlReveal`, `effectiveAt`, `revokeSince`, `prev`, `alg`, `sig`. An empty field is left out, but for `rotationKeys`, `verificationMethods`, `alsoKnownAs`, `services` and `prev`.
+
+- Compare ECDSA signatures by their bytes if yours are deterministic (RFC 6979). ML-DSA signatures differ each time, so verify yours instead.
+- Your ML-DSA library needs a context string, and keys from a 32-byte seed. Test it with the FIPS 204 vectors too.
+- Decode as strictly as the registry: a field that is unknown, in the wrong case or there twice is an error (`pq-ops.json#unknown-field`, `pq-ops.json#wrong-case-field`, `pq-ops.json#duplicate-key`). In Go use `operation.Decode`, because `encoding/json` drops what it doesn't know.
+- `pq-ops.json#alg-missing` has `"alg": ""`. If the field is not there at all, `POST` says `unknown signature algorithm`, but whoever reads a line of the log says `not canonical`, because that line is not the text that the registry would have written.
+- For salts, start with the seed `000102...1f`: salt 0 is `BcSlc3WHo3rdyiGlB_5cLrFCChp6D23tGZrdoPtzGW0`.
+
+### Login and the console
+
+- **Watch the commitments.** Until the sunset, a stolen classical key can replace them, and the owner notices only when the reveal fails. So at each sign-in compare the `pqCommits` of the DID with the openings that the client has (`pqcommit.Opens`), and raise an alarm if one is missing or new.
+- **Say what a recovery key is for.** It protects the identity after the sunset. It does not bring back a lost wallet before that. Whoever has it can take the DID at the sunset, so one that may have leaked has to be replaced before.
+- **Have a key proven before you put it on a DID.** Send 32 random bytes, use each only once, and check the answer of `dimocli pq prove` with `VerifyDomain(didkey.DomainKeyProof, nonce, sig)`. Show the customer the `did:key` that you have, so that they can compare.
+- **A customer signs with their own tool.** Hand them the operation as JSON. When it comes back signed, compare it with what you handed out before you send it on. It may differ in `alg` and `sig` only.
+- Never take a customer's private key, seed or recovery code, and never have them sign a hash.
+
+### Checking the log yourself
+
+Most services should not. Run a mirror ([Running mirrors](#running-mirrors)) and ask it: it checks every signature, every receipt and every rule, and it stops answering when something is wrong. The code that does it is in `did-directory/internal`, so another Go module can't call it.
+
+If you do write a verifier:
+
+- The records are in `GET /export`, and those of one DID in `GET /<did>/log/audit`. A single DID's log can't be checked alone: you need the registry's entries (`GET /registry/entries`) as well, and for a `controlReveal` the controller's log.
+- Get the root keys from DIMO over a channel that you trust. Never take them from the registry that you check.
+- Judge a record by its own `createdAt` and the sunset in force at its `seq`, not by your clock.
+- For an operation, check the receipt first and then the rules. For a registry entry, the rules first and then the receipt. `pq-replay.json#x/entry-rule-and-receipt-bad` shows it.
+- After the first record that fails, take nothing more. Do not skip it.
+
+| Error | Text | What it means |
+|---|---|---|
+| `ErrReceipt` | `invalid receipt` | The receipt is missing or wrong, or `pqSunset` of the line is not the one in force. A `sig` with a second spelling gives this and `ErrNonCanonical` (`pq-ops.json#sig-padding-bits`, `pq-ops.json#sig-crlf`). |
+| `ErrReceiptRevoked` | `the receipt's key was retired before this seq` | |
+| `ErrCreatedAtOrder` | `createdAt is not after the previous record's` | |
+| `ErrCreatedAtFormat` | `createdAt is not in canonical form` | |
+| `ErrCreatedAtFuture` | `createdAt is in the future` | More than five minutes ahead. The only one to wait for: try again later. |
+| `ErrRegistryEntry` | `invalid registry entry` | Wrong root signatures, network, number, `prev`, pin or key. |
+| `ErrSunsetChange` | `a sunset that has passed cannot be loosened` | |
+
+`pq-replay.json#receipt-missing` has `"receipt": ""`. A line without the field is not canonical, as with `alg`.
+
+**Passing `pq-replay.json` is not enough.** A verifier with one of these mistakes passes all of its cases, so write tests of your own for them:
+
+- *Entries:* one of another network is accepted. One that sets the sunset it already has is accepted. `checkpointKey` entries are refused as unknown. One root's two signatures count as two. A change leaves fewer than two roots. A sunset that has not passed yet can't be loosened.
+- *Pins:* `fromN` is ignored. A root signs entries after the `toN` of its pin.
+- *Receipt keys:* any key may sign the receipt of entry 1. An ML-DSA-87 key is refused. One that was named before is accepted again, in an authorization or in a recovery. The last one can be retired. `lastSeq` of a retirement is not compared with the entry's own `seq`. The receipt of the entry that retires a key may be by that key. A recovery is accepted although there are records after its `lastSeq`.
+- *Lines:* `seq` need not rise. The `cid` is not compared with the operation. A line that is not the exact text is accepted.
+
+### Signing with your own KMS
+
+`dimocli` is the tool for somebody who holds their own key. It takes the operation, shows what it would change, computes the hash itself, and has your key sign it. `--kms-key` is a key in your AWS account, and `--key-file` is one in a file. `dimocli <command> -h` has the details.
+
+| Command | What it does |
+|---|---|
+| `pq keygen` | Makes an ML-DSA key in a file. Not needed for KMS. |
+| `pq prove` | Signs a nonce, to show that you have the key. |
+| `pq commit` | Commits a DID to up to 3 keys, and writes the openings to a file. |
+| `pq lock` | Locks a DID to ML-DSA keys. It wants two, and for a car a controller that is locked. |
+| `pq reveal` | After the sunset: takes over a DID with a key that it is committed to. |
+| `pq control-reveal` | After the sunset: changes a car with a key of its controller. |
+| `op sign` | Shows an operation that somebody handed you, and signs exactly that. |
+
+An example. Acme's org is locked to two keys, each in an AWS account of its own, and DIMO has neither. Your role needs `kms:GetPublicKey` and `kms:Sign` on them.
+
+**1. Make the keys:**
+
+```sh
+aws kms create-key --key-spec ML_DSA_65 --key-usage SIGN_VERIFY --description "Acme did:dimo rotation key 1"
+```
+
+**2. Show that you have them.** DIMO sends you a nonce, and you send back what this prints:
+
+```sh
+KEY1=arn:aws:kms:eu-central-1:111122223333:key/1c2d...
+dimocli pq prove --nonce G-llAS3PNhx31XLz2m6UR8VsYtNxbvX2lI_5XaHNAJ0 --kms-key "$KEY1"
+```
+
+**3. Lock the DID.** Whoever has the classical key so far does this once. With that key in dimocli's keystore:
+
+```sh
+dimocli pq lock did:dimo:mzii2gbxxmvdhmusn3clqjsc --kms-key "$KEY1" --kms-key "$KEY2"
+```
+
+**4. From then on you sign every change.** DIMO hands you the operation as a file, `op.json`, without a signature. An operation does not say which DID it is for, so you name yours:
+
+```sh
+export DIRECTORY_URL=https://YOUR-MIRROR
+dimocli op sign --did did:dimo:mzii2gbxxmvdhmusn3clqjsc --kms-key "$KEY1" --out signed.json op.json
+```
+
+```text
+The operation
+  DID        did:dimo:mzii2gbxxmvdhmusn3clqjsc
+  type       plc_operation: an update
+  follows    QmPKeH3neFmbarYvbSvDST2WARJtV63Qgrem2Y7rUwzsH3
+             the DID's latest operation, says the directory
+  signs now  f06c-4f39-cf8c-9e4d-50f7  (ML-DSA-65, did:key:z5FbYyYg...VZGKfASP)
+  class      L (locked), as before
+...
+Services
+  adds     #dimo_org_host  "DimoOrgHost"  "https://orghost.acme.example"
+```
+
+Read it. The rows that begin with `adds`, `removes`, `changes` or `first` are what you agree to. Rows with `keeps` stay as they are. Below them are warnings, if there is something to warn of. If all of it is what you expect, type `yes`. Nothing is sent to the registry. The signed operation is in `signed.json`, and you give it back to DIMO or send it yourself:
+
+```sh
+curl -X POST -H 'Content-Type: application/json' --data-binary @signed.json "$DIRECTORY_URL/did:dimo:mzii2gbxxmvdhmusn3clqjsc"
+```
+
+If `op sign` says that the operation `was made for a state that the DID has left`, somebody changed the DID in the meantime. Have the operation made again.
+
+- **The directory's word is all there is about the latest state.** `op sign` checks every signature that it is shown, but the directory can hold back newer operations. Use a mirror that you trust, or your own. When you ask about a car, it also looks up the controller, so whoever runs the directory can connect the two.
+- Use a terminal with at least 80 columns. In a narrower one the lines break, and a text in an operation could look like a line of dimocli's.
+- `--yes` signs without asking. Read the same output first.
+- `--offline-head <file>` takes the state before from a file, and asks nobody. A reveal can't be signed like that, because whether it is allowed depends on the sunset.
+- `rotate`, `update`, `transfer` and the other commands sign with classical keys. For a locked DID use `op sign`.
+
+### What is not there yet
+
+| What | How it is today | What the design says |
+|---|---|---|
+| Checkpoints (chapter 5) | A mirror can't tell that its upstream holds back the newest records. See [What is not guaranteed yet](#what-is-not-guaranteed-yet). | Checkpoints under `did:dimo/checkpoint/v1`, by a key that a `checkpointKey` entry names. |
+| dauth | `approve` ignores the sunset. Client assertions are ES256 only. | `approve` only for ML-DSA rotation keys from the sunset on. `alg` compared with the key. |
+| Org host | Org keys are P-256. No export of the openings. No check of a car's rotation keys. | `#dimo_org` keys of ML-DSA-65 in KMS, an export for admins, and the check when control is proven. |
+| din, `pkg/provenance` | ES256 and ES256K only. | ML-DSA as a JWS (RFC 9964), with `didkey.Signer`. |
+| SDK in TypeScript (`account-sdk`) | It signs without a context and without `alg`, so the registry refuses its operations. | The contracts above, ML-DSA, and calls to commit, lock and reveal. |
+| Login | No recovery code. | `DIMO-PQ1-` and the Crockford base32 of a 32-byte ML-DSA-65 seed, followed by the first 2 bytes of `SHA-256("did:dimo/recovery/v1" \| seed)`, in groups of 5. |
+| Console | No proof of a key, no commitments, no operations to sign. | As in [Login and the console](#login-and-the-console). |
+
+**When you deploy:** din, vt, dimocli and the other Go clients sign in with the context as soon as they are built with this code, and an older dauth refuses that. So deploy dauth first, or all of them together. A field that a mirror doesn't know halts it. So when an operation or an entry gets a new field: first the mirrors, then the registry, then the clients.
