@@ -35,6 +35,11 @@ func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (
 	return s, nil
 }
 
+// errOldStore is what the operator of a database from before alg reads.
+var errOldStore = errors.New("the commits table holds commits of the format before alg. None of them verifies in this " +
+	"format, and none was changed. Reset the network: the registry, its mirrors and the org host each start again with an " +
+	"empty database, and the orgs register again")
+
 // The schema follows plan §4. The commit's record is kept as the canonical JSON
 // text that was signed, since a signature has to be checked against the bytes it
 // was made over and jsonb does not promise to give those back; record_json is
@@ -78,11 +83,14 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 			committed_by TEXT NOT NULL,
 			approved_by  TEXT[] NOT NULL,
 			committed_at TIMESTAMPTZ NOT NULL,
+			alg          TEXT NOT NULL,
 			sig          TEXT NOT NULL,
 			PRIMARY KEY (org, seq),
 			UNIQUE (org, cid),
 			UNIQUE (org, collection, rkey, rev)
 		);
+		-- A table from before alg: with rows this fails, and is errOldStore.
+		ALTER TABLE commits ADD COLUMN IF NOT EXISTS alg TEXT NOT NULL;
 		CREATE TABLE IF NOT EXISTS heads (
 			org           TEXT NOT NULL,
 			collection    TEXT NOT NULL,
@@ -156,7 +164,10 @@ func (s *PostgresStore) ensureSchema(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('org_host_schema'))`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, query); err != nil {
+	var pgErr *pgconn.PgError
+	if _, err := tx.Exec(ctx, query); errors.As(err, &pgErr) && pgErr.Code == "23502" && pgErr.TableName == "commits" {
+		return errOldStore // not_null_violation: there are rows
+	} else if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -367,9 +378,9 @@ func (s *PostgresStore) AppendAfter(ctx context.Context, expectedHead Head, comm
 			approved = []string{}
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-			c.DID, c.Seq, c.CID, c.Prev, c.Rev, c.Op, c.Collection, c.RKey, record, c.CommittedBy, approved, c.CommittedAt, c.Sig,
+			INSERT INTO commits (org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, alg, sig)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			c.DID, c.Seq, c.CID, c.Prev, c.Rev, c.Op, c.Collection, c.RKey, record, c.CommittedBy, approved, c.CommittedAt, c.Alg, c.Sig,
 		); err != nil {
 			return fmt.Errorf("insert commit: %w", err)
 		}
@@ -743,7 +754,7 @@ func (s *PostgresStore) KeyCommits(ctx context.Context, org, collection, rkey st
 
 func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...any) ([]repo.Committed, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, sig
+		SELECT org, seq, cid, prev, rev, op, collection, rkey, record, committed_by, approved_by, committed_at, alg, sig
 		FROM commits WHERE `+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query commits: %w", err)
@@ -754,7 +765,7 @@ func (s *PostgresStore) queryCommits(ctx context.Context, where string, args ...
 		var c repo.Committed
 		var record *string
 		if err := rows.Scan(&c.DID, &c.Seq, &c.CID, &c.Prev, &c.Rev, &c.Op, &c.Collection, &c.RKey, &record,
-			&c.CommittedBy, &c.ApprovedBy, &c.CommittedAt, &c.Sig); err != nil {
+			&c.CommittedBy, &c.ApprovedBy, &c.CommittedAt, &c.Alg, &c.Sig); err != nil {
 			return nil, fmt.Errorf("scan commit: %w", err)
 		}
 		if record != nil {

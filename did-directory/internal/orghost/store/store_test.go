@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -614,6 +616,48 @@ func TestStore_OrgKeyRef(t *testing.T) {
 			assert.Equal(t, []byte("sealed"), org.KeyEnc)
 			assert.Empty(t, org.KeyRef)
 		})
+	}
+}
+
+// orgKey signs commits for every org with one key held in memory.
+type orgKey struct{ didkey.Signer }
+
+func (k orgKey) SignDomain(ctx context.Context, _, domain string, data []byte) (string, error) {
+	return k.Signer.SignDomain(ctx, domain, data)
+}
+
+func (k orgKey) PublicKey(context.Context, string) (string, error) { return k.DIDKey(), nil }
+
+// A signed commit comes back out of the store with every field its signature and
+// its CID cover, whatever the key's algorithm.
+func TestStore_SignedCommitRoundTrip(t *testing.T) {
+	p256, _ := optest.NewSigner(t)
+	pq, _ := optest.NewPQSigner(t)
+	for name, s := range stores(t) {
+		for _, key := range []didkey.Signer{p256, pq} {
+			t.Run(name+" "+key.Algorithm(), func(t *testing.T) {
+				ctx := context.Background()
+				did := newOrg(t, s)
+				c := commit(did, Head{}, repo.OpCreate, "network.dimo.org.tag", "fleet", `{"name":"<Fleet>"}`, "did:dimo:alice")
+				c.ApprovedBy = []string{"did:dimo:bob"}
+				require.NoError(t, repo.Sign(ctx, orgKey{key}, &c.Commit))
+				var err error
+				c.CID, err = c.Commit.CID()
+				require.NoError(t, err)
+				require.NoError(t, s.AppendAfter(ctx, Head{}, c))
+
+				all, err := s.Commits(ctx, did, 0, 10)
+				require.NoError(t, err)
+				ofKey, err := s.KeyCommits(ctx, did, "network.dimo.org.tag", "fleet")
+				require.NoError(t, err)
+				for _, got := range [][]repo.Committed{all, ofKey} {
+					assert.Equal(t, []repo.Committed{c}, got)
+					cid, err := repo.VerifyNext(did, 0, "", &got[0], repo.SingleKey(key.DIDKey()))
+					require.NoError(t, err)
+					assert.Equal(t, c.CID, cid)
+				}
+			})
+		}
 	}
 }
 

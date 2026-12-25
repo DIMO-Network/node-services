@@ -29,6 +29,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/odrl"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
@@ -663,9 +664,9 @@ func TestSealedKeysSurviveRestart(t *testing.T) {
 	got, err := again.PublicKey(ctx, org)
 	require.NoError(t, err)
 	assert.Equal(t, didKey, got)
-	sig, err := again.Sign(ctx, org, []byte("hello"))
+	sig, err := again.SignDomain(ctx, org, didkey.DomainRepo, []byte("hello"))
 	require.NoError(t, err)
-	require.NoError(t, dimocrypto.VerifyWithDIDKey(didKey, []byte("hello"), sig))
+	require.NoError(t, verifyRepo(didKey, []byte("hello"), sig))
 
 	wrong, err := NewEphemeralSealer()
 	require.NoError(t, err)

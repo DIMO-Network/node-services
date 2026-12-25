@@ -162,10 +162,11 @@ func (k *PublicKey) Verify(data []byte, sig string) error {
 
 // VerifyContext checks a base64url signature over data.
 //
-// For ECDSA keys the signature is r || s over the SHA-256 hash of data, the
-// form SignOperation and repo commits use, and context must be empty. For
-// ML-DSA keys it is the pure (not pre-hashed) FIPS 204 signature bound to
-// context.
+// For ECDSA keys the signature is r || s over the SHA-256 hash of data itself,
+// the form of an ES256 or ES256K JWS, and context must be empty. For ML-DSA keys
+// it is the pure (not pre-hashed) FIPS 204 signature bound to context, and the
+// empty context is the form of an ML-DSA JWS (RFC 9964). Operations, sign-ins and
+// repository commits are none of these: VerifyDomain checks them.
 func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error {
 	if k.mldsa != nil {
 		raw, err := decodeSignature(sig, k.mldsa.Parameters().SignatureSize())

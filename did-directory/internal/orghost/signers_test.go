@@ -7,6 +7,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/stretchr/testify/assert"
@@ -67,11 +68,11 @@ func TestBuildSigners_LocalKeepsKMSForKMSOrgs(t *testing.T) {
 	require.NotNil(t, signers.KMS, "the KMS orgs still need it")
 	assert.Equal(t, 1, calls)
 
-	sig, err := signers.Signer.Sign(t.Context(), "did:dimo:kmsorg", []byte("commit"))
+	sig, err := signers.Signer.SignDomain(t.Context(), "did:dimo:kmsorg", didkey.DomainRepo, []byte("commit"))
 	require.NoError(t, err)
 	want, err := dimocrypto.EncodeDIDKey(&api.key.PublicKey)
 	require.NoError(t, err)
-	require.NoError(t, dimocrypto.VerifyWithDIDKey(want, []byte("commit"), sig))
+	require.NoError(t, verifyRepo(want, []byte("commit"), sig))
 
 	created := len(api.created)
 	_, err = signers.Signer.(Registrar).Register(t.Context(), "did:dimo:neworg", nil)

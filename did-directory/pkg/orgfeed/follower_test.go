@@ -13,6 +13,7 @@ import (
 	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,8 +23,12 @@ const org = "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa"
 
 type keySigner struct{ key *ecdsa.PrivateKey }
 
-func (s keySigner) Sign(_ context.Context, _ string, data []byte) (string, error) {
-	return dimocrypto.SignOperation(s.key, data)
+func (s keySigner) SignDomain(ctx context.Context, _, domain string, data []byte) (string, error) {
+	key, err := didkey.NewECDSASigner(s.key)
+	if err != nil {
+		return "", err
+	}
+	return key.SignDomain(ctx, domain, data)
 }
 
 func (s keySigner) PublicKey(context.Context, string) (string, error) {

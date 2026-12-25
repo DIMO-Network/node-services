@@ -45,6 +45,9 @@ var (
 	ErrNonCanonical = b64url.ErrNonCanonical
 	// ErrUnknownAlg means an algorithm name is none of the Alg constants.
 	ErrUnknownAlg = errors.New("unknown signature algorithm")
+	// ErrAlgMismatch means what was signed names another algorithm than the
+	// key's, or names none.
+	ErrAlgMismatch = errors.New("alg is not the key's algorithm")
 	// ErrBadSignature means a signature has the wrong length for its
 	// algorithm or does not verify.
 	ErrBadSignature = errors.New("invalid signature")

@@ -2,40 +2,29 @@ package repo
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"sort"
 	"testing"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type keySigner struct{ key *ecdsa.PrivateKey }
+// keySigner signs for every org with one key held in memory.
+type keySigner struct{ key didkey.Signer }
 
-func (s keySigner) Sign(_ context.Context, _ string, data []byte) (string, error) {
-	return dimocrypto.SignOperation(s.key, data)
+func (s keySigner) SignDomain(ctx context.Context, _, domain string, data []byte) (string, error) {
+	return s.key.SignDomain(ctx, domain, data)
 }
 
-func (s keySigner) PublicKey(context.Context, string) (string, error) {
-	return dimocrypto.EncodeDIDKey(&s.key.PublicKey)
-}
+func (s keySigner) PublicKey(context.Context, string) (string, error) { return s.key.DIDKey(), nil }
 
-func didKeyOf(t *testing.T, key *ecdsa.PrivateKey) string {
+func newKey(t *testing.T) didkey.Signer {
 	t.Helper()
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
-	return didKey
-}
-
-func newKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+	key, _ := optest.NewSigner(t)
 	return key
 }
 
@@ -99,14 +88,14 @@ func TestTID(t *testing.T) {
 // minutes.
 var logStart = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 
-func signedLog(t *testing.T, key *ecdsa.PrivateKey, did string) []Committed {
+func signedLog(t *testing.T, key didkey.Signer, did string) []Committed {
 	t.Helper()
 	return signedLogKeys(t, did, key, key, key, key, key)
 }
 
 // signedLogKeys is signedLog with commit i signed by keys[i], as an org's log
 // reads across rotations of its #dimo_org key.
-func signedLogKeys(t *testing.T, did string, keys ...*ecdsa.PrivateKey) []Committed {
+func signedLogKeys(t *testing.T, did string, keys ...didkey.Signer) []Committed {
 	t.Helper()
 	ctx := context.Background()
 	now := logStart
@@ -148,7 +137,7 @@ func TestVerifyLog(t *testing.T) {
 	const did = "did:dimo:org"
 	log := signedLog(t, key, did)
 
-	heads, err := VerifyLog(did, log, SingleKey(didKeyOf(t, key)))
+	heads, err := VerifyLog(did, log, SingleKey(key.DIDKey()))
 	require.NoError(t, err)
 	assert.Equal(t, Head{Seq: 3, Live: true}, heads["network.dimo.org.tag/fleet"])
 	assert.Equal(t, Head{Seq: 5, Live: true}, heads["network.dimo.delegation/3jzfcijpj2z2a"])
@@ -159,17 +148,17 @@ func TestVerifyLog(t *testing.T) {
 	require.NoError(t, err)
 	var decoded []Committed
 	require.NoError(t, json.Unmarshal(data, &decoded))
-	_, err = VerifyLog(did, decoded, SingleKey(didKeyOf(t, key)))
+	_, err = VerifyLog(did, decoded, SingleKey(key.DIDKey()))
 	require.NoError(t, err)
 
 	// Another key does not verify it.
-	_, err = VerifyLog(did, log, SingleKey(didKeyOf(t, newKey(t))))
+	_, err = VerifyLog(did, log, SingleKey(newKey(t).DIDKey()))
 	assert.ErrorContains(t, err, "invalid signature")
 
 	tamper := func(name string, f func(l []Committed) []Committed, want string) {
 		t.Run(name, func(t *testing.T) {
 			l := append([]Committed(nil), signedLog(t, key, did)...)
-			_, err := VerifyLog(did, f(l), SingleKey(didKeyOf(t, key)))
+			_, err := VerifyLog(did, f(l), SingleKey(key.DIDKey()))
 			assert.ErrorContains(t, err, want)
 		})
 	}
@@ -211,7 +200,7 @@ func TestVerifyLog(t *testing.T) {
 	}, "not in canonical form")
 
 	// A log for another DID, however well signed, is not this org's.
-	_, err = VerifyLog("did:dimo:other", log, SingleKey(didKeyOf(t, key)))
+	_, err = VerifyLog("did:dimo:other", log, SingleKey(key.DIDKey()))
 	assert.ErrorContains(t, err, "belongs to")
 
 	// Replay contradictions: a create over a live record, an update of a dead one.
@@ -223,19 +212,19 @@ func TestVerifyLog(t *testing.T) {
 		return Committed{Commit: c, CID: cid}
 	}
 	dup := resign(log[0].Commit, log[len(log)-1].CID, 6)
-	_, err = VerifyLog(did, append(append([]Committed(nil), log...), dup), SingleKey(didKeyOf(t, key)))
+	_, err = VerifyLog(did, append(append([]Committed(nil), log...), dup), SingleKey(key.DIDKey()))
 	assert.ErrorContains(t, err, "create over live record")
 
 	upd := log[2].Commit
 	upd.Collection, upd.RKey = "network.dimo.delegation", "3jzfcijpj2z2a"
 	l := append([]Committed(nil), log[:4]...)
 	l = append(l, resign(upd, log[3].CID, 5))
-	_, err = VerifyLog(did, l, SingleKey(didKeyOf(t, key)))
+	_, err = VerifyLog(did, l, SingleKey(key.DIDKey()))
 	assert.ErrorContains(t, err, "which is not live")
 
 	// The head map lists every key touched, tombstoned ones included.
 	l = append([]Committed(nil), log[:4]...)
-	heads, err = VerifyLog(did, l, SingleKey(didKeyOf(t, key)))
+	heads, err = VerifyLog(did, l, SingleKey(key.DIDKey()))
 	require.NoError(t, err)
 	keys := make([]string, 0, len(heads))
 	for k := range heads {
@@ -249,7 +238,8 @@ func TestVerifyLog(t *testing.T) {
 func TestCommitSigningExcludesSig(t *testing.T) {
 	key := newKey(t)
 	c := Commit{DID: "did:dimo:org", Seq: 1, Rev: NewTID(), Op: OpCreate, Collection: "c", RKey: "k",
-		Record: json.RawMessage(`{"a":1}`), CommittedAt: time.Now().UTC().Truncate(time.Microsecond)}
+		Record: json.RawMessage(`{"a":1}`), CommittedAt: time.Now().UTC().Truncate(time.Microsecond),
+		Alg: didkey.AlgES256}
 	before, err := c.SigningBytes()
 	require.NoError(t, err)
 	require.NoError(t, Sign(context.Background(), keySigner{key}, &c))
@@ -257,7 +247,7 @@ func TestCommitSigningExcludesSig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
 	assert.NotContains(t, string(before), `"sig"`)
-	require.NoError(t, Verify(&c, didKeyOf(t, key)))
+	require.NoError(t, Verify(&c, key.DIDKey()))
 
 	// The CID does cover the signature.
 	cid1, _ := c.CID()
