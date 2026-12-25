@@ -212,7 +212,7 @@ func TestOpeningsAreWrittenBeforeSubmitting(t *testing.T) {
 		return true
 	})
 	args := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", path, "--yes"}
-	res := r.refused(args, "on fire", "The openings stay in "+path)
+	res := r.refused(args, "on fire", "They are in "+path)
 	require.NotNil(t, sent)
 	cid, err := did.ComputeCID(sent)
 	require.NoError(t, err)
@@ -828,7 +828,8 @@ func TestASubmissionThatFailsSaysHowToLook(t *testing.T) {
 	lost(car, "pq", "control-reveal", car, "--opening-file", opening, "--key-file", r.pqFile(1), "--yes")
 }
 
-// An answer that says no is clear: nothing was stored, and nobody has to look for it.
+// An answer that judges the operation is clear: nothing was stored, and nobody has to look
+// for it. One that says why the registry takes no writes now is not.
 func TestARefusalSaysThatNothingWasStored(t *testing.T) {
 	r := newRig(t)
 	d := r.person(walletOf(t, 0x11))
@@ -862,9 +863,6 @@ func TestARefusalSaysThatNothingWasStored(t *testing.T) {
 		body   string
 	}{
 		{400, `{"error":"no"}`}, {413, ""}, {422, `{"error":"operation log is full"}`},
-		// The registry stores nothing when it gives one of these reasons.
-		{503, reason(store.ErrClassicalFrozen)}, {503, reason(store.ErrWriteGate)}, {503, reason(store.ErrClockSkew)}, {503, reason(store.ErrReceiptKeyNotInForce)},
-		{503, reason(store.ErrEntriesUnfit)},
 	} {
 		text := run(c.status, c.body)
 		shows(t, text, "nothing was stored", "%d %s", c.status, c.body)
@@ -878,10 +876,14 @@ func TestARefusalSaysThatNothingWasStored(t *testing.T) {
 		{500, `{"error":"failed to store operation"}`}, {502, ""}, {503, ""}, {503, "upstream reset after headers"}, {503, `{"error":"no healthy upstream"}`}, {504, ""}, {408, ""},
 		// Whatever is on the way may have sent it twice, and the first one is the head now.
 		{409, `{"error":"prev CID does not match current head"}`}, {429, `{"error":"rate limit exceeded"}`},
+		// Or the first one is still under way in another process, for which these reasons do
+		// not hold, or no longer.
+		{503, reason(store.ErrClassicalFrozen)}, {503, reason(store.ErrWriteGate)}, {503, reason(store.ErrClockSkew)}, {503, reason(store.ErrReceiptKeyNotInForce)},
+		{503, reason(store.ErrEntriesUnfit)},
 	} {
 		text := run(c.status, c.body)
 		shows(t, text, "may be stored all the same", "%d %s", c.status, c.body)
-		shows(t, text, "delete them only once you have seen that it is not", "%d %s", c.status, c.body)
+		shows(t, text, "Keep them until a later commit or lock of the DID has gone through", "%d %s", c.status, c.body)
 		showsNot(t, text, "nothing was stored", "%d %s", c.status, c.body)
 	}
 }
@@ -940,7 +942,7 @@ func TestPQQuotesNamesOfFiles(t *testing.T) {
 		}
 		return req.Method == http.MethodPost
 	})
-	r.refused(commit, "The openings stay in", signuitest.Shown)
+	r.refused(commit, "They are in", signuitest.Shown)
 	r.onRequest(nil)
 	require.NoError(t, os.Remove(r.path("openings.json")))
 	shown(r.ok(commit...).stdout)

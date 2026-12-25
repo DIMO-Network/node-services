@@ -13,7 +13,6 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/strictjson"
@@ -269,8 +268,9 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	}
 	cid, err := submit(ctx, c, d, op)
 	if err != nil {
-		own := "If the operation is stored, the openings are what opens the commitments: delete them only once you have seen that it is not. " +
-			"The openings stay in"
+		// It can still be stored after a look at the DID, so a look is no reason to delete them.
+		own := "If the operation is stored, now or in a moment, the openings are what opens the commitments. Keep them until a later commit " +
+			"or lock of the DID has gone through. They are in"
 		if saysNo(err) {
 			own = "The openings that were made for it open nothing. They are in"
 		}
@@ -370,12 +370,14 @@ func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) 
 }
 
 // saysNo reports whether err is an answer after which the operation is certainly not
-// stored: a refusal, or one of the reasons for which a registry takes no write.
+// stored: one that judges the operation itself, as every process of the registry would.
 //
-// Any other 5xx can come from what stands between, after the registry has stored it. So can
-// a 408. Something on the way may also have sent the operation twice, and this is the answer
-// to the second one. So a 409 is unclear, since the other head that the DID has by then may be
-// this very operation, and so is a 429, which is given before anybody looks at the DID.
+// A 5xx can come from what stands between, after the registry has stored it. So can a 408.
+// Something on the way may also have sent the operation twice, and this is the answer to the
+// second one. So a 409 is unclear, since the other head that the DID has by then may be this
+// very operation, and so is a 429, which is given before anybody looks at the DID. And so is a
+// 503 with which the registry says that it takes no writes now: that is about one process and
+// one moment, and the first one may still be waiting for its turn in another.
 func saysNo(err error) bool {
 	var answer *client.StatusError
 	if !errors.As(err, &answer) {
@@ -384,11 +386,6 @@ func saysNo(err error) bool {
 	switch answer.Status {
 	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
 		return false
-	case http.StatusServiceUnavailable:
-		var body struct {
-			Error string `json:"error"`
-		}
-		return json.Unmarshal([]byte(answer.Body), &body) == nil && handlers.SaysCannotWrite(body.Error)
 	default:
 		return answer.Status >= 400 && answer.Status < 500
 	}

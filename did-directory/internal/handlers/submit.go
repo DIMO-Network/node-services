@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
@@ -51,9 +50,9 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 	}
 	registry, err := h.store.Registry(ctx)
 	if reason := CannotWrite(err); reason != nil {
-		// That answer says that nothing was stored. The operation may have been sent twice
-		// on the way here, though, and another process may have stored it. So the head comes
-		// first, as it does in AppendAfter.
+		// The operation may have been sent twice on the way here, and another process may
+		// have stored it. A 409 tells the client so, and the 503 would not. So the head
+		// comes first, as it does in AppendAfter.
 		_, head, exists, herr := h.store.Head(ctx, didParam)
 		if herr != nil {
 			h.log.Error().Err(herr).Str("did", didParam).Msg("Failed to read the DID's head")
@@ -124,11 +123,12 @@ func (h *SubmitHandler) Handle(c *fiber.Ctx) error {
 // Each reason for that waits for an operator or a rollout.
 const retryAfterSeconds = "5"
 
-// noWrites are the reasons for which the registry takes no write now, or none of one
-// kind. Nothing is stored then.
+// noWrites are the reasons for which this process takes no write now, or none of one
+// kind. It then stores nothing, and says nothing of what another one does with a copy of
+// the same operation.
 var noWrites = []error{store.ErrWriteGate, store.ErrClassicalFrozen, store.ErrClockSkew, store.ErrReceiptKeyNotInForce, store.ErrEntriesUnfit}
 
-// CannotWrite returns the reason in err for which the registry takes no write
+// CannotWrite returns the reason in err for which this process takes no write
 // now, or this kind of write, and nil if err is something else. An answer shows
 // the reason alone: what err adds to it is for the log.
 func CannotWrite(err error) error {
@@ -138,13 +138,6 @@ func CannotWrite(err error) error {
 		}
 	}
 	return nil
-}
-
-// SaysCannotWrite reports whether text, the error in the body of a 503, is one of
-// CannotWrite's reasons. Then the registry has answered, and stored nothing. A 503 with
-// another text can come from something in between.
-func SaysCannotWrite(text string) bool {
-	return slices.ContainsFunc(noWrites, func(reason error) bool { return reason.Error() == text })
 }
 
 // cannotWrite is the 503 for an operation that is not stored for reason, which came

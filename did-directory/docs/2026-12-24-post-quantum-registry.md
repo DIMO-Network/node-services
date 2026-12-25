@@ -1321,7 +1321,7 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 | 409 | Another operation came first. `expected` is the CID of the latest one at that moment. | If that is the CID of the one that you sent, yours is stored and only the answer was lost. If it is another one, or is missing, read the DID again and decide again, because you may be undoing somebody's change. |
 | 422 | The DID's log is full. Only a tombstone still fits. | |
 | 429 | Too many requests. | Wait as long as `Retry-After` says. |
-| 503 | The registry takes no writes now, or none of this kind. | See the second table below. |
+| 503 | The registry takes no writes now, or none of this kind. This request stored nothing. | See the second table below. It is no final no: a copy of the operation may still be stored. |
 | Any other 5xx, or no answer | It may be stored all the same. | Read the DID before you do anything else. |
 
 **Read the DID before you throw a key or a salt away.** A refusal is about the request that it answers. If you sent the same operation before and got no answer, or if something on the way sent it twice, the first one may be stored. The registry then judges the second by what the first has made of the DID:
@@ -1330,7 +1330,9 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 - A tombstone gets a 400: `DID has been deactivated`.
 - Any other operation gets a 409.
 
-`GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
+A 503 does not judge the operation. It is the answer of one process of the registry at one moment. The first one can still be waiting in another process, and be stored after the second has got its 503. So right after a 503 a look at the DID proves nothing yet. Keep the key and the salt, and send the same operation again later: it is stored once at most, and a 409 whose `expected` is its CID says that it is there.
+
+In every other case `GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
 
 These are refusals with a 400, or a 413 for the last one:
 
@@ -1363,7 +1365,7 @@ These are refusals with a 400, or a 413 for the last one:
 | `ErrControllerNotLocked` | `the controller has no post-quantum rotation keys` | The controller is not L. If it is K, reveal there first. |
 | `ErrOperationTooLarge` | `operation too large` | More than 64 KiB. |
 
-And these come with a 503. Nothing was stored. The same operation can be sent again later, unless it has an `effectiveAt`, as a transfer, a move, a `revoke_since` and the tombstone of a car do. That time has to be within 5 minutes of the registry's clock, so after that make the operation again and sign it again.
+And these come with a 503. The request that got it stored nothing, but [that is no final no](#what-an-error-means): do not throw a key or a salt away for it. The same operation can be sent again later, unless it has an `effectiveAt`, as a transfer, a move, a `revoke_since` and the tombstone of a car do. That time has to be within 5 minutes of the registry's clock, so after that make the operation again and sign it again.
 
 | Error | Text | What it means |
 |---|---|---|

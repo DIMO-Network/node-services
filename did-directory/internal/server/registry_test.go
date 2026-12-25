@@ -1065,6 +1065,48 @@ func TestWritesWhileTheEntriesDoNotFit(t *testing.T) {
 	})
 }
 
+// Such a 503 is about one process. If something on the way sent an operation twice, the
+// first one can be waiting for its DID in a process that is up to date, and is stored after
+// the answer to the second. So no client may take a 503 for a no.
+func TestA503OfOneProcessIsNoAnswerForAnother(t *testing.T) {
+	ctx := context.Background()
+	fx := storetest.New(t)
+	old := fx.Postgres(t)
+	stale := serve(t, old)
+	key, dk := stale.key()
+	alice, head := stale.accept(key, "", person(dk, ""))
+	upToDate := serve(t, outOfDate(t, fx, old, sunset2029))
+
+	conn, err := pgx.Connect(ctx, fx.DSN)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(ctx) }()
+	before, err := conn.Begin(ctx) // another write to the DID
+	require.NoError(t, err)
+	defer func() { _ = before.Rollback(ctx) }()
+	_, err = before.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, alice)
+	require.NoError(t, err)
+
+	op := optest.Sign(t, key, person(dk, head))
+	first := make(chan int)
+	go func() {
+		defer close(first)
+		status, _ := upToDate.submit(alice, op)
+		first <- status
+	}()
+	require.Eventually(t, func() bool {
+		var waits bool
+		err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks w JOIN pg_locks h USING (locktype, database, classid, objid, objsubid)
+			WHERE w.locktype = 'advisory' AND NOT w.granted AND h.granted AND h.pid = pg_backend_pid())`).Scan(&waits)
+		return assert.NoError(t, err) && waits
+	}, 5*time.Second, 5*time.Millisecond)
+
+	status, out := stale.submit(alice, op)
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, map[string]any{"error": unfit}, out)
+	require.NoError(t, before.Rollback(ctx))
+	assert.Equal(t, http.StatusOK, <-first, "and it is stored")
+}
+
 // failingStore cannot read what it says about the registry's state.
 type failingStore struct {
 	store.Store
