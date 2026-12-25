@@ -947,16 +947,36 @@ func (m *Maintainer) cleanup(ctx context.Context, call string) (int, error) {
 // forgetMissingFiles takes the files that aren't in the storage any more off the list of
 // those that wait for their deletion, and returns how many. It does nothing outside of
 // Google's storage. Names are unique (ducklake-<uuid>), so they are compared without
-// their folders. Where the list of the storage has no file at all, the data path is
-// wrong and not empty.
+// their folders. Those that a backfill registered where they were have a whole path, and
+// are looked for there. Where the list of the storage has no file at all, the data path
+// is wrong and not empty.
 func (l *Lake) forgetMissingFiles(ctx context.Context) (int64, error) {
 	if !gcsauth.IsGCSPath(l.dataPath) {
 		return 0, nil
 	}
+	const waiting = "__ducklake_metadata_lake.ducklake_files_scheduled_for_deletion"
+	data := strings.TrimSuffix(l.dataPath, "/") + "/"
+	patterns := []string{sqlString(data + "**")}
+	rows, err := l.db.QueryContext(ctx, "SELECT DISTINCT regexp_replace(path, '[^/]*$', '*') FROM "+waiting+" WHERE NOT path_is_relative")
+	if err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var folder string
+		if err := rows.Scan(&folder); err != nil {
+			return 0, fmt.Errorf("files that are gone already: %w", err)
+		}
+		patterns = append(patterns, sqlString(folder))
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("files that are gone already: %w", err)
+	}
 	res, err := l.db.ExecContext(ctx, fmt.Sprintf(`
-		WITH there AS MATERIALIZED (SELECT parse_filename(file) AS name FROM glob(%s))
-		DELETE FROM __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion
-		WHERE parse_filename(path) NOT IN (SELECT name FROM there) AND EXISTS (SELECT 1 FROM there)`, sqlString(strings.TrimSuffix(l.dataPath, "/")+"/**")))
+		WITH there AS MATERIALIZED (SELECT file, parse_filename(file) AS name FROM glob([%s]))
+		DELETE FROM %s
+		WHERE CASE WHEN path_is_relative THEN parse_filename(path) NOT IN (SELECT name FROM there) ELSE path NOT IN (SELECT file FROM there) END
+			AND EXISTS (SELECT 1 FROM there WHERE starts_with(file, %s))`, strings.Join(patterns, ", "), waiting, sqlString(data)))
 	if err != nil {
 		return 0, fmt.Errorf("files that are gone already: %w", err)
 	}

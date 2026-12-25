@@ -222,8 +222,11 @@ func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
 	proxy.Allow("tok")
 	client := s3test.Client(endpoint)
 	pass := httputil.NewSingleHostReverseProxy(must(url.Parse(proxy.URL)))
-	var complaints atomic.Int32
+	var complaints, refused atomic.Int32
 	remove := func(key string) bool {
+		if key == "history/refused.parquet" && refused.Add(1) == 1 {
+			return false
+		}
 		if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
 			complaints.Add(1)
 			return false
@@ -302,6 +305,15 @@ func TestGCSBearer_CleanupOfAFileThatIsGone(t *testing.T) {
 		if strings.HasSuffix(k, old[0]) {
 			require.True(t, remove(k))
 		}
+	}
+	// Two that a backfill registered where they were, outside of the data path. The first
+	// try deletes one, and the storage refuses the other.
+	for i, name := range []string{"x", "refused"} {
+		_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String("history/" + name + ".parquet"), Body: strings.NewReader("x")})
+		require.NoError(t, err)
+		_, err = lk.DB().ExecContext(ctx, `INSERT INTO __ducklake_metadata_lake.ducklake_files_scheduled_for_deletion (data_file_id, path, path_is_relative, schedule_start)
+			VALUES (?, ?, false, now() - INTERVAL 1 DAY)`, 100000+i, "gs://"+bucket+"/history/"+name+".parquet")
+		require.NoError(t, err)
 	}
 	require.NoError(t, cycle(-1))
 	assert.Positive(t, complaints.Load(), "the storage was asked for the file that is gone")

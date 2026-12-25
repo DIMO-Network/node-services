@@ -120,8 +120,8 @@ turn off again.
 - **Twice in the lake:** events that the restored catalog has already and that are still
   in the WAL get a second raw row, at most 48 hours of them. Compaction doesn't take
   these away. dq leaves them out: of answers and counts by the event's header, and of the
-  decoded tables when it decodes. Its count per event type follows within 15 minutes. Running it a second time is as harmless, and adds a
-  third row.
+  decoded tables when it decodes. Its count per event type follows within 15 minutes.
+  Running it a second time is as harmless, and adds a third row.
 - **Webhooks:** none is called again. The bridge that decodes for vt has a consumer of its
   own, which stays where it is.
 - **Erased cars** stay erased. Their messages were purged from the WAL. A car that was
