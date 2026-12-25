@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS links (
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE links ADD COLUMN IF NOT EXISTS connected_at timestamptz NOT NULL DEFAULT now(); -- tables from before it
 CREATE INDEX IF NOT EXISTS links_node_idx ON links (node_id) WHERE state = 'linked';
 CREATE INDEX IF NOT EXISTS links_controller_idx ON links (controller_did);
 CREATE INDEX IF NOT EXISTS links_owner_idx ON links (owner_address);
@@ -28,7 +27,6 @@ CREATE TABLE IF NOT EXISTS checks (
   owners_ok_at  timestamptz NOT NULL,
   grants_ok_at  timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE checks ADD COLUMN IF NOT EXISTS grants_ok_at timestamptz NOT NULL DEFAULT now(); -- tables from before it
 CREATE TABLE IF NOT EXISTS proofs ( -- DPoP proofs already used, so that no pod takes one twice
   jkt     text NOT NULL,
   jti     text NOT NULL,

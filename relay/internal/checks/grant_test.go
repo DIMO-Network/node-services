@@ -117,10 +117,11 @@ func TestGrantPass_OrgHostLostItsRecords(t *testing.T) {
 			}), "after an hour nothing is sent")
 			assert.Empty(t, without(t, s))
 
-			// What it still holds counts: that one was taken back.
+			// What it still holds counts: one was taken back, and one ran out.
 			w.SetGrants(carOf(3), worldtest.Revoked(controller(3), carOf(3)))
+			w.SetGrants(carOf(4), worldtest.Expired(controller(4), carOf(4)))
 			require.Error(t, GrantPass(t.Context(), s, g, atOnce, day))
-			assert.Equal(t, []uint64{3}, without(t, s))
+			assert.Equal(t, []uint64{3, 4}, without(t, s))
 
 			for n := uint64(1); n <= cars; n++ {
 				w.SetGrants(carOf(n), worldtest.Grant(controller(n), carOf(n)))
@@ -129,6 +130,30 @@ func TestGrantPass_OrgHostLostItsRecords(t *testing.T) {
 			assert.Empty(t, without(t, s))
 		})
 	}
+}
+
+// DIDs can be chosen, so some people's vehicles can all be asked about together. When
+// none of those has a grant, everybody else's data goes on.
+func TestGrantPass_SomeStandTogether(t *testing.T) {
+	w, s := worldtest.New(t), newStore(t)
+	g := newGrants(t, w)
+	const cars = 200
+	var all []string
+	for n := uint64(1); n <= cars; n++ {
+		granted(t, w, s, did("person"+letters(n)), n, n)
+		all = append(all, carOf(n))
+	}
+	slices.Sort(all)
+	for _, car := range all[:cars/2] {
+		w.SetGrants(car)
+	}
+	pass := func() {
+		require.ErrorContains(t, GrantPass(t.Context(), s, g, atOnce, day), "finds no grant for 100,")
+	}
+	assert.True(t, complete(t, s, pass))
+	assert.Empty(t, without(t, s))
+	w.Unread(all[cars-1], true)
+	assert.False(t, complete(t, s, pass), "it is sure of less than half")
 }
 
 // A fleet with most of the vehicles ends its permission, and somebody else ends theirs

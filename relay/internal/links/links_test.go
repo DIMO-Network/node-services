@@ -259,26 +259,6 @@ func TestStore_ConnectWithoutAGrantStartsFromNow(t *testing.T) {
 	assert.Equal(t, again.Since(), connect(t, s, link(1, "a")).Since(), "that is over")
 }
 
-// A database from before connected_at and grants_ok_at.
-func TestOpen_AddsColumns(t *testing.T) {
-	url := pgtest.URL(t)
-	s := open(t, url, Limits{PerNode: 1, Total: 1})
-	l := connect(t, s, link(1, "a"))
-	require.NoError(t, s.StartFeed(t.Context(), 7))
-	_, err := s.pool.Exec(t.Context(), `ALTER TABLE links DROP COLUMN connected_at; ALTER TABLE checks DROP COLUMN grants_ok_at`)
-	require.NoError(t, err)
-	s = open(t, url, Limits{PerNode: 1, Total: 1})
-	got, ok := get(t, s, 1)
-	require.True(t, ok)
-	assert.Equal(t, l.Since(), got.Since())
-	assert.False(t, got.ConnectedAt.IsZero())
-	c, ok, err := s.Checks(t.Context())
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.EqualValues(t, 7, c.FeedSeq)
-	assert.Less(t, c.GrantAge, time.Minute)
-}
-
 // When a vehicle last sent is about the node it sends to now.
 func TestStore_LastSentIsThisNodes(t *testing.T) {
 	s := newStore(t)

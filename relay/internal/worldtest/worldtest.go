@@ -234,6 +234,14 @@ func Revoked(from, vehicle string) map[string]any {
 	return e
 }
 
+// Expired is Grant once its time is over.
+func Expired(from, vehicle string) map[string]any {
+	e := Grant(from, vehicle)
+	delete(e, "coverage")
+	e["refused"] = "not_valid"
+	return e
+}
+
 // Unread makes the org host fail for vehicle alone, or answer again.
 func (w *World) Unread(vehicle string, v bool) {
 	w.mu.Lock()

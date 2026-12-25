@@ -72,9 +72,9 @@ func (d inbound) gives(controller, vehicle string) bool {
 // said is what the org host says about a vehicle.
 type said struct {
 	given bool
-	// revoked is whether it holds a grant of the controller's that was taken back.
-	// One that lost its records can't say that.
-	revoked bool
+	// over is whether it holds a grant of the controller's that was taken back, or whose
+	// time is over. One that lost its records can't say that.
+	over bool
 }
 
 // Given is whether controller granted the relay telemetry:write over vehicle and
@@ -149,7 +149,7 @@ func scan(dec *json.Decoder, controller, vehicle string) (s said, err error) {
 				return said{given: true}, nil
 			}
 			repo, _, _, err := delegation.ParseURI(d.URI)
-			s.revoked = s.revoked || err == nil && repo == controller && d.Refused == "revoked"
+			s.over = s.over || err == nil && repo == controller && (d.Refused == "revoked" || d.Refused == "not_valid")
 		}
 		_, err = dec.Token() // the list's end: without it the answer was cut short
 		return s, err
@@ -175,15 +175,16 @@ const askTime = 10 * time.Second
 // to every, and writes down which has none: the node is its customer's machine, and
 // may take events without asking. Without a grant for limit a link is stopped.
 //
-// What can't be asked says nothing, and is asked again in the next pass. The pass is
-// complete all the same when most answered: a vehicle with records that the org host
-// can't read must not stop all the others.
+// What can't be asked says nothing, and is asked again in the next pass.
 //
 // Grants are taken back one by one, or by one fleet. When the org host finds none for
 // over half of the vehicles it was asked about together, and ten or more (doubtful),
-// it may have lost its records. Then none of those is stopped, and the pass is not
-// complete. Two things clear the doubt: it holds the grant and says that it was
-// revoked, or most vehicles of all other controllers still have theirs.
+// it may have lost its records. Then none of those is stopped. Two things clear the
+// doubt: it holds the grant and says that it is over, or most vehicles of all other
+// controllers still have theirs.
+//
+// The pass is complete all the same when it is sure of half of all vehicles or more:
+// what a few drivers write, or no longer write, must not stop all the others.
 func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time.Duration) error {
 	c, _, err := s.Checks(ctx)
 	if err != nil {
@@ -239,7 +240,7 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 			case words[n].given && l.RefusedSince != nil:
 				err = s.GrantFound(ctx, l)
 			case words[n].given:
-			case words[n].revoked || believed(l.Controller):
+			case words[n].over || believed(l.Controller):
 				err = s.GrantMissing(ctx, l, limit)
 			default:
 				doubted++
@@ -249,13 +250,13 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 			}
 		}
 	}
-	if doubted > 0 {
-		return fmt.Errorf("grant pass: of %d vehicles the org host finds no grant for %d, too many at once; none of those is stopped", len(linked), doubted)
-	}
-	if 2*failed <= len(linked) {
+	if 2*(failed+doubted) <= len(linked) {
 		if err := s.GrantsOK(ctx); err != nil {
 			return err
 		}
+	}
+	if doubted > 0 {
+		return fmt.Errorf("grant pass: of %d vehicles the org host finds no grant for %d, too many at once; none of those is stopped", len(linked), doubted)
 	}
 	if failed > 0 {
 		return fmt.Errorf("grant pass: no answer about %d of %d vehicles, the first: %w", failed, len(linked), first)
@@ -264,13 +265,13 @@ func GrantPass(ctx context.Context, s *links.Store, g *Grants, every, limit time
 }
 
 // believe is of which controllers' vehicles the org host is believed when it finds no
-// grant. Those that had none before, or that it says were revoked, don't count.
+// grant. Those that had none before, or whose grant it says is over, don't count.
 func believe(asked []links.Link, words []said, errs []error) func(controller string) bool {
 	yes, no := map[string]int{}, map[string]int{}
 	allYes, allNo := 0, 0
 	for n, l := range asked {
 		switch {
-		case errs[n] != nil || l.RefusedSince != nil || words[n].revoked:
+		case errs[n] != nil || l.RefusedSince != nil || words[n].over:
 		case words[n].given:
 			yes[l.Controller]++
 			allYes++
