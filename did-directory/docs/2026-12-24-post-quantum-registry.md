@@ -697,7 +697,7 @@ ENTRY  SEQ  CREATED AT                   KIND        HASH                       
 
 **What it means.** Somebody has one of the root keys and can run `registry apply` with the registry's database. They authorized a receipt key of their own and retired yours. [Rotating the receipt key](#rotating-the-receipt-key) cannot help: every ordinary entry needs a receipt by the key in force, and that is the thief's. A `receiptRecovery` does not need one. It takes both roots, and the thief has one.
 
-If one of the entries is a sunset that has passed, that part is permanent. Tell the registry's owner, and go on.
+If one of the entries is a sunset that has passed, that part is permanent. Tell the registry's owner, the person at DIMO who decides about the sunset, and go on.
 
 **1. Close the way in.** Take away the rights to the chart, to the Job and to the namespace from everybody who does not need them tonight. Delete every pod and Job that nobody recognises: one that is left picks up the new password when it restarts. Then change the password of the database, and end the connections that are open, which a new password does not do. Put the new one into the registry's secret and restart its pods: they start, and still take no writes. **From this restart until the end of step 3 nobody can read either.** A pod that starts while writes are refused does not become ready, and the mirrors refuse reads soon after. Shutting the thief out is worth that, so do not wait. But call the holders of both roots before you do it. As long as the thief can write to the database, one more record of theirs makes each recovery void. The thief's first entry has a receipt by your key, so they had the use of it: do step 1 of [A stolen receipt key](#a-stolen-receipt-key), too, before you make a new one.
 
@@ -824,7 +824,7 @@ If the command fails, it says that the registry may not be frozen. Run it again:
 {"classicalFrozen":true,"entryN":3,"network":"local","pqSunset":null,"seq":5,"status":"ok"}
 ```
 
-**3. Wake up** the person who decides about the sunset, and whoever holds a root key. The rest can wait for them.
+**3. Wake up** the registry's owner, who decides about the sunset, and whoever holds a root key. The rest can wait for them.
 
 To see later whether and why a registry is frozen, use `registry status`. To lift a false alarm:
 
@@ -1240,12 +1240,14 @@ To sign, take a `didkey.Signer`: `NewECDSASigner` (P-256), `NewSecp256k1Signer`,
 **If a signature in Turnkey needs an approval,** the person who approves sees the payload there, and hex says nothing to them. So the tool that asks for the signature has to show them the rest, as dimocli does: the context, the text, and the payload to compare with the one in Turnkey. To read a payload without that tool: it is a zero byte, the length of the context, the context and then the text, so this shows it:
 
 ```sh
-printf %s "$PAYLOAD" | xxd -r -p | cat -v
+printf %s "$PAYLOAD" | xxd -r -p | LC_ALL=C cat -v | tr -s ' '
 ```
 
 ```text
 ^@^Ndid:dimo/op/v1{"type":"plc_operation","rotationKeys":[...
 ```
+
+The payload has to begin on the very first row, with `^@` as here. What looks like a beginning further down is a text that somebody put into the operation. Leave no part of the command out: without `LC_ALL=C` and `tr`, such a text can push the real beginning off the screen.
 
 **Never sign a hash that somebody hands you, and never ask anybody to sign one.** Nobody can tell from a digest or a μ which operation it stands for. The tool that shows the operation to a person must be the one that computes the hash from it. So a service hands out operations, and its API has no field for a hash.
 
@@ -1363,7 +1365,7 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 | 422 | The DID's log is full. Only a tombstone still fits. | |
 | 429 | Too many requests. | Wait as long as `Retry-After` says. |
 | 503 | The registry takes no writes now, or none of this kind. This request stored nothing. | See the second table below. It is no final no: a copy of the operation may still be stored. |
-| Any other 5xx, or no answer | It may be stored all the same. | Read the DID before you do anything else. |
+| Any other 5xx, a 408, or no answer | It may be stored all the same, or be stored in a moment. | Do not take it for a no: see below. |
 
 **Read the DID before you throw a key or a salt away.** A refusal is about the request that it answers. If you sent the same operation before and got no answer, or if something on the way sent it twice, the first one may be stored. The registry then judges the second by what the first has made of the DID:
 
@@ -1371,9 +1373,9 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 - A tombstone gets a 400: `DID has been deactivated`.
 - Any other operation gets a 409.
 
-A 503 does not judge the operation. It is the answer of one process of the registry at one moment. The first one can still be waiting in another process, and be stored after the second has got its 503. So right after a 503 a look at the DID proves nothing yet. Keep the key and the salt, and send the same operation again later: it is stored once at most, and a 409 whose `expected` is its CID, or one of the two 400s above, says that it is there.
+**A 503, a 502, a 504 and any other 5xx, a 408, a 429 and a timeout leave it open.** None of them judges the operation. A 503 of the registry, for example, is the answer of one process at one moment, and the first request can still be waiting in another. So the operation can be stored after you have looked at the DID, and a look that does not show it proves nothing. Keep the key and the salt, and send the same operation again later: it is stored once at most, and a 409 whose `expected` is its CID, or one of the two 400s above, says that it is there.
 
-In every other case `GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
+After a 400 or a 409, `GET /<did>/data` with `Cache-Control: no-cache` settles it. If the DID exists, `cid` there is its latest operation. A 404 means that there is no such DID, and a 410 that it was deactivated.
 
 These are refusals with a 400, or a 413 for the last one:
 
@@ -1593,7 +1595,7 @@ KEY2=arn:aws:kms:eu-central-1:444455556666:key/9e8f...
 dimocli pq prove --nonce G-llAS3PNhx31XLz2m6UR8VsYtNxbvX2lI_5XaHNAJ0 --kms-key "$KEY1"
 ```
 
-**3. Lock the DID.** Whoever has the classical key so far does this once. Here it is in dimocli's keystore. The `--turnkey` flags, which `-h` lists, are for one in Turnkey. If an approval is needed there, dimocli prints what the approver has to see, and exits with 3.
+**3. Lock the DID.** Whoever has the classical key so far does this once. Here it is in dimocli's keystore. The `--turnkey` flags, which `-h` lists, are for one in Turnkey. If an approval is needed there, dimocli prints what the approver has to see, and exits with 3. It does not pick up a signature that is approved later, and a second run makes a new request that needs an approval of its own, so a key in Turnkey that needs an approval cannot lock a DID with dimocli today.
 
 ```sh
 export DIRECTORY_URL=https://THE-REGISTRY
