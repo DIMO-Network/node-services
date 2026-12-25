@@ -172,6 +172,26 @@ psql "$DATABASE_URL" -c 'DROP TABLE IF EXISTS operations, registry_entries, regi
 
 A mirror without a database (`ALLOW_MEMORY_STORE`) holds nothing after a restart, so for it a restart is all of this.
 
+### din's place in the log
+
+When the owner of a car deletes it for good (a *hard delete*), din erases what it has stored of that car. It learns of it from the registry's log, and it keeps the seq up to which it has read in the database of its catalog. After a reset or a restore that seq belongs to a log that is gone. din would go on from there, and miss every hard delete in the new log up to that seq. It says nothing about it, and once the new log is longer than the old one was, nothing shows it any more. So both procedures have a step in which you make din read the log from its start.
+
+Stop **every** process of din first, `din maintain` included: that is the one that reads the log, and it would write its old place back. Then, with the database of din's catalog:
+
+```sh
+psql "$DUCKLAKE_CATALOG_DSN" -c 'DELETE FROM din_erase_cursor'
+```
+
+```text
+DELETE 1
+```
+
+- `DELETE 0` is all right too: din had no place yet. If it says that `din_erase_cursor` does not exist, this din erases nothing (`ERASE_DIRECTORY_URL` is not set), and there is nothing to do.
+- **Leave `din_erasures` alone.** It holds the deletes that din has recorded. din skips those when it reads them again, and goes on with the ones that it has not finished.
+- Start din again only when the directory in its `ERASE_DIRECTORY_URL` has the new log. From a mirror that still has the old one it would take its old place again.
+- A din whose catalog is a file has the table in the DuckDB file next to it, `$DUCKLAKE_CATALOG_DSN.progress.db`.
+- Every din that follows this registry needs this, those of other operators too. Tell them.
+
 ### Practice first
 
 Every procedure here can be tried on a registry of your own. You need a Postgres database and the program:
@@ -922,7 +942,7 @@ If the old one cannot be read, or only a part of it, no list is complete: a dama
 psql "$DATABASE_URL" -Atc 'SELECT max(created_at) FROM operations WHERE seq <= 3'
 ```
 
-Keep the answers for step 13. Now put the `DATABASE_URL` of the database that you chose into the registry's secret.
+Keep the answers for step 14. Now put the `DATABASE_URL` of the database that you chose into the registry's secret.
 
 - *A backup:* nothing else changes.
 - *A mirror's:* first stop that mirror for good, because a database has one owner. The registry keeps its own list, pins and receipt key, and has no `UPSTREAM_URL`. The mirror needs a new, empty database before you start it again.
@@ -1002,7 +1022,13 @@ The jump should be about as many records as the backup lost. If it is far more, 
 
 **12. Now the mirrors.** Restart each one that halted. One that holds nothing but what the registry has goes on by itself. That is every other mirror after a promotion of the one that was furthest. One that holds a record that the registry lacks does not. Its log says `the upstream's head seq N is below the M that it has shown`, and after `MIRROR_MAX_LAG` it halts again. Or, if the registry's log is longer by now, it halts with `the upstream has another record at seq N`, or stays `"stale": true` with `the upstream shows no record at seq N`. If the old database could not be read, or was damaged, run the first query of step 4 on this mirror's. Then [empty it](#emptying-a-database) and start it again.
 
-**13. Tell the owners.** The lost records are gone. The owners of the DIDs that you found have to submit again what they changed. If the old database could not be read, or was damaged, you may not have found them all: announce the time from the last record that you kept until the loss, and that every change made in it has to be checked.
+**13. Then din.** Its place in the log is that of the log before the loss, so it would silently miss the hard deletes that come next ([why](#dins-place-in-the-log)). When the mirrors are right, stop every process of din, `din maintain` included, run this, and start din again:
+
+```sh
+psql "$DUCKLAKE_CATALOG_DSN" -c 'DELETE FROM din_erase_cursor'
+```
+
+**14. Tell the owners.** The lost records are gone. The owners of the DIDs that you found have to submit again what they changed. If the old database could not be read, or was damaged, you may not have found them all: announce the time from the last record that you kept until the loss, and that every change made in it has to be checked.
 
 ### If the old receipt key is gone
 
@@ -1058,7 +1084,7 @@ If **both** clocks were ahead, records with a future time got into the log. The 
 - Transfers and moves are refused with a 400 that says that `effectiveAt` is wrong. Nothing is wrong with the operation: it was signed at the real time, and the log is more than five minutes ahead of it. Wait, or tell the owner to try again later.
 - Mirrors pause at the first record that is more than five minutes ahead of their own clock, and refuse reads. They go on by themselves when that time comes.
 
-If the log runs ahead by hours, you can restore the database to the moment **before the first bad record**. That gives up every write that the registry accepted from that record on, maybe hours of them. Follow [When the database is lost](#when-the-database-is-lost), steps 1, 2 and 4 to 13. Promoting a mirror gains nothing here. **In step 4, ask the old database.** It is intact, and only it can tell you whose changes are lost: a mirror that paused never took them. For the same reason such a mirror need not be emptied.
+If the log runs ahead by hours, you can restore the database to the moment **before the first bad record**. That gives up every write that the registry accepted from that record on, maybe hours of them. Follow [When the database is lost](#when-the-database-is-lost), steps 1, 2 and 4 to 14. Promoting a mirror gains nothing here. **In step 4, ask the old database.** It is intact, and only it can tell you whose changes are lost: a mirror that paused never took them. For the same reason such a mirror need not be emptied.
 
 ## Resetting a network
 
@@ -1075,13 +1101,17 @@ A network has to be reset when its log is from before this format, and it can be
 
 **3. Stop everything**: the registry, **every mirror**, the org host, dauth and din. Turn off auto-sync, scale to 0, and wait until all pods are gone. What still runs undoes the next step: a mirror copies the old log back into its database within seconds, and a registry of the old version that takes one more write leaves a record that keeps the new version from starting. Tell everybody else who runs a mirror of this network to stop it, too.
 
-**4. Empty** the databases of the registry and of every mirror ([Emptying a database](#emptying-a-database), step 3), the org host's repositories, and the test data in dq that belongs to DIDs.
+**4. Empty** the databases of the registry and of every mirror ([Emptying a database](#emptying-a-database), step 3), the org host's repositories, and the test data in dq that belongs to DIDs. Then take din's place in the old log away, or it silently misses hard deletes in the new one ([why](#dins-place-in-the-log)):
+
+```sh
+psql "$DUCKLAKE_CATALOG_DSN" -c 'DELETE FROM din_erase_cursor'
+```
 
 **5. Deploy all of it at once.** The Job stores entry 1, and the pods start.
 
 **6. Check** `/health` of the registry: `entryN` is 1, and `network` is right. On every mirror, `mirror.seq` is the registry's `seq` and there is no `halted`. Then create a DID, and read it on a mirror. Turn auto-sync on again.
 
-If you forget one: a mirror or registry whose database still has the old log does not start, and says `the stored registry entries do not fit this process's settings`, or, with a database of the old format, that it `holds records of the format before receipts`. A mirror that nobody stopped halts with `the upstream's head seq ... has been below` or `the upstream has another record at seq N`. In each case do steps 3 to 5 for that one.
+If you forget one: a mirror or registry whose database still has the old log does not start, and says `the stored registry entries do not fit this process's settings`, or, with a database of the old format, that it `holds records of the format before receipts`. A mirror that nobody stopped halts with `the upstream's head seq ... has been below` or `the upstream has another record at seq N`. In each case do steps 3 to 5 for that one. Only din says nothing when its place was forgotten. If you are not sure, stop it and do that part of step 4 again: it costs no more than reading the log once more.
 
 **Order of later upgrades.** Once a network has started, changes that add something to the format are deployed to the mirrors first, then to the registry, then to clients. An old mirror that meets a field that it does not know halts. That is on purpose.
 
