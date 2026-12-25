@@ -124,19 +124,24 @@ func stored(org string, st *store.Stored) (*delegation.Stored, error) {
 	return out, nil
 }
 
+// errNoRecord is store.ErrNotFound for who asked for that record, and for a grant that
+// names it as its basis a refusal: such a grant is worth nothing. Were it an error, a
+// question about everybody's holds couldn't be answered for one worthless claim.
+var errNoRecord = fmt.Errorf("%w: %w", delegation.ErrInvalidRecord, store.ErrNotFound)
+
 // Record implements delegation.Resolver. A URI nothing was ever committed
-// under, or in a repository this host does not serve, is store.ErrNotFound.
+// under, or in a repository this host does not serve, is errNoRecord.
 func (r *Resolver) Record(ctx context.Context, uri string) (*delegation.Stored, error) {
 	org, collection, rkey, err := delegation.ParseURI(uri)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", store.ErrNotFound, err)
+		return nil, fmt.Errorf("%w: %v", errNoRecord, err)
 	}
 	if collection != delegation.CollectionDelegation && collection != delegation.CollectionRole {
-		return nil, fmt.Errorf("%w: %s is not a delegation or role", store.ErrNotFound, uri)
+		return nil, fmt.Errorf("%w: %s is not a delegation or role", errNoRecord, uri)
 	}
 	st, err := r.Store.Current(ctx, org, collection, rkey)
 	if store.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s", store.ErrNotFound, uri)
+		return nil, fmt.Errorf("%w: %s", errNoRecord, uri)
 	}
 	if err != nil {
 		return nil, resolveErr(err)

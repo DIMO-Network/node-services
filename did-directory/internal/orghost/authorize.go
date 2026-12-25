@@ -280,8 +280,8 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 			done()
 		}
 	}()
-	take := func(of *turns, aside func()) error {
-		done, ok := of.take(ctx, who, aside)
+	take := func(of *turns) error {
+		done, ok := of.take(ctx, who)
 		switch {
 		case ok:
 			taken = append(taken, done)
@@ -295,16 +295,10 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 		// busy would stop the issuer's questions for others as well.
 		return fmt.Errorf("%w: more questions about one caller than are answered at once", ErrResolve)
 	}
-	if err := take(s.turns, nil); err != nil {
+	if err := take(s.turns); err != nil {
 		return s.refuse(c, log, req.URI, err)
 	}
-	store.SetPace(ctx, &store.Pace{Statements: ordinaryStatements, Bytes: ordinaryBytes, Turn: func() error {
-		// The asker's ordinary questions have the turn it had.
-		return take(s.costly, func() {
-			taken[0]()
-			taken = nil
-		})
-	}})
+	store.SetPace(ctx, &store.Pace{Statements: ordinaryStatements, Bytes: ordinaryBytes, Turn: func() error { return take(s.costly) }})
 
 	at := s.repo.now()
 	cov, witness, err := s.answer(ctx, req, at)

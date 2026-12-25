@@ -18,20 +18,20 @@ import (
 
 func TestTurns(t *testing.T) {
 	ts := newTurns(2, 50*time.Millisecond)
-	first, ok := ts.take(t.Context(), "a", nil)
+	first, ok := ts.take(t.Context(), "a")
 	require.True(t, ok)
-	second, ok := ts.take(t.Context(), "a", nil)
+	second, ok := ts.take(t.Context(), "a")
 	require.True(t, ok)
-	other, ok := ts.take(t.Context(), "b", nil)
+	other, ok := ts.take(t.Context(), "b")
 	require.True(t, ok, "another asker doesn't wait")
 	began := time.Now()
-	_, ok = ts.take(t.Context(), "a", nil)
+	_, ok = ts.take(t.Context(), "a")
 	assert.False(t, ok)
 	assert.GreaterOrEqual(t, time.Since(began), ts.wait)
 
 	ts.wait = time.Minute
 	got := make(chan func())
-	go func() { done, _ := ts.take(t.Context(), "a", nil); got <- done }()
+	go func() { done, _ := ts.take(t.Context(), "a"); got <- done }()
 	first()
 	third := <-got
 	second()
@@ -45,7 +45,7 @@ func TestTurns(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 200 {
 		wg.Go(func() {
-			done, ok := ts.take(t.Context(), "a", nil)
+			done, ok := ts.take(t.Context(), "a")
 			if !ok {
 				return
 			}
@@ -66,10 +66,10 @@ func TestTurns(t *testing.T) {
 	// However many ask, so many are kept.
 	ts.most = 3
 	for _, who := range []string{"a", "b", "c"} {
-		_, ok := ts.take(t.Context(), who, nil)
+		_, ok := ts.take(t.Context(), who)
 		require.True(t, ok)
 	}
-	_, ok = ts.take(t.Context(), "d", nil)
+	_, ok = ts.take(t.Context(), "d")
 	assert.False(t, ok)
 	assert.Len(t, ts.askers, 3)
 	assert.Equal(t, DefaultAuthorizeConcurrency, newTurns(0, 0).each)
@@ -195,55 +195,4 @@ func TestAuthorize_ANodeIsOneAsker(t *testing.T) {
 	assert.Equal(t, 1, said, "once a minute")
 	close(ctl.may)
 	wg.Wait()
-}
-
-// Some step aside before they wait. More of them wait as they are, and step aside when
-// their turn comes.
-func TestTurns_Aside(t *testing.T) {
-	ts := newTurns(1, time.Minute)
-	waits := func() int {
-		ts.mu.Lock()
-		defer ts.mu.Unlock()
-		return ts.askers["a"].n
-	}
-	var aside atomic.Int64
-	take := func(ctx context.Context, who string) (func(), bool) {
-		return ts.take(ctx, who, func() { aside.Add(1) })
-	}
-	done, ok := take(t.Context(), "a")
-	require.True(t, ok)
-	assert.Equal(t, int64(1), aside.Load(), "it needn't wait")
-	ctx, leave := context.WithCancel(t.Context())
-	waiting := func(ctx context.Context, n int, want bool) *sync.WaitGroup {
-		wg := &sync.WaitGroup{}
-		was := waits()
-		for range n {
-			wg.Go(func() {
-				d, ok := take(ctx, "a")
-				if assert.Equal(t, want, ok) && ok {
-					d()
-				}
-			})
-		}
-		require.Eventually(t, func() bool { return waits() == was+n }, 10*time.Second, time.Millisecond)
-		return wg
-	}
-	some := waiting(ctx, costlyWaiting, false)
-	assert.Eventually(t, func() bool { return aside.Load() == 1+costlyWaiting }, 10*time.Second, time.Millisecond)
-	more := waiting(t.Context(), 2, true)
-	time.Sleep(20 * time.Millisecond)
-	assert.Equal(t, int64(1+costlyWaiting), aside.Load(), "no more than that")
-	other, ok := take(t.Context(), "b")
-	require.True(t, ok)
-	other()
-	leave()
-	some.Wait()
-	next := waiting(t.Context(), 1, true)
-	assert.Eventually(t, func() bool { return aside.Load() == 3+costlyWaiting }, 10*time.Second, time.Millisecond, "there is room again")
-	done()
-	more.Wait()
-	next.Wait()
-	assert.Equal(t, int64(5+costlyWaiting), aside.Load(), "each once, with its turn")
-	assert.Empty(t, ts.askers)
-	assert.Zero(t, ts.all)
 }
