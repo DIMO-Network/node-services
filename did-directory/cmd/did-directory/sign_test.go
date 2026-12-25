@@ -345,8 +345,8 @@ func TestSignShowsNothingRaw(t *testing.T) {
 	c := newCLI(t)
 	key := seeded(t, mldsa.MLDSA87(), 0x44).DIDKey()
 	half := decodeSigned(t, c.ok(c.signArgs("--kind", "rootKey", "--key", key)...).stdout)
-	odd := signuitest.Hostile
-	for name, edit := range map[string]func(e *did.SignedEntry){
+	var odd string
+	fields := map[string]func(e *did.SignedEntry){
 		"kind":      func(e *did.SignedEntry) { e.Entry.Kind = odd },
 		"network":   func(e *did.SignedEntry) { e.Entry.Network = odd },
 		"prev":      func(e *did.SignedEntry) { e.Entry.Prev = odd },
@@ -358,13 +358,16 @@ func TestSignShowsNothingRaw(t *testing.T) {
 			last := int64(1)
 			e.Entry.Kind, e.Entry.Value, e.Entry.LastSeq = did.KindReceiptRecovery, &odd, &last
 		},
-	} {
+	}
+	for name, edit := range fields {
 		t.Run(name, func(t *testing.T) {
-			e := did.SignedEntry{Entry: half.Entry, Sigs: slices.Clone(half.Sigs)}
-			edit(&e)
-			c.refused("registry sign: ", c.cosignArgs(c.file(string(marshal(t, e))))...)
-			list := c.file(string(marshal(t, append(c.entries(), e))))
-			c.refused("registry sign: ", "sign", "--entries", list, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future)
+			for _, odd = range []string{signuitest.Hostile, signuitest.Flood} {
+				e := did.SignedEntry{Entry: half.Entry, Sigs: slices.Clone(half.Sigs)}
+				edit(&e)
+				c.refused("registry sign: ", c.cosignArgs(c.file(string(marshal(t, e))))...)
+				list := c.file(string(marshal(t, append(c.entries(), e))))
+				c.refused("registry sign: ", "sign", "--entries", list, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future)
+			}
 		})
 	}
 	c.refused(signuitest.Shown, c.cosignArgs(c.file(string(marshal(t, map[string]any{"entry": map[string]any{signuitest.Hostile: 1}}))))...)
@@ -379,7 +382,7 @@ func TestSignShowsNothingRaw(t *testing.T) {
 	c.refused(signuitest.Shown+"\" does not hold one signed entry", c.cosignArgs(path)...)
 	require.NoError(t, os.WriteFile(path, raw, 0o600))
 	shown := c.ok("sign", "--entries", path, "--seed-file", c.path("root-1.seed"), "--yes", "--kind", "pqSunset", "--value", future).stderr
-	assert.Contains(t, shown, signuitest.Shown)
+	assert.Contains(t, signuitest.Squeeze(shown), signuitest.Squeeze(signuitest.Shown))
 	c.refused(signuitest.Shown, "sign", "--entries", c.path("entries.json"), "--kms-key", signuitest.Hostile, "--yes", "--kind", "pqSunset", "--value", future)
 }
 
@@ -417,9 +420,12 @@ func TestSignOnProd(t *testing.T) {
 	for _, region := range c.kms.regions {
 		assert.Equal(t, "eu-west-3", region)
 	}
+	signed := c.kms.signed
 	c.kms.signErr = errors.New(signuitest.Hostile)
 	c.refused(signuitest.Shown, append(args, "--kms-key", arn1)...)
-	c.kms.signErr, c.kms.signed = nil, c.kms.signed-1
+	c.kms.signErr = errors.New(signuitest.Flood)
+	c.refused("(cut: the first 600 of 7", append(args, "--kms-key", arn1)...)
+	c.kms.signErr, c.kms.signed = nil, signed
 	c.refused("ML-DSA-87", append(args, "--kms-key", "arn:receipt")...)
 	c.refused("NotFound", append(args, "--kms-key", "arn:none")...)
 	assert.Equal(t, 1, c.kms.signed)

@@ -97,7 +97,7 @@ func (t *registryTool) apply(ctx context.Context, args []string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("entry %d (%s) was not stored: %w%s", e.N, e.Kind, err, t.hint(ctx, st, e, key.DIDKey(), err, *afterRestore))
+			return fmt.Errorf("entry %d (%s) was not stored: %w%s", e.N, e.Kind, err, signui.Fill(t.hint(ctx, st, e, key.DIDKey(), err, *afterRestore)))
 		}
 		if err := t.say("entry %d (%s) stored at seq %d, createdAt %s\n", e.N, e.Kind, rec.Seq, did.FormatCreatedAt(rec.CreatedAt)); err != nil {
 			return err
@@ -158,13 +158,13 @@ func (t *registryTool) hint(ctx context.Context, st store.Store, e *did.Registry
 	case !errors.Is(refused, did.ErrRegistryEntry) || e.LastSeq == nil:
 		return ""
 	case *e.LastSeq > head && !afterRestore:
-		return fmt.Sprintf("\nIt was signed for a log that had reached seq %d, and this one ends at seq %d. If the database was restored from a backup and\n"+
+		return fmt.Sprintf("\nIt was signed for a log that had reached seq %d, and this one ends at seq %d. If the database was restored from a backup and "+
 			"lost records, run registry apply --after-restore. If it was not, the lastSeq is wrong: sign the entry again.", *e.LastSeq, head)
 	case e.Kind == did.KindReceiptRecovery && *e.LastSeq < head:
-		return "\nA record was stored after this recovery was signed, and made it void. Stop every pod of the registry, sign a receiptRecovery\n" +
+		return "\nA record was stored after this recovery was signed, and made it void. Stop every pod of the registry, sign a receiptRecovery " +
 			"again with a new key, and destroy the key of this one."
 	case e.Kind == did.KindReceiptKey:
-		return "\nIf a pod has stored a record with that key since the entry was signed: once no pod signs with it any more, sign the entry again\n" +
+		return "\nIf a pod has stored a record with that key since the entry was signed: once no pod signs with it any more, sign the entry again " +
 			"with the last seq that registry status shows for the key."
 	}
 	return ""

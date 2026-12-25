@@ -70,28 +70,43 @@ func TestOpSignShowsTheChange(t *testing.T) {
 		assert.Equal(t, `The operation
   DID        did:dimo:lpjao45dwyfgdtucfimfuxc7
   type       plc_operation: an update
-  follows    QmUX5ZUvgiRWZTjRVXr78rWaL78aupcGg8G9viPrMXMGJW, the DID's latest one
-  signs now  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
+  follows    QmUX5ZUvgiRWZTjRVXr78rWaL78aupcGg8G9viPrMXMGJW
+             the DID's latest operation, says the directory
+  signs now  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
   class      C (classical) -> L (locked)
-  sunset     none is set
+  sunset     none is set, says the directory
+  directory  `+r.url+`
 
 Rotation keys, which can change the DID
-  removes  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
-  adds     a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...yM1RrShtHiop)
-  adds     f8e9-eaa5-09c8-5e46-495a  (ML-DSA-65, did:key:z5FbTvv1...DUqeSiBxRUyU)
+  removes  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
+  adds     a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
+  adds     f8e9-eaa5-09c8-5e46-495a  (ML-DSA-65, did:key:z5FbTvv1...SiBxRUyU)
 
 Verification methods, which sign in and sign data as the DID
-  keeps    #signing  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
+  keeps    #signing
+           8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
 
 None, before it or after: commitments, services, other names
 
-WARNING: this locks the DID. From now on only the ML-DSA rotation keys above can change it. No classical key
-can undo that, not even the one it had until now.
+WARNING: this locks the DID. From now on only the ML-DSA rotation keys can
+change it. No classical key can undo that, not even the one it had until now.
 
-WARNING: this takes a rotation key away from you. The key that signs now can change nothing on this DID after it.
+WARNING: this takes a rotation key away from you. The key that signs now can
+change nothing on this DID after it.
 
-NOTE: none of the verification methods is a rotation key any more. dauth gives the scope approve only to a
-sign-in with a rotation key, so it will refuse that to this DID.
+NOTE: none of the verification methods is a rotation key any more. dauth gives
+the scope approve only to a sign-in with a rotation key, so it will refuse that
+to this DID.
+
+NOTE: what the directory says is its word alone. The signatures of every
+operation that it showed were checked here, so it can't have made one up. It
+can hold back newer ones, and it can be wrong about the sunset.
+
+WARNING: the keys that change, once more. Compare each with the one you expect.
+Rotation keys, which can change the DID
+  removes  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
+  adds     a7b0-e01a-1010-0cf9-b790  (ML-DSA-65, did:key:z5FbkD4B...rShtHiop)
+  adds     f8e9-eaa5-09c8-5e46-495a  (ML-DSA-65, did:key:z5FbTvv1...SiBxRUyU)
 
 Signed. Nothing was submitted.
 `, r.ok(r.signOp(d, op, "--key-file", keyFilePath(d), "--yes")...).stderr)
@@ -111,28 +126,37 @@ Signed. Nothing was submitted.
 		assert.Equal(t, `The operation
   DID        did:dimo:lpjao45dwyfgdtucfimfuxc7
   type       plc_operation: an update
-  follows    `+r.head(d).CID+`, the DID's latest one
-  signs now  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
+  follows    `+r.head(d).CID+`
+             the DID's latest operation, says the directory
+  signs now  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
   class      K (committed), as before
-  sunset     none is set
+  sunset     none is set, says the directory
+  directory  `+r.url+`
 
 Rotation keys, which can change the DID
-  keeps    8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
+  keeps    8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
 
 Commitments to post-quantum keys, which can take the DID over after the sunset
   removes  `+mine+`
   adds     `+theirs+`
 
 Verification methods, which sign in and sign data as the DID
-  keeps    #signing  8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...4EaA9fk5svmJ)
+  keeps    #signing
+           8c0b-85c5-7d8e-fc7b-ca0a  (ES256, did:key:zDnaeQa8...9fk5svmJ)
 
 None, before it or after: services, other names
 
-WARNING: this drops commitments of the DID, 1 in all. The keys and recovery codes behind them can't take the DID
-over any more, and their openings are worth nothing.
+WARNING: this drops commitments of the DID, 1 in all. The keys and recovery
+codes behind them can't take the DID over any more, and their openings are
+worth nothing.
 
-NOTE: a commitment hides its key, and whoever has that key can take the DID after the sunset. Each one that is
-added must be yours: your openings file lists them.
+NOTE: a commitment hides its key, and whoever has that key can take the DID
+after the sunset. Each one that is added must be yours: your openings file
+lists them.
+
+NOTE: what the directory says is its word alone. The signatures of every
+operation that it showed were checked here, so it can't have made one up. It
+can hold back newer ones, and it can be wrong about the sunset.
 
 Signed. Nothing was submitted.
 `, r.ok(r.signOp(d, op, "--key-file", keyFilePath(d), "--yes")...).stderr)
@@ -147,16 +171,19 @@ Signed. Nothing was submitted.
 			ControlCommitment: commitTo(t, opening(d, 1, 0x01)), EffectiveAt: &at, Prev: &r.head(car).CID}
 		assert.Equal(t, `The operation
   DID        did:dimo:vjdtxnrvlp2pb7zlcms7go4i
-  type       dimo_transfer: hands the car to a new controller, and starts era 1
-  follows    QmZoM1x8K9jfWoyEVCuUwBJtJ2M9fNeT92MET8Gd5vuq2L, the DID's latest one
+  type       dimo_transfer: hands the car to a new
+             controller, and starts era 1
+  follows    QmZoM1x8K9jfWoyEVCuUwBJtJ2M9fNeT92MET8Gd5vuq2L
+             the DID's latest operation, says the directory
   effective  2027-03-01T12:00:00Z
-  signs now  0788-1f78-c97a-c93d-64f8  (ML-DSA-65, did:key:z5FbhwzP...LSqG12djhDte)
+  signs now  0788-1f78-c97a-c93d-64f8  (ML-DSA-65, did:key:z5FbhwzP...12djhDte)
   class      L (locked), as before
-  sunset     none is set
+  sunset     none is set, says the directory
+  directory  `+r.url+`
 
 Rotation keys, which can change the DID
-  removes  0788-1f78-c97a-c93d-64f8  (ML-DSA-65, did:key:z5FbhwzP...LSqG12djhDte)
-  adds     `+signui.DescribeKey(pqKey(t, 7).DIDKey())+`
+  removes  0788-1f78-c97a-c93d-64f8  (ML-DSA-65, did:key:z5FbhwzP...12djhDte)
+  adds     80b5-b4b6-f802-4144-d805  (ML-DSA-65, did:key:z5FbXryZ...EhDpFbNT)
 
 Control commitment, which hides who controls the car
   removes  sha256:ikBc1236XHgcEg5lNUPfYGgpmygL-Go10hv1-_JG67o
@@ -167,17 +194,30 @@ Services
 
 None, before it or after: commitments, verification methods, other names
 
-WARNING: one rotation key is left. If it is lost, only the car's controller can change the car, and only after
-the sunset.
+WARNING: one rotation key is left. If it is lost, only the car's controller can
+change the car, and only after the sunset.
 
-WARNING: this takes a rotation key away from you. The key that signs now can change nothing on this DID after it.
+WARNING: this takes a rotation key away from you. The key that signs now can
+change nothing on this DID after it.
 
-WARNING: this changes who controls the car, from 2027-03-01T12:00:00Z on.
-The commitment hides who the controller is then: sign only if you have it from somebody you trust.
+WARNING: this changes who controls the car, from its effective time on. The
+commitment hides who the controller is then: sign only if you have it from
+somebody you trust.
 
-WARNING: it lets the new controller erase the car's history from before the transfer.
+WARNING: it lets the new controller erase the car's history from before the
+transfer.
 
-NOTE: the registry takes this operation only until 2027-03-01T12:05:00Z, 5m0s after its effective time.
+NOTE: the registry takes this operation only until 2027-03-01T12:05:00Z, 5
+minutes after its effective time.
+
+NOTE: what the directory says is its word alone. The signatures of every
+operation that it showed were checked here, so it can't have made one up. It
+can hold back newer ones, and it can be wrong about the sunset.
+
+WARNING: the keys that change, once more. Compare each with the one you expect.
+Rotation keys, which can change the DID
+  removes  0788-1f78-c97a-c93d-64f8  (ML-DSA-65, did:key:z5FbhwzP...12djhDte)
+  adds     80b5-b4b6-f802-4144-d805  (ML-DSA-65, did:key:z5FbXryZ...EhDpFbNT)
 
 Signed. Nothing was submitted.
 `, r.ok(r.signOp(car, op, "--key-file", r.pqFile(6), "--yes")...).stderr)
@@ -199,7 +239,7 @@ func TestOpSignSignsTheOperationItShowed(t *testing.T) {
 	want := *op
 	want.AlsoKnownAs, want.Alg, want.Sig = []string{}, didkey.AlgMLDSA65, signed.Sig
 	assert.Equal(t, &want, signed)
-	assert.Contains(t, res.stderr, "adds     "+signui.DescribeKey(pqKey(t, 2).DIDKey()))
+	shows(t, res.stderr, "adds     "+signui.DescribeKey(pqKey(t, 2).DIDKey()))
 
 	// To a file, and never over one.
 	out := r.path("signed.json")
@@ -225,7 +265,7 @@ func TestOpSignSignsTheOperationItShowed(t *testing.T) {
 	op.AlsoKnownAs = []string{"at://a"}
 	op.Alg, op.Sig = didkey.AlgES256, "whatever"
 	res = r.ok("op", "sign", "--did", d, r.file("signed-before.json", op), "--key-file", r.pqFile(2), "--yes")
-	assert.Contains(t, res.stderr, `names the algorithm "ES256"`)
+	shows(t, res.stderr, `the operation will name that algorithm. In the file it is "ES256"`)
 	signed, err = did.DecodeOperation([]byte(res.stdout))
 	require.NoError(t, err)
 	assert.Equal(t, didkey.AlgMLDSA65, signed.Alg)
@@ -318,7 +358,7 @@ func TestOpSignNeedsConfirmation(t *testing.T) {
 	args := r.signOp(d, op, "--kms-key", r.kmsKey(1), "--out", r.path("signed.json"))
 
 	res := r.refused(args, "not confirmed", "--yes")
-	assert.Contains(t, res.stderr, `adds     "at://a"`, "what there is to confirm is shown")
+	shows(t, res.stderr, `adds     "at://a"`, "what there is to confirm is shown")
 	r.stdin = "yes\n" // from a pipe
 	r.refused(args, "not confirmed")
 	r.terminal = true
@@ -404,7 +444,7 @@ func TestOpSignRefuses(t *testing.T) {
 	}
 
 	// The wrong key, the wrong DID, no DID.
-	r.refused([]string{"op", "sign", "--key-file", r.pqFile(3), "--did", d, r.file("op.json", good), "--yes"}, "can't sign this operation. It takes one of these:\n  "+signui.DescribeKey(pqKey(t, 1).DIDKey()), signui.Fingerprint(pqKey(t, 3).DIDKey()))
+	r.refused([]string{"op", "sign", "--key-file", r.pqFile(3), "--did", d, r.file("op.json", good), "--yes"}, "this key can't sign this operation:\n"+signui.DescribeKey(pqKey(t, 3).DIDKey()), "It takes one of these:\n"+signui.DescribeKey(pqKey(t, 1).DIDKey()))
 	other := r.person(walletOf(t, 0x11))
 	r.refused([]string{"op", "sign", "--kms-key", ref, "--did", other, r.file("op.json", good), "--yes"}, "a state that the DID has left")
 	r.refused([]string{"op", "sign", "--kms-key", ref, r.file("op.json", good), "--yes"}, "does not say which: give --did")
@@ -440,8 +480,8 @@ func TestOpSignAfterTheSunset(t *testing.T) {
 	assert.ErrorIs(t, r.refused(r.signOp(d, op, "--key-file", r.pqFile(2), "--yes")).err, did.ErrNoPQPath)
 	op.RotationKeys = []string{pqKey(t, 2).DIDKey()}
 	res := r.ok(r.signOp(d, op, "--key-file", r.pqFile(2), "--yes")...)
-	assert.Contains(t, res.stderr, "Reveals the key that signs now, and the salt that opens the commitment to it\n  "+commit)
-	assert.Contains(t, res.stderr, "which has passed")
+	shows(t, res.stderr, "Reveals the key that signs now, and the salt that opens the commitment to it\n  "+commit)
+	shows(t, res.stderr, "which has passed")
 }
 
 // A machine that must not reach the registry signs what follows an operation in a file,
@@ -462,9 +502,9 @@ func TestOpSignOfflineHead(t *testing.T) {
 	res := r.ok(offline(op, genesis)...)
 	for _, want := range []string{"DID        " + d, "which is in " + genesis, "sunset     not known", "NOT CHECKED against the registry, because of --offline-head",
 		"is still the DID's latest", "whether the sunset has passed"} {
-		assert.Contains(t, res.stderr, want)
+		shows(t, res.stderr, want)
 	}
-	assert.NotContains(t, res.stderr, "and whose DID it is")
+	showsNot(t, res.stderr, "and whose DID it is")
 	signed, err := did.DecodeOperation([]byte(res.stdout))
 	require.NoError(t, err)
 
@@ -487,9 +527,9 @@ func TestOpSignOfflineHead(t *testing.T) {
 	second, next := r.file("second.json", r.head(d).Operation), r.next(d)
 	next.RotationKeys = []string{pqKey(t, 2).DIDKey(), pqKey(t, 3).DIDKey()}
 	res = r.ok(offline(next, second)...)
-	assert.Contains(t, res.stderr, "DID        not known")
-	assert.Contains(t, res.stderr, "and whose DID it is")
-	assert.Contains(t, r.ok(offline(next, second, "--did", d)...).stderr, d+", as you say")
+	shows(t, res.stderr, "DID        not known")
+	shows(t, res.stderr, "and whose DID it is")
+	shows(t, r.ok(offline(next, second, "--did", d)...).stderr, d+", as you say")
 
 	// Nor in what era a car is. The rules still run on what there is.
 	car, _ := r.car(pqKey(t, 1), d)
@@ -499,9 +539,9 @@ func TestOpSignOfflineHead(t *testing.T) {
 		ControlCommitment: commitTo(t, opening(d, 1, 2)), EffectiveAt: &at, Prev: &r.head(car).CID}
 	carHead := r.file("car.json", r.head(car).Operation)
 	res = r.ok(offline(sale, carHead)...)
-	assert.Contains(t, res.stderr, "starts a new era")
+	shows(t, res.stderr, "starts a new era")
 	res = r.ok(offline(sale, carHead, "--opening-file", r.file("sale.json", opening(d, 1, 2)))...)
-	assert.Contains(t, res.stderr, `"`+d+`", which was not looked up`)
+	shows(t, res.stderr, signui.Quote(d)+", of a class that nobody has looked up")
 	sale.RotationKeys = []string{pqKey(t, 1).DIDKey()}
 	assert.ErrorIs(t, r.refused(offline(sale, carHead)).err, did.ErrTransferKeepsKeys)
 
@@ -512,9 +552,10 @@ func TestOpSignOfflineHead(t *testing.T) {
 	lock.RotationKeys = []string{pqKey(t, 1).DIDKey(), pqKey(t, 1).DIDKey()}
 	res = r.ok("op", "sign", "--offline-head", r.file("open.json", r.head(open).Operation), "--key-file", keyFilePath(open),
 		"--opening-file", r.file("known.json", known), "--yes", r.file("lock.json", lock))
-	assert.Contains(t, res.stderr, "nobody has checked that the car's controller is locked: "+signui.Quote(d))
-	assert.NotContains(t, res.stderr, "the car's controller is not locked")
-	assert.Contains(t, res.stderr, "one rotation key is left", "the same key twice is one key")
+	shows(t, res.stderr, "nobody has checked that the car's controller is locked. A locked car")
+	shows(t, res.stderr, "The controller is "+signui.Quote(d))
+	showsNot(t, res.stderr, "the car's controller is not locked")
+	shows(t, res.stderr, "one rotation key is left", "the same key twice is one key")
 }
 
 // An organization can make its DID with a key in its own KMS from the start.
@@ -527,14 +568,29 @@ func TestOpSignOfAGenesis(t *testing.T) {
 	require.NoError(t, err)
 	d, err := did.DeriveFromGenesis(signed)
 	require.NoError(t, err)
-	assert.Contains(t, res.stderr, "DID        "+d)
-	assert.Contains(t, res.stderr, "makes the DID")
-	assert.NotContains(t, res.stderr, "this locks the DID", "there was nothing to lock")
-	assert.Contains(t, res.stderr, "one rotation key is left")
+	shows(t, res.stderr, "DID        "+d)
+	shows(t, res.stderr, "makes the DID")
+	showsNot(t, res.stderr, "this locks the DID", "there was nothing to lock")
+	shows(t, res.stderr, "one rotation key is left")
 	_, err = client.New(r.url).Submit(context.Background(), d, signed)
 	require.NoError(t, err)
 
 	r.refused([]string{"op", "sign", "--kms-key", r.kmsKey(1), "--yes", path}, "which exists")
+
+	// A car that is locked from the start depends on its controller as any other does.
+	classical := r.person(walletOf(t, 0x11))
+	car := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{pqKey(t, 1).DIDKey(), pqKey(t, 2).DIDKey()}, AlsoKnownAs: []string{},
+		Services: map[string]did.Service{}, ControlCommitment: commitTo(t, opening(classical, 0, 1))}
+	args := []string{"op", "sign", "--kms-key", r.kmsKey(1), "--yes", r.file("car.json", unsignedJSON(t, car))}
+	res = r.ok(args...)
+	for _, want := range []string{"this sets who controls the car. The commitment hides who the controller is", "nobody has checked that the car's controller is locked"} {
+		shows(t, res.stderr, want)
+	}
+	res = r.ok(append(args, "--opening-file", r.file("o.json", opening(classical, 0, 1)))...)
+	for _, want := range []string{"By your opening the controller is then " + signui.Quote(classical), "the car's controller is not locked", "class C (classical), says the directory"} {
+		shows(t, res.stderr, want)
+	}
+	showsNot(t, res.stderr, "The commitment hides who")
 	r.refused([]string{"op", "sign", "--kms-key", r.kmsKey(1), "--yes", "--did", "did:dimo:" + strings.Repeat("a", 24), path}, "not did:dimo:aaa")
 	foreign := person(pqKey(t, 2).DIDKey())
 	foreign.Network = "const1"
@@ -565,6 +621,7 @@ func TestOpSignWarns(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		late   bool
+		sunset time.Duration // when it comes, 0 for never
 		op     func(w *world) (string, *did.Operation)
 		args   func(w *world) []string
 		want   []string
@@ -635,6 +692,28 @@ func TestOpSignWarns(t *testing.T) {
 			return w.car, op
 		}, args: func(w *world) []string { return []string{"--opening-file", w.file("o.json", opening(w.k, 0, 7))} },
 			want: []string{"only once it has revealed a post-quantum key"}, absent: []string{"ever change this car"}},
+		// A car can't be changed by classical keys from a sunset on that is set already.
+		"a car unlocked before a sunset that is set, its controller C": {sunset: time.Hour, op: func(w *world) (string, *did.Operation) {
+			op := w.next(w.car)
+			op.Type, op.EffectiveAt, op.ControlCommitment = did.OpTypeMove, at(w), commitTo(t, opening(w.c, 0, 7))
+			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
+			return w.car, op
+		}, args: func(w *world) []string { return []string{"--opening-file", w.file("o.json", opening(w.c, 0, 7))} },
+			want: []string{"nobody could ever change this car again. The sunset is at 2027-03-01T13:00:00Z. From then on only the car's controller",
+				"until the sunset at 2027-03-01T13:00:00Z. After that its classical keys can change nothing"}},
+		"a car unlocked before a sunset that is set, its controller unknown": {sunset: time.Hour, op: func(w *world) (string, *did.Operation) {
+			op := w.next(w.car)
+			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
+			return w.car, op
+		}, want: []string{"the sunset is at 2027-03-01T13:00:00Z", "nobody has checked that it can"}, absent: []string{"nobody could ever"}},
+		"a person's tombstone": {op: func(w *world) (string, *did.Operation) {
+			prev := w.head(w.l).CID
+			return w.l, &did.Operation{Type: did.OpTypeTombstone, Prev: &prev}
+		}, want: []string{"if the DID controls cars, nobody can act for them through it after this"}},
+		"a car's tombstone": {op: func(w *world) (string, *did.Operation) {
+			prev := w.head(w.car).CID
+			return w.car, &did.Operation{Type: did.OpTypeTombstone, Prev: &prev, EffectiveAt: at(w), Services: map[string]did.Service{}}
+		}, want: []string{"deactivates the DID for good"}, absent: []string{"if the DID controls cars"}},
 		"a car unlocked in time": {op: func(w *world) (string, *did.Operation) {
 			op := w.next(w.car)
 			op.RotationKeys = []string{walletOf(t, classical).DIDKey()}
@@ -646,6 +725,9 @@ func TestOpSignWarns(t *testing.T) {
 			if c.late {
 				after(w)
 			}
+			if c.sunset > 0 {
+				w.sunsetIn(c.sunset)
+			}
 			d, op := c.op(w)
 			args := w.signOp(d, op, "--key-file", w.pqFile(signer), "--yes")
 			if c.args != nil {
@@ -653,12 +735,61 @@ func TestOpSignWarns(t *testing.T) {
 			}
 			shown := w.ok(args...).stderr
 			for _, want := range c.want {
-				assert.Contains(t, shown, want)
+				shows(t, shown, want)
 			}
 			for _, absent := range c.absent {
-				assert.NotContains(t, shown, absent)
+				showsNot(t, shown, absent)
 			}
 		})
+	}
+}
+
+// That nobody can say whether the sunset has passed is not that it has not. A car that is
+// set back to classical keys may be lost, and that can't be undone.
+func TestOpSignWarnsWhenTheSunsetIsUnknown(t *testing.T) {
+	r := newRig(t)
+	classical, locked := r.person(walletOf(t, 0x11)), r.lockedPerson(pqKey(t, 1))
+	r.sunsetIn(time.Second)
+	custody := byte(100)
+	unlock := func(controller string) (string, *did.Operation, string) {
+		custody++
+		car, _ := r.car(pqKey(t, custody), locked)
+		op := r.next(car)
+		at, o := r.now().Format(time.RFC3339), opening(controller, 0, 7)
+		op.Type, op.EffectiveAt, op.ControlCommitment = did.OpTypeMove, &at, commitTo(t, o)
+		op.RotationKeys = []string{walletOf(t, 0x11).DIDKey()}
+		return car, op, r.file("opening-"+controller[9:]+".json", o)
+	}
+	r.wait(time.Minute)
+	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path == "/health" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"network": did.NetworkProd, "pqSunset": "unknown"})
+		}
+		return req.URL.Path == "/health"
+	})
+	for _, offline := range []bool{false, true} {
+		sign := func(controller string, withOpening bool) string {
+			car, op, file := unlock(controller)
+			args := []string{"op", "sign", "--did", car, "--key-file", r.pqFile(custody), "--yes", r.file("op.json", op)}
+			if withOpening {
+				args = append(args, "--opening-file", file)
+			}
+			if offline {
+				args = append(args, "--offline-head", r.file("head.json", r.head(car).Operation))
+			}
+			return strings.Join(strings.Fields(r.ok(args...).stderr), " ")
+		}
+		for _, shown := range []string{sign(classical, true), sign(classical, false), sign(locked, true)} {
+			shows(t, shown, "it goes from class L to K")
+			showsNot(t, shown, "A classical key can change it again, until the sunset", "nobody knows that")
+			shows(t, shown, "If the sunset has passed", "offline: %v", offline)
+		}
+		assert.Contains(t, sign(classical, false), "nobody can ever change this car again", "offline: %v", offline)
+		if offline { // Nobody has looked up the controller's class either.
+			assert.Contains(t, sign(classical, true), "nobody can ever change this car again")
+		} else {
+			assert.Contains(t, sign(classical, true), "nobody could ever change this car again")
+		}
 	}
 }
 
@@ -672,8 +803,8 @@ func TestOpSignQuotesWhatItShows(t *testing.T) {
 	op.Services = map[string]did.Service{"x": {Type: signuitest.Hostile, Endpoint: signuitest.Hostile}}
 	res := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...)
 	assert.Equal(t, 3, strings.Count(res.stderr, `"`+signuitest.Shown+`"`))
-	assert.Contains(t, res.stderr, `"at://\u0430"`)
-	assert.Contains(t, res.stderr, `"\U0001f697"`)
+	shows(t, res.stderr, `"at://\u0430"`)
+	shows(t, res.stderr, `"\U0001f697"`)
 	signed, err := did.DecodeOperation([]byte(res.stdout))
 	require.NoError(t, err)
 	assert.Equal(t, op.AlsoKnownAs, signed.AlsoKnownAs, "what is signed is the text itself")
@@ -734,12 +865,12 @@ func TestOpSignQuotesTheState(t *testing.T) {
 			op.Type, op.EffectiveAt, op.ControlCommitment, op.VerificationMethods = did.OpTypeTransfer, &at, commitTo(t, opening(d, 1, 1)), nil
 		}
 		shown := r.ok("op", "sign", "--key-file", key, "--yes", "--offline-head", r.file("head.json", genesis), r.file("op.json", op)).stderr
-		for _, want := range []string{`removes  #"` + signuitest.Shown + `"`, `removes  #"` + signuitest.Shown + `"  "` + signuitest.Shown + `"  "` + signuitest.Shown + `"`,
-			`removes  "` + signuitest.Shown + `"`} {
-			assert.Contains(t, shown, want)
+		for _, want := range []string{`removes #"` + signuitest.Shown + `"`, `removes #"` + signuitest.Shown + `" "` + signuitest.Shown + `" "` + signuitest.Shown + `"`,
+			`removes "` + signuitest.Shown + `"`} {
+			shows(t, shown, want)
 		}
 		if genesis.ControlCommitment == nil {
-			assert.Contains(t, shown, `no valid key, "a\x1b[2J`, "a key")
+			shows(t, shown, `no valid key, "a\x1b[2J`, "a key")
 		}
 
 		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
@@ -763,6 +894,122 @@ func TestOpSignQuotesTheState(t *testing.T) {
 		VerificationMethods: map[string]string{signuitest.Hostile: signuitest.Hostile}, Services: odd, PQCommits: []string{signuitest.Hostile}}, key)
 	sign(t, &did.Operation{Type: did.OpTypeCreate, Network: did.NetworkProd, RotationKeys: []string{wallet.DIDKey()}, AlsoKnownAs: []string{signuitest.Hostile},
 		VerificationMethods: map[string]string{signuitest.Hostile: wallet.DIDKey()}, Services: odd, ControlCommitment: &[]string{signuitest.Hostile}[0]}, key)
+}
+
+// A text can draw rows of its own without a single odd character: it is long, and the
+// terminal breaks it where the writer of it has worked out.
+func TestOpSignPaddedTextDrawsNoRows(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	mine, foreign := signui.DescribeKey(pqKey(t, 1).DIDKey()), signui.DescribeKey(pqKey(t, 66).DIDKey())
+	screen := []string{"The operation", "  type       plc_operation: an update", "Rotation keys, which can change the DID", "  keeps    " + mine}
+	for len(screen) < 45 {
+		screen = append(screen, "")
+	}
+	for _, width := range []int{80, 100} {
+		for name, edit := range map[string]func(op *did.Operation, text string){
+			"an alias": func(op *did.Operation, text string) { op.AlsoKnownAs = []string{text} },
+			"a service": func(op *did.Operation, text string) {
+				op.Services = map[string]did.Service{"x": {Type: text, Endpoint: text}}
+			},
+		} {
+			for _, text := range []string{signuitest.Padded(width, 12, screen...), signuitest.Flood} {
+				op := r.next(d)
+				op.RotationKeys = append(op.RotationKeys, pqKey(t, 66).DIDKey())
+				edit(op, text)
+				res := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...)
+				rows := signuitest.Rows(res.stderr, width)
+				last := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, "FORGED") || strings.Contains(row, "@@@") })
+				for i, row := range rows {
+					if strings.Contains(row, "FORGED") || strings.Contains(row, "@@@") {
+						last = i
+					}
+				}
+				after := strings.Join(rows[last+1:], "\n")
+				shows(t, after, foreign, "%s, %d columns: the key that is added stands after the text", name, width)
+				shows(t, after, "WARNING: ", "that a text is cut is said there too")
+				shows(t, after, " cut ")
+				shows(t, res.stderr, fmt.Sprintf("of %d characters", len(text)))
+				signed, err := did.DecodeOperation([]byte(res.stdout))
+				require.NoError(t, err)
+				assert.Equal(t, op.AlsoKnownAs, signed.AlsoKnownAs, "it is signed whole")
+			}
+		}
+	}
+}
+
+// The order of a list and equal entries in it are a part of what is signed.
+func TestOpSignShowsOrderAndEqualEntries(t *testing.T) {
+	r := newRig(t)
+	genesis := person(pqKey(t, 1).DIDKey())
+	genesis.RotationKeys = append(genesis.RotationKeys, pqKey(t, 2).DIDKey())
+	genesis.AlsoKnownAs = []string{"at://a", "at://a", "at://b", "at://c"}
+	d := r.submit(pqKey(t, 1), "", genesis)
+	one, two := signui.DescribeKey(pqKey(t, 1).DIDKey()), signui.DescribeKey(pqKey(t, 2).DIDKey())
+	const nothing = "this operation changes nothing"
+	for name, c := range map[string]struct {
+		edit         func(op *did.Operation)
+		want, absent []string
+	}{
+		"nothing": {func(*did.Operation) {}, []string{nothing}, []string{"the order changes", "once more", "removes", "adds"}},
+		"the rotation keys the other way round": {func(op *did.Operation) { slices.Reverse(op.RotationKeys) },
+			[]string{"Rotation keys, which can change the DID\n  the order changes\n  keeps    " + two + "\n  keeps    " + one, "once more"}, []string{nothing}},
+		"names in another order": {func(op *did.Operation) { op.AlsoKnownAs = []string{"at://a", "at://a", "at://c", "at://b"} },
+			[]string{"Also known as\n  the order changes"}, []string{nothing, "once more"}},
+		"one of two": {func(op *did.Operation) { op.AlsoKnownAs = op.AlsoKnownAs[1:] },
+			[]string{"changes  \"at://a\"\n           one of two equal entries goes"}, []string{nothing, "the order changes"}},
+		"both of two": {func(op *did.Operation) { op.AlsoKnownAs = op.AlsoKnownAs[2:] }, []string{`removes  "at://a"`}, []string{nothing, "one of two"}},
+		"one more of two": {func(op *did.Operation) { op.AlsoKnownAs = append(op.AlsoKnownAs, "at://a") },
+			[]string{"it was there 2 times, and is then there 3 times"}, []string{nothing, "the order changes"}},
+		"twice": {func(op *did.Operation) { op.AlsoKnownAs = append(op.AlsoKnownAs, "at://d", "at://d") }, []string{"adds     \"at://d\"\n           2 times"}, []string{nothing}},
+		"two that look the same once they are cut": {func(op *did.Operation) {
+			op.AlsoKnownAs = append(op.AlsoKnownAs, signuitest.Flood+"1", signuitest.Flood+"2")
+		}, []string{"not all of what you sign is shown"}, []string{"2 times"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			op := r.next(d)
+			op.AlsoKnownAs, op.RotationKeys = slices.Clone(op.AlsoKnownAs), slices.Clone(op.RotationKeys)
+			c.edit(op)
+			res := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...)
+			for _, want := range c.want {
+				assert.Contains(t, res.stderr, want)
+			}
+			for _, absent := range c.absent {
+				assert.NotContains(t, res.stderr, absent)
+			}
+		})
+	}
+}
+
+// A list can be as long as an operation has room for, and what changes the DID stands
+// after all of it.
+func TestOpSignOfManyEntries(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	op := r.next(d)
+	op.RotationKeys = append(op.RotationKeys, pqKey(t, 2).DIDKey())
+	for i := range 5000 {
+		op.AlsoKnownAs = append(op.AlsoKnownAs, fmt.Sprint(i))
+	}
+	shown := r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes")...).stderr
+	assert.Contains(t, shown, "  adds     4968 more, which are not shown\n")
+	assert.Contains(t, shown, "WARNING: not all of what you sign is shown.")
+	assert.Less(t, strings.Count(shown, "\n"), 100)
+	rows := strings.Split(strings.TrimSpace(shown), "\n")
+	assert.Equal(t, "  adds     "+signui.DescribeKey(pqKey(t, 2).DIDKey()), rows[len(rows)-3], "the last row before the answer")
+}
+
+// The signed operation holds texts of somebody else in one long line, so it does not go
+// to a terminal.
+func TestOpSignGivesATerminalNoOperation(t *testing.T) {
+	r := newRig(t)
+	d := r.lockedPerson(pqKey(t, 1))
+	op := r.next(d)
+	op.AlsoKnownAs = []string{signuitest.Flood}
+	r.outTerm = true
+	r.refused(r.signOp(d, op, "--kms-key", r.kmsKey(1), "--yes"), "write it to a file with --out")
+	assert.Empty(t, r.kms.signed, "nobody is asked for anything")
+	assert.Empty(t, r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", r.path("signed.json"))...).stdout)
 }
 
 // A car's log can hold an operation that its controller signed. It is checked against the
@@ -829,7 +1076,7 @@ func TestDescribeShowsNothingRaw(t *testing.T) {
 					text, err := p.describe(time.Now())
 					require.NoError(t, err)
 					signuitest.Check(t, text)
-					assert.Contains(t, text, signuitest.Shown)
+					shows(t, text, signuitest.Shown)
 				}
 			}
 		}
@@ -859,7 +1106,7 @@ func TestAnOpeningNamesAWellFormedController(t *testing.T) {
 		signuitest.Check(t, err.Error())
 		signuitest.Check(t, (&carController{did: controller, what: "class L (locked)"}).String())
 	}
-	assert.Equal(t, `"`+signuitest.Shown+`", class L (locked)`, (&carController{did: signuitest.Hostile, what: "class L (locked)"}).String())
+	assert.Equal(t, `"`+signuitest.Shown+"\",\nclass L (locked)", (&carController{did: signuitest.Hostile, what: "class L (locked)"}).String())
 
 	// Also one that fits no commitment, of which nothing would be shown.
 	car, _ := r.car(walletOf(t, 0x22), locked)
@@ -932,7 +1179,7 @@ func TestErrorsFromOutsideStayOnTheirLine(t *testing.T) {
 	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--offline-head", odd), signuitest.Shown)
 	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", r.path(signuitest.Hostile+"/x")), signuitest.Shown)
 	r.refused(r.signOp(d, op, "--key-file", r.file("key.json", KeyEntry{DID: signuitest.Hostile, Curve: signuitest.Hostile, DIDKey: signuitest.Hostile})))
-	assert.Contains(t, r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", odd)...).stderr, signuitest.Shown)
+	shows(t, r.ok(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", odd)...).stderr, signuitest.Shown)
 	r.refused(r.signOp(d, op, "--key-file", r.pqFile(1), "--yes", "--out", odd), signuitest.Shown)
 }
 
@@ -951,25 +1198,22 @@ func TestOpSignQuotesNamesOfFiles(t *testing.T) {
 	d := r.lockedPerson(pqKey(t, 1))
 	op, genesis := r.next(d), r.file("head.json", r.head(d).Operation)
 	key := r.pqFile(1)
-	shows := func(text string) {
+	shown := func(text string) {
 		t.Helper()
-		assert.Contains(t, text, signuitest.Shown)
+		shows(t, text, signuitest.Shown)
 	}
 	offline := func(head string, op *did.Operation, more ...string) []string {
 		return append([]string{"op", "sign", "--key-file", key, "--yes", "--offline-head", head, r.file("op.json", op)}, more...)
 	}
-	alg := *op
-	alg.Alg, alg.Sig = didkey.AlgES256, "x"
-	shows(r.ok("op", "sign", "--did", d, "--key-file", key, "--yes", r.file("alg.json", &alg)).stderr)
-	shows(r.ok(offline(genesis, op)...).stderr)
+	shown(r.ok(offline(genesis, op)...).stderr)
 	r.refused(offline(genesis, op, "--did", "did:dimo:"+strings.Repeat("a", 24)), signuitest.Shown)
 	r.refused(offline(r.file("dead.json", did.Operation{Type: did.OpTypeTombstone, Prev: op.Prev}), op), signuitest.Shown)
 
 	r.submit(pqKey(t, 1), d, op)
 	second, third := r.file("second.json", r.head(d).Operation), r.next(d)
 	third.AlsoKnownAs = []string{"at://a"}
-	shows(r.ok(offline(second, third)...).stderr)
-	shows(r.ok(offline(second, third, "--did", d)...).stderr)
+	shown(r.ok(offline(second, third)...).stderr)
+	shown(r.ok(offline(second, third, "--did", d)...).stderr)
 	r.refused(offline(second, third, "--did", signuitest.Hostile), "is no did:dimo DID", signuitest.Shown)
 
 	sign := func(path string, more ...string) []string {

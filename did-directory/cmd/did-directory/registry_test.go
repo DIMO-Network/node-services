@@ -14,6 +14,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui/signuitest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -155,7 +156,7 @@ func TestApplyFailsWhenTheChartDroppedAnEntry(t *testing.T) {
 	whole := c.entries()
 	c.writeEntries(whole[:1])
 	r := c.refused("the database holds entry 2", "apply")
-	assert.Contains(t, r.stderr, "somebody else applied it", "a thief of a root key, for one")
+	assert.Contains(t, signuitest.Squeeze(r.stderr), signuitest.Squeeze("somebody else applied it"), "a thief of a root key, for one")
 
 	// Another entry 2, with a third after it that would fit.
 	c.writeEntries(whole[:1])

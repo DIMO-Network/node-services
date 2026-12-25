@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
@@ -25,12 +24,13 @@ import (
 const pqUsage = `Usage: dimocli pq <command> [flags]
 
   keygen          make an ML-DSA key in a new file
-  commit          commit a person's or an org's DID to up to 3 post-quantum keys, each
-                  of which can take the DID over after the sunset
-  lock            give a DID post-quantum rotation keys: from then on no classical key
-                  can change it
-  reveal          after the sunset: take over a DID with a key that it is committed to
-  control-reveal  after the sunset: act for a car with the keys of its controller
+  commit          commit the DID of a person or an org to post-quantum keys,
+                  each of which can take the DID over after the sunset
+  lock            give a DID post-quantum rotation keys: from then on no
+                  classical key can change it
+  reveal          after the sunset: take over a DID with a key that it is
+                  committed to
+  control-reveal  after the sunset: act for a car with its controller's keys
   prove           sign a nonce, to show that you have a key
 
 dimocli pq <command> -h lists a command's flags. dimocli op sign signs any other
@@ -41,7 +41,7 @@ func runPQ(args []string) { exitWith(newSignTool().pq(context.Background(), args
 
 func (t *signTool) pq(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		t.note(pqUsage)
+		t.help(pqUsage)
 		return errors.New("a command is required")
 	}
 	switch args[0] {
@@ -58,10 +58,10 @@ func (t *signTool) pq(ctx context.Context, args []string) error {
 	case "prove":
 		return t.prove(ctx, args[1:])
 	case "help", "-h", "-help", "--help":
-		t.note(pqUsage)
+		t.help(pqUsage)
 		return nil
 	default:
-		t.note(pqUsage)
+		t.help(pqUsage)
 		return fmt.Errorf("unknown pq command: %s", signui.Quote(args[0]))
 	}
 }
@@ -104,8 +104,8 @@ func (t *signTool) keygen(args []string) error {
 	if err != nil {
 		return signui.Outside(err)
 	}
-	t.note("%s\nin %s, which is the only copy of it: back it up before a DID depends on it.\n", signui.DescribeKey(didKey), signui.Name(*out))
-	return t.say("%s\n", didKey)
+	t.note("%s\nin %s\nThat file is the only copy of it: back it up before a DID depends on it.\n", signui.DescribeKey(didKey), signui.Name(*out))
+	return t.give(didKey)
 }
 
 // openingsFile is what somebody needs to open the commitments that they made, one day
@@ -263,18 +263,18 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	}
 	cid, err := submit(ctx, c, d, op)
 	if err != nil {
-		return fmt.Errorf("%w\nThe openings stay in %s. If the directory took the operation all the same, they are what opens\nthe commitments: delete them only once you have seen that the DID does not carry these:\n  %s",
-			err, signui.Name(*openings), strings.Join(next.PQCommits, "\n  "))
+		return fmt.Errorf("%w\n%s", err, paragraph("If the operation is stored, the openings are what opens the commitments: delete them only once "+
+			"you have seen that it is not. The openings stay in", signui.Name(*openings)))
 	}
 	if err := t.say("Committed: %s\nCID: %s\nOpenings: %s\n", d, cid, signui.Name(*openings)); err != nil {
 		return err
 	}
 	for _, o := range file.Openings {
-		how := "its salt is random, and " + signui.Name(*openings) + " has the only copy"
+		how := "its salt is random, and only that file has it"
 		if o.SeedIndex != nil {
 			how = fmt.Sprintf("its salt is number %d of the key's seed", *o.SeedIndex)
 		}
-		if err := t.say("  %s to %s; %s\n", o.Commitment, signui.DescribeKey(o.Key), how); err != nil {
+		if err := t.say("  %s\n    %s\n    %s\n", o.Commitment, signui.DescribeKey(o.Key), how); err != nil {
 			return err
 		}
 	}
@@ -326,24 +326,27 @@ func hint(err error, d string, car bool) error {
 	case !errors.Is(err, did.ErrClassicalAfterSunset):
 		return err
 	case car:
-		return fmt.Errorf("%w.\nThe post-quantum keys of the car's controller can change it now: dimocli pq control-reveal %s", err, d)
+		return fmt.Errorf("%w.\nThe post-quantum keys of the car's controller can change it now:\n  dimocli pq control-reveal %s", err, d)
 	default:
-		return fmt.Errorf("%w.\nA key that the DID is committed to can take it over now: dimocli pq reveal %s", err, d)
+		return fmt.Errorf("%w.\nA key that the DID is committed to can take it over now:\n  dimocli pq reveal %s", err, d)
 	}
 }
 
-// submit sends a signed operation and returns its CID.
+// submit sends a signed operation and returns its CID. If that fails, the directory may
+// have stored the operation before the answer was lost, so the error says how to look.
 func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) (string, error) {
 	cid, err := did.ComputeCID(op)
 	if err != nil {
 		return "", err
 	}
+	look := paragraph("The operation may be stored all the same, so look before you run this again. If it is, this address shows this cid:",
+		signui.Name(c.BaseURL())+"/"+d+"/data", cid)
 	resp, err := c.Submit(ctx, d, op)
 	if err != nil {
-		return "", signui.Outside(err)
+		return "", fmt.Errorf("%w.\n%s", signui.Outside(err), look)
 	}
 	if resp.CID != cid {
-		return "", fmt.Errorf("the directory says that it stored %s, and the operation sent is %s", signui.Name(resp.CID), cid)
+		return "", fmt.Errorf("the directory says that it stored another operation than the one sent:\n%s.\n%s", signui.Name(resp.CID), look)
 	}
 	return cid, nil
 }
@@ -354,34 +357,34 @@ func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) 
 func readBack(ctx context.Context, c *client.Client, d, cid string, commits []string) error {
 	now, err := c.Data(ctx, d)
 	if err != nil {
-		return fmt.Errorf("the DID was committed, but reading it back failed: %w.\n"+
-			"Look at %s/%s/data: its pqCommits must be the ones above", signui.Outside(err), signui.Name(c.BaseURL()), d)
+		return fmt.Errorf("the DID was committed, but reading it back failed: %w.\n%s", signui.Outside(err),
+			paragraph("Look at this address: its pqCommits must be the ones above.", signui.Name(c.BaseURL())+"/"+d+"/data"))
 	}
 	if slices.Equal(now.PQCommits, commits) {
 		if now.CID == cid {
 			return nil
 		}
-		return fmt.Errorf("somebody else has changed %s since: %s follows your operation. The commitments are still yours.\n"+
-			"If that was not you, your classical key is stolen.\n%s", d, signui.Name(now.CID), stolenKeyHelp(d))
+		return errors.New(paragraph("somebody else has changed the DID since. The commitments are still yours. If that was not you, your "+
+			"classical key is stolen. This operation follows yours:", signui.Name(now.CID)) + "\n" + stolenKeyHelp(d))
 	}
-	theirs := "none"
+	theirs := "\n  none"
 	if len(now.PQCommits) > 0 {
-		theirs = strings.Join(each(now.PQCommits, signui.Name), "\n  ")
+		theirs = listed(now.PQCommits, signui.Name)
 	}
-	return fmt.Errorf("the DID does not carry the commitments that were just accepted. Operation %s has replaced them with:\n  %s\n"+
-		"If that was not you, your classical key is stolen, and whoever has it gets the DID at the sunset.\n%s",
-		signui.Name(now.CID), theirs, stolenKeyHelp(d))
+	return errors.New(paragraph("the DID does not carry the commitments that were just accepted. If that was not you, your classical key is "+
+		"stolen, and whoever has it gets the DID at the sunset. This operation has replaced them:", signui.Name(now.CID)) +
+		"\nThe commitments are now" + theirs + "\n" + stolenKeyHelp(d))
 }
 
 // stolenKeyHelp is what the owner of a DID can do about a stolen classical key, before
 // the sunset. The thief can do the same, so it is a race.
 func stolenKeyHelp(d string) string {
-	return fmt.Sprintf(`Act before they do. Either of these shuts them out:
-  - dimocli pq lock %s, with post-quantum keys of yours. That is one step, and for good.
-  - dimocli rotate --did %s, and then dimocli pq commit again with a new --openings file: a rotation
-    keeps the commitments that the DID has, and those may be theirs.
-If your key is refused because it is no longer a rotation key, they were first and have the DID. Nothing in the
-registry gives it back: tell those who rely on it.`, d, d)
+	return signui.Fill(`Act before they do. Either of these shuts them out:
+  - dimocli pq lock ` + d + `
+with post-quantum keys of yours. That is one step, and for good.
+  - dimocli rotate --did ` + d + `
+and then dimocli pq commit again with a new --openings file: a rotation keeps the commitments that the DID has, and those may be theirs.
+If your key is refused because it is no longer a rotation key, they were first and have the DID. Nothing in the registry gives it back: tell those who rely on it.`)
 }
 
 const lockUsage = `<did> (--key <did:key> | --key-file <file> | --kms-key <arn>)... [flags]
@@ -486,14 +489,14 @@ func checkCarLock(ctx context.Context, view *registryView, head *store.Operation
 	case anyway || who != nil && who.state == did.StateLocked:
 		return nil
 	case who != nil:
-		return fmt.Errorf("the car's controller is not locked: %s.\n"+
-			"Whoever takes the controller with its classical key before the sunset would have the car after it. Lock the\n"+
-			"controller first (dimocli pq lock %s), or say --controller-not-locked", who, who.did)
+		return errors.New("the car's controller is not locked. It is\n" + who.String() + ".\n" +
+			paragraph("Whoever takes the controller with its classical key before the sunset would have the car after it. "+
+				"Lock the controller first, or say --controller-not-locked:", "  dimocli pq lock "+who.did))
 	case len(openings) > 0:
-		return errors.New("the opening does not fit the car's control commitment, so who controls the car is not known.\n" +
+		return errors.New("the opening does not fit the car's control commitment, so who controls the car is not known. " +
 			"Give the opening of its present era with --opening-file, or say --controller-not-locked")
 	default:
-		return errors.New("a car is only as strong as its controller, and who that is the registry does not know.\n" +
+		return errors.New("a car is only as strong as its controller, and who that is the registry does not know. " +
 			"Give the opening of the car's control commitment with --opening-file, or say --controller-not-locked")
 	}
 }
@@ -651,9 +654,9 @@ func (t *signTool) controlReveal(ctx context.Context, args []string) error {
 	case who == nil:
 		return fmt.Errorf("the opening is not of the car's present control commitment: %w", did.ErrRevealMismatch)
 	case who.state == did.StateCommitted:
-		return fmt.Errorf("the car's controller is %s: %w. It reveals first: dimocli pq reveal %s", who, did.ErrControllerNotLocked, who.did)
+		return fmt.Errorf("%w. It is\n%s.\nIt reveals first: dimocli pq reveal %s", did.ErrControllerNotLocked, who, who.did)
 	case who.state != did.StateLocked:
-		return fmt.Errorf("the car's controller is %s: %w, so it can't act for the car", who, did.ErrControllerNotLocked)
+		return fmt.Errorf("%w, so it can't act for the car. It is\n%s", did.ErrControllerNotLocked, who)
 	}
 	controller, err := view.head(ctx, who.did)
 	if err != nil {
@@ -730,6 +733,6 @@ func (t *signTool) prove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	t.note("Signed the nonce with %s\n", signui.DescribeKey(signer.DIDKey()))
-	return t.say("%s\n", sig)
+	t.note("Signed the nonce with\n  %s\n", signui.DescribeKey(signer.DIDKey()))
+	return t.give(sig)
 }

@@ -41,12 +41,17 @@ func (p Prompt) Confirm(yes bool, question string) error {
 		return errors.New("not confirmed, and nothing was done: run it on a terminal, or read the above and add --yes")
 	}
 	// If Out is gone nobody sees the question, and nobody answers it.
-	_, _ = fmt.Fprintf(p.Out, "%s Type yes to go on: ", question)
-	answer, err := bufio.NewReader(p.In).ReadString('\n')
+	const answer = "Type yes to go on: "
+	sep := " "
+	if last := question[strings.LastIndexByte(question, '\n')+1:]; len(last)+len(sep+answer) > columns {
+		sep = "\n"
+	}
+	_, _ = fmt.Fprint(p.Out, question+sep+answer)
+	typed, err := bufio.NewReader(p.In).ReadString('\n')
 	if err != nil {
 		_, _ = fmt.Fprintln(p.Out) // Nobody pressed return.
 	}
-	switch strings.TrimSpace(answer) {
+	switch strings.TrimSpace(typed) {
 	case "yes":
 		return nil
 	case "":
@@ -68,8 +73,8 @@ func Fingerprint(key string) string {
 // find it in a file.
 func DescribeKey(key string) string {
 	short := key
-	if len(key) > 40 {
-		short = key[:16] + "..." + key[len(key)-12:]
+	if len(key) > 32 {
+		short = key[:16] + "..." + key[len(key)-8:]
 	}
 	alg := "no valid key"
 	if pub, err := didkey.Decode(key); err == nil {

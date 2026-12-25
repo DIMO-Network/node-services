@@ -300,31 +300,55 @@ func readSunset(ctx context.Context, c *client.Client) (sunset, error) {
 	return sunset{at: at}, nil
 }
 
-func (s sunset) passed(now time.Time) bool { return s.at != nil && !now.Before(*s.at) }
+// phase is where a time stands to the sunset. A command that needs the sunset to have
+// passed takes sunsetPassed alone (open). A warning about what the sunset does can't treat
+// sunsetUnknown as if it had not passed.
+type phase int
 
-func (s sunset) describe(now time.Time) string {
+const (
+	sunsetUnknown phase = iota
+	sunsetNone
+	sunsetAhead
+	sunsetPassed
+)
+
+func (s sunset) phase(now time.Time) phase {
 	switch {
 	case s.unknown != nil:
-		return fmt.Sprintf("not known (%v)", s.unknown)
+		return sunsetUnknown
 	case s.at == nil:
+		return sunsetNone
+	case now.Before(*s.at):
+		return sunsetAhead
+	default:
+		return sunsetPassed
+	}
+}
+
+func (s sunset) describe(now time.Time) string {
+	switch s.phase(now) {
+	case sunsetNone:
 		return "none is set"
-	case s.passed(now):
+	case sunsetAhead:
+		return s.at.Format(time.RFC3339) + ", still to come"
+	case sunsetPassed:
 		return s.at.Format(time.RFC3339) + ", which has passed"
 	default:
-		return s.at.Format(time.RFC3339) + ", still to come"
+		return fmt.Sprintf("not known (%v)", s.unknown)
 	}
 }
 
 // open fails until the sunset has passed, as every commitment stays shut until then. It
 // says which of the reasons it is.
 func (s sunset) open(now time.Time) error {
-	switch {
-	case s.unknown != nil:
-		return fmt.Errorf("%w, and whether that has passed cannot be known: %v. Ask again, or another directory (--server)", did.ErrRevealBeforeSunset, s.unknown)
-	case s.at == nil:
+	switch s.phase(now) {
+	case sunsetPassed:
+		return nil
+	case sunsetNone:
 		return fmt.Errorf("%w, and none is set: nobody can say yet when that will be", did.ErrRevealBeforeSunset)
-	case !s.passed(now):
+	case sunsetAhead:
 		return fmt.Errorf("%w, which is at %s", did.ErrRevealBeforeSunset, s.at.Format(time.RFC3339))
+	default:
+		return fmt.Errorf("%w, and whether that has passed cannot be known: %v. Ask again, or another directory (--server)", did.ErrRevealBeforeSunset, s.unknown)
 	}
-	return nil
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"strings"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -210,6 +209,6 @@ func untested(keys []newPQKey) string {
 	if out == nil {
 		return ""
 	}
-	return "NOT CHECKED: that anybody has the private half of these keys, which were given as a did:key alone.\n" +
-		strings.Join(out, "\n") + "\nA key that nobody has is worth nothing to the DID. Its holder can show that they have it with dimocli pq prove."
+	return paragraph("NOT CHECKED: that anybody has the private half of these keys, which were given as a did:key alone. A key that nobody has "+
+		"is worth nothing to the DID. Its holder can show that they have it with dimocli pq prove.", out...)
 }

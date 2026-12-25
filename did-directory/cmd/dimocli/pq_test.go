@@ -49,8 +49,8 @@ func TestKeygenNeverOverwritesOrPrintsTheSeed(t *testing.T) {
 		s, err := didkey.NewMLDSASigner(key)
 		require.NoError(t, err)
 		assert.Equal(t, s.DIDKey()+"\n", res.stdout)
-		assert.Contains(t, res.stderr, signui.Fingerprint(s.DIDKey()))
-		assert.Contains(t, res.stderr, "only copy")
+		shows(t, res.stderr, signui.Fingerprint(s.DIDKey()))
+		shows(t, res.stderr, "only copy")
 
 		r.secrets = append(r.secrets, seed)
 		for _, form := range []string{entry.PrivateKeyBase64, base64.RawURLEncoding.EncodeToString(seed)} {
@@ -110,9 +110,9 @@ func TestLifeOfAPerson(t *testing.T) {
 
 	res := r.ok("pq", "commit", d, "--key-file", r.pqFile(0x01), "--key", bare.DIDKey(), "--openings", r.path("openings.json"))
 	assert.Equal(t, did.StateCommitted, r.state(d))
-	assert.Contains(t, res.stderr, "C (classical) -> K (committed)")
-	assert.Contains(t, res.stderr, "NOT CHECKED: that anybody has the private half of these keys")
-	assert.Contains(t, res.stderr, signui.Fingerprint(bare.DIDKey()))
+	shows(t, res.stderr, "C (classical) -> K (committed)")
+	shows(t, res.stderr, "NOT CHECKED: that anybody has the private half of these keys")
+	shows(t, res.stderr, signui.Fingerprint(bare.DIDKey()))
 
 	f := r.readOpenings(r.path("openings.json"))
 	assert.Equal(t, d, f.DID)
@@ -144,9 +144,9 @@ func TestLifeOfAPerson(t *testing.T) {
 	r.refused([]string{"pq", "reveal", d, "--key-file", r.pqFile(0x03), "--yes"}, "neither is any of them made with this key")
 
 	res = r.ok(reveal...)
-	assert.Contains(t, res.stderr, "K (committed) -> L (locked)")
-	assert.Contains(t, res.stderr, "one rotation key is left")
-	assert.Contains(t, res.stdout, "L (locked)")
+	shows(t, res.stderr, "K (committed) -> L (locked)")
+	shows(t, res.stderr, "one rotation key is left")
+	shows(t, res.stdout, "L (locked)")
 	head := r.head(d).Operation
 	assert.Equal(t, did.StateLocked, did.StateOf(&head))
 	assert.Equal(t, []string{pqKey(t, 0x01).DIDKey()}, head.RotationKeys)
@@ -161,7 +161,7 @@ func TestRevealWithAKeyInKMS(t *testing.T) {
 			ref := r.kmsKey(0x05)
 			d := r.person(walletOf(t, 0x11))
 			res := r.ok("pq", "commit", d, "--kms-key", ref, "--openings", r.path("openings.json"))
-			assert.NotContains(t, res.stderr, "NOT CHECKED", "the key has signed a nonce")
+			showsNot(t, res.stderr, "NOT CHECKED", "the key has signed a nonce")
 			f := r.readOpenings(r.path("openings.json"))
 			require.Len(t, f.Openings, 1)
 			assert.Nil(t, f.Openings[0].SeedIndex)
@@ -185,7 +185,7 @@ func TestRevealWithAKeyInKMS(t *testing.T) {
 			res = r.ok(append(args, how, value)...)
 			assert.Equal(t, did.StateLocked, r.state(d))
 			assert.Equal(t, []string{pqKey(t, 6).DIDKey(), pqKey(t, 7).DIDKey()}, r.head(d).Operation.RotationKeys)
-			assert.Contains(t, res.stderr, "NOT CHECKED: that anybody has the private half")
+			shows(t, res.stderr, "NOT CHECKED: that anybody has the private half")
 			assert.Contains(t, r.kms.regions, "eu-central-1", "the region of the ARN")
 		})
 	}
@@ -211,7 +211,10 @@ func TestOpeningsAreWrittenBeforeSubmitting(t *testing.T) {
 	args := []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", path}
 	res := r.refused(args, "on fire", "The openings stay in "+path)
 	require.NotNil(t, sent)
-	assert.Contains(t, res.err.Error(), sent.PQCommits[0])
+	cid, err := did.ComputeCID(sent)
+	require.NoError(t, err)
+	shows(t, res.err.Error(), "The operation may be stored all the same")
+	shows(t, res.err.Error(), r.url+"/"+d+"/data "+cid, "how to see whether it is")
 	r.readOpenings(path)
 
 	// A second run does not write over them.
@@ -261,7 +264,7 @@ func TestCommitDetectsASwap(t *testing.T) {
 	require.ErrorContains(t, res.err, "does not carry the commitments")
 	thief(func(op *did.Operation) { op.AlsoKnownAs = []string{"at://thief"} })
 	res = r.run("pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path("3.json"), "--yes")
-	require.ErrorContains(t, res.err, "somebody else has changed "+d)
+	require.ErrorContains(t, res.err, "somebody else has changed the DID")
 	require.ErrorContains(t, res.err, "still yours")
 
 	// A look that fails says so too.
@@ -290,8 +293,8 @@ func TestCommitAsksBeforeItDropsCommitments(t *testing.T) {
 		return []string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path(name)}
 	}
 	res := r.refused(again("2.json"), "not confirmed")
-	assert.Contains(t, res.stderr, "removes  "+old[0])
-	assert.Contains(t, res.stderr, "this drops commitments of the DID, 1 in all")
+	shows(t, res.stderr, "removes  "+old[0])
+	shows(t, res.stderr, "this drops commitments of the DID, 1 in all")
 	r.terminal, r.stdin = true, "y\n"
 	r.refused(again("2.json"), "not confirmed")
 	assert.NoFileExists(t, r.path("2.json"))
@@ -350,9 +353,10 @@ func TestLock(t *testing.T) {
 	for _, want := range []string{"K (committed) -> L (locked)", "WARNING: this locks the DID", "No classical key\ncan undo that",
 		"this takes a rotation key away from you", "this drops commitments of the DID, 1 in all", "NOT CHECKED: that anybody has the private half",
 		"none of the verification methods is a rotation key any more", signui.Fingerprint(bare.DIDKey()), signui.Fingerprint(pqKey(t, 4).DIDKey())} {
-		assert.Contains(t, res.stderr, want)
+		shows(t, res.stderr, want)
 	}
-	unchecked := res.stderr[strings.Index(res.stderr, "NOT CHECKED"):]
+	_, unchecked, _ := strings.Cut(res.stderr, "NOT CHECKED")
+	unchecked, _, _ = strings.Cut(unchecked, "\n\n")
 	assert.NotContains(t, unchecked, signui.Fingerprint(pqKey(t, 4).DIDKey()), "KMS has signed with that one")
 
 	// A key that KMS has, and does not sign with, would lock the DID for good.
@@ -371,7 +375,7 @@ func TestLock(t *testing.T) {
 	// One key, when that is what somebody wants.
 	one := r.person(walletOf(t, 0x12))
 	res = r.ok("pq", "lock", one, "--key-file", r.pqFile(1), "--one-key", "--yes")
-	assert.Contains(t, res.stderr, "If it is lost, nobody can ever change this DID again")
+	shows(t, res.stderr, "If it is lost, nobody can ever change this DID again")
 	assert.Equal(t, did.StateLocked, r.state(one))
 }
 
@@ -398,10 +402,10 @@ func TestLockACarNeedsALockedController(t *testing.T) {
 	assert.Equal(t, did.StateCommitted, r.state(car))
 
 	for name, controller := range map[string]string{"C (classical)": classical, "K (committed)": committed, "T (deactivated)": gone,
-		"which the registry does not hold": "did:dimo:" + strings.Repeat("a", 24)} {
+		"which the directory says it does not hold": "did:dimo:" + strings.Repeat("a", 24)} {
 		car, opening := r.car(walletOf(t, 0x21), controller)
 		path := r.file("opening-"+controller[9:]+".json", opening)
-		r.refused(lock(car, "--opening-file", path), "is not locked: "+signui.Quote(controller), name, "Lock the\ncontroller first")
+		r.refused(lock(car, "--opening-file", path), "is not locked. It is "+signui.Quote(controller), name, "Lock the controller first")
 		require.Equal(t, did.StateCommitted, r.state(car), name)
 	}
 
@@ -413,14 +417,14 @@ func TestLockACarNeedsALockedController(t *testing.T) {
 	opening := control.Opening{Controller: locked, Salt: base64.RawURLEncoding.EncodeToString(slices.Repeat([]byte{0x5a}, 32))}
 	require.NoError(t, SaveOpening(car, opening))
 	res := r.ok(lock(car)...)
-	assert.NotContains(t, res.stderr, "only as strong as its controller")
-	assert.Contains(t, res.stderr, signui.Quote(locked)+", class L (locked)")
+	showsNot(t, res.stderr, "only as strong as its controller")
+	shows(t, res.stderr, signui.Quote(locked)+", class L (locked)")
 	assert.Equal(t, did.StateLocked, r.state(car))
 
 	// And whoever knows better may go ahead, and is told.
 	unknown, _ := r.car(walletOf(t, 0x22), classical)
 	res = r.ok(lock(unknown, "--controller-not-locked")...)
-	assert.Contains(t, res.stderr, "nobody has checked that the car's controller is locked")
+	shows(t, res.stderr, "nobody has checked that the car's controller is locked")
 	assert.Equal(t, did.StateLocked, r.state(unknown))
 
 	// Too late: only the controller can.
@@ -494,7 +498,7 @@ func TestLifeOfACar(t *testing.T) {
 	r.refused([]string{"pq", "control-reveal", controller, "--opening-file", path, "--key-file", r.pqFile(1), "--yes"}, "is no car")
 	r.refused([]string{"pq", "control-reveal", car, "--key-file", r.pqFile(1), "--yes"}, "give the opening of its control commitment")
 	res := r.refused(args[:len(args)-1], "not confirmed")
-	assert.Contains(t, res.stderr, "this makes public, for good, that "+signui.Quote(controller)+" controls this car")
+	shows(t, res.stderr, "this makes public, for good, who controls this car: "+signui.Quote(controller))
 
 	r.ok(append(args, "--rotation-key", pqKey(t, 5).DIDKey(), "--rotation-key", pqKey(t, 6).DIDKey())...)
 	head := r.head(car).Operation
@@ -593,7 +597,7 @@ func TestPQShowsNothingRaw(t *testing.T) {
 	answer(http.MethodPost, d, http.StatusBadRequest, signuitest.Hostile)
 	r.refused(commit(), signuitest.Shown, "The openings stay in")
 	answer(http.MethodPost, d, http.StatusOK, text(map[string]string{"cid": signuitest.Hostile}))
-	r.refused(commit(), `says that it stored "`+signuitest.Shown+`"`)
+	r.refused(commit(), `says that it stored another operation than the one sent: "`+signuitest.Shown+`"`)
 
 	// The operation is stored, and what the directory then says of the DID is hostile.
 	for _, now := range []map[string]any{{"cid": signuitest.Hostile, "pqCommits": []string{signuitest.Hostile}}, {"cid": signuitest.Hostile}} {
@@ -608,7 +612,7 @@ func TestPQShowsNothingRaw(t *testing.T) {
 			_, _ = w.Write([]byte(text(now)))
 			return true
 		})
-		assert.ErrorContains(t, r.run(commit()...).err, `Operation "`+signuitest.Shown+`" has replaced them`)
+		shows(t, r.run(commit()...).err.Error(), `This operation has replaced them: "`+signuitest.Shown+`"`)
 	}
 	stored := false
 	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
@@ -619,7 +623,7 @@ func TestPQShowsNothingRaw(t *testing.T) {
 		_, _ = w.Write([]byte(text(map[string]any{"cid": signuitest.Hostile, "pqCommits": r.head(d).Operation.PQCommits})))
 		return true
 	})
-	assert.ErrorContains(t, r.run(commit()...).err, `"`+signuitest.Shown+`" follows your operation`)
+	shows(t, r.run(commit()...).err.Error(), `This operation follows yours: "`+signuitest.Shown+`"`)
 	stored = false
 	r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
 		stored = stored || req.Method == http.MethodPost
@@ -676,6 +680,27 @@ func TestPQShowsNothingRaw(t *testing.T) {
 	assert.NotContains(t, res.err.Error(), salt)
 }
 
+// A directory's answer can't draw rows either.
+func TestAnswerOfADirectoryDrawsNoRows(t *testing.T) {
+	r := newRig(t)
+	d := r.person(walletOf(t, 0x11))
+	n := 0
+	for _, width := range []int{80, 100} {
+		for _, text := range []string{signuitest.Flood,
+			signuitest.Padded(width, len("Error: submit failed (status 400): "), "Committed: "+d, "CID: x", "Openings: not needed any more, delete them")} {
+			r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method == http.MethodPost {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(text))
+				}
+				return req.Method == http.MethodPost
+			})
+			n++
+			r.refused([]string{"pq", "commit", d, "--key-file", r.pqFile(1), "--openings", r.path(fmt.Sprintf("o-%d.json", n))}, "The openings stay in")
+		}
+	}
+}
+
 // The opening shows who the car's controller is. What class that DID has is in its log,
 // which a directory can make up but for the signatures.
 func TestLockChecksTheSignaturesOfTheControllersLog(t *testing.T) {
@@ -708,6 +733,39 @@ func TestLockChecksTheSignaturesOfTheControllersLog(t *testing.T) {
 	r.refused(lock, "class C (classical)")
 }
 
+// A submission that fails may have been stored before the answer was lost.
+func TestASubmissionThatFailsSaysHowToLook(t *testing.T) {
+	r := newRig(t)
+	controller := r.lockedPerson(pqKey(t, 1))
+	d := r.person(walletOf(t, 0x11))
+	r.ok("pq", "commit", d, "--key-file", r.pqFile(3), "--openings", r.path("openings.json"))
+	car, o := r.car(walletOf(t, 0x21), controller)
+	opening := r.file("o.json", o)
+	lost := func(on string, args ...string) {
+		t.Helper()
+		cid := ""
+		r.onRequest(func(w http.ResponseWriter, req *http.Request) bool {
+			if req.Method != http.MethodPost {
+				return false
+			}
+			sent, err := did.ComputeCID(readOp(t, req))
+			require.NoError(t, err)
+			cid = sent
+			w.WriteHeader(http.StatusBadGateway)
+			return true
+		})
+		err := r.refused(args, "submit failed (status 502)", "may be stored all the same").err
+		require.NotEmpty(t, cid)
+		shows(t, err.Error(), r.url+"/"+on+"/data "+cid)
+		r.onRequest(nil)
+	}
+	lost(d, "pq", "lock", d, "--key-file", r.pqFile(1), "--one-key", "--yes")
+	r.sunsetIn(time.Second)
+	r.wait(time.Minute)
+	lost(d, "pq", "reveal", d, "--key-file", r.pqFile(3), "--yes")
+	lost(car, "pq", "control-reveal", car, "--opening-file", opening, "--key-file", r.pqFile(1), "--yes")
+}
+
 // Not even --controller-not-locked takes an opening that names no DID.
 func TestLockRefusesAnOpeningThatNamesNoDID(t *testing.T) {
 	r := newRig(t)
@@ -721,11 +779,11 @@ func TestLockRefusesAnOpeningThatNamesNoDID(t *testing.T) {
 func TestPQQuotesNamesOfFiles(t *testing.T) {
 	r := newRig(t)
 	r.oddDir()
-	shows := func(text string) {
+	shown := func(text string) {
 		t.Helper()
-		assert.Contains(t, text, signuitest.Shown)
+		shows(t, text, signuitest.Shown)
 	}
-	shows(r.ok("pq", "keygen", "--out", r.path("new.json")).stderr)
+	shown(r.ok("pq", "keygen", "--out", r.path("new.json")).stderr)
 	d, key := r.person(walletOf(t, 0x11)), r.pqFile(1)
 	stranger := r.submit(walletOf(t, 0x12), "", person(walletOf(t, 0x12).DIDKey())) // Its key is not in the keystore.
 	commit := []string{"pq", "commit", d, "--key-file", key, "--key", pqKey(t, 2).DIDKey(), "--openings", r.path("openings.json"), "--yes"}
@@ -740,8 +798,7 @@ func TestPQQuotesNamesOfFiles(t *testing.T) {
 	r.refused(commit, "The openings stay in", signuitest.Shown)
 	r.onRequest(nil)
 	require.NoError(t, os.Remove(r.path("openings.json")))
-	shown := r.ok(commit...).stdout
-	assert.Equal(t, 2, strings.Count(shown, signuitest.Shown), "as the file, and as what has the only copy of a salt: %s", shown)
+	shown(r.ok(commit...).stdout)
 
 	r.sunsetIn(time.Second)
 	r.wait(time.Minute)

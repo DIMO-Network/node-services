@@ -388,7 +388,7 @@ func (l *signedLog) judge(e *did.RegistryEntry, at string) error {
 // show writes what a person has to know before signing entry with root.
 func (t *registryTool) show(network, file string, log *signedLog, entry *did.SignedEntry, root didkey.Signer) {
 	e := &entry.Entry
-	t.note("Registry of the network %s. %s ends at entry %d\n", network, signui.Name(file), len(log.listed))
+	t.tell("Registry of the network %s. %s ends at entry %d\n", network, signui.Name(file), len(log.listed))
 	if log.view != nil {
 		t.note("Judged against the database, whose log ends at seq %d\n", log.view.Head)
 	}

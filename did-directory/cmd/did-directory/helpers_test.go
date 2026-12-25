@@ -176,7 +176,7 @@ func (c *cli) refused(says string, args ...string) result {
 	c.t.Helper()
 	r := c.run(args...)
 	assert.Equal(c.t, 1, r.code, "%s: %s", args[0], r.stderr)
-	assert.Contains(c.t, r.stderr, says, "%s", args[0])
+	assert.Contains(c.t, signuitest.Squeeze(r.stderr), signuitest.Squeeze(says), "%s: %s", args[0], r.stderr)
 	assert.Empty(c.t, r.stdout, "%s", args[0])
 	return r
 }

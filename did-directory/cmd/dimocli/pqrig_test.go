@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +54,7 @@ type rig struct {
 	kms      *fakeKMS
 	stdin    string // what the person types
 	terminal bool
+	outTerm  bool // stdout is a terminal too
 
 	mu    sync.Mutex
 	clock time.Time
@@ -128,8 +131,12 @@ func (r *rig) sunsetIn(d time.Duration) string {
 func (r *rig) run(args ...string) ran {
 	r.t.Helper()
 	var out, errOut bytes.Buffer
-	tool := &signTool{prompt: signui.Prompt{In: strings.NewReader(r.stdin), Terminal: r.terminal, Out: &errOut},
-		stdout: &out, stderr: &errOut, now: r.now,
+	var in io.Reader = strings.NewReader(r.stdin)
+	if r.terminal {
+		in = io.TeeReader(in, &errOut) // It shows what is typed.
+	}
+	tool := &signTool{prompt: signui.Prompt{In: in, Terminal: r.terminal, Out: &errOut},
+		stdout: &out, stderr: &errOut, outTerminal: r.outTerm, now: r.now,
 		kms: func(_ context.Context, region string) (kmssigner.API, error) {
 			r.kms.regions = append(r.kms.regions, region)
 			return r.kms, r.kms.openErr
@@ -148,16 +155,35 @@ func (r *rig) run(args ...string) ran {
 	shown := res.stderr
 	if err != nil {
 		all += err.Error()
-		shown += err.Error()
+		shown += errorText(err)
+	}
+	if strings.Count(res.stdout, "\n") > 1 { // One line is for a program.
+		shown += res.stdout
 	}
 	signuitest.Check(r.t, shown)
-	signuitest.Check(r.t, res.stdout)
+	signuitest.Narrow(r.t, shown)
+	signuitest.Printable(r.t, res.stdout)
 	for _, s := range r.secrets {
 		for _, form := range []string{hex.EncodeToString(s), base64.StdEncoding.EncodeToString(s), base64.RawURLEncoding.EncodeToString(s), string(s)} {
 			require.NotContains(r.t, all, form, "%v prints a secret", args)
 		}
 	}
 	return res
+}
+
+// shows and showsNot look for a text whatever the rows that it is broken into.
+func shows(t *testing.T, text, want string, msg ...any) {
+	t.Helper()
+	if !strings.Contains(signuitest.Squeeze(text), signuitest.Squeeze(want)) {
+		assert.Fail(t, fmt.Sprintf("%q is not in:\n%s", want, text), msg...)
+	}
+}
+
+func showsNot(t *testing.T, text, absent string, msg ...any) {
+	t.Helper()
+	if strings.Contains(signuitest.Squeeze(text), signuitest.Squeeze(absent)) {
+		assert.Fail(t, fmt.Sprintf("%q is in:\n%s", absent, text), msg...)
+	}
 }
 
 func (r *rig) ok(args ...string) ran {
@@ -176,7 +202,7 @@ func (r *rig) refused(args []string, want ...string) ran {
 	res := r.run(args...)
 	require.Error(r.t, res.err, res.stderr)
 	for _, w := range want {
-		assert.Contains(r.t, res.err.Error(), w)
+		shows(r.t, res.err.Error(), w)
 	}
 	after, err := r.st.HeadSeq(context.Background())
 	require.NoError(r.t, err)

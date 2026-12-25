@@ -111,7 +111,7 @@ func (t *registryTool) run(ctx context.Context, args []string) int {
 		}
 		return exitUsage
 	default:
-		t.note("registry %s: %v\n", args[0], err)
+		t.tell("registry %s: %v\n", args[0], err)
 		return exitRefused
 	}
 }
@@ -119,6 +119,12 @@ func (t *registryTool) run(ctx context.Context, args []string) int {
 // note writes to stderr. If that is gone, nobody can be told.
 func (t *registryTool) note(format string, args ...any) {
 	_, _ = fmt.Fprintf(t.stderr, format, args...)
+}
+
+// tell is note for a message with a text from outside in it, which can be as long as it
+// likes: it is broken into rows.
+func (t *registryTool) tell(format string, args ...any) {
+	t.note("%s", signui.Wrap(fmt.Sprintf(format, args...)))
 }
 
 // flags is a command's flag set with the one flag they all have. usage is the line

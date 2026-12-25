@@ -11,9 +11,7 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
@@ -29,12 +27,15 @@ import (
 type signTool struct {
 	prompt         signui.Prompt
 	stdout, stderr io.Writer
+	outTerminal    bool // whether a person reads stdout
 	now            func() time.Time
 	kms            func(ctx context.Context, region string) (kmssigner.API, error)
 }
 
 func newSignTool() *signTool {
-	return &signTool{prompt: signui.Stdin(os.Stderr), stdout: os.Stdout, stderr: os.Stderr, now: time.Now, kms: awsKMS}
+	info, err := os.Stdout.Stat()
+	return &signTool{prompt: signui.Stdin(os.Stderr), stdout: os.Stdout, stderr: os.Stderr,
+		outTerminal: err == nil && info.Mode()&os.ModeCharDevice != 0, now: time.Now, kms: awsKMS}
 }
 
 // errBadFlags is a command line that the flag package has refused and explained.
@@ -48,16 +49,31 @@ func exitWith(err error) {
 	case errors.Is(err, errBadFlags):
 		os.Exit(2)
 	default:
-		fatal(err)
+		quit(err, errorText(err))
 	}
 }
 
-// note writes to stderr. If that is gone, nobody can be told.
-func (t *signTool) note(format string, args ...any) { _, _ = fmt.Fprintf(t.stderr, format, args...) }
+// errorText is how an error of these commands is shown. What it has from outside is
+// escaped already, and the breaks that are left in it are its own.
+func errorText(err error) string { return signui.Wrap(fmt.Sprintf("Error: %v\n", err)) }
 
-// say writes to stdout what a command has done.
+// note writes to stderr, for a person. If that is gone, nobody can be told.
+func (t *signTool) note(format string, args ...any) {
+	_, _ = io.WriteString(t.stderr, signui.Wrap(fmt.Sprintf(format, args...)))
+}
+
+// help writes a text without anything from outside in it.
+func (t *signTool) help(text string) { _, _ = io.WriteString(t.stderr, text) }
+
+// say writes to stdout what a command has done, for a person.
 func (t *signTool) say(format string, args ...any) error {
-	_, err := fmt.Fprintf(t.stdout, format, args...)
+	_, err := io.WriteString(t.stdout, signui.Wrap(fmt.Sprintf(format, args...)))
+	return err
+}
+
+// give writes to stdout what is for another program, in one line whatever its length.
+func (t *signTool) give(text string) error {
+	_, err := io.WriteString(t.stdout, text+"\n")
 	return err
 }
 
@@ -66,7 +82,7 @@ func (t *signTool) flags(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(t.stderr)
 	fs.Usage = func() {
-		t.note("Usage: dimocli %s %s\n", name, usage)
+		t.help("Usage: dimocli " + name + " " + usage + "\n")
 		fs.PrintDefaults()
 	}
 	return fs
@@ -153,8 +169,8 @@ func notYours(ctx context.Context, p *proposal, err error) error {
 	if ableErr != nil {
 		return err
 	}
-	return explained{fmt.Sprintf("the key %s can't sign this operation. It takes one of these:\n  %s",
-		signui.DescribeKey(p.signer), strings.Join(each(able, signui.DescribeKey), "\n  ")), err}
+	return explained{fmt.Sprintf("this key can't sign this operation:\n  %s\nIt takes one of these:%s",
+		signui.DescribeKey(p.signer), listed(able, signui.DescribeKey)), err}
 }
 
 // show writes the operation and what it does to stderr.
@@ -206,7 +222,8 @@ Shows what an operation on a DID does, in words, asks, and signs exactly that wi
 own key. DIMO hands you operations to sign, never a hash: a hash shows nothing of what
 it stands for, and this command makes it from the operation it has shown.
 
-The signed operation goes to stdout, or to --out. Nothing is submitted.
+The signed operation goes to --out, or to stdout if that is no terminal. Nothing is
+submitted.
 `
 
 // maxOpFile bounds the file with an operation. The registry takes no body longer than
@@ -233,10 +250,14 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if *didFlag != "" && !did.CanExist(*didFlag) {
 		return fmt.Errorf("--did: %s is no did:dimo DID", signui.Quote(*didFlag))
 	}
-	if *out != "" {
+	switch {
+	case *out != "":
 		if err := checkNoFile(*out); err != nil {
 			return fmt.Errorf("--out: %w", err)
 		}
+	case t.outTerminal:
+		// It holds texts whose writer could have made them look like dimocli's own rows.
+		return errors.New("the signed operation is for a program, so it doesn't go to a terminal: write it to a file with --out")
 	}
 	op, err := readOperation(path)
 	if err != nil {
@@ -269,14 +290,14 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 		return fmt.Errorf("--opening-file: the opening in %s fits neither the control commitment that the car has nor the one it gets", signui.Name(*openingFile))
 	}
 	if p.from = *offline; view.partial {
-		p.whose = fmt.Sprintf("not known: %s does not say whose operation it is", signui.Name(*offline))
+		p.whose = "not known: the file of --offline-head does not say whose" + indent + "  operation it is"
 		if *didFlag != "" {
-			p.whose = fmt.Sprintf("%s, as you say: %s does not tell", *didFlag, signui.Name(*offline))
+			p.whose = *didFlag + ", as you say:" + indent + "  the file of --offline-head does not tell"
 		}
 	}
 	if op.Alg != "" && op.Alg != signer.Algorithm() {
-		p.notes = append(p.notes, fmt.Sprintf("NOTE: %s names the algorithm %s. The key that signs is an %s one, so the operation will name that.",
-			signui.Name(path), signui.Quote(op.Alg), signer.Algorithm()))
+		p.notes = append(p.notes, paragraph("NOTE: the key that signs is an "+signer.Algorithm()+" one, so the operation will name that algorithm. "+
+			"In the file it is", signui.Quote(op.Alg)))
 	}
 	if err := t.show(p); err != nil {
 		return err
@@ -292,32 +313,16 @@ func (t *signTool) opSign(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	text = asciiJSON(text) // It may well go to the terminal.
+	text = signui.JSON(text)
 	if *out == "" {
 		t.note("Signed. Nothing was submitted.\n")
-		return t.say("%s\n", text)
+		return t.give(string(text))
 	}
 	if err := createFile(*out, append(text, '\n')); err != nil {
 		return fmt.Errorf("--out: %w", err)
 	}
 	t.note("Signed, in %s. Nothing was submitted.\n", signui.Name(*out))
 	return nil
-}
-
-// asciiJSON escapes what is not printable ASCII in a JSON text, which then stands for the
-// same value.
-func asciiJSON(text []byte) []byte {
-	out := make([]byte, 0, len(text))
-	for _, c := range string(text) {
-		if c <= '~' {
-			out = append(out, byte(c))
-			continue
-		}
-		for _, unit := range utf16.AppendRune(nil, c) {
-			out = fmt.Appendf(out, `\u%04x`, unit)
-		}
-	}
-	return out
 }
 
 // readOperation reads the file with an operation, signed or not, as strictly as the

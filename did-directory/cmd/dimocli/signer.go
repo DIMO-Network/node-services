@@ -247,12 +247,15 @@ func newCustody(ctx context.Context, tk *turnkeyFlags) (didKey string, save func
 
 // fatal prints err and exits: code 3 when Turnkey is waiting for approval
 // (the approver needs the fingerprint), 1 otherwise.
-func fatal(err error) {
+func fatal(err error) { quit(err, fmt.Sprintf("Error: %v\n", err)) }
+
+// quit exits for err after it has written text.
+func quit(err error, text string) {
 	var cn *ErrConsensusNeeded
 	if errors.As(err, &cn) {
 		fmt.Fprintln(os.Stderr, cn.Error())
 		os.Exit(3)
 	}
-	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	fmt.Fprint(os.Stderr, text)
 	os.Exit(1)
 }

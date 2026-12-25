@@ -316,7 +316,7 @@ entry 2
   value      2029-06-30T00:00:00Z
   key        none
   lastSeq    none
-  signs now  root 9ce6-dd2f-88f7-64aa-f7a1  (ML-DSA-87, did:key:z5fhGiiJ...KDar8EvzoJKC)
+  signs now  root 9ce6-dd2f-88f7-64aa-f7a1  (ML-DSA-87, did:key:z5fhGiiJ...8EvzoJKC)
 
 In force before it
   pqSunset         none
@@ -419,8 +419,11 @@ did-directory registry sign --entries entries.json --kind receiptKey --key "$NEW
 Add it to the list and sync. **Do not change `RECEIPT_KEY_KMS_CIPHERTEXT` yet.** If you do, the Job stops:
 
 ```text
-registry apply: entry 2 (receiptKey) was not stored: the receipt key is not in force at the next seq: entry 2 at seq 4
-This process signs with the receipt key 2ba8-bfc0-caf6-0a75-6a2d. The receipt of entry 2 must be by 7a1c-2f08-35e6-5d09-0328: run registry apply with that key.
+registry apply: entry 2 (receiptKey) was not stored: the receipt key is not in
+    | force at the next seq: entry 2 at seq 4
+This process signs with the receipt key 2ba8-bfc0-caf6-0a75-6a2d. The receipt
+of entry 2 must be by 7a1c-2f08-35e6-5d09-0328: run registry apply with that
+key.
 ```
 
 **2. Switch the pods.** Change `RECEIPT_KEY_KMS_CIPHERTEXT` to the new key and sync. During the rollout both keys are in force, so old and new pods write side by side. Wait until the rollout is complete and no old pod is left.
@@ -517,9 +520,12 @@ entry 2 (receiptRecovery) stored at seq 7, createdAt 2026-12-24T22:36:06.921286Z
 If a pod was still running and stored something, the Job says so:
 
 ```text
-registry apply: entry 2 (receiptRecovery) was not stored: invalid registry entry: it was signed for a log that ends at 3, this one ends at 4 and its own seq is 5
-A record was stored after this recovery was signed, and made it void. Stop every pod of the registry, sign a receiptRecovery
-again with a new key, and destroy the key of this one.
+registry apply: entry 2 (receiptRecovery) was not stored: invalid registry
+    | entry: it was signed for a log that ends at 3, this one ends at 4 and its
+    | own seq is 5
+A record was stored after this recovery was signed, and made it void. Stop
+every pod of the registry, sign a receiptRecovery again with a new key, and
+destroy the key of this one.
 ```
 
 Then start again at step 1, **with another new key**. The void entry with both signatures still exists, and whoever holds its key could use the two together against a mirror. So destroy that key: remove its wrapped value everywhere.
@@ -945,17 +951,22 @@ That protects a sunset: nobody can use a restore to get around it.
 **8. If it names another receipt key**, the backup is from before a rotation. The entry that authorized the new key needs a receipt by the old one:
 
 ```text
-registry apply: entry 2 (receiptKey) was not stored: the receipt key is not in force at the next seq: entry 2 at seq 3
-This process signs with the receipt key 1734-05d5-d5d2-3476-3e1e. The receipt of entry 2 must be by 1526-2c4e-97d2-9695-1ed0: run registry apply with that key.
+registry apply: entry 2 (receiptKey) was not stored: the receipt key is not in
+    | force at the next seq: entry 2 at seq 3
+This process signs with the receipt key 1734-05d5-d5d2-3476-3e1e. The receipt
+of entry 2 must be by 1526-2c4e-97d2-9695-1ed0: run registry apply with that
+key.
 ```
 
 Run `["registry", "apply"]` in a pod for one command, with the old value of `RECEIPT_KEY_KMS_CIPHERTEXT`, which you kept for this. It stores the entry and stops at the next one that needs the new key:
 
 ```text
 entry 2 (receiptKey) stored at seq 4, createdAt 2026-12-24T22:36:39.302642Z
-registry apply: entry 3 (receiptKey) was not stored: invalid registry entry: lastSeq is 5, but the key signed up to seq 4 and the entry's own seq is 5
-It was signed for a log that had reached seq 5, and this one ends at seq 4. If the database was restored from a backup and
-lost records, run registry apply --after-restore. If it was not, the lastSeq is wrong: sign the entry again.
+registry apply: entry 3 (receiptKey) was not stored: invalid registry entry:
+    | lastSeq is 5, but the key signed up to seq 4 and the entry's own seq is 5
+It was signed for a log that had reached seq 5, and this one ends at seq 4. If
+the database was restored from a backup and lost records, run registry apply
+--after-restore. If it was not, the lastSeq is wrong: sign the entry again.
 ```
 
 Then sync again, with the current key. If the old key is gone, see [below](#if-the-old-receipt-key-is-gone).

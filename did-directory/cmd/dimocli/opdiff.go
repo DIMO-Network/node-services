@@ -37,11 +37,12 @@ type proposal struct {
 	notes []string
 }
 
-// carController is the DID that a car's commitment opens to.
+// carController is the DID that a car's commitment opens to. The opening proves which DID
+// that is. What it is worth is in its log, so that is the directory's word.
 type carController struct {
 	did     string
 	era     uint64
-	unasked bool      // the registry was not asked about it (--offline-head)
+	unasked bool      // the directory was not asked about it (--offline-head)
 	state   did.State // "" when unasked, and for what can control nothing
 	what    string    // state in words
 }
@@ -61,7 +62,7 @@ func (r *registryView) controllerOf(ctx context.Context, commitment *string, ope
 	}
 	c := &carController{did: openings[i].Controller, era: openings[i].Era}
 	if r.c == nil {
-		c.unasked, c.what = true, "which was not looked up"
+		c.unasked, c.what = true, "of a class that nobody has looked up"
 		return c, nil
 	}
 	head, err := r.head(ctx, c.did)
@@ -69,29 +70,117 @@ func (r *registryView) controllerOf(ctx context.Context, commitment *string, ope
 	case err != nil:
 		return nil, fmt.Errorf("the car's controller: %w", err)
 	case head == nil:
-		c.what = "which the registry does not hold"
+		c.what = "which the directory says it does not hold"
 	case head.Operation.IsControlled():
 		c.what = "which is a car itself and can control nothing"
 	default:
 		c.state = did.StateOf(&head.Operation)
-		c.what = "class " + className(c.state)
+		c.what = "class " + className(c.state) + ", says the directory"
 	}
 	return c, nil
 }
 
-func (c *carController) String() string { return signui.Quote(c.did) + ", " + c.what }
+func (c *carController) String() string { return signui.Quote(c.did) + ",\n" + c.what }
 
 func className(s did.State) string {
 	return map[did.State]string{did.StateClassical: "C (classical)", did.StateCommitted: "K (committed)",
 		did.StateLocked: "L (locked)", did.StateTombstone: "T (deactivated)"}[s]
 }
 
+// mostEntries is how many entries of a list are shown for each verb. A new operation has
+// no more keys than that.
+const mostEntries = did.MaxVerificationMethods
+
+// indent is where the second row of an entry begins.
+const indent = "\n           "
+
+// entry is one thing that a DID has: its value, which is compared, and how it is shown.
+// Two values can look the same, once they are cut.
+type entry struct{ value, shown string }
+
+// section is a list of what the DID has before an operation and after it.
+type section struct {
+	title, short  string
+	before, after []entry
+}
+
+// rows says what the operation does to the list: what goes, what comes, and what stays.
+// cut is true if there is more of one of them than is shown.
+func (s *section) rows() (changes, stays []string, cut bool) {
+	was, is := counts(s.before), counts(s.after)
+	add := func(rows []string, verb string, list []entry, belongs func(value string) (more string, ok bool)) []string {
+		seen := map[string]bool{}
+		for _, e := range list {
+			more, ok := belongs(e.value)
+			if !ok || seen[e.value] {
+				continue
+			}
+			if seen[e.value] = true; len(seen) <= mostEntries {
+				rows = append(rows, "  "+verb+"  "+e.shown+more)
+			}
+		}
+		if n := len(seen) - mostEntries; n > 0 {
+			rows, cut = append(rows, fmt.Sprintf("  %s  %d more, which are not shown", verb, n)), true
+		}
+		return rows
+	}
+	changes = add(changes, "removes", s.before, func(v string) (string, bool) { return "", is[v] == 0 })
+	changes = add(changes, "adds   ", s.after, func(v string) (string, bool) {
+		if is[v] > 1 {
+			return fmt.Sprintf(indent+"%d times", is[v]), was[v] == 0
+		}
+		return "", was[v] == 0
+	})
+	changes = add(changes, "changes", s.after, func(v string) (string, bool) {
+		if was[v] == 2 && is[v] == 1 {
+			return indent + "one of two equal entries goes", true
+		}
+		return fmt.Sprintf(indent+"it was there %d times, and is then there %d times", was[v], is[v]), was[v] > 0 && was[v] != is[v]
+	})
+	stays = add(stays, "keeps  ", s.after, func(v string) (string, bool) { return "", was[v] == is[v] })
+	// The order is a part of what is signed.
+	kept := func(list []entry) (values []string) {
+		for _, e := range list {
+			if was[e.value] == is[e.value] {
+				values = append(values, e.value)
+			}
+		}
+		return values
+	}
+	if !slices.Equal(kept(s.before), kept(s.after)) {
+		changes = append(changes, "  the order changes")
+	}
+	return changes, stays, cut
+}
+
+func counts(list []entry) map[string]int {
+	n := make(map[string]int, len(list))
+	for _, e := range list {
+		n[e.value]++
+	}
+	return n
+}
+
+// screen shows the strings of an operation, and keeps in mind whether one was cut.
+type screen struct{ cut bool }
+
+func (s *screen) quote(text string) string {
+	s.cut = s.cut || signui.Cut(text)
+	return signui.Quote(text)
+}
+
+func (s *screen) name(text string) string {
+	s.cut = s.cut || signui.Cut(text)
+	return signui.Name(text)
+}
+
 // describe says in words what the operation does. Every field of it is there, and one
 // whose type it does not know is an error: nobody may sign what they were shown a part
-// of.
+// of. A text that is too long to show is cut, and that is one of the warnings.
 //
 // No string of the operation is shown but through signui, and none of the state before it,
-// which no rule has looked at.
+// which no rule has looked at. The keys that change are there twice, the second time after
+// all that anybody else could have written.
 func (p *proposal) describe(now time.Time) (string, error) {
 	what, err := p.kind()
 	if err != nil {
@@ -103,28 +192,33 @@ func (p *proposal) describe(now time.Time) (string, error) {
 	}
 
 	var b strings.Builder
+	var s screen
 	row := func(name, format string, args ...any) {
 		fmt.Fprintf(&b, "  %-10s %s\n", name, fmt.Sprintf(format, args...))
+	}
+	says := ", says the directory"
+	if p.view.sunset.unknown != nil {
+		says = "" // describe says why it is not known.
 	}
 	b.WriteString("The operation\n")
 	row("DID", "%s", p.whose)
 	row("type", "%s: %s", op.Type, what)
 	if op.Network != "" {
-		row("network", "%s", signui.Name(op.Network))
+		row("network", "%s", s.name(op.Network))
 	}
 	switch {
 	case p.head == nil:
 		row("follows", "nothing: it is the first one")
 	case p.from != "":
-		row("follows", "%s, which is in %s", signui.Name(p.head.CID), signui.Name(p.from))
+		row("follows", "%s"+indent+"  which is in %s", s.name(p.head.CID), signui.Name(p.from))
 	default:
-		row("follows", "%s, the DID's latest one", signui.Name(p.head.CID))
+		row("follows", "%s"+indent+"  the DID's latest operation, says the directory", s.name(p.head.CID))
 	}
 	if op.EffectiveAt != nil {
-		row("effective", "%s", signui.Name(*op.EffectiveAt))
+		row("effective", "%s", s.name(*op.EffectiveAt))
 	}
 	if op.RevokeSince != nil {
-		row("revokes", "what was granted since %s", signui.Name(*op.RevokeSince))
+		row("revokes", "what was granted since %s", s.name(*op.RevokeSince))
 	}
 	row("signs now", "%s", signui.DescribeKey(p.signer))
 	switch was, is := did.StateOf(before), did.StateOf(op); {
@@ -135,7 +229,10 @@ func (p *proposal) describe(now time.Time) (string, error) {
 	default:
 		row("class", "%s -> %s", className(was), className(is))
 	}
-	row("sunset", "%s", p.view.sunset.describe(now))
+	row("sunset", "%s", p.view.sunset.describe(now)+says)
+	if p.view.c != nil {
+		row("directory", "%s", signui.Name(p.view.c.BaseURL()))
+	}
 
 	if r := op.PQReveal; r != nil {
 		commitment, err := pqcommit.Commit(r.Key, r.Salt)
@@ -145,50 +242,62 @@ func (p *proposal) describe(now time.Time) (string, error) {
 		fmt.Fprintf(&b, "\nReveals the key that signs now, and the salt that opens the commitment to it\n  %s\n", commitment)
 	}
 	if r := op.ControlReveal; r != nil {
-		fmt.Fprintf(&b, "\nReveals who controls the car, and the salt that opens the commitment to them\n  %s, in era %d, by the keys of its operation %s\n",
-			signui.Quote(r.Controller), r.Era, signui.Name(r.ControllerHead))
+		fmt.Fprintf(&b, "\nReveals who controls the car, and the salt that opens the commitment to them\n"+
+			"  %s, in era %d,\n  by the keys of its operation %s\n", s.quote(r.Controller), r.Era, s.name(r.ControllerHead))
 	}
 
+	rotation := section{"Rotation keys, which can change the DID", "rotation keys",
+		each(before.RotationKeys, signui.DescribeKey), each(op.RotationKeys, signui.DescribeKey)}
+	signing := section{"Verification methods, which sign in and sign data as the DID", "verification methods", s.methods(before), s.methods(op)}
 	var none []string
-	section := func(title, short string, before, after []string) {
-		if len(before)+len(after) == 0 {
-			none = append(none, short)
+	var final strings.Builder // the keys that change
+	same := p.head != nil && op.Type == did.OpTypeCreate && op.PQReveal == nil && op.ControlReveal == nil
+	list := func(l section) {
+		if len(l.before)+len(l.after) == 0 {
+			none = append(none, l.short)
 			return
 		}
-		fmt.Fprintf(&b, "\n%s\n", title)
-		for _, v := range before {
-			if !slices.Contains(after, v) {
-				fmt.Fprintf(&b, "  removes  %s\n", v)
-			}
-		}
-		for _, v := range after {
-			verb := "adds   "
-			if slices.Contains(before, v) {
-				verb = "keeps  "
-			}
-			fmt.Fprintf(&b, "  %s  %s\n", verb, v)
-		}
+		changes, stays, cut := l.rows()
+		s.cut, same = s.cut || cut, same && len(changes) == 0
+		fmt.Fprintf(&b, "\n%s\n%s\n", l.title, strings.Join(append(changes, stays...), "\n"))
 	}
 	if op.IsTombstone() {
 		// It has no other state (did.ErrTombstoneState).
-		b.WriteString("\nThe DID ends with it: its keys, names, services and commitments count for nothing after it\n")
-		section("How the car is deleted", "delete marker", nil, services(op))
+		fmt.Fprintf(&b, "\n%s\n", signui.Fill("The DID ends with it: its keys, names, services and commitments count for nothing after it"))
+		list(section{"How the car is deleted", "delete marker", nil, s.services(op)})
 	} else {
-		section("Rotation keys, which can change the DID", "rotation keys", each(before.RotationKeys, signui.DescribeKey), each(op.RotationKeys, signui.DescribeKey))
-		section("Commitments to post-quantum keys, which can take the DID over after the sunset", "commitments", each(before.PQCommits, signui.Name), each(op.PQCommits, signui.Name))
+		list(rotation)
+		list(section{"Commitments to post-quantum keys, which can take the DID over after the sunset", "commitments",
+			each(before.PQCommits, s.name), each(op.PQCommits, s.name)})
 		if op.IsControlled() || before.IsControlled() {
-			section("Control commitment, which hides who controls the car", "control commitment",
-				commitment(before.ControlCommitment, p.before), commitment(op.ControlCommitment, p.after))
+			list(section{"Control commitment, which hides who controls the car", "control commitment",
+				s.commitment(before.ControlCommitment, p.before), s.commitment(op.ControlCommitment, p.after)})
 		}
-		section("Verification methods, which sign in and sign data as the DID", "verification methods", methods(before), methods(op))
-		section("Services", "services", services(before), services(op))
-		section("Also known as", "other names", each(before.AlsoKnownAs, signui.Quote), each(op.AlsoKnownAs, signui.Quote))
+		list(signing)
+		list(section{"Services", "services", s.services(before), s.services(op)})
+		list(section{"Also known as", "other names", each(before.AlsoKnownAs, s.quote), each(op.AlsoKnownAs, s.quote)})
+		// The rotation keys are the last, so nothing at all stands between them and the question.
+		for _, l := range []section{signing, rotation} {
+			if changes, _, _ := l.rows(); len(changes) > 0 {
+				fmt.Fprintf(&final, "%s\n%s\n", l.title, strings.Join(changes, "\n"))
+			}
+		}
 	}
 	if none != nil {
-		fmt.Fprintf(&b, "\nNone, before it or after: %s\n", strings.Join(none, ", "))
+		fmt.Fprintf(&b, "\n%s\n", signui.Fill("None, before it or after: "+strings.Join(none, ", ")))
+	}
+	if same {
+		b.WriteString("\nNOTE: this operation changes nothing.\n")
 	}
 	for _, w := range p.warnings(now) {
 		fmt.Fprintf(&b, "\n%s\n", w)
+	}
+	if s.cut {
+		fmt.Fprintf(&b, "\n%s\n", paragraph("WARNING: not all of what you sign is shown. What is marked as cut, or as not shown, is too "+
+			"long for that. Read it in the operation itself before you sign."))
+	}
+	if final.Len() > 0 {
+		fmt.Fprintf(&b, "\nWARNING: the keys that change, once more. Compare each with the one you expect.\n%s", final.String())
 	}
 	return b.String() + "\n", nil
 }
@@ -206,11 +315,11 @@ func (p *proposal) kind() (string, error) {
 		}
 		return "an update", nil
 	case did.OpTypeTransfer:
-		return "hands the car to a new controller, and starts " + next, nil
+		return "hands the car to a new" + indent + "  controller, and starts " + next, nil
 	case did.OpTypeMove:
-		return "hands " + current + " of the car to another controller", nil
+		return "hands " + current + " of the car to another" + indent + "  controller", nil
 	case did.OpTypeRevokeSince:
-		return "revokes what was granted, ends " + current + " and starts " + next, nil
+		return "revokes what was granted," + indent + "  ends " + current + " and starts " + next, nil
 	case did.OpTypeTombstone:
 		return "deactivates the DID", nil
 	default:
@@ -219,47 +328,65 @@ func (p *proposal) kind() (string, error) {
 }
 
 // each returns the strings of list as show shows them.
-func each(list []string, show func(string) string) []string {
-	out := make([]string, 0, len(list))
+func each(list []string, show func(string) string) []entry {
+	out := make([]entry, 0, len(list))
 	for _, s := range list {
-		out = append(out, show(s))
+		out = append(out, entry{s, show(s)})
 	}
 	return out
 }
 
-func commitment(c *string, who *carController) []string {
+// listed shows each string of list on a row of its own, below the row it follows.
+func listed(list []string, show func(string) string) string {
+	var b strings.Builder
+	for _, s := range list {
+		b.WriteString("\n  " + show(s))
+	}
+	return b.String()
+}
+
+func (s *screen) commitment(c *string, who *carController) []entry {
 	switch {
 	case c == nil:
 		return nil
 	case who == nil:
-		return []string{signui.Name(*c)}
+		return each([]string{*c}, s.name)
 	default:
-		return []string{fmt.Sprintf("%s\n           which your opening shows to be %s", signui.Name(*c), who)}
+		shown := strings.ReplaceAll(who.String(), "\n", indent)
+		return []entry{{*c, s.name(*c) + indent + "to " + shown}}
 	}
 }
 
-func methods(op *did.Operation) []string {
-	out := make([]string, 0, len(op.VerificationMethods))
+func (s *screen) methods(op *did.Operation) []entry {
+	out := make([]entry, 0, len(op.VerificationMethods))
 	for _, id := range slices.Sorted(maps.Keys(op.VerificationMethods)) {
-		out = append(out, fmt.Sprintf("#%s  %s", signui.Name(id), signui.DescribeKey(op.VerificationMethods[id])))
+		key := op.VerificationMethods[id]
+		out = append(out, entry{fmt.Sprintf("%q %q", id, key), "#" + s.name(id) + indent + signui.DescribeKey(key)})
 	}
 	return out
 }
 
-func services(op *did.Operation) []string {
-	out := make([]string, 0, len(op.Services))
+func (s *screen) services(op *did.Operation) []entry {
+	out := make([]entry, 0, len(op.Services))
 	for _, id := range slices.Sorted(maps.Keys(op.Services)) {
-		s := op.Services[id]
-		out = append(out, fmt.Sprintf("#%s  %s  %s", signui.Name(id), signui.Quote(s.Type), signui.Quote(s.Endpoint)))
+		v := op.Services[id]
+		out = append(out, entry{fmt.Sprintf("%q %q %q", id, v.Type, v.Endpoint),
+			fmt.Sprintf("#%s  %s  %s", s.name(id), s.quote(v.Type), s.quote(v.Endpoint))})
 	}
 	return out
+}
+
+// paragraph is a warning or a note: dimocli's own words, and below them, each on a line of
+// its own, what is from outside.
+func paragraph(own string, shown ...string) string {
+	return strings.Join(append([]string{signui.Fill(own)}, shown...), "\n")
 }
 
 // warnings returns what a person could miss in the list, or what does not show there.
 func (p *proposal) warnings(now time.Time) []string {
 	var out []string
-	warn := func(format string, args ...any) { out = append(out, "WARNING: "+fmt.Sprintf(format, args...)) }
-	note := func(format string, args ...any) { out = append(out, "NOTE: "+fmt.Sprintf(format, args...)) }
+	warn := func(own string, shown ...string) { out = append(out, paragraph("WARNING: "+own, shown...)) }
+	note := func(own string, shown ...string) { out = append(out, paragraph("NOTE: "+own, shown...)) }
 
 	op, before := p.op.Signed("", ""), &did.Operation{}
 	was := did.State("")
@@ -271,127 +398,171 @@ func (p *proposal) warnings(now time.Time) []string {
 
 	if op.IsTombstone() {
 		warn("this deactivates the DID for good. No key and nobody can bring it back.")
-		if op.Services[control.DeleteServiceID].Endpoint == control.DeleteModeHard {
+		switch {
+		case op.Services[control.DeleteServiceID].Endpoint == control.DeleteModeHard:
 			warn("it is a hard delete: from now on the car's history is refused to everybody, its owner included.")
+		case !before.IsControlled():
+			warn("if the DID controls cars, nobody can act for them through it after this. Hand them over first. " +
+				"The registry does not know which cars those are.")
 		}
 	}
 
 	switch {
 	case is == did.StateLocked && p.head != nil && was != did.StateLocked:
-		warn("this locks the DID. From now on only the ML-DSA rotation keys above can change it. No classical key\n" +
-			"can undo that, not even the one it had until now.")
-		if car {
-			p.warnController(warn)
-		}
+		warn("this locks the DID. From now on only the ML-DSA rotation keys can change it. No classical key can undo that, " +
+			"not even the one it had until now.")
 	case was == did.StateLocked && (is == did.StateCommitted || is == did.StateClassical):
-		warn("this unlocks the DID: it goes from class L to %s.%s", is, p.afterUnlock(now, is, car))
+		warn("this unlocks the DID: it goes from class L to " + string(is) + ". " + p.afterUnlock(now, is, car))
+	}
+	if car && is == did.StateLocked && was != did.StateLocked {
+		p.warnController(warn)
 	}
 	if is == did.StateLocked && distinct(op.RotationKeys) == 1 {
 		if car {
-			warn("one rotation key is left. If it is lost, only the car's controller can change the car, and only after\nthe sunset.")
+			warn("one rotation key is left. If it is lost, only the car's controller can change the car, and only after the sunset.")
 		} else {
-			warn("one rotation key is left. If it is lost, nobody can ever change this DID again. There is no recovery:\nkeep two.")
+			warn("one rotation key is left. If it is lost, nobody can ever change this DID again. There is no recovery: keep two.")
 		}
 	}
 	if is == did.StateClassical && was != did.StateClassical {
-		warn("this leaves the DID without a post-quantum key and without a commitment. From the sunset on nobody\ncan change it any more.")
+		warn("this leaves the DID without a post-quantum key and without a commitment. From the sunset on nobody can change it any more.")
 	}
 	// Whoever controls a car with classical keys after the sunset is all that is left to it.
-	if is == did.StateCommitted && car && p.view.sunset.passed(now) {
-		p.warnStranded(warn, note)
+	if is == did.StateCommitted && car {
+		p.warnStranded(now, was, warn, note)
 	}
 
 	if slices.Contains(before.RotationKeys, p.signer) && !op.IsTombstone() && !slices.Contains(op.RotationKeys, p.signer) {
 		warn("this takes a rotation key away from you. The key that signs now can change nothing on this DID after it.")
 	}
 	if n := p.dropped(op, before); n > 0 && !op.IsTombstone() {
-		warn("this drops commitments of the DID, %d in all. The keys and recovery codes behind them can't take the DID\nover any more, and their openings are worth nothing.", n)
+		warn(fmt.Sprintf("this drops commitments of the DID, %d in all. The keys and recovery codes behind them can't take the DID over any "+
+			"more, and their openings are worth nothing.", n))
 	}
 	if is != did.StateTombstone && slices.ContainsFunc(op.PQCommits, func(c string) bool { return !slices.Contains(before.PQCommits, c) }) {
-		note("a commitment hides its key, and whoever has that key can take the DID after the sunset. Each one that is\n" +
-			"added must be yours: your openings file lists them.")
+		note("a commitment hides its key, and whoever has that key can take the DID after the sunset. Each one that is added must be " +
+			"yours: your openings file lists them.")
 	}
 
+	controller, who := p.newController()
 	switch op.Type {
+	case did.OpTypeCreate:
+		if car && p.head == nil {
+			warn("this sets who controls the car. "+controller, who...)
+		}
 	case did.OpTypeTransfer:
-		warn("this changes who controls the car, from %s on.\n%s", signui.Name(*op.EffectiveAt), p.newController())
+		warn("this changes who controls the car, from its effective time on. "+controller, who...)
 		if op.Services[control.PriorEraServiceID].Endpoint == control.PriorEraErasable {
 			warn("it lets the new controller erase the car's history from before the transfer.")
 		}
 	case did.OpTypeMove:
-		warn("this changes who controls the car, and with it who reads the history of its whole era.\n%s", p.newController())
+		warn("this changes who controls the car, and with it who reads the history of its whole era. "+controller, who...)
 	case did.OpTypeRevokeSince:
-		warn("this replaces the car's control commitment. It should be to the same controller as before.\n%s", p.newController())
+		warn("this replaces the car's control commitment. It should be to the same controller as before. "+controller, who...)
 	}
 	if r := op.ControlReveal; r != nil {
-		warn("this makes public, for good, that %s controls this car.", signui.Quote(r.Controller))
+		warn("this makes public, for good, who controls this car:", signui.Quote(r.Controller))
 	}
 	if signsIn(before) && !op.IsTombstone() && !signsIn(op) {
-		note("none of the verification methods is a rotation key any more. dauth gives the scope approve only to a\n" +
-			"sign-in with a rotation key, so it will refuse that to this DID.")
+		note("none of the verification methods is a rotation key any more. dauth gives the scope approve only to a sign-in with a " +
+			"rotation key, so it will refuse that to this DID.")
 	}
 	if at := op.EffectiveAt; at != nil {
 		if t, err := time.Parse(time.RFC3339, *at); err == nil {
-			note("the registry takes this operation only until %s, %s after its effective time.",
-				t.Add(did.MaxClockSkew).UTC().Format(time.RFC3339), did.MaxClockSkew)
+			note(fmt.Sprintf("the registry takes this operation only until %s, %d minutes after its effective time.",
+				t.Add(did.MaxClockSkew).UTC().Format(time.RFC3339), int(did.MaxClockSkew.Minutes())))
 		}
 	}
 	out = append(out, p.notes...)
-	if p.from != "" {
+	switch {
+	case p.from != "":
 		out = append(out, p.unasked())
+	case p.view.c != nil && (p.head != nil || p.after != nil):
+		note("what the directory says is its word alone. The signatures of every operation that it showed were checked here, so it " +
+			"can't have made one up. It can hold back newer ones, and it can be wrong about the sunset.")
 	}
 	return out
 }
 
-// warnController says what a locked car owes its controller.
-func (p *proposal) warnController(warn func(string, ...any)) {
-	const why = "A locked car is only as strong as its controller: whoever takes the controller with its classical key before\n" +
-		"the sunset has this car after it. Lock the controller first."
+// warnController says what a car that is locked owes its controller.
+func (p *proposal) warnController(warn func(string, ...string)) {
+	const why = "A locked car is only as strong as its controller: whoever takes the controller with its classical key before the sunset " +
+		"has this car after it. Lock the controller first."
 	switch {
 	case p.after == nil:
-		warn("nobody has checked that the car's controller is locked.\n%s\n"+
-			"The registry does not know who that is: the opening of the control commitment tells (--opening-file).", why)
+		warn("nobody has checked that the car's controller is locked. " + why +
+			" The registry does not know who that is: the opening of the control commitment tells (--opening-file).")
 	case p.after.unasked:
-		warn("nobody has checked that the car's controller is locked: %s.\n%s", p.after, why)
+		warn("nobody has checked that the car's controller is locked. "+why+" The controller is", p.after.String())
 	case p.after.state != did.StateLocked:
-		warn("the car's controller is not locked: %s.\n%s", p.after, why)
+		warn("the car's controller is not locked. "+why+" The controller is", p.after.String())
 	}
 }
 
+// afterUnlock says what the classical keys that a DID is given back are good for.
 func (p *proposal) afterUnlock(now time.Time, is did.State, car bool) string {
+	nothing := "classical keys can change nothing any more: only a key that it is committed to can."
 	switch {
-	case !p.view.sunset.passed(now):
-		return " A classical key can change it again, until the sunset."
 	case car:
-		return " Its classical\nkeys can change nothing any more: only the post-quantum keys of its controller can."
-	case is == did.StateCommitted:
-		return " Its classical\nkeys can change nothing any more: only a key that it is committed to can."
+		nothing = "classical keys can change nothing any more: only the post-quantum keys of its controller can."
+	case is == did.StateClassical:
+		nothing = "classical keys can change nothing any more."
+	}
+	switch s := p.view.sunset; s.phase(now) {
+	case sunsetNone:
+		return "A classical key can change it again."
+	case sunsetAhead:
+		return "A classical key can change it again, until the sunset at " + s.at.Format(time.RFC3339) + ". After that its " + nothing
+	case sunsetPassed:
+		return "Its " + nothing
 	default:
-		return ""
+		return "If the sunset has passed, and that is not known here, then its " + nothing
 	}
 }
 
 // warnStranded says whether anybody can change a car after an operation that leaves it
-// classical keys, after the sunset. The registry cannot: it does not know the controller.
-func (p *proposal) warnStranded(warn, note func(string, ...any)) {
+// classical keys, from the sunset on. The registry can't tell: it does not know the
+// controller.
+//
+// That it isn't known whether the sunset has passed is a reason to warn, not to be
+// silent: nobody can take such an operation back.
+func (p *proposal) warnStranded(now time.Time, was did.State, warn, note func(string, ...string)) {
+	when, sunset := "", p.view.sunset
+	switch sunset.phase(now) {
+	case sunsetNone:
+		return
+	case sunsetPassed:
+		when = "the sunset has passed. After it"
+	case sunsetAhead:
+		when = "the sunset is at " + sunset.at.Format(time.RFC3339) + ". From then on"
+	default:
+		when = "it is not known here whether the sunset has passed. If it has,"
+	}
+	if sunset.phase(now) != sunsetPassed && was == did.StateCommitted {
+		return // It is so for the car already.
+	}
+	const only = " only the car's controller can change a car with classical keys, "
+	const lost = " If it has no post-quantum key and no commitment, nobody can ever change this car again."
 	switch {
 	case p.after == nil:
-		warn("after the sunset only the car's controller can change a car with classical keys, and nobody has checked that\n" +
-			"it can. If the controller has no post-quantum key and no commitment, nobody can ever change this car again.\n" +
-			"The registry does not know who the controller is: the opening of the control commitment tells (--opening-file).")
+		warn(when + only + "and nobody has checked that it can." + lost +
+			" The registry does not know who the controller is: the opening of the control commitment tells (--opening-file).")
+	case p.after.unasked:
+		warn(when+only+"and nobody has checked that it can."+lost+" The controller is", p.after.String())
 	case p.after.state == did.StateCommitted:
-		note("the car's controller, %s, can act for the car only once it has revealed a post-quantum key.", p.after)
+		note(when+only+"and this one can only once it has revealed a post-quantum key:", p.after.String())
 	case p.after.state != did.StateLocked:
-		warn("nobody could ever change this car again. After the sunset only its controller can change a car with\n"+
-			"classical keys, and that one has no post-quantum key and no commitment:\n%s.", p.after)
+		warn("nobody could ever change this car again. "+strings.ToUpper(when[:1])+when[1:]+only+
+			"and this one has no post-quantum key and no commitment:", p.after.String())
 	}
 }
 
-func (p *proposal) newController() string {
+// newController says who controls the car once the operation counts.
+func (p *proposal) newController() (own string, shown []string) {
 	if p.after != nil {
-		return fmt.Sprintf("By your opening the controller is then %s.", p.after)
+		return "By your opening the controller is then", []string{p.after.String()}
 	}
-	return "The commitment hides who the controller is then: sign only if you have it from somebody you trust."
+	return "The commitment hides who the controller is then: sign only if you have it from somebody you trust.", nil
 }
 
 // dropped counts the commitments that the operation takes away, less the one it opens.
@@ -426,8 +597,9 @@ func (p *proposal) unasked() string {
 	if p.view.partial {
 		whose = ", and whose DID it is"
 	}
-	return fmt.Sprintf("NOT CHECKED against the registry, because of --offline-head:\n"+
-		"  - whether the operation in %s is still the DID's latest%s\n"+
+	return paragraph("NOT CHECKED against the registry, because of --offline-head:\n"+
+		"  - whether the operation in that file is still the DID's latest"+whose+"\n"+
 		"  - whether the sunset has passed, after which a classical signature counts for nothing\n"+
-		"  - what the DID was before that operation: its earlier eras and commitments", signui.Name(p.from), whose)
+		"  - what the DID was before that operation: its earlier eras and commitments\n"+
+		"The file is", signui.Name(p.from))
 }
