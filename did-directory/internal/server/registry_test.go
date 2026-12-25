@@ -772,23 +772,28 @@ func TestOverlappingProbesShareOneRead(t *testing.T) {
 	})
 }
 
+// outOfDate stores entry 2, signed by a root that fx does not pin. A process with fx's
+// pins that has st open cannot verify it.
+func outOfDate(t *testing.T, fx *storetest.Fixture, st store.Store) {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	require.NoError(t, err)
+	root, err := didkey.NewMLDSASigner(key)
+	require.NoError(t, err)
+	opts := fx.Options()
+	opts.RootPins = append(slices.Clone(fx.Pins), did.RootPin{Key: root.DIDKey(), FromN: 2})
+	applyEntry(t, fx.Reopen(t, st, opts), fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil, root))
+}
+
 // A process whose root keys are out of date cannot read the registry's entries.
 // The database is fine, so the answer does not blame it. What does not fit is in
 // the log.
 func TestHealthNamesEntriesThatDoNotFit(t *testing.T) {
 	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
-		key, err := mldsa.GenerateKey(mldsa.MLDSA87())
-		require.NoError(t, err)
-		root, err := didkey.NewMLDSASigner(key)
-		require.NoError(t, err)
-		opts := fx.Options()
-		opts.RootPins = append(slices.Clone(fx.Pins), did.RootPin{Key: root.DIDKey(), FromN: 2})
-		current := fx.Reopen(t, st, opts)
-
 		p := newProber(t, st)
 		p.st.getsATurn()
 		p.reports("null", "1", "false")
-		applyEntry(t, current, fx.Sign(did.KindSunset, ptr(sunset2029), nil, nil, root))
+		outOfDate(t, fx, st)
 		p.refuses(unfit)
 		assert.Contains(t, p.logged.String(), "stored registry entry 2")
 		assert.Contains(t, p.logged.String(), "root keys")
@@ -796,6 +801,56 @@ func TestHealthNamesEntriesThatDoNotFit(t *testing.T) {
 		// It is a verdict on this process, so a probe without a turn repeats it.
 		p.st.noTurn()
 		p.refuses(unfit)
+	})
+}
+
+// Such a process takes no writes. That is no fault of the operation, nor a failure of
+// which nobody knows what it left behind: nothing is stored, and the same operation is
+// good for a process that is up to date. The answer says as much as /health does, and
+// no more.
+func TestWritesWhileTheEntriesDoNotFit(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, fx *storetest.Fixture, st store.Store) {
+		var logged bytes.Buffer
+		f := &flow{t: t, app: New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 3}, st, zerolog.New(&logged))}
+		key, dk := f.key()
+		alice, first := f.accept(key, "", person(dk, ""))
+		_, head := f.accept(key, alice, person(dk, first))
+		outOfDate(t, fx, st)
+		before, err := st.HeadSeq(context.Background())
+		require.NoError(t, err)
+		_, health := f.health()
+
+		update := optest.Sign(t, key, person(dk, head))
+		genesis := optest.Sign(t, key, person(dk, "", commitTo(t, fx.Receipt2.DIDKey())))
+		bob, err := did.DeriveFromGenesis(genesis)
+		require.NoError(t, err)
+		for d, op := range map[string]*did.Operation{alice: update, bob: genesis} {
+			logged.Reset()
+			body, err := json.Marshal(op)
+			require.NoError(t, err)
+			resp, err := f.app.Test(httptest.NewRequest(http.MethodPost, "/"+d, bytes.NewReader(body)), -1)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			answer, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			assert.JSONEq(t, `{"error":`+health["error"]+`}`, string(answer))
+			assert.Equal(t, `"`+unfit+`"`, health["error"])
+			assert.Equal(t, "5", resp.Header.Get("Retry-After"))
+			assert.Contains(t, logged.String(), `"level":"error"`)
+			assert.Contains(t, logged.String(), "stored registry entry 2")
+		}
+		after, err := st.HeadSeq(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, before, after, "nothing was stored")
+
+		// An operation that another process has stored, and that something on the way sent
+		// to this one as well, is not told that it was not.
+		for prev, text := range map[string]string{"": "DID already exists", first: "prev CID does not match current head"} {
+			status, answer := f.submit(alice, optest.Sign(t, key, person(dk, prev)))
+			assert.Equal(t, http.StatusConflict, status)
+			assert.Equal(t, map[string]any{"error": text, "expected": head}, answer)
+		}
 	})
 }
 

@@ -92,6 +92,10 @@ var (
 	ErrWriteGate            = errors.New("the registry's entries are not all in place")
 	ErrReceiptKeyNotInForce = errors.New("the receipt key is not in force at the next seq")
 	ErrClockSkew            = errors.New("the database clock and this process's differ")
+	// ErrEntriesUnfit means that an entry the store holds breaks a rule under the
+	// root keys and the network of this process. Either those are wrong or the store
+	// is. It says nothing about the operation or the record that somebody brings.
+	ErrEntriesUnfit = errors.New("the stored registry entries do not fit this process's settings")
 )
 
 // Replay. A mirror stops at such a record, except that it waits for its clock

@@ -859,9 +859,10 @@ func TestARefusalSaysThatNothingWasStored(t *testing.T) {
 		status int
 		body   string
 	}{
-		{400, `{"error":"no"}`}, {413, ""}, {422, `{"error":"operation log is full"}`}, {429, "slow down"},
+		{400, `{"error":"no"}`}, {413, ""}, {422, `{"error":"operation log is full"}`},
 		// The registry stores nothing when it gives one of these reasons.
 		{503, reason(store.ErrClassicalFrozen)}, {503, reason(store.ErrWriteGate)}, {503, reason(store.ErrClockSkew)}, {503, reason(store.ErrReceiptKeyNotInForce)},
+		{503, reason(store.ErrEntriesUnfit)},
 	} {
 		text := run(c.status, c.body)
 		shows(t, text, "nothing was stored", "%d %s", c.status, c.body)
@@ -874,7 +875,7 @@ func TestARefusalSaysThatNothingWasStored(t *testing.T) {
 	}{
 		{500, `{"error":"failed to store operation"}`}, {502, ""}, {503, ""}, {503, "upstream reset after headers"}, {503, `{"error":"no healthy upstream"}`}, {504, ""}, {408, ""},
 		// Whatever is on the way may have sent it twice, and the first one is the head now.
-		{409, `{"error":"prev CID does not match current head"}`},
+		{409, `{"error":"prev CID does not match current head"}`}, {429, `{"error":"rate limit exceeded"}`},
 	} {
 		text := run(c.status, c.body)
 		shows(t, text, "may be stored all the same", "%d %s", c.status, c.body)

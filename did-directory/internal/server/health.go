@@ -141,7 +141,7 @@ func (h *health) probe() *report {
 		h.available("", nil)
 	} else {
 		err := h.addInForce(ctx, out)
-		against := againstWriting(err)
+		against := handlers.CannotWrite(err)
 		switch {
 		case err == nil:
 			h.available("", nil)
@@ -169,19 +169,10 @@ func (h *health) probe() *report {
 	return &report{fiber.StatusOK, out}
 }
 
-// againstWriting returns the reason in err for which this process should not be
-// sent writes until somebody puts it right, nil if err is something else.
-func againstWriting(err error) error {
-	if errors.Is(err, store.ErrEntriesUnfit) {
-		return store.ErrEntriesUnfit
-	}
-	return handlers.CannotWrite(err)
-}
-
 // addInForce adds what is in force on a registry to out: the sunset (null for
 // none), the number of the last entry, and whether classical signatures are
 // frozen. It fails, and adds nothing, when this process may not write
-// (againstWriting) or when one of these cannot be read. The gate is known to be
+// (handlers.CannotWrite) or when one of these cannot be read. The gate is known to be
 // open once WriteReady says so, whatever becomes of the reads after it.
 func (h *health) addInForce(ctx context.Context, out fiber.Map) error {
 	if err := h.st.WriteReady(ctx); err != nil {

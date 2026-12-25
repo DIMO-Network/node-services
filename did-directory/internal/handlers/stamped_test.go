@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/gofiber/fiber/v2"
@@ -47,6 +48,7 @@ func TestSubmit_StoreRefusals(t *testing.T) {
 		"the freeze":         {store.ErrClassicalFrozen, http.StatusServiceUnavailable, did.ErrClassicalFrozen.Error(), "5"},
 		"the clocks":         {fmt.Errorf("%w: by 3s", store.ErrClockSkew), http.StatusServiceUnavailable, did.ErrClockSkew.Error(), "5"},
 		"the receipt key":    {fmt.Errorf("%w: seq 7", store.ErrReceiptKeyNotInForce), http.StatusServiceUnavailable, did.ErrReceiptKeyNotInForce.Error(), "5"},
+		"the entries":        {fmt.Errorf("%w: stored registry entry 2", store.ErrEntriesUnfit), http.StatusServiceUnavailable, "the stored registry entries do not fit this process's settings", "5"},
 		"a database failure": {errors.New("connection refused"), http.StatusInternalServerError, "failed to store operation", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -73,6 +75,66 @@ func TestSubmit_StoreRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// rivalStore lets another writer in between the checks and the append.
+type rivalStore struct {
+	store.Store
+	rival   store.AppendRequest
+	headErr error
+}
+
+func (s rivalStore) AppendAfter(ctx context.Context, req store.AppendRequest) (*store.OperationRecord, error) {
+	if _, err := s.Store.AppendAfter(ctx, s.rival); err != nil {
+		return nil, fmt.Errorf("the rival: %w", err)
+	}
+	return s.Store.AppendAfter(ctx, req)
+}
+
+func (s rivalStore) Head(ctx context.Context, d string) (*did.Operation, string, bool, error) {
+	if s.headErr != nil {
+		return nil, "", false, s.headErr
+	}
+	return s.Store.Head(ctx, d)
+}
+
+// Whoever loses a race is told what the DID's head is by now, not the one that their
+// operation named, which they know. It can be their own operation, if something on the
+// way sent it twice. When that cannot be read the answer is still that another one was
+// first.
+func TestSubmit_LostRaceNamesTheHead(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, _ *storetest.Fixture, st store.Store) {
+		f := newFixtureWith(t, st, 0)
+		o := f.ownedDID()
+		head := o.head
+		update := func(name, prev string) *did.Operation {
+			return optest.Sign(t, o.key, after(plainUpdate(o, name), did.OpTypeCreate, prev))
+		}
+		mine, theirs := update("at://mine", head), update("at://theirs", head)
+		k := newAppKey(t)
+		genesis, made := k.genesis(t, map[string]did.Service{})
+		cidOf := func(op *did.Operation) string {
+			cid, err := did.ComputeCID(op)
+			require.NoError(t, err)
+			return cid
+		}
+
+		race := rivalStore{Store: st, rival: classical(o.did, head, cidOf(theirs), theirs)}
+		status, body := newFixtureWith(t, race, 0).postOp("/"+o.did, mine)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.JSONEq(t, `{"error":"prev CID does not match current head","expected":"`+cidOf(theirs)+`"}`, string(body))
+
+		race.rival = classical(made, "", cidOf(genesis), genesis)
+		status, body = newFixtureWith(t, race, 0).postOp("/"+made, genesis)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.JSONEq(t, `{"error":"DID already exists","expected":"`+cidOf(genesis)+`"}`, string(body))
+
+		again := update("at://again", cidOf(theirs))
+		race = rivalStore{Store: st, rival: classical(o.did, cidOf(theirs), "another", again), headErr: errors.New("connection refused")}
+		status, body = newFixtureWith(t, race, 0).postOp("/"+o.did, again)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.JSONEq(t, `{"error":"prev CID does not match current head"}`, string(body))
+	})
 }
 
 // The sunset that a submission is held to is the one in the store, from the

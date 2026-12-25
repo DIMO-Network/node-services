@@ -13,6 +13,7 @@ import (
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/b64url"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/DIMO-Network/node-services/did-directory/internal/strictjson"
@@ -368,23 +369,22 @@ func submit(ctx context.Context, c *client.Client, d string, op *did.Operation) 
 // stored: a refusal, or one of the reasons for which a registry takes no write.
 //
 // Any other 5xx can come from what stands between, after the registry has stored it. So can
-// a 408. A 409 says that the DID has another head by now, and that is this very operation if
-// something on the way sent it twice.
+// a 408. Something on the way may also have sent the operation twice, and this is the answer
+// to the second one. So a 409 is unclear, since the other head that the DID has by then may be
+// this very operation, and so is a 429, which is given before anybody looks at the DID.
 func saysNo(err error) bool {
 	var answer *client.StatusError
 	if !errors.As(err, &answer) {
 		return false
 	}
 	switch answer.Status {
-	case http.StatusRequestTimeout, http.StatusConflict:
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooManyRequests:
 		return false
 	case http.StatusServiceUnavailable:
 		var body struct {
 			Error string `json:"error"`
 		}
-		return json.Unmarshal([]byte(answer.Body), &body) == nil && slices.ContainsFunc(
-			[]error{store.ErrWriteGate, store.ErrClassicalFrozen, store.ErrClockSkew, store.ErrReceiptKeyNotInForce},
-			func(reason error) bool { return body.Error == reason.Error() })
+		return json.Unmarshal([]byte(answer.Body), &body) == nil && handlers.SaysCannotWrite(body.Error)
 	default:
 		return answer.Status >= 400 && answer.Status < 500
 	}

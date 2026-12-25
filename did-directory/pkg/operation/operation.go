@@ -77,6 +77,7 @@ var (
 	ErrWriteGate            = did.ErrWriteGate
 	ErrReceiptKeyNotInForce = did.ErrReceiptKeyNotInForce
 	ErrClockSkew            = did.ErrClockSkew
+	ErrEntriesUnfit         = did.ErrEntriesUnfit
 	ErrReceipt              = did.ErrReceipt
 	ErrReceiptRevoked       = did.ErrReceiptRevoked
 	ErrCreatedAtOrder       = did.ErrCreatedAtOrder
