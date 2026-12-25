@@ -62,6 +62,8 @@ func main() {
 		runVerifyProof(args)
 	case "event":
 		runEvent(args)
+	case "pq":
+		runPQ(args)
 	case "op":
 		runOp(args)
 	default:
@@ -112,6 +114,8 @@ Commands:
   verify-proof Verify a coverage proof offline against the directory's keys and era log
   event        Print a CloudEvent signed by a source (and by a did:key machine with
                --machine-key), ready to send to din
+  pq           Post-quantum keys: pq keygen, commit, lock, reveal, control-reveal and
+               prove (dimocli pq -h)
   op           op sign (--kms-key <arn> | --key-file <file>) [--did <did>] <op.json>: show
                what an operation does, and sign it with your own key
 

@@ -40,7 +40,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// rig is a registry in this process, with its whole HTTP server, and dimocli's op
+// rig is a registry in this process, with its whole HTTP server, and dimocli's pq and op
 // commands as a person runs them against it. Both go by the rig's clock.
 type rig struct {
 	t   *testing.T
@@ -136,6 +136,8 @@ func (r *rig) run(args ...string) ran {
 		}}
 	var err error
 	switch args[0] {
+	case "pq":
+		err = tool.pq(context.Background(), args[1:])
 	case "op":
 		err = tool.op(context.Background(), args[1:])
 	default:
