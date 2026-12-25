@@ -386,7 +386,8 @@ func (s *Server) answer(ctx context.Context, req AuthorizeRequest, at time.Time)
 		err = witness.cut
 	}
 	if err != nil && ctx.Err() != nil {
-		err = fmt.Errorf("%w: %w to read in the time for one question", ErrResolve, store.ErrTooMany)
+		// What it was waiting for may be the directory, or the database.
+		err = fmt.Errorf("%w: %w for the time of one question, or a slow answer: %v", ErrResolve, store.ErrTooMany, err)
 	}
 	return cov, witness, err
 }

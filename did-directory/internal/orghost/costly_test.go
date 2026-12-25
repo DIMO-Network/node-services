@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
@@ -300,4 +302,20 @@ func TestAuthorize_OrdinaryQuestions(t *testing.T) {
 		}
 	}
 	assert.Greater(t, most, 30)
+}
+
+// When it is the directory that is slow, the log says so.
+func TestAuthorize_TimeIsOverForTheDirectory(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(slow.Close)
+	var log lockedBuffer
+	h := newLimitedHost(t, &log, func(o *Options) {
+		o.Repo.Store, o.Control, o.questionTime = store.NewMemoryStore(), client.New(slow.URL), 100*time.Millisecond
+	})
+	status, body := h.raw(http.MethodPost, authorizePath, h.static(), `{"caller":"did:dimo:somebody","vehicle":"did:dimo:car","abilities":["telemetry:read"]}`)
+	assert.Equal(t, http.StatusInternalServerError, status, body)
+	assert.NotContains(t, body, "directory")
+	said := fmt.Sprint(log.lines(t))
+	assert.Contains(t, said, "directory: do request")
+	assert.Contains(t, said, slow.URL)
 }

@@ -239,7 +239,7 @@ func (r *Resolver) ControlState(ctx context.Context, vehicle string) (*control.S
 	if errors.Is(err, client.ErrNotFound) {
 		state = &control.State{DID: vehicle}
 	} else if err != nil {
-		return nil, resolveErr(err)
+		return nil, resolveErr(fmt.Errorf("directory: %w", err))
 	}
 
 	r.mu.Lock()
