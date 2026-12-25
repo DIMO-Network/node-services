@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
@@ -276,22 +277,24 @@ func refuseExisting(path, msg string) error {
 	return nil
 }
 
-// writeOpening writes o to path as SaveOpening does into the keystore, 0600,
-// failing if the file exists.
+// writeOpening writes o to a new file and reads it back: nobody but its holder can tell
+// who controls the car, and this is the only copy.
 func writeOpening(path string, o control.Opening) error {
 	data, err := json.MarshalIndent(o, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal opening: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err := createFile(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("write opening file: %w", err)
+	}
+	back, err := decodeOpening(path)
 	if err != nil {
-		return fmt.Errorf("write opening file: %w", err)
+		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write opening file: %w", err)
+	if *back != o {
+		return fmt.Errorf("%s does not hold the opening that was just written to it", signui.Name(path))
 	}
-	return f.Close()
+	return nil
 }
 
 // runCustodyProof is the new controller's half of a transfer or a move: it

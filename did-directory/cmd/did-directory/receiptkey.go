@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/awskms"
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 )
 
@@ -21,17 +21,7 @@ type decrypter interface {
 // read timeout, so a stalled call would keep a pod from starting without a word.
 const decryptTimeout = 15 * time.Second
 
-// awsKMS is a KMS client with the AWS credentials of this process. An empty
-// region is the one they come with.
-func awsKMS(ctx context.Context, region string) (*kms.Client, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
-	if err != nil {
-		return nil, fmt.Errorf("AWS configuration: %w", err)
-	}
-	return kms.NewFromConfig(cfg), nil
-}
-
-func kmsDecrypter(ctx context.Context) (decrypter, error) { return awsKMS(ctx, "") }
+func kmsDecrypter(ctx context.Context) (decrypter, error) { return awskms.Client(ctx, "") }
 
 // receiptKey returns the receipt key that cfg names, nil if it names none. It
 // asks KMS, through newKMS, only for one that is wrapped.

@@ -7,23 +7,10 @@ import (
 	"flag"
 	"fmt"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/awskms"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
-	"github.com/DIMO-Network/node-services/did-directory/pkg/kmssigner"
-	"github.com/aws/aws-sdk-go-v2/aws/arn"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 )
-
-// awsKMS is a KMS client with the AWS credentials of this process. An empty region is
-// the one they come with.
-func awsKMS(ctx context.Context, region string) (kmssigner.API, error) {
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
-	if err != nil {
-		return nil, fmt.Errorf("AWS configuration: %w", err)
-	}
-	return kms.NewFromConfig(cfg), nil
-}
 
 // heldKey is a key that this process can sign with, from a file or in KMS.
 type heldKey struct {
@@ -82,19 +69,9 @@ func fileKey(path string) (*heldKey, error) {
 // kmsKey opens a key in KMS. The client is made here and nowhere else, so a command
 // without --kms-key needs no AWS account.
 func (t *signTool) kmsKey(ctx context.Context, ref string) (*heldKey, error) {
-	// An ARN names its region. The caller's own may be another, and KMS then answers as
-	// if there were no such key.
-	region := ""
-	if a, err := arn.Parse(ref); err == nil {
-		region = a.Region
-	}
-	api, err := t.kms(ctx, region)
+	s, err := awskms.Open(ctx, ref, t.kms)
 	if err != nil {
-		return nil, signui.Outside(err)
-	}
-	s, err := kmssigner.New(ctx, api, ref)
-	if err != nil {
-		return nil, signui.Outside(err)
+		return nil, err
 	}
 	return &heldKey{Signer: s}, nil
 }

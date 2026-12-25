@@ -160,6 +160,9 @@ func TestCustodyProof_Command(t *testing.T) {
 	assert.Equal(t, "did:dimo:second", opening.Controller)
 	assert.Equal(t, uint64(3), opening.Era)
 	require.NoError(t, control.Verify(r.Commitment, opening))
+	assert.ErrorContains(t, writeOpening(openingPath, opening), "nothing is written over")
+	lost := control.Opening{Controller: "did:dimo:\xff", Salt: "x"} // JSON has no such text.
+	assert.ErrorContains(t, writeOpening(filepath.Join(dir, "lost.json"), lost), "does not hold the opening")
 	fi, err := os.Stat(openingPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())

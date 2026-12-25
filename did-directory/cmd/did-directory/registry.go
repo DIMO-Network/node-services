@@ -9,12 +9,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/awskms"
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/kmssigner"
-	"github.com/aws/aws-sdk-go-v2/aws/arn"
 )
 
 const registryUsage = `usage: did-directory registry <command> [flags]
@@ -61,7 +61,7 @@ func newRegistryTool() *registryTool {
 	return &registryTool{
 		stdin: prompt.In, terminal: prompt.Terminal,
 		stdout: os.Stdout, stderr: os.Stderr, now: time.Now,
-		kms: func(ctx context.Context, region string) (kmsAPI, error) { return awsKMS(ctx, region) },
+		kms: func(ctx context.Context, region string) (kmsAPI, error) { return awskms.Client(ctx, region) },
 	}
 }
 
@@ -175,18 +175,8 @@ func (t *registryTool) rootSigner(ctx context.Context, kmsKey, seedFile string) 
 	var root didkey.Signer
 	var err error
 	if kmsKey != "" {
-		// An ARN names its region. The caller's own may be another, and KMS then
-		// answers as if there were no such key.
-		region := ""
-		if a, err := arn.Parse(kmsKey); err == nil {
-			region = a.Region
-		}
-		api, err := t.kms(ctx, region)
-		if err != nil {
-			return nil, signui.Outside(err)
-		}
-		if root, err = kmssigner.New(ctx, api, kmsKey); err != nil {
-			return nil, signui.Outside(err)
+		if root, err = awskms.Open(ctx, kmsKey, t.kms); err != nil {
+			return nil, err
 		}
 	} else if root, err = rootFromSeed(seedFile); err != nil {
 		return nil, fmt.Errorf("--seed-file: %w", signui.Outside(err))

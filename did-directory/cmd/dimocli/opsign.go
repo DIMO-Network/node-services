@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/awskms"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
@@ -35,7 +36,8 @@ type signTool struct {
 func newSignTool() *signTool {
 	info, err := os.Stdout.Stat()
 	return &signTool{prompt: signui.Stdin(os.Stderr), stdout: os.Stdout, stderr: os.Stderr,
-		outTerminal: err == nil && info.Mode()&os.ModeCharDevice != 0, now: time.Now, kms: awsKMS}
+		outTerminal: err == nil && info.Mode()&os.ModeCharDevice != 0, now: time.Now,
+		kms: func(ctx context.Context, region string) (kmssigner.API, error) { return awskms.Client(ctx, region) }}
 }
 
 // errBadFlags is a command line that the flag package has refused and explained.
@@ -475,6 +477,14 @@ func openingsFor(d, path string) ([]control.Opening, error) {
 // readOpening reads the opening of a car's control commitment from a file as
 // SaveOpening and `custody-proof --opening-file` write it.
 func readOpening(path string) (*control.Opening, error) {
+	o, err := decodeOpening(path)
+	if err != nil {
+		return nil, err
+	}
+	return o, checkOpening(o)
+}
+
+func decodeOpening(path string) (*control.Opening, error) {
 	data, err := readSecretFile(path)
 	if err != nil {
 		return nil, signui.Outside(err)
@@ -483,7 +493,7 @@ func readOpening(path string) (*control.Opening, error) {
 	if err := json.Unmarshal(data, &o); err != nil || o.Controller == "" || o.Salt == "" {
 		return nil, fmt.Errorf("%s holds no opening of a control commitment", signui.Name(path))
 	}
-	return &o, checkOpening(&o)
+	return &o, nil
 }
 
 // checkOpening refuses an opening whose controller is no DID. It can come from somebody
