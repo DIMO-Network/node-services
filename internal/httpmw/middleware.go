@@ -3,6 +3,7 @@
 package httpmw
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -22,6 +23,21 @@ func MaxBytes(limit int64) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// EncodedBody reports whether a request's Content-Encoding values name any
+// encoding but identity. It is for servers that are not net/http: Fiber
+// decodes such a body wherever a handler reads it, and its BodyLimit counts
+// only the bytes received, so a Fiber app refuses one with 415 instead. Pass
+// every value (fasthttp's PeekAll); Fiber acts on the last. net/http never
+// decodes a request body, so MaxBytes is enough there.
+func EncodedBody(contentEncoding [][]byte) bool {
+	for _, v := range contentEncoding {
+		if e := bytes.TrimSpace(v); len(e) > 0 && !bytes.EqualFold(e, []byte("identity")) {
+			return true
+		}
+	}
+	return false
 }
 
 // Recover turns a handler panic into a 500 instead of crashing the process,
