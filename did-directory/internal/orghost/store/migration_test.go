@@ -126,6 +126,7 @@ func TestPostgres_CommitsFromBeforeAlg(t *testing.T) {
 			require.NoError(t, err)
 			q := u.Query()
 			q.Set("search_path", schema)
+			q.Set("application_name", schema)
 			u.RawQuery = q.Encode()
 
 			// The tables as they were: today's, less the column.
@@ -148,6 +149,12 @@ func TestPostgres_CommitsFromBeforeAlg(t *testing.T) {
 					var n int
 					require.NoError(t, admin.QueryRow(ctx, "SELECT count(*) FROM "+schema+".commits").Scan(&n))
 					assert.Equal(t, rows, n)
+					// A host that restarts until somebody resets it leaves no connection
+					// behind each time.
+					assert.Eventually(t, func() bool {
+						require.NoError(t, admin.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = $1", schema).Scan(&n))
+						return n == 0
+					}, 5*time.Second, 20*time.Millisecond)
 					continue
 				}
 				require.NoError(t, err)

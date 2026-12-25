@@ -26,10 +26,12 @@ func NewPostgresStore(ctx context.Context, connStr string, log zerolog.Logger) (
 		return nil, fmt.Errorf("pgxpool new: %w", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("pgxpool ping: %w", err)
 	}
 	s := &PostgresStore{pool: pool, log: log.With().Str("component", "orghost_postgres_store").Logger()}
 	if err := s.ensureSchema(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("ensure schema: %w", err)
 	}
 	return s, nil
