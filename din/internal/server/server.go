@@ -166,7 +166,10 @@ func NewConnectionServer(cfg ConnectionConfig, handler http.Handler) (*http.Serv
 	h = recoverMiddleware(cfg.Logger)(h)
 
 	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		// TLS 1.3 only: every client is on it already, with the hybrid
+		// X25519MLKEM768 group, and 1.2 would let a connection drop to a
+		// classical key exchange.
+		MinVersion: tls.VersionTLS13,
 		ClientAuth: tls.RequireAndVerifyClientCert,
 		// ServeTLS adds ALPN to its own copy of this config, which the clone
 		// GetConfigForClient returns would not carry, so name it here: the
