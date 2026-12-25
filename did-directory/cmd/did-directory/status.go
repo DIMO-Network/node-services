@@ -58,7 +58,7 @@ func (t *registryTool) unfreeze(ctx context.Context, args []string) error {
 }
 
 func describeFreeze(f *store.Freeze) string {
-	return f.At.UTC().Format(timeLayout) + ": " + f.Reason
+	return f.At.UTC().Format(timeLayout) + ": " + signui.Plain(f.Reason)
 }
 
 // withFreeze opens the database and runs change on it with the freeze that is set,
@@ -150,7 +150,12 @@ func (t *registryTool) status(ctx context.Context, args []string) error {
 
 	// Each part has columns of its own. The first write that fails is reported.
 	w := tabwriter.NewWriter(t.stdout, 0, 0, 2, ' ', 0)
-	row := func(cells ...string) { _, _ = fmt.Fprintln(w, strings.Join(cells, "\t")) }
+	row := func(cells ...string) {
+		for i := range cells { // An entry that breaks the rules is shown too.
+			cells[i] = signui.Plain(cells[i])
+		}
+		_, _ = fmt.Fprintln(w, strings.Join(cells, "\t"))
+	}
 	var failed error
 	part := func(cells ...string) {
 		failed = errors.Join(failed, w.Flush(), t.say("\n"))

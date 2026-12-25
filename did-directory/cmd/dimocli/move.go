@@ -11,6 +11,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 )
@@ -134,8 +135,8 @@ func executeMove(ctx context.Context, c *client.Client, tk *turnkeyFlags, a move
 		return fmt.Errorf("submitting move: %w", err)
 	}
 
-	_, err = fmt.Fprintf(out, "Control moved: %s\nTo: %s\nEra: %d (kept; effective %s)\n"+
+	_, err = fmt.Fprint(out, signui.Plainf("Control moved: %s\nTo: %s\nEra: %d (kept; effective %s)\n"+
 		"The new account holds the opening and the custody key; nothing was stored here.\nCID: %s\n",
-		resp.DID, a.To, cur.Number, effectiveAt, resp.CID)
+		resp.DID, a.To, cur.Number, effectiveAt, resp.CID))
 	return err
 }

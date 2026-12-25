@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
@@ -60,7 +61,7 @@ func runSignin(args []string) {
 	if isVerbose() {
 		fmt.Fprintf(os.Stderr, "Signed in as %s (expires in %ds)\n", *didFlag, expiresIn)
 	}
-	fmt.Println(token)
+	fmt.Println(signui.Plain(token))
 }
 
 // executeSignin signs in as didStr. With Turnkey flags the DID's key is a

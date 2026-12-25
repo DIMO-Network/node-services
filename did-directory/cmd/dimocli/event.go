@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/provenance"
 	"github.com/google/uuid"
@@ -49,14 +50,14 @@ func runEvent(args []string) {
 	if *at != "" {
 		t, err := time.Parse(time.RFC3339Nano, *at)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: --time: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: --time: %v\n", err))
 			os.Exit(1)
 		}
 		when = t
 	}
 	out, err := signedEvent(*didFlag, *subject, *producer, *machineKey, *ceType, *dataVersion, *data, when)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	fmt.Println(out)

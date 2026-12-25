@@ -980,8 +980,9 @@ did-directory registry apply --after-restore
 It shows how far it would move the numbering, and asks, so it needs a terminal. No pod of the registry runs now, so do it in a pod for one command, with `args: ["registry", "apply", "--after-restore"]`: read the question with `kubectl logs`, and answer it with `kubectl attach -it`. Where a pod does run, `kubectl exec -it` works too. Without `-it` there is no terminal, and the command refuses:
 
 ```text
-entry 3 (receiptKey) was signed for a log that had reached seq 5, and this one ends at seq 4.
-The sequence moves from seq 4 to seq 5, which skips 1, and the entry goes to seq 6.
+entry 3 (receiptKey) was signed for a log that had reached seq 5,
+and this one ends at seq 4. The sequence moves from seq 4 to seq 5,
+which skips 1, and the entry goes to seq 6.
 If this database was not restored from a backup, a lastSeq is wrong: answer no, and sign that entry again.
 Move the sequence? Type yes to go on: yes
 entry 3 (receiptKey) stored at seq 6, createdAt 2026-12-24T22:36:39.378926Z

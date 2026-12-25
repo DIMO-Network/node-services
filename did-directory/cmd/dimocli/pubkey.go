@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 )
 
 func runPubkey(args []string) {
@@ -20,7 +22,7 @@ func runPubkey(args []string) {
 
 	didKey, err := pubkeyOf(didStr, *org)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading key for %s: %v\n", didStr, err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error loading key for %s: %v\n", didStr, err))
 		os.Exit(1)
 	}
 

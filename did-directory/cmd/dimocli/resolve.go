@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
@@ -26,15 +27,15 @@ func runResolve(args []string) {
 	c.SetVerbose(isVerbose())
 	doc, err := c.Resolve(context.Background(), didStr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error resolving DID: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error resolving DID: %v\n", err))
 		os.Exit(1)
 	}
 
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error formatting document: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error formatting document: %v\n", err))
 		os.Exit(1)
 	}
 
-	fmt.Println(string(out))
+	fmt.Println(signui.PlainLines(string(out)))
 }

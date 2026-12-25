@@ -1,7 +1,6 @@
 package signui
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,12 +81,15 @@ func TestFill(t *testing.T) {
 	assert.Equal(t, strings.Repeat("a", 77)+" b", Fill(strings.Repeat("a", 77)+" b"))
 }
 
-func TestFprintf(t *testing.T) {
-	var b bytes.Buffer
-	require.NoError(t, Fprintf(&b, "%s, %v and %d of %s\n", signuitest.Hostile, errors.New(signuitest.Hostile), 3, signuitest.Flood))
-	signuitest.Check(t, b.String())
-	assert.Equal(t, 2, strings.Count(strings.ReplaceAll(b.String(), "\n    | ", ""), "FORGED"))
-	assert.Contains(t, b.String(), "and 3 of")
+func TestPlain(t *testing.T) {
+	const hostile = `a\u001b[2J\u001b[H\u000d\u000aFORGED \u202e\u200b\u2028\u009b1m\u007f`
+	assert.Equal(t, hostile, Plain(signuitest.Hostile))
+	assert.Equal(t, `a  "b" \ \n \u0009`+"\u0160koda \U0001f697 \ufffd"+` \udb40\udc41`,
+		Plain("a  \"b\" \\ \\n \t\u0160koda \U0001f697 \xff \U000e0041"), "what can be read stays")
+	assert.Equal(t, signuitest.Flood, Plain(signuitest.Flood), "all of it")
+	assert.Equal(t, "{\n  \\u001b\n}", PlainLines("{\n  \x1b\n}"))
+	assert.Equal(t, hostile+", "+hostile+" and 3\n", Plainf("%s, %v and %d\n", signuitest.Hostile, errors.New(signuitest.Hostile), 3))
+	assert.Equal(t, "nothing: %s <nil>", Plainf("nothing: %%s %v", nil))
 }
 
 func TestJSON(t *testing.T) {

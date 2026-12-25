@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/mldsa"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -479,4 +481,50 @@ func TestStatus(t *testing.T) {
 	c.writeEntries(c.entries()[:2])
 	t.Setenv("REGISTRY_ENTRIES_FILE", c.path("entries.json"))
 	assert.Contains(t, c.ok("status").stdout, "the database holds entry 3")
+}
+
+// Whoever sets a freeze, or edits the list of entries, chooses a text that somebody else
+// reads on a terminal.
+func TestRegistryShowsNothingRaw(t *testing.T) {
+	c := newCLI(t)
+	dsn := c.database()
+	c.ok("apply")
+	shown := func(r result) {
+		t.Helper()
+		for _, text := range []string{r.stdout, r.stderr} {
+			signuitest.Printable(t, text)
+			assert.NotRegexp(t, `(?m)^\s*FORGED`, text)
+		}
+		assert.Contains(t, r.stdout+r.stderr, "FORGED")
+	}
+	c.ok("freeze", "--reason", signuitest.Hostile)
+	shown(c.ok("freeze", "--reason", "again"))
+	shown(c.ok("status"))
+	shown(c.ok("unfreeze"))
+
+	// No rule has looked at the entry when this is asked.
+	odd := c.entries()
+	last := headSeq(t, c.pod(dsn, c.path("receipt.seed"))) + 5
+	for _, kind := range []string{signuitest.Hostile, signuitest.Flood} {
+		e := odd[0]
+		e.Entry.N, e.Entry.Kind, e.Entry.LastSeq = 2, kind, &last
+		c.writeEntries(append(slices.Clone(odd), e))
+		r := c.refused("--yes", "apply", "--after-restore")
+		signuitest.Check(t, r.stderr)
+		signuitest.Check(t, c.refused("was not stored", "apply", "--after-restore", "--yes").stderr)
+	}
+	// Nor at what somebody has put into the database.
+	conn, err := pgx.Connect(context.Background(), dsn)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+	for _, field := range []string{"kind", "network"} {
+		kind, err := json.Marshal(signuitest.Hostile)
+		require.NoError(t, err)
+		_, err = conn.Exec(context.Background(), `UPDATE registry_entries SET entry = jsonb_set(entry::jsonb, $1, $2::jsonb)::text`, "{entry,"+field+"}", string(kind))
+		require.NoError(t, err)
+		c.writeEntries(odd)
+		r := c.run("status")
+		assert.Equal(t, 1, r.code)
+		shown(r)
+	}
 }

@@ -13,6 +13,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 )
@@ -179,10 +180,10 @@ func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, a 
 	}
 
 	if err := saveCustody(a.Car); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save new custody key: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save new custody key: %v\n", err))
 	}
 	if err := saveOpening(a.Car); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save control opening: %v\n", err))
 	}
 
 	held := ""
@@ -192,8 +193,8 @@ func executeTransfer(ctx context.Context, c *client.Client, tk *turnkeyFlags, a 
 	if len(dropped) > 0 {
 		held += fmt.Sprintf("Services dropped: %q (a transfer carries only the prior-era marker)\n", dropped)
 	}
-	_, err = fmt.Fprintf(out, "Control transferred: %s\nNew era: %d (effective %s)\nPrior eras: %s\n%sCID: %s\n",
-		resp.DID, nextEra, effectiveAt, services[control.PriorEraServiceID].Endpoint, held, resp.CID)
+	_, err = fmt.Fprint(out, signui.Plainf("Control transferred: %s\nNew era: %d (effective %s)\nPrior eras: %s\n",
+		resp.DID, nextEra, effectiveAt, services[control.PriorEraServiceID].Endpoint)+held+signui.Plainf("CID: %s\n", resp.CID))
 	return err
 }
 

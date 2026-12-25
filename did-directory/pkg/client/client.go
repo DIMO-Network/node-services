@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 )
 
@@ -83,9 +84,9 @@ func (c *Client) logRequest(method, url string, body []byte) {
 	if len(body) > 0 {
 		var pretty bytes.Buffer
 		if json.Indent(&pretty, body, "  ", "  ") == nil {
-			fmt.Fprintf(os.Stderr, "  %s\n", pretty.String())
+			fmt.Fprintf(os.Stderr, "  %s\n", signui.PlainLines(pretty.String()))
 		} else {
-			fmt.Fprintf(os.Stderr, "  %s\n", truncate(string(body), 500))
+			fmt.Fprintf(os.Stderr, "  %s\n", signui.Plain(truncate(string(body), 500)))
 		}
 	}
 }
@@ -102,9 +103,9 @@ func (c *Client) logResponse(status int, body []byte) {
 	if len(body) > 0 {
 		var pretty bytes.Buffer
 		if json.Indent(&pretty, body, "  ", "  ") == nil {
-			fmt.Fprintf(os.Stderr, "  %s\n", pretty.String())
+			fmt.Fprintf(os.Stderr, "  %s\n", signui.PlainLines(pretty.String()))
 		} else {
-			fmt.Fprintf(os.Stderr, "  %s\n", truncate(string(body), 500))
+			fmt.Fprintf(os.Stderr, "  %s\n", signui.Plain(truncate(string(body), 500)))
 		}
 	}
 	fmt.Fprintf(os.Stderr, "\033[0;35m  ─────────────────────────────────────────────────────────────\033[0m\n")

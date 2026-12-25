@@ -17,6 +17,7 @@ import (
 	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 )
 
 // runExchange asks dauth for an access token: it signs in as the caller,
@@ -49,22 +50,22 @@ func runExchange(args []string) {
 	}
 	access, err := mintAccessToken(*dauth, req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	if isVerbose() {
-		fmt.Fprintf(os.Stderr, "%s token for %s (expires in %ds)\n", access.TokenType, *didFlag, access.ExpiresIn)
+		fmt.Fprint(os.Stderr, signui.Plainf("%s token for %s (expires in %ds)\n", access.TokenType, *didFlag, access.ExpiresIn))
 	}
 	if !*claims {
-		fmt.Println(access.Token)
+		fmt.Println(signui.Plain(access.Token))
 		return
 	}
 	payload, err := jwtClaims(access.Token)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
-	fmt.Println(string(payload))
+	fmt.Println(signui.PlainLines(string(payload)))
 }
 
 // exchangeRequest is what a caller asks dauth for: one delegation, one

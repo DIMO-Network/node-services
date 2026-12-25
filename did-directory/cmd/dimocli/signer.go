@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
@@ -247,7 +248,7 @@ func newCustody(ctx context.Context, tk *turnkeyFlags) (didKey string, save func
 
 // fatal prints err and exits: code 3 when Turnkey is waiting for approval
 // (the approver needs the fingerprint), 1 otherwise.
-func fatal(err error) { quit(err, fmt.Sprintf("Error: %v\n", err)) }
+func fatal(err error) { quit(err, signui.Plainf("Error: %v\n", err)) }
 
 // quit exits for err after it has written text.
 func quit(err error, text string) {

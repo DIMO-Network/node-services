@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 )
 
 // runQuery is a data consumer in one command: it mints an access token for
@@ -38,7 +41,7 @@ func runQuery(args []string) {
 	vars := map[string]any{}
 	if *variables != "" {
 		if err := json.Unmarshal([]byte(*variables), &vars); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: --variables: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: --variables: %v\n", err))
 			os.Exit(1)
 		}
 	}
@@ -48,7 +51,7 @@ func runQuery(args []string) {
 	if *token != "" {
 		priv, err := callerDPoPKey(*didFlag)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 			os.Exit(1)
 		}
 		access = &accessToken{Token: *token, key: priv}
@@ -58,7 +61,7 @@ func runQuery(args []string) {
 			Caller: *didFlag, Grant: *grant, Vehicle: *vehicle, Abilities: strings.Split(*abilities, ","), Client: *client,
 		})
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 			os.Exit(1)
 		}
 	}
@@ -66,7 +69,7 @@ func runQuery(args []string) {
 	queryURL := strings.TrimRight(*dq, "/") + "/query"
 	proof, err := dpopProof(access.key, "POST", queryURL, access.Token, time.Now())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: DPoP proof: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: DPoP proof: %v\n", err))
 		os.Exit(1)
 	}
 	var resp struct {
@@ -77,21 +80,30 @@ func runQuery(args []string) {
 	}
 	headers := map[string]string{"Authorization": "DPoP " + access.Token, "DPoP": proof}
 	if err := sendJSON("POST", queryURL, headers, map[string]any{"query": *query, "variables": vars}, &resp); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: POST /query: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: POST /query: %v\n", err))
 		os.Exit(1)
 	}
 	if len(resp.Errors) > 0 {
 		// GraphQL answers 200 with errors; a refused directive is one of them.
 		// Print what data there is, then the errors, and fail.
 		if len(resp.Data) > 0 && string(resp.Data) != "null" {
-			fmt.Println(string(resp.Data))
+			printData(resp.Data)
 		}
 		for _, e := range resp.Errors {
-			fmt.Fprintf(os.Stderr, "Error: dq: %s\n", e.Message)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: dq: %s\n", e.Message))
 		}
 		os.Exit(1)
 	}
-	fmt.Println(string(resp.Data))
+	printData(resp.Data)
+}
+
+// printData prints a GraphQL answer's data on one line. Between its values dq can put
+// any white space, and that is not printed.
+func printData(data json.RawMessage) {
+	var line bytes.Buffer
+	if json.Compact(&line, data) == nil {
+		fmt.Println(signui.Plain(line.String()))
+	}
 }
 
 func defaultDQ() string {

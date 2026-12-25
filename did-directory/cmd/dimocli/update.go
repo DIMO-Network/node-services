@@ -12,6 +12,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/multiformats/go-multicodec"
 )
@@ -135,7 +136,7 @@ func runUpdate(args []string) {
 	// Get the latest CID from audit log.
 	prevCID, currentOp, err := getLatestCIDAndOp(ctx, c, *didStr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting latest state: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error getting latest state: %v\n", err))
 		os.Exit(1)
 	}
 
@@ -154,7 +155,7 @@ func runUpdate(args []string) {
 		SigningKey: *signingKey,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 
@@ -165,15 +166,15 @@ func runUpdate(args []string) {
 
 	resp, err := c.Submit(ctx, *didStr, op)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error submitting update: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error submitting update: %v\n", err))
 		os.Exit(1)
 	}
 
-	fmt.Printf("DID updated: %s\n", resp.DID)
-	fmt.Printf("CID: %s\n", resp.CID)
+	fmt.Print(signui.Plainf("DID updated: %s\n", resp.DID))
+	fmt.Print(signui.Plainf("CID: %s\n", resp.CID))
 	if plan.OrgKey != nil {
 		if err := SaveOrgKey(*didStr, plan.OrgKey); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save org key: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save org key: %v\n", err))
 		}
 		fmt.Printf("Org key stored at: %s\n", orgKeyFilePath(*didStr))
 	}

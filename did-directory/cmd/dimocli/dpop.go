@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 )
 
 // runDPoP prints a DPoP proof that presents an identity token signin printed,
@@ -31,7 +33,7 @@ func runDPoP(args []string) {
 	if did == "" {
 		raw, err := jwtClaims(*token)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 			os.Exit(1)
 		}
 		var claims struct {
@@ -45,7 +47,7 @@ func runDPoP(args []string) {
 	}
 	proof, err := makeDPoPProof(did, *token, strings.ToUpper(*method), *url, time.Now())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	fmt.Println(proof)

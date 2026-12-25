@@ -2,9 +2,9 @@ package signui
 
 import (
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -146,40 +146,70 @@ func Fill(own string) string {
 	return b.String()
 }
 
-// Fprintf is fmt.Fprintf for a message to a person: every text and error among args is
-// shown as a Line, and the whole goes through Wrap.
-func Fprintf(w io.Writer, format string, args ...any) error {
-	safe := make([]any, len(args))
+// Plain shows a text as it is, but for what is not printable: that stands there as JSON
+// writes it, \u001b for an escape. It is for the output of a command that asks for nothing
+// and signs nothing. Scripts read that, so the text stays whole and on its line, and one
+// in JSON still says the same. Before a signature a text is shown by Quote, Name or Line.
+func Plain(text string) string {
+	var b strings.Builder
+	for _, c := range text {
+		if unicode.IsPrint(c) {
+			b.WriteRune(c)
+		} else {
+			writeUnits(&b, c)
+		}
+	}
+	return b.String()
+}
+
+// PlainLines is Plain for a text that the program itself has laid out in lines, as
+// json.Indent does.
+func PlainLines(text string) string {
+	lines := strings.Split(text, "\n")
+	for i := range lines {
+		lines[i] = Plain(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Plainf is fmt.Sprintf that shows every text and error among args as Plain does.
+func Plainf(format string, args ...any) string {
+	if false {
+		_ = fmt.Sprintf(format, args...) // go vet checks the calls of this as those of Sprintf.
+	}
+	plain := make([]any, len(args))
 	for i, a := range args {
 		switch v := a.(type) {
 		case error:
-			safe[i] = Line(v.Error())
+			plain[i] = Plain(v.Error())
 		case string:
-			safe[i] = Line(v)
-		case fmt.Stringer:
-			safe[i] = Line(v.String())
+			plain[i] = Plain(v)
 		default:
-			safe[i] = a
+			plain[i] = a
 		}
 	}
-	_, err := io.WriteString(w, Wrap(fmt.Sprintf(format, safe...)))
-	return err
+	return fmt.Sprintf(format, plain...)
+}
+
+// writeUnits writes c as an escape in a JSON string.
+func writeUnits(b *strings.Builder, c rune) {
+	for _, unit := range utf16.AppendRune(nil, c) {
+		fmt.Fprintf(b, `\u%04x`, unit)
+	}
 }
 
 // JSON escapes what is not printable ASCII in a JSON text, which then stands for the same
 // value. It is for a text that another program reads, and that a terminal may get.
 func JSON(text []byte) []byte {
-	out := make([]byte, 0, len(text))
+	var b strings.Builder
 	for _, c := range string(text) {
 		if c <= '~' {
-			out = append(out, byte(c))
-			continue
-		}
-		for _, unit := range utf16.AppendRune(nil, c) {
-			out = fmt.Appendf(out, `\u%04x`, unit)
+			b.WriteRune(c)
+		} else {
+			writeUnits(&b, c)
 		}
 	}
-	return out
+	return []byte(b.String())
 }
 
 // Outside returns err as an error whose text is a Line. It is for one that has words of a

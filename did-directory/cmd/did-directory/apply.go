@@ -97,9 +97,9 @@ func (t *registryTool) apply(ctx context.Context, args []string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("entry %d (%s) was not stored: %w%s", e.N, e.Kind, err, signui.Fill(t.hint(ctx, st, e, key.DIDKey(), err, *afterRestore)))
+			return fmt.Errorf("entry %d (%s) was not stored: %w%s", e.N, signui.Name(e.Kind), err, signui.Fill(t.hint(ctx, st, e, key.DIDKey(), err, *afterRestore)))
 		}
-		if err := t.say("entry %d (%s) stored at seq %d, createdAt %s\n", e.N, e.Kind, rec.Seq, did.FormatCreatedAt(rec.CreatedAt)); err != nil {
+		if err := t.say("entry %d (%s) stored at seq %d, createdAt %s\n", e.N, signui.Name(e.Kind), rec.Seq, did.FormatCreatedAt(rec.CreatedAt)); err != nil {
 			return err
 		}
 	}
@@ -126,9 +126,10 @@ func (t *registryTool) showJumps(entries []did.SignedEntry, head int64) bool {
 	for i := range entries {
 		e := &entries[i].Entry
 		if e.LastSeq != nil && *e.LastSeq > head {
-			t.note("entry %d (%s) was signed for a log that had reached seq %d, and this one ends at seq %d.\n"+
-				"The sequence moves from seq %d to seq %d, which skips %d, and the entry goes to seq %d.\n",
-				e.N, e.Kind, *e.LastSeq, head, head, *e.LastSeq, *e.LastSeq-head, *e.LastSeq+1)
+			t.tell("entry %d (%s) was signed for a log that had reached seq %d,\n"+
+				"and this one ends at seq %d. The sequence moves from seq %d to seq %d,\n"+
+				"which skips %d, and the entry goes to seq %d.\n",
+				e.N, signui.Name(e.Kind), *e.LastSeq, head, head, *e.LastSeq, *e.LastSeq-head, *e.LastSeq+1)
 			jumps = true
 			head = *e.LastSeq
 		}
