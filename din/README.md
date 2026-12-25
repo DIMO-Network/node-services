@@ -240,6 +240,8 @@ din lake-backfill <source>            # register existing objects from a source 
 din install-duckdb-extensions <dir>   # bake extensions into the image at build time
 ```
 
+DuckDB's download server has one build of each extension for a DuckDB version, and replaces it there. `internal/duckext` lists the builds that the tests ran with. `install-duckdb-extensions` (and dq's `installext`) fails when it gets another one, so an image never has a build that nobody tried, and din and dq don't start with one either. A new build comes into that list in a change of its own. A developer's machine keeps what it downloaded once: when the list moves on, delete `~/.duckdb/extensions/<version>`.
+
 ## Tests
 
 ```bash
