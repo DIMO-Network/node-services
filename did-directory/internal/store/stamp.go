@@ -273,17 +273,24 @@ func next(ctx context.Context, r records, state *did.RegistryState, e *did.Signe
 // fold rebuilds the state from the entries a store holds, all of them in order.
 // It judges each as it was judged when it was stored, root signatures included.
 //
+// from is a state that o folded from the first of these very entries, and is gone on
+// from, or nil to judge them all. Only a store that never loses an entry can say that:
+// a database can be restored, or written to by somebody else.
+//
 // An entry that fails now passed then, for a process with other root keys or
 // another network, or somebody wrote to the database. Either way it is no verdict
 // on the record that a caller is about to store, so the error is ErrEntriesUnfit
 // and has the reason's text but not its sentinel: a mirror stops for good at a
 // record that has one.
-func (o *Options) fold(ctx context.Context, r records, entries []EntryRecord) (*folded, error) {
-	state, err := did.NewRegistryState(o.Network, o.RootPins)
-	if err != nil {
+func (o *Options) fold(ctx context.Context, r records, from *folded, entries []EntryRecord) (*folded, error) {
+	var state *did.RegistryState
+	var err error
+	if from != nil {
+		state = from.state
+	} else if state, err = did.NewRegistryState(o.Network, o.RootPins); err != nil {
 		return nil, err
 	}
-	for i := range entries {
+	for i := int(state.N()); i < len(entries); i++ {
 		e := &entries[i]
 		held, err := heldBefore(ctx, r, state, &e.Entry.Entry, e.Seq)
 		if err != nil {

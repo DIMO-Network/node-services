@@ -112,7 +112,7 @@ func (i *Inspector) Look(ctx context.Context, opts Options) (*View, error) {
 		}
 	}
 
-	switch f, err := opts.fold(ctx, records, v.Entries); {
+	switch f, err := opts.fold(ctx, records, nil, v.Entries); {
 	case err == nil:
 		v.State, v.Gate = f.state, f.gate
 	case errors.Is(err, ErrEntriesUnfit):

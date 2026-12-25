@@ -75,12 +75,16 @@ func (s *MemoryStore) moment(ctx context.Context) (*moment, error) {
 	return m, err
 }
 
-// folded is the state now, for a caller that holds mu.
+// folded is the state now, for a caller that holds mu. It goes on from the last one,
+// since nothing takes an entry out of memory or changes one. So a mirror's verified copy
+// (replay.VerifiedCopy), which adds every entry there has ever been, judges each of them
+// twice, however many there are.
 func (s *MemoryStore) folded(ctx context.Context) (*folded, error) {
-	if f := s.cached.Load(); f != nil && f.receipt == lastReceipt(s.entries) {
-		return f, nil
+	last := s.cached.Load()
+	if last != nil && last.receipt == lastReceipt(s.entries) {
+		return last, nil
 	}
-	f, err := s.opts.fold(ctx, s.memoryLog, s.entries)
+	f, err := s.opts.fold(ctx, s.memoryLog, last, s.entries)
 	if err != nil {
 		return nil, err
 	}

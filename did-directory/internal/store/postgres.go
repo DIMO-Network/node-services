@@ -271,7 +271,7 @@ func (s *PostgresStore) foldedAt(ctx context.Context, q querier, receipt string)
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.opts.fold(ctx, pgRecords{q}, entries)
+	f, err := s.opts.fold(ctx, pgRecords{q}, nil, entries)
 	if err != nil {
 		return nil, err
 	}

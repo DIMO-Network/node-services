@@ -411,6 +411,63 @@ func TestRestoredEntryIsReadAgain(t *testing.T) {
 	fx.Verify(t, wholeLog(t, st))
 }
 
+// The memory store judges only the entries that came since the state that it has. Asked
+// after each entry or after a few, it says what all of them say that are judged from the
+// first on, whatever the entries change. A store that is opened on the same records with
+// other root keys judges them all.
+func TestMemoryStoreGoesOnFromItsState(t *testing.T) {
+	ctx := context.Background()
+	fx := storetest.New(t)
+	k1 := fx.Memory(t)
+	k2 := on2(t, fx, k1)
+	last, _ := optest.NewPQSigner(t)
+	k3 := fx.Reopen(t, k1, with(fx.Options(), func(o *store.Options) { o.ReceiptKey = last }))
+	root, now := newRoot(t), storeNow(t, k1)
+
+	each, some := fx.Reopen(t, k1, fx.MirrorOptions()), fx.Reopen(t, k1, fx.MirrorOptions())
+	for i, step := range []struct {
+		by   store.Store // the process whose receipt key is in force
+		next func(head int64) did.SignedEntry
+	}{
+		{k1, func(int64) did.SignedEntry { return addReceipt2(fx) }},
+		{k2, func(head int64) did.SignedEntry { return retireReceipt(fx, head-1) }}, // Receipt2 has signed the last record
+		{k2, func(int64) did.SignedEntry { return fx.Sign(did.KindSunset, value(now.Add(time.Hour)), nil, nil) }},
+		{k2, func(int64) did.SignedEntry { return fx.Sign(did.KindRootKey, nil, storetest.Ptr(root.DIDKey()), nil) }},
+		{k2, func(head int64) did.SignedEntry {
+			return fx.Sign(did.KindRootKey, nil, storetest.Ptr(fx.Roots[1].DIDKey()), &head, fx.Roots[0], root)
+		}},
+		{k3, func(head int64) did.SignedEntry {
+			return fx.Sign(did.KindReceiptRecovery, value(now), storetest.Ptr(last.DIDKey()), &head, fx.Roots[0], root)
+		}},
+		{k3, func(int64) did.SignedEntry { return fx.Sign(did.KindSunset, value(now), nil, nil, root) }},
+	} {
+		n := int64(i + 2)
+		apply(t, step.by, step.next(headSeq(t, k1)))
+		writer := step.by
+		if n == 2 {
+			writer = k2
+		}
+		write(t, writer, request(genesis(i).DID, "", "cid", locked(fx)))
+
+		want, err := fx.Reopen(t, k1, fx.MirrorOptions()).Registry(ctx)
+		require.NoError(t, err)
+		require.Equal(t, n, want.N())
+		got, err := each.Registry(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, "entry %d", n)
+		if n%3 == 2 {
+			got, err = some.Registry(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, "up to entry %d", n)
+		}
+	}
+	fx.Verify(t, wholeLog(t, k1))
+
+	_, err := k1.Reopen(with(fx.MirrorOptions(), func(o *store.Options) { o.RootPins = o.RootPins[:1] }))
+	require.ErrorIs(t, err, store.ErrEntriesUnfit)
+	assert.ErrorContains(t, err, "stored registry entry 5", "the first one that the other root signed")
+}
+
 // A store whose entries do not fit the pins or the network it is opened with is
 // not opened: whatever it answered would rest on the wrong keys.
 func TestStoreThatDoesNotFitItsOptions(t *testing.T) {

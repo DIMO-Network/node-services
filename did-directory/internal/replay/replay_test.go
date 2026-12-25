@@ -548,3 +548,42 @@ func TestVerifiedCopyIsWholeOrNothing(t *testing.T) {
 	mirror.RootPins = nil
 	assert.Error(t, copyAt(ctx, now, ops, log.Entries()))
 }
+
+// manyEntries is a log of n entries.
+func manyEntries(tb testing.TB, n int) (*storetest.Fixture, []did.EntryLine) {
+	tb.Helper()
+	fx := storetest.New(tb)
+	log := fx.Log(tb, start)
+	for i := 1; i < n; i++ {
+		value := start.AddDate(1, 0, i).Format("2006-01-02T15:04:05Z")
+		log.Entry(fx.Sign(did.KindSunset, &value, nil, nil))
+	}
+	return fx, log.Entries()
+}
+
+// A mirror makes such a copy for each read of a DID that it does not hold, with every
+// entry there has ever been. What that costs grows with their number and no faster. The
+// allocations tell, and unlike the time they are nearly the same in each run.
+func TestVerifiedCopyJudgesNoEntryOverAndOver(t *testing.T) {
+	cost := func(n int) float64 {
+		fx, entries := manyEntries(t, n)
+		return testing.AllocsPerRun(1, func() {
+			_, err := copyOf(fx, entries)
+			require.NoError(t, err)
+		})
+	}
+	ten, forty := cost(10), cost(40)
+	assert.Less(t, forty, 5*ten, "four times as many entries: %.0f and %.0f allocations", ten, forty)
+}
+
+func BenchmarkVerifiedCopyOfEntries(b *testing.B) {
+	for _, n := range []int{40, 160} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			fx, entries := manyEntries(b, n)
+			for b.Loop() {
+				_, err := copyOf(fx, entries)
+				require.NoError(b, err)
+			}
+		})
+	}
+}
