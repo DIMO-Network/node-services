@@ -733,6 +733,38 @@ func TestLockChecksTheSignaturesOfTheControllersLog(t *testing.T) {
 	r.refused(lock, "class C (classical)")
 }
 
+// Two DIDs that are committed with one key file carry one commitment, which nobody can
+// take back.
+func TestCommitSaysWhatASaltFromTheSeedShows(t *testing.T) {
+	r := newRig(t)
+	first, second, third := r.person(walletOf(t, 0x11)), r.person(walletOf(t, 0x12)), r.person(walletOf(t, 0x13))
+	commit := func(d string, more ...string) ran {
+		return r.ok(append([]string{"pq", "commit", d, "--openings", r.path(d[9:] + ".json")}, more...)...)
+	}
+	const note = "Another DID that is committed with the same key file shows the same commitment"
+	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
+	for _, d := range []string{first, second} {
+		shown := words(commit(d, "--key-file", r.pqFile(1)).stderr)
+		shows(t, shown, note)
+		shows(t, shown, "A key file of its own for each DID")
+	}
+	assert.Equal(t, r.head(first).Operation.PQCommits, r.head(second).Operation.PQCommits, "which is what the note is about")
+
+	res := commit(third, "--key-file", r.pqFile(1), "--random-salt")
+	assert.NotContains(t, words(res.stderr), note)
+	assert.NotEqual(t, r.head(first).Operation.PQCommits, r.head(third).Operation.PQCommits)
+	assert.Contains(t, words(res.stdout), "its salt is random")
+	raw, err := os.ReadFile(r.path(third[9:] + ".json"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "seedIndex")
+	assert.NotContains(t, words(commit(r.person(walletOf(t, 0x14)), "--key", pqKey(t, 2).DIDKey()).stderr), note, "its salt is random anyway")
+
+	r.sunsetIn(time.Second)
+	r.wait(time.Minute)
+	r.refused([]string{"pq", "reveal", third, "--key-file", r.pqFile(1), "--yes"}, "--openings")
+	r.ok("pq", "reveal", third, "--key-file", r.pqFile(1), "--openings", r.path(third[9:]+".json"), "--yes")
+}
+
 // A submission that fails may have been stored before the answer was lost.
 func TestASubmissionThatFailsSaysHowToLook(t *testing.T) {
 	r := newRig(t)

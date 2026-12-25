@@ -168,7 +168,8 @@ keys act for it.
 What opens the commitments is written to --openings before they are submitted. Keep
 that file with the keys. For a key from a key file the salts come from its seed, so
 the key file alone is enough too. Use one key file for one DID: the same key and salt
-on two DIDs would make the same commitment, and show that they belong together.
+on two DIDs make the same commitment, and show that they belong together. With
+--random-salt they don't, and then the openings file is all that opens them.
 `
 
 // commit replaces the pqCommits of a DID.
@@ -177,6 +178,7 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	server := fs.String("server", defaultServer(), "directory server URL")
 	names := bindNewKeyFlags(fs)
 	openings := fs.String("openings", "", "the new file for what opens the commitments, 0600 (required)")
+	random := fs.Bool("random-salt", false, "take no salt from the seed of a --key-file: only the openings file opens the commitment then")
 	yes := fs.Bool("yes", false, "replace the commitments that the DID has without asking")
 	tk := bindTurnkeyFlags(fs)
 	d, err := parseOne(fs, args, "one DID")
@@ -221,7 +223,7 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	}
 	file := &openingsFile{DID: d, Network: view.network, CreatedAt: t.now().UTC().Format(time.RFC3339)}
 	for _, k := range added {
-		o, err := newOpening(k, log)
+		o, err := newOpening(k, log, *random)
 		if err != nil {
 			return err
 		}
@@ -244,6 +246,12 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 	}
 	if n := untested(added); n != "" {
 		p.notes = append(p.notes, n)
+	}
+	if slices.ContainsFunc(file.Openings, func(o pqOpening) bool { return o.SeedIndex != nil }) {
+		p.notes = append(p.notes, paragraph("NOTE: the salt of a commitment to a key from a --key-file comes from the seed in that file, so that "+
+			"the seed alone can open it. Another DID that is committed with the same key file shows the same commitment. Everybody can then see "+
+			"that the two DIDs belong together, and nothing takes that back. A key file of its own for each DID avoids it, and so does "+
+			"--random-salt."))
 	}
 	if err := t.show(p); err != nil {
 		return err
@@ -282,12 +290,12 @@ func (t *signTool) commit(ctx context.Context, args []string) error {
 }
 
 // newOpening makes the opening of a new commitment to k: with the next salt of the
-// key's seed that no operation in log has used, or with a random one for a key whose seed
-// is not here.
-func newOpening(k newPQKey, log []store.OperationRecord) (*pqOpening, error) {
+// key's seed that no operation in log has used, or with a random one if that is asked for,
+// or if the seed is not here.
+func newOpening(k newPQKey, log []store.OperationRecord, random bool) (*pqOpening, error) {
 	o := &pqOpening{Key: k.did}
 	var err error
-	if k.held != nil && k.held.seed != nil {
+	if !random && k.held != nil && k.held.seed != nil {
 		var used []string
 		for i := range log {
 			used = append(used, log[i].Operation.PQCommits...)
@@ -585,7 +593,7 @@ func findSalt(d, network string, head *did.Operation, signer *heldKey, path stri
 		if _, salt, ok := pqcommit.FindSalt(signer.seed, signer.DIDKey(), head.PQCommits); ok {
 			return salt, nil
 		}
-		return "", fmt.Errorf("%w: neither is any of them made with this key and a salt of its seed. If it was committed to by its did:key alone, the openings file has the salt (--openings)", did.ErrRevealMismatch)
+		return "", fmt.Errorf("%w: neither is any of them made with this key and a salt of its seed. If it was committed to by its did:key alone, or with --random-salt, the openings file has the salt (--openings)", did.ErrRevealMismatch)
 	}
 	f, err := readOpeningsFile(path)
 	if err != nil {
