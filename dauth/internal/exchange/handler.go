@@ -33,7 +33,13 @@ type Request struct {
 	// record to name.
 	Grant string `json:"grant,omitempty"`
 	// Vehicle is the vehicle DID the token is for.
-	Vehicle string `json:"vehicle"`
+	Vehicle string `json:"vehicle,omitempty"`
+	// Tag, in place of Vehicle, asks for one token for every vehicle in the
+	// tag the delegation at Grant is over: the at:// URI of that tag. The token
+	// names the tag and the delegation and no vehicle; the data service works
+	// out which vehicles are in the tag, and over what times, when it is used.
+	// Only abilities that read data are carried.
+	Tag string `json:"tag,omitempty"`
 	// Abilities are the abilities asked for; the token carries the subset the
 	// host covers.
 	Abilities []string `json:"abilities"`
@@ -164,7 +170,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cov, err := h.Host.Authorize(r.Context(), AuthorizeRequest{
-		URI: req.Grant, Caller: caller, ClientID: clientID, Vehicle: req.Vehicle, Abilities: req.Abilities,
+		URI: req.Grant, Caller: caller, ClientID: clientID, Vehicle: req.Vehicle, Abilities: req.Abilities, Tag: req.Tag,
 	})
 	if err != nil {
 		var refusal *Refusal
@@ -191,6 +197,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.Log.Error().Err(err).Str("grant", req.Grant).Msg("authorize failed")
 			writeError(w, http.StatusInternalServerError, "server_error", "could not authorize")
 		}
+		return
+	}
+
+	if req.Tag != "" {
+		h.issueTag(w, req, cov, caller, clientID, jkt)
 		return
 	}
 
@@ -260,11 +271,81 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Token: signed, TokenType: dpop.TokenType, ExpiresIn: int(ttl.Seconds()), ExpiresAt: exp})
 }
 
+// issueTag mints the token for a request that named a tag. It carries one tag
+// grant: the delegation, the tag, the app the caller proved it was using, and
+// the abilities that read data, of those asked for, which the host says the
+// delegation gives. A host answering for another tag, or with an ability
+// nobody asked for, is not believed.
+//
+// The token names no vehicle and so carries no window or era: the data service
+// asks the host about each vehicle when it is read. It lasts as long as a
+// history token, since nothing in it goes stale: a vehicle that leaves the tag,
+// and a delegation that is revoked, are refused at the next read.
+func (h *Handler) issueTag(w http.ResponseWriter, req Request, cov *Coverage, caller, clientID, jkt string) {
+	if cov.Tag != req.Tag {
+		h.Log.Error().Str("grant", req.Grant).Str("asked", req.Tag).Str("answered", cov.Tag).Msg("org host answered for another tag")
+		writeError(w, http.StatusBadGateway, "server_error", "the org host answered for another tag")
+		return
+	}
+	var abilities []string
+	for _, a := range cov.Abilities {
+		if slices.Contains(req.Abilities, a) && tokenclaims.IsHistorical(a) && !slices.Contains(abilities, a) {
+			abilities = append(abilities, a)
+		}
+	}
+	if len(abilities) == 0 {
+		writeError(w, http.StatusForbidden, "not_covered", "the delegation gives none of the requested abilities over the tag")
+		return
+	}
+	sort.Strings(abilities)
+	ttl := h.Config.HistoricalTTL
+	now := h.now().UTC()
+	exp := now.Add(ttl)
+	aud := h.Config.Audience
+	if len(req.Audience) > 0 {
+		aud = req.Audience
+	}
+	claims := tokenclaims.Token{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    h.Config.Issuer,
+			Subject:   caller,
+			Audience:  jwt.ClaimStrings(aud),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
+			ID:        uuid.NewString(),
+		},
+		Confirmation: &tokenclaims.Confirmation{JKT: jkt},
+		Grants:       []tokenclaims.Grant{{Tag: req.Tag, Delegation: req.Grant, Client: clientID, Abilities: abilities}},
+	}
+	signed, err := h.Keys.Sign(claims)
+	if err != nil {
+		h.Log.Error().Err(err).Msg("signing access token")
+		writeError(w, http.StatusInternalServerError, "server_error", "could not issue token")
+		return
+	}
+	log := h.Log.Info().Str("caller", caller).Str("grant", req.Grant).Str("tag", req.Tag).
+		Strs("abilities", abilities).Str("jkt", jkt).Time("exp", exp)
+	if clientID != "" {
+		log = log.Str("client", clientID)
+	}
+	log.Msg("tag access token issued")
+	exchangeTokens.WithLabelValues("tag").Inc()
+	writeJSON(w, http.StatusOK, Response{Token: signed, TokenType: dpop.TokenType, ExpiresIn: int(ttl.Seconds()), ExpiresAt: exp})
+}
+
 func (r *Request) validate() error {
 	if r.Grant != "" && !strings.HasPrefix(r.Grant, "at://") {
 		return errors.New("grant must be an at:// record URI")
 	}
-	if !isDID(r.Vehicle) {
+	switch {
+	case r.Tag != "" && r.Vehicle != "":
+		return errors.New("a request names a vehicle or a tag, not both")
+	case r.Tag != "" && (!strings.HasPrefix(r.Tag, "at://") || len(r.Tag) == len("at://")):
+		return errors.New("tag must be an at:// record URI")
+	case r.Tag != "" && r.Grant == "":
+		return errors.New("a tag is asked for under a delegation: grant is required")
+	case r.Tag == "" && !isDID(r.Vehicle):
 		return errors.New("vehicle must be a DID")
 	}
 	if len(r.Abilities) == 0 {

@@ -175,3 +175,44 @@ func TestIsHistorical_SummaryRead(t *testing.T) {
 	bad.Grants = []Grant{{Subject: "did:dimo:car", Abilities: []string{"summary:read"}}}
 	assert.Error(t, bad.Validate(), "summary:read is historical: without windows it would read everything")
 }
+
+func TestTagGrant(t *testing.T) {
+	const tag, del = "at://did:dimo:org/network.dimo.org.tag/vans", "at://did:dimo:org/network.dimo.delegation/agent"
+	tok := func(g ...Grant) *Token {
+		return &Token{
+			RegisteredClaims: jwt.RegisteredClaims{Subject: "did:dimo:agent", ExpiresAt: jwt.NewNumericDate(*ts("2027-01-01T00:00:00Z"))},
+			Confirmation:     &Confirmation{JKT: "jkt"},
+			Grants:           g,
+		}
+	}
+	ok := Grant{Tag: tag, Delegation: del, Abilities: []string{AbilityTelemetryRead}, Client: "did:dimo:app"}
+	require.NoError(t, tok(ok).Validate())
+
+	era := uint64(1)
+	for name, g := range map[string]Grant{
+		"a subject beside the tag": {Subject: "did:dimo:car", Tag: tag, Delegation: del, Abilities: ok.Abilities},
+		"no delegation":            {Tag: tag, Abilities: ok.Abilities},
+		"a delegation and no tag":  {Subject: "did:dimo:car", Delegation: del, Abilities: ok.Abilities, Windows: Windows{{}}},
+		"a tag that is no URI":     {Tag: "vans", Delegation: del, Abilities: ok.Abilities},
+		"no abilities":             {Tag: tag, Delegation: del},
+		"a live ability":           {Tag: tag, Delegation: del, Abilities: []string{AbilityCommandLock}},
+		"windows":                  {Tag: tag, Delegation: del, Abilities: ok.Abilities, Windows: Windows{{}}},
+		"an era":                   {Tag: tag, Delegation: del, Abilities: ok.Abilities, Era: &era},
+		"a client that is no DID":  {Tag: tag, Delegation: del, Abilities: ok.Abilities, Client: "app"},
+	} {
+		assert.Error(t, tok(g).Validate(), name)
+	}
+
+	// A tag grant names no vehicle: nothing that asks about one finds it.
+	both := tok(ok, Grant{Subject: "did:dimo:car", Abilities: []string{AbilityTelemetryRead}, Windows: Windows{{}}})
+	require.NoError(t, both.Validate())
+	assert.Equal(t, []string{"did:dimo:car"}, both.Subjects())
+	assert.False(t, both.Covers(""))
+	_, held := both.Holds("", AbilityTelemetryRead)
+	assert.False(t, held)
+	assert.Equal(t, []Grant{ok}, both.TagGrants())
+
+	b, err := json.Marshal(ok)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"tag":"`+tag+`","delegation":"`+del+`","client":"did:dimo:app","abilities":["telemetry:read"]}`, string(b))
+}
