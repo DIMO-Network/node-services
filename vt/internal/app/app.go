@@ -10,6 +10,7 @@ import (
 	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/DIMO-Network/node-services/vt/internal/access"
 	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
+	"github.com/DIMO-Network/node-services/vt/internal/services/tagindex"
 
 	_ "github.com/DIMO-Network/node-services/vt/docs" // Import Swagger docs
 	"github.com/DIMO-Network/node-services/vt/internal/auth"
@@ -126,6 +127,8 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 	if err != nil {
 		return nil, fmt.Errorf("failed to start webhook cache: %w", err)
 	}
+	// Not for a reading: it is the tags that are asked about, as the API asks.
+	startTagIndex(ctx, settings, repo, orgHost, webhookCache, logger)
 
 	var (
 		natsClient   *vtnats.Client
@@ -239,7 +242,7 @@ func CreateServers(ctx context.Context, settings *config.Settings, logger zerolo
 		}
 	}
 
-	app, err := CreateFiberApp(logger, repo, webhookCache, apiChecker, urlPolicy, settings, natsClient)
+	app, err := CreateFiberApp(logger, repo, webhookCache, apiChecker, orgHost, urlPolicy, settings, natsClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create fiber app: %w", err)
 	}
@@ -292,6 +295,7 @@ func refuseEncodedBody(c *fiber.Ctx) error {
 func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	webhookCache *webhookcache.WebhookCache,
 	accessChecker webhook.AccessChecker,
+	tagHost webhook.TagHost,
 	urlPolicy *safetransport.Policy,
 	settings *config.Settings,
 	natsClient *vtnats.Client) (*fiber.App, error) {
@@ -319,7 +323,7 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 	}
 	limits := webhook.Limits{Webhooks: settings.MaxWebhooksPerOwner, Subscriptions: settings.MaxSubscriptionsPerOwner, ConditionBytes: settings.MaxConditionBytes}
 	webhookController.WithAudit(audit).WithLimits(limits)
-	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit).WithLimits(limits)
+	vehicleSubscriptionController := webhook.NewVehicleSubscriptionController(repo, accessChecker, webhookCache).WithAudit(audit).WithLimits(limits).WithTags(tagHost)
 
 	registerHealth(app, logger, func(ctx context.Context) map[string]string {
 		return healthProblems(ctx, repo, natsClient)
@@ -341,6 +345,10 @@ func CreateFiberApp(logger zerolog.Logger, repo *triggersrepo.Repository,
 
 	// Vehicle subscriptions
 	devJWTAuth.Post("/v1/webhooks/:webhookId/subscribe/list", vehicleSubscriptionController.SubscribeVehiclesFromList)
+	// Before the routes that take a vehicle in the same place.
+	devJWTAuth.Post("/v1/webhooks/:webhookId/subscribe/tag", vehicleSubscriptionController.SubscribeTagToWebhook)
+	devJWTAuth.Delete("/v1/webhooks/:webhookId/unsubscribe/tag", vehicleSubscriptionController.UnsubscribeTagFromWebhook)
+	devJWTAuth.Get("/v1/webhooks/:webhookId/tags", vehicleSubscriptionController.ListTagsForWebhook)
 
 	devJWTAuth.Post("/v1/webhooks/:webhookId/subscribe/:assetDID", vehicleSubscriptionController.AssignVehicleToWebhook)
 	devJWTAuth.Delete("/v1/webhooks/:webhookId/unsubscribe/list", vehicleSubscriptionController.UnsubscribeVehiclesFromList)
@@ -383,6 +391,30 @@ func startWebhookCache(ctx context.Context, settings *config.Settings, repo *tri
 	logger.Info().Msg("webhook cache started")
 
 	return webhookCache, nil
+}
+
+// tagIndexStartTime is how long startup waits for the members of the subscribed
+// tags. An org host that is down then does not keep vt from starting: the
+// vehicles subscribed one by one need no list, and the tags get theirs at the
+// next refresh.
+const tagIndexStartTime = 30 * time.Second
+
+// startTagIndex builds the index of the vehicles in the tags that webhooks are
+// subscribed to, fills it, wires it into the webhook cache and keeps it fresh
+// until ctx is done, as startWebhookCache does for the cache.
+func startTagIndex(ctx context.Context, settings *config.Settings, repo *triggersrepo.Repository, host tagindex.Host, webhookCache *webhookcache.WebhookCache, logger zerolog.Logger) {
+	index := tagindex.New(repo, host, tagindex.Config{Every: settings.TagMembersRefresh}, logger)
+	webhookCache.SetTagIndex(index)
+
+	// Before the first reading is taken, so that a restart is no gap in a tag's
+	// webhooks.
+	startCtx, cancel := context.WithTimeout(ctx, tagIndexStartTime)
+	defer cancel()
+	if err := index.Refresh(startCtx); err != nil {
+		logger.Warn().Err(err).Msg("the members of the subscribed tags are not read yet; webhooks subscribed to a tag wait for the next refresh")
+	}
+	go index.Run(ctx)
+	logger.Info().Dur("every", settings.TagMembersRefresh).Msg("tag index started")
 }
 
 // buildListener builds a listener whose evaluator consults the supplied

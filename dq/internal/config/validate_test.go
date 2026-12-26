@@ -141,3 +141,68 @@ func TestSettingsValidate_TempDirectorySizes(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsTagGrants(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	all := base
+	all.OrgHostURL, all.DauthURL, all.DID, all.KeyFile = "https://org.example", "https://dauth.example", "did:web:dq.example", "/keys/dq.pem"
+
+	if on, err := base.TagGrantsEnabled(); err != nil || on {
+		t.Errorf("none set: TagGrantsEnabled() = %v, %v, want off", on, err)
+	}
+	if err := all.Validate(); err != nil {
+		t.Fatalf("all four set rejected: %v", err)
+	}
+	if on, err := all.TagGrantsEnabled(); err != nil || !on {
+		t.Errorf("all set: TagGrantsEnabled() = %v, %v, want on", on, err)
+	}
+
+	// Some but not all is a dq that would refuse every tag grant without a word.
+	for missing, unset := range map[string]func(*Settings){
+		"ORG_HOST_URL": func(s *Settings) { s.OrgHostURL = "" },
+		"DAUTH_URL":    func(s *Settings) { s.DauthURL = " " },
+		"DQ_DID":       func(s *Settings) { s.DID = "" },
+		"DQ_KEY_FILE":  func(s *Settings) { s.KeyFile = "" },
+	} {
+		s := all
+		unset(&s)
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), missing+" missing") {
+			t.Errorf("without %s: want an error naming it as missing, got %v", missing, err)
+		}
+	}
+	only := base
+	only.OrgHostURL = "https://org.example"
+	if err := only.Validate(); err == nil {
+		t.Error("ORG_HOST_URL alone accepted")
+	}
+}
+
+func TestSettingsTagGrantTTLs(t *testing.T) {
+	base := Settings{Port: 8080, GRPCPort: 8086, MonPort: 8888, DIMORegistryChainID: 137}
+	grant, refusal, err := base.TagGrantTTLs()
+	if err != nil || grant != 10*time.Second || refusal != 10*time.Second {
+		t.Errorf("defaults = %v, %v, %v, want 10s each", grant, refusal, err)
+	}
+	s := base
+	s.TagGrantTTL, s.TagRefusalTTL = "3s", "5m"
+	if err := s.Validate(); err != nil {
+		t.Fatalf("valid TTLs rejected: %v", err)
+	}
+	if grant, refusal, _ := s.TagGrantTTLs(); grant != 3*time.Second || refusal != 5*time.Minute {
+		t.Errorf("TagGrantTTLs() = %v, %v, want 3s, 5m", grant, refusal)
+	}
+	for _, v := range []string{"0", "-1s", "10", "ten", "5m1s", "1h"} {
+		for name, set := range map[string]func(*Settings){
+			"TAG_GRANT_TTL":   func(s *Settings) { s.TagGrantTTL = v },
+			"TAG_REFUSAL_TTL": func(s *Settings) { s.TagRefusalTTL = v },
+		} {
+			s := base
+			set(&s)
+			err := s.Validate()
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s %q: want an error naming the setting, got %v", name, v, err)
+			}
+		}
+	}
+}

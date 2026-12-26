@@ -23,7 +23,9 @@ import (
 )
 
 // OrgHost asks a did-directory org host what a webhook's owner may do with a
-// vehicle, with POST /authorize and anyGrant, so the host finds the grant.
+// vehicle, with POST /authorize: with anyGrant, so the host finds the grant, or
+// under the one delegation a tag subscription names. It also asks what such a
+// delegation gives over its tag, and which vehicles are in it.
 // vt calls as its own DID, which the host must list among its issuers.
 type OrgHost struct {
 	// BaseURL is the host, without a trailing slash.
@@ -100,13 +102,90 @@ type authorizeRequest struct {
 	Background bool `json:"background,omitempty"`
 }
 
+// underRequest asks about one vehicle under the delegation at URI, where
+// authorizeRequest lets the host find a grant.
+type underRequest struct {
+	URI        string   `json:"uri"`
+	Caller     string   `json:"caller"`
+	Vehicle    string   `json:"vehicle"`
+	Abilities  []string `json:"abilities"`
+	Background bool     `json:"background,omitempty"`
+}
+
+// tagRequest asks about the delegation at URI over the whole tag, and for a
+// page of the vehicles it covers.
+type tagRequest struct {
+	URI       string   `json:"uri"`
+	Caller    string   `json:"caller"`
+	Tag       string   `json:"tag"`
+	Abilities []string `json:"abilities"`
+	After     string   `json:"after,omitempty"`
+	Limit     int      `json:"limit,omitempty"`
+}
+
+// TagAnswer is what a delegation over a tag gives its caller, and one page of
+// the vehicles it covers.
+type TagAnswer struct {
+	Tag        string `json:"tag"`
+	Delegation string `json:"delegation"`
+	// Abilities are those asked for that the delegation gives over the tag and
+	// that read data.
+	Abilities []string  `json:"abilities"`
+	At        time.Time `json:"at"`
+	// Vehicles are the tag's members, past and present, that the delegation
+	// covers, each with the times of its data the caller may read. Empty when no
+	// page was asked for.
+	Vehicles []*delegation.Coverage `json:"vehicles"`
+	// Next is the cursor of the following page, empty on the last.
+	Next string `json:"next,omitempty"`
+	// Unread are vehicles the host could not evaluate in this request. They are
+	// in no page.
+	Unread []string `json:"unread,omitempty"`
+}
+
 // Authorize implements Authorizer.
 func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abilities []string) (*delegation.Coverage, error) {
+	return answerOf[delegation.Coverage](h.ask(ctx, authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities, Background: h.Background}, false))
+}
+
+// AuthorizeUnder implements UnderAuthorizer: Authorize under the one
+// delegation at uri, whatever else caller holds over the vehicle.
+func (h *OrgHost) AuthorizeUnder(ctx context.Context, uri, caller, vehicle string, abilities []string) (*delegation.Coverage, error) {
+	return answerOf[delegation.Coverage](h.ask(ctx, underRequest{URI: uri, Caller: caller, Vehicle: vehicle, Abilities: abilities, Background: h.Background}, true))
+}
+
+// AuthorizeTag asks what the delegation at uri gives caller over tag, and for
+// up to limit of the vehicles it covers after the cursor. A limit of 0 asks
+// for no vehicles. The host has its own most for a page, so a caller that wants
+// them all follows Next. It returns a *Refusal when the delegation does not
+// stand, is not caller's, or gives none of abilities over this tag.
+func (h *OrgHost) AuthorizeTag(ctx context.Context, uri, caller, tag string, abilities []string, after string, limit int) (*TagAnswer, error) {
+	return answerOf[TagAnswer](h.ask(ctx, tagRequest{URI: uri, Caller: caller, Tag: tag, Abilities: abilities, After: after, Limit: limit}, true))
+}
+
+// answerOf reads the body of an answer.
+func answerOf[T any](data []byte, err error) (*T, error) {
+	if err != nil {
+		return nil, err
+	}
+	var v T
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, transient(fmt.Errorf("org host answer: %w", err))
+	}
+	return &v, nil
+}
+
+// ask puts one question to POST /authorize and returns the body of its answer,
+// a *Refusal, or an error wrapping ErrUnavailable. named is that the question
+// names the delegation to answer from: the host not knowing that record is
+// then a refusal, as the grant is gone. Of a question that lets the host find
+// a grant, a 404 says nothing about the owner.
+func (h *OrgHost) ask(ctx context.Context, question any, named bool) ([]byte, error) {
 	token, err := h.Identity(ctx)
 	if err != nil {
 		return nil, transient(fmt.Errorf("vt's identity token: %w", err))
 	}
-	body, err := json.Marshal(authorizeRequest{AnyGrant: true, Caller: caller, Vehicle: vehicle, Abilities: abilities, Background: h.Background})
+	body, err := json.Marshal(question)
 	if err != nil {
 		return nil, err
 	}
@@ -131,17 +210,13 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBody))
 	if err != nil {
 		return nil, transient(fmt.Errorf("org host: %w", err))
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		var cov delegation.Coverage
-		if err := json.Unmarshal(data, &cov); err != nil {
-			return nil, transient(fmt.Errorf("org host answer: %w", err))
-		}
-		return &cov, nil
+		return data, nil
 	}
 	if httpmw.Busy(resp.StatusCode, data) {
 		return nil, &BusyError{RetryAfter: httpmw.ParseRetryAfter(resp.Header.Get("Retry-After"))}
@@ -154,6 +229,9 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	if resp.StatusCode == http.StatusForbidden && refusal.Code != "" && !aboutVT[refusal.Code] {
 		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
 	}
+	if named && resp.StatusCode == http.StatusNotFound && refusal.Code == codeNotFound {
+		return nil, &Refusal{Code: refusal.Code, Message: refusal.Error}
+	}
 	// The start is enough to tell what answered: it may be a proxy's page, and
 	// the error is logged for each message and kept with its dead letter.
 	text := strings.TrimSpace(string(data[:min(len(data), maxErrorBody)]))
@@ -164,7 +242,18 @@ func (h *OrgHost) Authorize(ctx context.Context, caller, vehicle string, abiliti
 	return nil, transient(err)
 }
 
-var _ Authorizer = (*OrgHost)(nil)
+var (
+	_ Authorizer      = (*OrgHost)(nil)
+	_ UnderAuthorizer = (*OrgHost)(nil)
+)
+
+// maxAnswerBody is the most of an answer that is read. A page of a tag's
+// vehicles is the longest: the host's page is 100 of them, each with its
+// windows and the chain it stands on.
+const maxAnswerBody = 8 << 20
+
+// codeNotFound is the host not knowing the delegation asked about.
+const codeNotFound = "not_found"
 
 // maxErrorBody is how much of an answer that is no answer an error repeats.
 const maxErrorBody = 512

@@ -374,7 +374,7 @@ func (r *Repository) updateTriggerIn(ctx context.Context, tx *sql.Tx, triggerID,
 	return nil
 }
 
-// DeleteTrigger soft-deletes a trigger and removes all of its vehicle
+// DeleteTrigger soft-deletes a trigger and removes all of its vehicle and tag
 // subscriptions in one transaction. The trigger row stays so audit / billing
 // can still resolve historical fires.
 func (r *Repository) DeleteTrigger(ctx context.Context, triggerID string, owner string) error {
@@ -413,6 +413,17 @@ func (r *Repository) DeleteTrigger(ctx context.Context, triggerID string, owner 
 
 	if _, err := models.VehicleSubscriptions(
 		models.VehicleSubscriptionWhere.TriggerID.EQ(trigger.ID),
+	).DeleteAll(ctx, tx); err != nil {
+		return richerrors.Error{
+			ExternalMsg: "Error deleting trigger",
+			Err:         err,
+			Code:        http.StatusInternalServerError,
+		}
+	}
+
+	// The row stays, so nothing cascades to its tags.
+	if _, err := models.TagSubscriptions(
+		models.TagSubscriptionWhere.TriggerID.EQ(trigger.ID),
 	).DeleteAll(ctx, tx); err != nil {
 		return richerrors.Error{
 			ExternalMsg: "Error deleting trigger",

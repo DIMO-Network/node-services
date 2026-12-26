@@ -20,7 +20,8 @@ type Token struct {
 	// Confirmation binds the token to the DPoP key whose thumbprint it names
 	// (RFC 9449 §6.1). Every token dauth mints carries one.
 	Confirmation *Confirmation `json:"cnf,omitempty"`
-	// Grants is what the token allows, one entry per (subject, window set).
+	// Grants is what the token allows, one entry per (subject, window set), or
+	// per delegation over a tag (Grant.Tag).
 	Grants []Grant `json:"grants"`
 }
 
@@ -34,9 +35,26 @@ type Confirmation struct {
 // evaluation of a delegation can yield several grants for the same subject
 // when its abilities have different windows: the issuer groups abilities by
 // window so the token stays flat.
+//
+// A tag grant names a tag in place of a subject: the caller may exercise one
+// delegation over that tag, for whichever vehicles the tag holds when the token
+// is used. It carries no windows, era or event scope. Those belong to one
+// vehicle at one time, and the data service asks the org host for them when a
+// vehicle is read, so a vehicle that joins or leaves the tag, and a revoked
+// delegation, take effect without a new token.
 type Grant struct {
-	// Subject is the vehicle DID.
-	Subject string `json:"subject"`
+	// Subject is the vehicle DID. Empty on a tag grant.
+	Subject string `json:"subject,omitempty"`
+	// Tag is the at:// URI of the tag a tag grant is over. Empty on a grant
+	// for one vehicle.
+	Tag string `json:"tag,omitempty"`
+	// Delegation is the at:// URI of the delegation a tag grant exercises: the
+	// record the data service names when it asks about a vehicle.
+	Delegation string `json:"delegation,omitempty"`
+	// Client is the app the caller was using when a tag grant was issued, as
+	// its client assertion proved. The org host checks the delegation's client
+	// allowlist against it for every vehicle. Empty when no app was claimed.
+	Client string `json:"client,omitempty"`
 	// Abilities are the ability names (telemetry:read, location:precise, ...).
 	Abilities []string `json:"abilities"`
 	// Windows are the data-timestamp intervals the abilities may read, for
@@ -78,6 +96,12 @@ func (t *Token) Validate() error {
 		return errors.New("grants must not be empty")
 	}
 	for i, g := range t.Grants {
+		if g.Tag != "" || g.Delegation != "" || g.Client != "" {
+			if err := g.validateTag(); err != nil {
+				return fmt.Errorf("grants[%d]: %w", i, err)
+			}
+			continue
+		}
 		if !strings.HasPrefix(g.Subject, "did:") || len(g.Subject) == len("did:") {
 			return fmt.Errorf("grants[%d]: subject must be a DID", i)
 		}
@@ -104,7 +128,7 @@ func (t *Token) Validate() error {
 			}
 		}
 		for j, prev := range t.Grants[:i] {
-			if prev.Subject != g.Subject || prev.Events.Equal(g.Events) {
+			if prev.IsTag() || prev.Subject != g.Subject || prev.Events.Equal(g.Events) {
 				continue
 			}
 			for _, a := range g.Abilities {
@@ -115,6 +139,50 @@ func (t *Token) Validate() error {
 		}
 	}
 	return nil
+}
+
+// IsTag reports whether g is a tag grant.
+func (g *Grant) IsTag() bool { return g.Tag != "" }
+
+// validateTag checks a tag grant: a tag and a delegation, both at:// URIs, no
+// subject, and abilities that read data. A live ability would let one token
+// command every vehicle in a tag, so those stay with one vehicle's token.
+// Anything that belongs to one vehicle (windows, era, chain, event scope) is
+// refused, since nothing would check it.
+func (g *Grant) validateTag() error {
+	switch {
+	case g.Subject != "":
+		return errors.New("a tag grant names no subject")
+	case !isRecordURI(g.Tag):
+		return errors.New("tag must be an at:// URI")
+	case !isRecordURI(g.Delegation):
+		return errors.New("delegation must be an at:// URI")
+	case g.Client != "" && !strings.HasPrefix(g.Client, "did:"):
+		return errors.New("client must be a DID")
+	case len(g.Abilities) == 0:
+		return errors.New("abilities must not be empty")
+	case g.Windows != nil || g.Era != nil || g.Events != nil || len(g.Chain) > 0:
+		return errors.New("a tag grant carries no windows, era, chain or event scope")
+	}
+	for _, a := range g.Abilities {
+		if !IsHistorical(a) {
+			return fmt.Errorf("a tag grant carries only abilities that read data, not %q", a)
+		}
+	}
+	return nil
+}
+
+func isRecordURI(s string) bool { return strings.HasPrefix(s, "at://") && len(s) > len("at://") }
+
+// TagGrants returns the token's tag grants, in order.
+func (t *Token) TagGrants() []Grant {
+	var out []Grant
+	for _, g := range t.Grants {
+		if g.IsTag() {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // Holds reports whether the token grants ability over subject in full, and
@@ -147,7 +215,7 @@ func (t *Token) HoldsEvents(subject, ability string) (Windows, *EventScope, bool
 	var scope *EventScope
 	found, unwindowed := false, false
 	for _, g := range t.Grants {
-		if g.Subject != subject || !slices.Contains(g.Abilities, ability) {
+		if g.IsTag() || g.Subject != subject || !slices.Contains(g.Abilities, ability) {
 			continue
 		}
 		if found && !scope.Equal(g.Events) {
@@ -168,16 +236,17 @@ func (t *Token) HoldsEvents(subject, ability string) (Windows, *EventScope, bool
 	return out.normalize(), scope, true
 }
 
-// Covers reports whether any grant names subject.
+// Covers reports whether any grant names subject. A tag grant names none.
 func (t *Token) Covers(subject string) bool {
-	return slices.ContainsFunc(t.Grants, func(g Grant) bool { return g.Subject == subject })
+	return slices.ContainsFunc(t.Grants, func(g Grant) bool { return !g.IsTag() && g.Subject == subject })
 }
 
 // Subjects lists the distinct subjects the token names, in first-seen order.
+// Tag grants name none.
 func (t *Token) Subjects() []string {
 	var out []string
 	for _, g := range t.Grants {
-		if !slices.Contains(out, g.Subject) {
+		if !g.IsTag() && !slices.Contains(out, g.Subject) {
 			out = append(out, g.Subject)
 		}
 	}

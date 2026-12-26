@@ -55,6 +55,25 @@ A car left with nothing after a cut is `token_stale`. A tombstone is final, so d
 
 In the charts, `TOKEN_EXCHANGE_ISSUER_URL` is dauth's `<public URL>/exchange` and `TOKEN_EXCHANGE_JWK_KEY_SET_URL` is `<public URL>/exchange/keys`; dev and prod read the directory in-cluster, at `http://did-directory-dev:8080` and `http://did-directory-prod:8080`, and leave `REQUIRE_GRANT_ERA` off.
 
+### Tag grants
+
+A grant can name a tag in place of a vehicle:
+
+```json
+{ "tag": "at://did:web:fleet.example/network.dimo.org.tag/west",
+  "delegation": "at://did:web:fleet.example/network.dimo.delegation/3lf2",
+  "client": "did:web:app.example",
+  "abilities": ["telemetry:read", "location:precise"] }
+```
+
+It says that the token's `sub` may exercise that delegation over whichever vehicles are in the tag when the token is used, so it carries no windows, era or event scope, and only abilities that read data. When such a token reads a vehicle it does not name, dq asks the org host (`POST /authorize`, as its own DID) what the delegation gives the caller over that vehicle now, and judges the read by the answer exactly as by a grant for that vehicle: the same windows, clamping, event scope and refusals, on `/query`, `/mcp` and the fetch gRPC port. A token that also names the vehicle is judged by that grant alone, and nothing is asked. What the org host answers for a vehicle is then held to that vehicle's control era like a token's own grants: if control has moved, the tag grant gives nothing over it.
+
+The answer is reused for `TAG_GRANT_TTL`, and a refusal for `TAG_REFUSAL_TTL` (10 seconds each by default, at most 5 minutes). That is how late a vehicle that leaves the tag, a leave date, a revoked delegation or a vehicle that joins takes effect; one request keeps the answer it started with. A vehicle that left the tag with a leave date stays readable up to that date. When the org host gives no answer and none is in its time, the field fails with code `SERVICE_UNAVAILABLE` ("tag membership cannot be checked right now, retry"; gRPC: `Unavailable`) and never as unauthorized: retry it. An old answer is never served.
+
+`tagVehicles(tag:, delegation:, after:, limit:)` (MCP: `dq_list_tag_vehicles`) lists the vehicles a tag grant covers now, each with the windows per ability, a page at a time. It needs a token holding a tag grant for exactly that tag.
+
+Settings: `ORG_HOST_URL` (the org host), `DAUTH_URL` (the base URL of the dauth dq signs in at), `DQ_DID` (dq's own DID, which the org host must list among its issuers) and `DQ_KEY_FILE` (PEM, SEC 1 or PKCS #8, the P-256 key of the DID's `#signing` method). Set all four or none: with none, a tag grant grants nothing, and with some, dq does not start. Nothing is sent until a token holding a tag grant reads a vehicle. Metrics: `dq_tag_grant_asks_total{outcome="hit"|"miss"|"refused"|"unavailable"}` and `dq_tag_grant_lists_total{outcome}`.
+
 ## Query limits
 
 `/query` and `/mcp` share one policy. A query over 3,000 lexer tokens is refused at parse time, a query reports at most 20 validation errors (plus one summary error), and a request body over 256 KiB is refused. Inline geofence polygons over about 400 vertices (7 tokens each) exceed the token limit; pass them as variables, which count toward the body cap but not the token limit.

@@ -21,14 +21,14 @@ func (h hooksByMetric) GetWebhooks(_, _, metric string) []*webhookcache.Webhook 
 // byOwner fires the webhooks of every owner but those with a result here.
 type byOwner map[string]triggerevaluator.TriggerEvaluationResult
 
-func (b byOwner) EvaluateSignalTrigger(_ context.Context, t *models.Trigger, _ cel.Program, _ bool, _ *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (b byOwner) EvaluateSignalTriggerUnder(_ context.Context, _ string, t *models.Trigger, _ cel.Program, _ bool, _ *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	if r, ok := b[t.OwnerDid]; ok {
 		return &r, nil
 	}
 	return &triggerevaluator.TriggerEvaluationResult{ShouldFire: true}, nil
 }
 
-func (b byOwner) EvaluateEventTrigger(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (b byOwner) EvaluateEventTriggerUnder(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	return &triggerevaluator.TriggerEvaluationResult{}, nil
 }
 

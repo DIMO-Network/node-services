@@ -60,6 +60,9 @@ type AuthorizeRequest struct {
 	ClientID  string   `json:"clientId,omitempty"`
 	Vehicle   string   `json:"vehicle"`
 	Abilities []string `json:"abilities"`
+	// TagQuestion, with a tag in place of Vehicle, asks about the delegation
+	// at URI over the whole tag it covers.
+	TagQuestion
 	// At is refused in v1: evaluation is at the host clock, and nobody is yet
 	// allowed to ask about the past.
 	At *time.Time `json:"at,omitempty"`
@@ -301,6 +304,9 @@ func (s *Server) authorize(c *fiber.Ctx) error {
 	store.SetPace(ctx, &store.Pace{Statements: ordinaryStatements, Bytes: ordinaryBytes, Turn: func() error { return take(s.costly) }})
 
 	at := s.repo.now()
+	if req.Tag != "" {
+		return s.authorizeTag(c, ctx, log, req, at)
+	}
 	cov, witness, err := s.answer(ctx, req, at)
 	if err != nil {
 		if node == "" && errors.Is(err, store.ErrBusy) {
@@ -721,7 +727,13 @@ func (r *AuthorizeRequest) validate() error {
 	if !isDID(r.Caller) {
 		return errors.New("caller must be a DID")
 	}
-	if !vehicleDID.MatchString(r.Vehicle) || encodedSlash.MatchString(r.Vehicle) {
+	if r.Tag != "" {
+		if err := r.validateTag(); err != nil {
+			return err
+		}
+	} else if r.After != "" || r.Limit != 0 {
+		return errPageWithoutTag
+	} else if !vehicleDID.MatchString(r.Vehicle) || encodedSlash.MatchString(r.Vehicle) {
 		return errors.New("vehicle must be a DID")
 	}
 	if len(r.Abilities) == 0 {
@@ -740,6 +752,7 @@ func (r *AuthorizeRequest) validate() error {
 // log lines and error messages after the handler returns.
 func (r *AuthorizeRequest) own() {
 	r.URI, r.Caller, r.ClientID, r.Vehicle = strings.Clone(r.URI), strings.Clone(r.Caller), strings.Clone(r.ClientID), strings.Clone(r.Vehicle)
+	r.Tag, r.After = strings.Clone(r.Tag), strings.Clone(r.After)
 	for i := range r.Abilities {
 		r.Abilities[i] = strings.Clone(r.Abilities[i])
 	}

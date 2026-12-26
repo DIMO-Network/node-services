@@ -303,6 +303,26 @@ Changing `targetURL` requires `verificationToken`. The new URL must pass the sam
 }
 ```
 
+### Subscribing a Tag
+
+A webhook can take a tag as its subject in place of vehicles one by one. A tag is a named group of vehicles that an org keeps, and the org gives you one grant (a delegation) over it. Vehicles that join the tag are then covered without a new subscription, and vehicles that leave it stop.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `POST /v1/webhooks/{webhookId}/subscribe/tag` | `{"tag": "at://<org DID>/network.dimo.org.tag/<slug>", "grant": "at://<org DID>/network.dimo.delegation/<record key>"}` | `201`, or `200` when the webhook has the tag already (the grant you send replaces the one it had) |
+| `DELETE /v1/webhooks/{webhookId}/unsubscribe/tag` | `{"tag": "at://..."}` | `200` |
+| `GET /v1/webhooks/{webhookId}/tags` | | `[{"tag": "at://...", "grant": "at://...", "createdAt": "..."}]` |
+
+- **Subscribing** needs the grant to give you, over the tag, every ability the webhook's data takes (see above); otherwise the request is refused with `403`. No vehicle is asked about then.
+- **Each delivery** is checked under that grant alone, for the reading's own timestamp. Another grant you hold over a vehicle that is not in the tag sends you nothing through the tag's webhook.
+- **A vehicle that joins the tag** gets its first webhook within a minute (`TAG_MEMBERS_REFRESH`), plus what the org host takes to see the change. vt asks the org host for the tag's vehicles that often.
+- **A vehicle that leaves the tag** stops within `GRANT_CACHE_TTL` (default 1m), which is how long vt reuses the org host's answer for it. After that only readings from before it left are sent, for about five minutes, so that those still on their way arrive.
+- **A grant that is revoked** stops the tag's webhook within `GRANT_CACHE_TTL`. The subscription stays: when the org gives the grant again under the same record, calls come again within `TAG_MEMBERS_REFRESH`, or within `REFUSAL_CACHE_TTL` (default 5m) for a vehicle whose reading was refused meanwhile. The same goes for a vehicle that leaves the tag and joins it again. With a new record, subscribe again with it.
+- A vehicle that is subscribed to the webhook itself and is also in its tag gets one call, as its own subscription.
+- A call that came through a tag names it in `data.tag`.
+- `DELETE /v1/webhooks/{webhookId}/unsubscribe/all` and deleting the webhook remove its tags too. `GET /v1/webhooks/{webhookId}` and `GET /v1/webhooks/vehicles/{assetDID}` list only the vehicles subscribed one by one.
+- A webhook may be subscribed to 20 tags. The vehicles of a tag do not count towards `MAX_SUBSCRIPTIONS_PER_OWNER`.
+
 ### When Deliveries Fail
 
 A delivery succeeds when your endpoint answers with a 2xx status within 20 seconds. Otherwise:
@@ -388,6 +408,7 @@ Example of a signal webhook payload:
     "webhookName": "Speed Alert", // Display    Name of the webhook
     "assetDID": "did:dimo:7f3c9a51d2e84b06", // DID of the vehicle
     "condition": "valueNumber \u003e 20", // Condition that was used to trigger the webhook escaped for json
+    "tag": "at://did:web:org.example/network.dimo.org.tag/night-shift", // Only when the vehicle is covered through a tag the webhook is subscribed to
     "signal": {
       "name": "speed", // Name of the signal
       "unit": "km/h", // Unit of the signal

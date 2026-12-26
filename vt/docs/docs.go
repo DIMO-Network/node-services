@@ -428,6 +428,103 @@ const docTemplate = `{
                 ]
             }
         },
+        "/v1/webhooks/{webhookId}/subscribe/tag": {
+            "post": {
+                "description": "Makes a tag the webhook's subject: every vehicle in the tag is covered while it is in it, without a subscription of its own, under the grant the tag's org gave you over the tag. Subscribing again to a tag the webhook has replaces the grant.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Subscribe a webhook to a tag",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Tag and grant",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.TagSubscriptionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The webhook was subscribed to the tag already",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "201": {
+                        "description": "Tag subscribed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "The grant does not give you what the webhook needs over the tag",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Webhook not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ]
+            }
+        },
         "/v1/webhooks/{webhookId}/subscribe/{assetDID}": {
             "post": {
                 "description": "Associates a vehicle with a specific event webhook.",
@@ -499,9 +596,73 @@ const docTemplate = `{
                 ]
             }
         },
+        "/v1/webhooks/{webhookId}/tags": {
+            "get": {
+                "description": "Returns every tag the webhook is subscribed to, with the grant each subscription stands on.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "List the tags a webhook is subscribed to",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/internal_controllers_webhook.TagSubscriptionView"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Webhook not found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ]
+            }
+        },
         "/v1/webhooks/{webhookId}/unsubscribe/all": {
             "delete": {
-                "description": "Removes every shared vehicle subscription for this webhook.",
+                "description": "Removes every shared vehicle subscription for this webhook, and every tag subscription.",
                 "produces": [
                     "application/json"
                 ],
@@ -600,6 +761,88 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal server error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "DPoPAuth": []
+                    }
+                ]
+            }
+        },
+        "/v1/webhooks/{webhookId}/unsubscribe/tag": {
+            "delete": {
+                "description": "Removes the webhook's subscription to the tag. Vehicles subscribed one by one stay subscribed.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Webhooks"
+                ],
+                "summary": "Unsubscribe a webhook from a tag",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Webhook ID",
+                        "name": "webhookId",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Tag",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.TagSubscriptionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Tag unsubscribed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_controllers_webhook.GenericResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Webhook not found",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -844,6 +1087,38 @@ const docTemplate = `{
                 },
                 "webhookId": {
                     "description": "webhookID is the identifier of the webhook trigger.",
+                    "type": "string"
+                }
+            }
+        },
+        "internal_controllers_webhook.TagSubscriptionRequest": {
+            "type": "object",
+            "properties": {
+                "grant": {
+                    "description": "Grant is the record URI of the delegation the org gave you over the tag,\nat://\u003corg DID\u003e/network.dimo.delegation/\u003crecord key\u003e. Not read when\nunsubscribing.",
+                    "type": "string",
+                    "example": "at://did:web:org.example/network.dimo.delegation/3mb2xyzabc"
+                },
+                "tag": {
+                    "description": "Tag is the tag's record URI, at://\u003corg DID\u003e/network.dimo.org.tag/\u003cslug\u003e.",
+                    "type": "string",
+                    "example": "at://did:web:org.example/network.dimo.org.tag/night-shift"
+                }
+            }
+        },
+        "internal_controllers_webhook.TagSubscriptionView": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "description": "CreatedAt is when the subscription was created.",
+                    "type": "string"
+                },
+                "grant": {
+                    "description": "Grant is the record URI of the delegation the subscription stands on.",
+                    "type": "string"
+                },
+                "tag": {
+                    "description": "Tag is the tag's record URI.",
                     "type": "string"
                 }
             }

@@ -4,10 +4,12 @@
 package models
 
 var TableNames = struct {
+	TagSubscriptions     string
 	TriggerLogs          string
 	Triggers             string
 	VehicleSubscriptions string
 }{
+	TagSubscriptions:     "tag_subscriptions",
 	TriggerLogs:          "trigger_logs",
 	Triggers:             "triggers",
 	VehicleSubscriptions: "vehicle_subscriptions",

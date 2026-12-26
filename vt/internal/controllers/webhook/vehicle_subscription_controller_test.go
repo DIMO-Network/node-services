@@ -454,6 +454,12 @@ func TestVehicleSubscriptionController_UnsubscribeAllVehiclesFromWebhook(t *test
 			Return(int64(5), nil). // 5 vehicles unsubscribed
 			Times(1)
 
+		// The webhook's tags go with its vehicles.
+		testCtrl.mockRepo.EXPECT().
+			DeleteAllTagSubscriptionsForTrigger(gomock.Any(), webhookID).
+			Return(int64(0), nil).
+			Times(1)
+
 		testCtrl.mockCache.EXPECT().
 			ScheduleRefresh(gomock.Any()).
 			Times(1)

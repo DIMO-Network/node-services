@@ -113,3 +113,42 @@ func (mr *MockAccessCheckerMockRecorder) Check(ctx, owner, vehicleDID, abilities
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Check", reflect.TypeOf((*MockAccessChecker)(nil).Check), ctx, owner, vehicleDID, abilities, at)
 }
+
+// MockUnderChecker is a mock of UnderChecker interface.
+type MockUnderChecker struct {
+	ctrl     *gomock.Controller
+	recorder *MockUnderCheckerMockRecorder
+	isgomock struct{}
+}
+
+// MockUnderCheckerMockRecorder is the mock recorder for MockUnderChecker.
+type MockUnderCheckerMockRecorder struct {
+	mock *MockUnderChecker
+}
+
+// NewMockUnderChecker creates a new mock instance.
+func NewMockUnderChecker(ctrl *gomock.Controller) *MockUnderChecker {
+	mock := &MockUnderChecker{ctrl: ctrl}
+	mock.recorder = &MockUnderCheckerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockUnderChecker) EXPECT() *MockUnderCheckerMockRecorder {
+	return m.recorder
+}
+
+// CheckUnder mocks base method.
+func (m *MockUnderChecker) CheckUnder(ctx context.Context, uri, owner, vehicleDID string, abilities []string, at time.Time) (access.Decision, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckUnder", ctx, uri, owner, vehicleDID, abilities, at)
+	ret0, _ := ret[0].(access.Decision)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CheckUnder indicates an expected call of CheckUnder.
+func (mr *MockUnderCheckerMockRecorder) CheckUnder(ctx, uri, owner, vehicleDID, abilities, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckUnder", reflect.TypeOf((*MockUnderChecker)(nil).CheckUnder), ctx, uri, owner, vehicleDID, abilities, at)
+}

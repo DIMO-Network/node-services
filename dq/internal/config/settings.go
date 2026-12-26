@@ -98,6 +98,27 @@ type Settings struct {
 	// dauth replica that stamps eras ships, once dq_token_era_missing_total
 	// stays at zero.
 	RequireGrantEra bool `yaml:"REQUIRE_GRANT_ERA"`
+	// OrgHostURL is the did-directory org host dq asks what a tag grant gives
+	// over a vehicle (POST /authorize), each time a token holding one reads a
+	// vehicle it does not name. dq asks as its own DID, which the host must
+	// list among its issuers. OrgHostURL, DauthURL, DID and KeyFile are set
+	// together; with none of them a tag grant grants nothing.
+	OrgHostURL string `yaml:"ORG_HOST_URL"`
+	// DauthURL is the base URL of the dauth dq signs in at, as DID, for the
+	// identity token it shows the org host. It is not the issuer of the access
+	// tokens dq checks (TOKEN_EXCHANGE_ISSUER_URL is that dauth's /exchange).
+	DauthURL string `yaml:"DAUTH_URL"`
+	// DID is dq's own DID, and KeyFile a PEM file (SEC 1 or PKCS #8) holding
+	// the P-256 key of its #signing method.
+	DID     string `yaml:"DQ_DID"`
+	KeyFile string `yaml:"DQ_KEY_FILE"`
+	// TagGrantTTL and TagRefusalTTL are how long the org host's answer about a
+	// vehicle under a tag grant is reused: a coverage and a refusal. Go
+	// durations, 10s each when empty, at most MaxTagGrantTTL. They bound how
+	// late a vehicle leaving a tag, a leave date or a revoked delegation takes
+	// effect, and how late a vehicle that joins is seen, so keep them short.
+	TagGrantTTL   string `yaml:"TAG_GRANT_TTL"`
+	TagRefusalTTL string `yaml:"TAG_REFUSAL_TTL"`
 	// BlobBucket is the S3 bucket holding externalized cloudevent payloads (large
 	// blobs din writes); dq presigns/downloads from it. Same bucket as din's
 	// BLOB_BUCKET (the lake parquet lives separately at DUCKLAKE_DATA_PATH).
@@ -396,6 +417,62 @@ func (s *Settings) TrustedProxyPrefixes() ([]netip.Prefix, error) {
 	return httpmw.ParseTrustedProxies(s.TrustedProxies)
 }
 
+// Tag grant answer lifetimes: the default, and the longest accepted. A longer
+// one is more likely a mistyped unit than a wish to serve a revoked delegation
+// for that long.
+const (
+	DefaultTagGrantTTL = 10 * time.Second
+	MaxTagGrantTTL     = 5 * time.Minute
+)
+
+// TagGrantsEnabled reports whether dq resolves tag grants: ORG_HOST_URL,
+// DAUTH_URL, DQ_DID and DQ_KEY_FILE are all set. With none set it is off. Some
+// but not all is an error: a half-configured dq would silently refuse every
+// tag grant.
+func (s *Settings) TagGrantsEnabled() (bool, error) {
+	var set, unset []string
+	for _, f := range []struct{ name, value string }{
+		{"ORG_HOST_URL", s.OrgHostURL}, {"DAUTH_URL", s.DauthURL}, {"DQ_DID", s.DID}, {"DQ_KEY_FILE", s.KeyFile},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			unset = append(unset, f.name)
+		} else {
+			set = append(set, f.name)
+		}
+	}
+	if len(set) > 0 && len(unset) > 0 {
+		return false, fmt.Errorf("tag grants need ORG_HOST_URL, DAUTH_URL, DQ_DID and DQ_KEY_FILE together: %s set, %s missing",
+			strings.Join(set, ", "), strings.Join(unset, ", "))
+	}
+	return len(unset) == 0, nil
+}
+
+// TagGrantTTLs parses TAG_GRANT_TTL and TAG_REFUSAL_TTL: empty is
+// DefaultTagGrantTTL, anything else must be above zero and at most
+// MaxTagGrantTTL.
+func (s *Settings) TagGrantTTLs() (grant, refusal time.Duration, err error) {
+	parse := func(name, v string) (time.Duration, error) {
+		if v == "" {
+			return DefaultTagGrantTTL, nil
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return 0, fmt.Errorf("%s %q: %w", name, v, err)
+		}
+		if d <= 0 || d > MaxTagGrantTTL {
+			return 0, fmt.Errorf("%s must be above 0 and at most %s, got %s", name, MaxTagGrantTTL, d)
+		}
+		return d, nil
+	}
+	if grant, err = parse("TAG_GRANT_TTL", s.TagGrantTTL); err != nil {
+		return 0, 0, err
+	}
+	if refusal, err = parse("TAG_REFUSAL_TTL", s.TagRefusalTTL); err != nil {
+		return 0, 0, err
+	}
+	return grant, refusal, nil
+}
+
 // Audience is the access token audience dq checks: TOKEN_AUDIENCE, or "dq".
 func (s *Settings) Audience() string {
 	if s.TokenAudience != "" {
@@ -517,6 +594,12 @@ func (s *Settings) Validate() error {
 		return fmt.Errorf("TRUSTED_PROXIES: %w", err)
 	}
 	if _, err := s.StallTimeout(); err != nil {
+		return err
+	}
+	if _, err := s.TagGrantsEnabled(); err != nil {
+		return err
+	}
+	if _, _, err := s.TagGrantTTLs(); err != nil {
 		return err
 	}
 	switch s.DuckLakeVersion {

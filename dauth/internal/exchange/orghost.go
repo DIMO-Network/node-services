@@ -20,8 +20,11 @@ type AuthorizeRequest struct {
 	URI       string   `json:"uri"`
 	Caller    string   `json:"caller"`
 	ClientID  string   `json:"clientId,omitempty"`
-	Vehicle   string   `json:"vehicle"`
+	Vehicle   string   `json:"vehicle,omitempty"`
 	Abilities []string `json:"abilities"`
+	// Tag, in place of Vehicle, asks whether the caller may exercise the
+	// delegation over the whole tag it covers.
+	Tag string `json:"tag,omitempty"`
 }
 
 // Coverage is the host's answer: delegation.Coverage plus the time it was
@@ -42,6 +45,11 @@ type Coverage struct {
 	// only the cloud events it admits. Nil is every event. It decodes straight
 	// into the token's scope, since both are {types, sources, ids}.
 	Events *tokenclaims.EventScope `json:"events,omitempty"`
+	// Tag and Abilities are the answer to a request that named a tag: the tag
+	// the delegation is over and the abilities, of those asked for, it gives
+	// there. The fields above are then empty: they are one vehicle's.
+	Tag       string   `json:"tag,omitempty"`
+	Abilities []string `json:"abilities,omitempty"`
 }
 
 // Refusal is the host declining to authorize: a 403 with a code naming the

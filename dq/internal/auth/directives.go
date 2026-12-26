@@ -10,6 +10,7 @@ import (
 	"github.com/99designs/gqlgen/graphql"
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/coverage"
+	"github.com/DIMO-Network/node-services/dq/internal/taggrant"
 )
 
 const (
@@ -71,6 +72,9 @@ func (c *Checker) now() time.Time {
 // Every field carrying the directive reads data. A token whose grants for the
 // subject are all live abilities (commands) holds no data window, and reads
 // nothing.
+//
+// A token that holds a tag grant in place of a grant for the subject is judged
+// by what the org host says that grant gives over the subject now (resolved).
 func (c *Checker) VehicleTokenCheck(ctx context.Context, _ any, next graphql.Resolver) (any, error) {
 	subject, err := getArg[string](ctx, subjectArg)
 	if err != nil {
@@ -80,10 +84,14 @@ func (c *Checker) VehicleTokenCheck(ctx context.Context, _ any, next graphql.Res
 	if err != nil {
 		return nil, UnauthorizedError{err: err}
 	}
-	if !claim.Covers(subject) {
+	tok, err := resolved(ctx, claim, subject)
+	if err != nil {
+		return nil, err
+	}
+	if !tok.Covers(subject) {
 		return nil, newError("token does not cover subject %s", subject)
 	}
-	ws := windowedCoverage(&claim.Token, subject)
+	ws := windowedCoverage(tok, subject)
 	if ws == nil {
 		return nil, newError("token holds no data abilities for %s", subject)
 	}
@@ -123,15 +131,15 @@ func clampField(fc *graphql.FieldContext, ws tokenclaims.Windows, subject string
 // AllOfPrivilegeCheck is @requiresAllOfPrivileges: the token must hold every
 // ability for the subject in scope, over the whole time range in scope.
 func (c *Checker) AllOfPrivilegeCheck(ctx context.Context, _ any, next graphql.Resolver, abilities []string) (any, error) {
-	claim, subject, err := claimAndSubject(ctx)
+	tok, subject, err := tokenAndSubject(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := clampOwnRange(ctx, claim, subject); err != nil {
+	if err := clampOwnRange(ctx, tok, subject); err != nil {
 		return nil, err
 	}
 	for _, ability := range abilities {
-		if err := c.check(ctx, &claim.Token, subject, ability); err != nil {
+		if err := c.check(ctx, tok, subject, ability); err != nil {
 			return nil, err
 		}
 	}
@@ -141,16 +149,16 @@ func (c *Checker) AllOfPrivilegeCheck(ctx context.Context, _ any, next graphql.R
 // OneOfPrivilegeCheck is @requiresOneOfPrivilege: at least one of the
 // abilities must pass AllOfPrivilegeCheck's test.
 func (c *Checker) OneOfPrivilegeCheck(ctx context.Context, _ any, next graphql.Resolver, abilities []string) (any, error) {
-	claim, subject, err := claimAndSubject(ctx)
+	tok, subject, err := tokenAndSubject(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := clampOwnRange(ctx, claim, subject); err != nil {
+	if err := clampOwnRange(ctx, tok, subject); err != nil {
 		return nil, err
 	}
 	var errs []string
 	for _, ability := range abilities {
-		err := c.check(ctx, &claim.Token, subject, ability)
+		err := c.check(ctx, tok, subject, ability)
 		if err == nil {
 			return next(ctx)
 		}
@@ -161,7 +169,7 @@ func (c *Checker) OneOfPrivilegeCheck(ctx context.Context, _ any, next graphql.R
 
 // clampOwnRange clamps the field's own from/to, when it has them, before its
 // abilities are checked against that range.
-func clampOwnRange(ctx context.Context, claim *DQClaim, subject string) error {
+func clampOwnRange(ctx context.Context, tok *tokenclaims.Token, subject string) error {
 	fc := graphql.GetFieldContext(ctx)
 	if fc == nil {
 		return nil
@@ -169,14 +177,15 @@ func clampOwnRange(ctx context.Context, claim *DQClaim, subject string) error {
 	if _, ok := fc.Args[fromArg].(time.Time); !ok {
 		return nil
 	}
-	ws := windowedCoverage(&claim.Token, subject)
+	ws := windowedCoverage(tok, subject)
 	if ws == nil {
 		return newError("token holds no data abilities for %s", subject)
 	}
 	return clampField(fc, ws, subject)
 }
 
-func claimAndSubject(ctx context.Context) (*DQClaim, string, error) {
+// tokenAndSubject returns the subject in scope and the token to judge it by.
+func tokenAndSubject(ctx context.Context) (*tokenclaims.Token, string, error) {
 	claim, err := getDQClaim(ctx)
 	if err != nil {
 		return nil, "", UnauthorizedError{err: err}
@@ -185,7 +194,27 @@ func claimAndSubject(ctx context.Context) (*DQClaim, string, error) {
 	if !ok {
 		return nil, "", newError("no subject in scope for the ability check")
 	}
-	return claim, subject, nil
+	tok, err := resolved(ctx, claim, subject)
+	if err != nil {
+		return nil, "", err
+	}
+	return tok, subject, nil
+}
+
+// resolved returns the token to judge a read of subject by: the claim's own,
+// or, when only a tag grant can cover the subject, a copy holding what the org
+// host says that grant gives over it now (taggrant.For). Every check then runs
+// on the result as on a token that names the subject.
+//
+// When the org host gives no answer the field fails as SERVICE_UNAVAILABLE and
+// not as unauthorized: nothing is known about what the token covers, and the
+// caller should retry.
+func resolved(ctx context.Context, claim *DQClaim, subject string) (*tokenclaims.Token, error) {
+	tok, err := taggrant.For(ctx, &claim.Token, subject)
+	if err != nil {
+		return nil, taggrant.GraphQLError(ctx, err)
+	}
+	return tok, nil
 }
 
 // check is the per-ability rule: held for the subject, and if the ability

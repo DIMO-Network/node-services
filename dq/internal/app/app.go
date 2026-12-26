@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/99designs/gqlgen/graphql/handler"
 	"github.com/99designs/gqlgen/graphql/handler/extension"
 	"github.com/99designs/gqlgen/graphql/handler/transport"
+	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
 	"github.com/DIMO-Network/node-services/dq/internal/auth"
@@ -21,6 +23,7 @@ import (
 	"github.com/DIMO-Network/node-services/dq/internal/graph/scalars"
 	"github.com/DIMO-Network/node-services/dq/internal/limits"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/internal/taggrant"
 	"github.com/DIMO-Network/node-services/dq/pkg/eventrepo"
 	fetchgrpc "github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/DIMO-Network/node-services/internal/httpmw"
@@ -65,6 +68,10 @@ type App struct {
 	// shares it, and its cache, with the HTTP chain. Nil when DIRECTORY_URL
 	// is unset.
 	eraChecker *era.Checker
+	// tagGrants resolves tag grants against the org host; the gRPC server
+	// shares it, and its cache, with the HTTP chain. Nil when ORG_HOST_URL and
+	// its companions are unset.
+	tagGrants *taggrant.Resolver
 }
 
 // New creates a new application.
@@ -148,6 +155,23 @@ func New(settings config.Settings) (*App, error) {
 	} else {
 		logger.Warn().Msg("DIRECTORY_URL unset: grant eras are not checked")
 	}
+	// A tag grant names a tag in place of a vehicle; what it gives over one
+	// vehicle is asked of the org host when that vehicle is read.
+	tagGrants, err := newTagGrantResolver(&settings, &logger)
+	if err != nil {
+		return nil, err
+	}
+	if tagGrants != nil && eraChecker != nil {
+		// What a tag grant gives over a vehicle is held to the vehicle's
+		// control era, as a token's own grants are when it arrives.
+		tagGrants.SetVerifier(func(ctx context.Context, tok *tokenclaims.Token) (*tokenclaims.Token, error) {
+			out, err := eraChecker.Check(ctx, tok)
+			if errors.Is(err, era.ErrStale) {
+				return nil, fmt.Errorf("%w: %w", taggrant.ErrStale, err)
+			}
+			return out, err
+		})
+	}
 
 	limiter, err := limits.New(settings.MaxRequestDuration)
 	if err != nil {
@@ -199,7 +223,9 @@ func New(settings config.Settings) (*App, error) {
 										concLimiter.Middleware(subjectKey)(
 											authLoggerMiddleware(
 												// After the JWT and DPoP checks, so only bound tokens reach it.
-												auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(inner)),
+												// The tag grant resolver goes innermost: it is asked only
+												// by the checks, about a token that passed the others.
+												auth.AddClaimHandler(auth.NewEraMiddleware(eraChecker)(taggrant.Middleware(tagGrants)(inner))),
 											),
 										),
 									),
@@ -264,6 +290,7 @@ func New(settings config.Settings) (*App, error) {
 		eventService:  eventService,
 		globalLimiter: globalLimiter,
 		eraChecker:    eraChecker,
+		tagGrants:     tagGrants,
 		cleanup:       cleanup,
 	}, nil
 }
@@ -273,6 +300,34 @@ func (a *App) Cleanup() {
 	if a.cleanup != nil {
 		a.cleanup()
 	}
+}
+
+// newTagGrantResolver builds the resolver of tag grants when ORG_HOST_URL,
+// DAUTH_URL, DQ_DID and DQ_KEY_FILE are set, and returns nil when none is: a
+// tag grant then grants nothing. Nothing is sent to dauth or the org host
+// until a token holding a tag grant reads a vehicle.
+func newTagGrantResolver(settings *config.Settings, logger *zerolog.Logger) (*taggrant.Resolver, error) {
+	enabled, err := settings.TagGrantsEnabled()
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		logger.Info().Msg("ORG_HOST_URL, DAUTH_URL, DQ_DID and DQ_KEY_FILE unset: tag grants grant nothing")
+		return nil, nil
+	}
+	grantTTL, refusalTTL, err := settings.TagGrantTTLs()
+	if err != nil {
+		return nil, err
+	}
+	host, err := taggrant.NewOrgHost(taggrant.OrgHostConfig{
+		OrgHostURL: settings.OrgHostURL, DauthURL: settings.DauthURL, DID: settings.DID, KeyFile: settings.KeyFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tag grants: %w", err)
+	}
+	logger.Info().Str("orgHost", settings.OrgHostURL).Str("did", settings.DID).
+		Dur("grantTTL", grantTTL).Dur("refusalTTL", refusalTTL).Msg("tag grants are resolved against the org host")
+	return taggrant.NewResolver(host, taggrant.Config{GrantTTL: grantTTL, RefusalTTL: refusalTTL}, logger), nil
 }
 
 func noOp(ctx context.Context, obj interface{}, next graphql.Resolver) (res interface{}, err error) {
@@ -314,6 +369,11 @@ func CreateGRPCServer(logger *zerolog.Logger, application *App, settings config.
 			return nil, fmt.Errorf("creating fetch gRPC auth interceptor: %w", err)
 		}
 		interceptors = append(interceptors, authInterceptor)
+		if application.tagGrants != nil {
+			// After the auth interceptor: each RPC resolves the token's tag
+			// grants for the subjects it reads.
+			interceptors = append(interceptors, taggrant.UnaryInterceptor(application.tagGrants))
+		}
 	} else {
 		logger.Warn().Msg("fetch gRPC has no JWT auth (TOKEN_EXCHANGE_ISSUER_URL unset) — relying on the network policy only")
 	}

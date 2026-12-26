@@ -853,3 +853,77 @@ func TestExchangeCountsLifetimes(t *testing.T) {
 	assert.Equal(t, 1.0, testutil.ToFloat64(exchangeTokens.WithLabelValues("live"))-live0)
 	assert.Equal(t, 1.0, testutil.ToFloat64(exchangeTokens.WithLabelValues("history"))-history0)
 }
+
+const tagURI = "at://did:dimo:avis/network.dimo.org.tag/vans"
+
+func TestExchangeForATag(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{
+		"tag": tagURI, "delegation": grantURI, "abilities": []string{"telemetry:read", "location:precise", "raw:read"},
+		"chain": []string{grantURI}, "at": e.now, "vehicles": []any{},
+	}
+	identity := e.identity(t, callerDID)
+	ask := map[string]any{"grant": grantURI, "tag": tagURI, "abilities": []string{"telemetry:read", "location:precise", "command:lock"}}
+	status, body := e.exchange(t, identity, true, ask)
+	require.Equal(t, http.StatusOK, status, body)
+	assert.EqualValues(t, 7200, body["expires_in"])
+
+	claims := e.parse(t, body["token"].(string))
+	require.NoError(t, claims.Validate())
+	assert.Equal(t, callerDID, claims.Subject)
+	assert.Equal(t, []tokenclaims.Grant{{Tag: tagURI, Delegation: grantURI, Abilities: []string{"location:precise", "telemetry:read"}}}, claims.Grants,
+		"one grant over the tag: what was asked for, of what the host gives, and no vehicle")
+	assert.Empty(t, claims.Subjects())
+
+	require.Len(t, e.host.requests, 1)
+	sent := e.host.requests[0]
+	assert.Equal(t, AuthorizeRequest{URI: grantURI, Caller: callerDID, Tag: tagURI, Abilities: []string{"telemetry:read", "location:precise", "command:lock"}}, sent)
+
+	t.Run("the host answers for another tag", func(t *testing.T) {
+		e.host.body = map[string]any{"tag": tagURI + "2", "abilities": []string{"telemetry:read"}, "at": e.now}
+		status, body := e.exchange(t, identity, true, ask)
+		assert.Equal(t, http.StatusBadGateway, status, body)
+	})
+	t.Run("the host gives only what nobody asked for, or what a tag token cannot carry", func(t *testing.T) {
+		e.host.body = map[string]any{"tag": tagURI, "abilities": []string{"raw:read", "command:lock"}, "at": e.now}
+		status, body := e.exchange(t, identity, true, ask)
+		assert.Equal(t, http.StatusForbidden, status, body)
+		assert.Equal(t, "not_covered", body["error"])
+	})
+	t.Run("the host refuses", func(t *testing.T) {
+		e.host.status, e.host.body = http.StatusForbidden, map[string]any{"error": "delegation is revoked", "code": "revoked"}
+		status, body := e.exchange(t, identity, true, ask)
+		assert.Equal(t, http.StatusForbidden, status, body)
+		assert.Equal(t, "revoked", body["error"])
+		e.host.status, e.host.body = http.StatusNotFound, map[string]any{"error": "no such record", "code": "not_found"}
+		status, body = e.exchange(t, identity, true, ask)
+		assert.Equal(t, http.StatusNotFound, status, "a parked delegation is no record yet: %v", body)
+	})
+	t.Run("requests that are neither form", func(t *testing.T) {
+		n := len(e.host.requests)
+		for what, bad := range map[string]map[string]any{
+			"a vehicle and a tag": {"grant": grantURI, "tag": tagURI, "vehicle": vehicleDID, "abilities": []string{"telemetry:read"}},
+			"a tag and no grant":  {"tag": tagURI, "abilities": []string{"telemetry:read"}},
+			"a tag that is none":  {"grant": grantURI, "tag": "vans", "abilities": []string{"telemetry:read"}},
+			"neither":             {"grant": grantURI, "abilities": []string{"telemetry:read"}},
+		} {
+			status, body := e.exchange(t, identity, true, bad)
+			assert.Equal(t, http.StatusBadRequest, status, "%s: %v", what, body)
+		}
+		assert.Len(t, e.host.requests, n, "none of them reaches the host")
+	})
+}
+
+func TestExchangeForATagCarriesTheApp(t *testing.T) {
+	e := newEnv(t)
+	e.host.body = map[string]any{"tag": tagURI, "abilities": []string{"telemetry:read"}, "at": e.now}
+	a := e.newApp(t, "did:dimo:fleetapp")
+	status, body := e.exchange(t, e.identity(t, callerDID), true, map[string]any{
+		"grant": grantURI, "tag": tagURI, "abilities": []string{"telemetry:read"}, "client_assertion": a.assertion(t, e.key.Thumbprint(), nil),
+	})
+	require.Equal(t, http.StatusOK, status, body)
+	claims := e.parse(t, body["token"].(string))
+	require.Len(t, claims.Grants, 1)
+	assert.Equal(t, "did:dimo:fleetapp", claims.Grants[0].Client, "the data service passes it on with every vehicle it asks about")
+	assert.Equal(t, "did:dimo:fleetapp", e.host.requests[0].ClientID)
+}

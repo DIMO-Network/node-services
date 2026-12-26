@@ -20,9 +20,13 @@ import (
 	"github.com/google/uuid"
 )
 
+// TriggerEvaluator decides whether a webhook fires for a reading. grant is the
+// delegation of the tag subscription the webhook covers the vehicle through
+// (webhookcache.Webhook.Delegation), and empty for the vehicle's own
+// subscription.
 type TriggerEvaluator interface {
-	EvaluateSignalTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
-	EvaluateEventTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
+	EvaluateSignalTriggerUnder(ctx context.Context, grant string, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
+	EvaluateEventTriggerUnder(ctx context.Context, grant string, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error)
 }
 
 type WebhookCache interface {
@@ -128,7 +132,8 @@ func (m *MetricListener) handleTriggeredWebhook(ctx context.Context, trigger *mo
 
 // recheck returns the webhook as it is now for a call that had to wait, or nil if
 // the call isn't to be made any more: the webhook was switched off or deleted, or
-// the vehicle unsubscribed, or its data is not the owner's to have.
+// the vehicle unsubscribed or left the webhook's tag, or its data is not the
+// owner's to have.
 func (m *MetricListener) recheck(ctx context.Context, trigger *models.Trigger, vehicleDID string, stillAllowed func(context.Context) (bool, error)) (*models.Trigger, error) {
 	now := m.webhookCache.GetWebhooks(vehicleDID, trigger.Service, trigger.MetricName)
 	i := slices.IndexFunc(now, func(wh *webhookcache.Webhook) bool { return wh.Trigger.ID == trigger.ID })

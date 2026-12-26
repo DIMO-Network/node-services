@@ -78,7 +78,7 @@ func (m *MetricListener) processSingleSignal(ctx context.Context, sig vss.Signal
 		PrevLoader: &triggerevaluator.PreviousSignalLoader{},
 	}
 	return fanoutAndFire(ctx, m, webhooks, vehicleDID, rawPayload, eval,
-		m.triggerEvaluator.EvaluateSignalTrigger, m.createSignalPayload,
+		m.triggerEvaluator.EvaluateSignalTriggerUnder, m.createSignalPayload,
 		ownersWithPrevious(webhooks), scope)
 }
 

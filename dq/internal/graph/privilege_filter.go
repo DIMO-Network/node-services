@@ -8,7 +8,9 @@ import (
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
 	"github.com/DIMO-Network/node-services/dq/internal/repositories"
+	"github.com/DIMO-Network/node-services/dq/internal/taggrant"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
+	"github.com/rs/zerolog"
 )
 
 // privilegeEnumToAbility maps GraphQL Privilege enum values (as they appear
@@ -51,9 +53,19 @@ func hasPrivilegesForSignal(repo *repositories.Repository, name string, holds ab
 // the current time, for the reads that have no time range: an ability is
 // usable if the token holds it for the subject with no windows, or with a
 // window containing now. An unauthenticated caller holds nothing.
+//
+// A tag grant counts through what the org host says it gives over the subject
+// (taggrant.For). Every field that gets here sits under @requiresVehicleToken,
+// which resolved the subject for this request already, so the answer is that
+// one and no error is expected; if there is one, nothing is held.
 func abilitiesFromCtx(ctx context.Context, subject string) abilityCheck {
 	tok, _ := ctx.Value(ClaimsContextKey{}).(*tokenclaims.Token)
 	if tok == nil {
+		return func(string) bool { return false }
+	}
+	tok, err := taggrant.For(ctx, tok, subject)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("subject", subject).Msg("tag grant not resolved for the signal filter: nothing held")
 		return func(string) bool { return false }
 	}
 	now := time.Now()

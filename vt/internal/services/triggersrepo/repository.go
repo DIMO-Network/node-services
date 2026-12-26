@@ -4,6 +4,7 @@
 //	repository.go    - type, ctor, status/service constants, crypto helpers, tx helpers
 //	triggers.go      - trigger CRUD (Create/Get/Update/Delete)
 //	subscriptions.go - vehicle subscription CRUD
+//	tagsubscriptions.go - tag subscription CRUD
 //	failures.go      - circuit-breaker failure-count accounting
 //	secrets.go       - per-trigger HMAC signing-secret rotation
 //	internal.go      - reads used by the cache rebuild and dispatcher;
@@ -19,7 +20,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/DIMO-Network/node-services/vt/internal/db/models"
 	"github.com/DIMO-Network/node-services/vt/internal/services/secrets"
+	"github.com/DIMO-Network/node-services/vt/internal/signals"
 	"github.com/rs/zerolog"
 )
 
@@ -49,6 +52,15 @@ func IsSignalService(service string) bool {
 // IsEventService returns true if service is an event service.
 func IsEventService(service string) bool {
 	return service == ServiceEvent
+}
+
+// Abilities are what the trigger's owner needs over a vehicle to be sent the
+// data it fires on: those of its signal, or of an event.
+func Abilities(t *models.Trigger) []string {
+	if IsSignalService(t.Service) {
+		return signals.GetSignalDefinitionOrDefault(signals.BareSignalName(t.MetricName), signals.NumberType).Permissions
+	}
+	return signals.DefaultPermissions
 }
 
 // Repository is the SQL-backed trigger store. Construct with NewRepository
