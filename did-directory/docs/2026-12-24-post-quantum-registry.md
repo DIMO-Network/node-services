@@ -1361,6 +1361,7 @@ The registry answers with a status and `{"error": "..."}`. Only a body of more t
 | Status | What happened | What to do |
 |---|---|---|
 | 400, 413 | The operation breaks a rule. This request stored nothing. | Do not send it again as it is. If you had sent it before, see below. |
+| 415 | The body is compressed. This request stored nothing. | Send it uncompressed, without `Content-Encoding`. |
 | 409 | Another operation came first. `expected` is the CID of the latest one at that moment. | If that is the CID of the one that you sent, yours is stored and only the answer was lost. If it is another one, or is missing, read the DID again and decide again, because you may be undoing somebody's change. |
 | 422 | The DID's log is full. Only a tombstone still fits. | |
 | 429 | Too many requests. | Wait as long as `Retry-After` says. |

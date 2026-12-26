@@ -135,3 +135,19 @@ func TestClientAddrForNonNetHTTPServers(t *testing.T) {
 	assert.Equal(t, "203.0.113.9", ClientAddr("::ffff:10.1.2.3", []string{"203.0.113.9"}, ingress), "a mapped peer is unmapped before the trust check")
 	assert.Equal(t, "10.1.2.3", ClientAddr("::ffff:10.1.2.3", nil, nil), "the peer comes back unmapped")
 }
+
+func TestEncodedBody(t *testing.T) {
+	values := func(vs ...string) [][]byte {
+		out := make([][]byte, len(vs))
+		for i, v := range vs {
+			out[i] = []byte(v)
+		}
+		return out
+	}
+	for _, vs := range [][]string{nil, {""}, {"identity"}, {" Identity "}, {"identity", ""}} {
+		assert.False(t, EncodedBody(values(vs...)), "%q", vs)
+	}
+	for _, vs := range [][]string{{"gzip"}, {"br"}, {"deflate"}, {"zstd"}, {"unknown"}, {"identity, gzip"}, {"identity", "gzip"}, {"gzip", "identity"}} {
+		assert.True(t, EncodedBody(values(vs...)), "%q", vs)
+	}
+}

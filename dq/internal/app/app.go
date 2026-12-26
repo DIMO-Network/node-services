@@ -388,8 +388,10 @@ const maxQueryComplexity = 100
 // GraphQL entry point (HTTP and MCP) must share.
 func applyQueryPolicy(t queryPolicyTarget) {
 	// Bound parsing and validation before any resolver work: a token limit,
-	// and a cap on the validation errors one query can report.
+	// limits on the query's size, and a cap on the validation errors one query
+	// can report.
 	t.SetParserTokenLimit(maxQueryTokens)
+	t.Use(querySizeLimit{})
 	switch v := t.(type) {
 	case *handler.Server:
 		v.SetValidationRulesFn(cappedValidationRules)

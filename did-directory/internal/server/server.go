@@ -8,6 +8,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/internal/httpmw"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
@@ -19,7 +20,9 @@ import (
 // the validator caps the re-marshalled operation at did.MaxOperationBytes,
 // and the body may carry whitespace or non-canonical escapes on top, so it
 // gets 4x that. Fiber's 4 MiB default let one anonymous POST cost seconds of
-// CPU. A larger body is answered 413 before any handler reads it.
+// CPU. A larger body is answered 413 before any handler reads it. It counts
+// the bytes received, so refuseEncodedBody turns away a body that would be
+// larger once decoded.
 const maxBodyBytes = 4 * did.MaxOperationBytes
 
 // Option configures New.
@@ -71,6 +74,8 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	app.Get("/health", health.handle)
 	app.Get("/ready", health.handleReady)
 
+	app.Use(refuseEncodedBody)
+
 	// Initialize handlers.
 	submitHandler := handlers.NewSubmitHandler(st, cfg.RegistryNetwork, cfg.MaxOperationsPerDID, log)
 	resolveHandler := handlers.NewResolveHandler(log)
@@ -110,4 +115,16 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 	app.Get("/:did/log/audit", readLimit, read(auditHandler.Handle))
 
 	return app
+}
+
+// refuseEncodedBody answers 415 to a request whose body is compressed
+// (httpmw.EncodedBody). Nothing that calls the directory compresses what it
+// sends, and an operation is small.
+func refuseEncodedBody(c *fiber.Ctx) error {
+	if httpmw.EncodedBody(c.Request().Header.PeekAll(fiber.HeaderContentEncoding)) {
+		return c.Status(fiber.StatusUnsupportedMediaType).JSON(fiber.Map{
+			"error": "send the body uncompressed: Content-Encoding is not accepted",
+		})
+	}
+	return c.Next()
 }

@@ -262,7 +262,7 @@ func TestCertReload_ClientCAAddsRoot(t *testing.T) {
 	_, err = handshake(t, url, roots, nil, nil)
 	require.Error(t, err, "a client certificate is still required")
 
-	_, err = handshake(t, url, roots, &clientC, func(c *tls.Config) { c.MaxVersion = tls.VersionTLS11 })
+	_, err = handshake(t, url, roots, &clientC, func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 })
 	require.Error(t, err, "MinVersion survives the reload")
 
 	untrusted := newTestCA(t, "root X").issueRelay(t)
