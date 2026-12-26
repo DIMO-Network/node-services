@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -54,12 +55,12 @@ func tagCtx(host *taggranttest.Host, tok *tokenclaims.Token, args map[string]any
 func assertUnavailable(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
-	gqlErr, ok := err.(*gqlerror.Error)
+	gqlErr, ok := errors.AsType[*gqlerror.Error](err)
 	require.True(t, ok, "got %T: %v", err, err)
 	assert.Equal(t, errorhandler.CodeServiceUnavailable, errorhandler.ErrCode(gqlErr))
 	assert.Equal(t, taggrant.UnavailableMessage, gqlErr.Message)
 	assert.ErrorIs(t, err, taggrant.ErrUnavailable)
-	_, unauthorized := err.(UnauthorizedError)
+	_, unauthorized := errors.AsType[UnauthorizedError](err)
 	assert.False(t, unauthorized)
 }
 
@@ -107,7 +108,7 @@ func TestVehicleTokenCheckWithTagGrant(t *testing.T) {
 			out, err := c.VehicleTokenCheck(ctx, nil, pass)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
-				_, unauthorized := err.(UnauthorizedError)
+				_, unauthorized := errors.AsType[UnauthorizedError](err)
 				assert.True(t, unauthorized)
 				return
 			}
