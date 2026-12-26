@@ -7,6 +7,7 @@ import (
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/auth"
 	"github.com/DIMO-Network/node-services/dq/internal/eventscope"
+	"github.com/DIMO-Network/node-services/dq/internal/taggrant"
 	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -20,6 +21,10 @@ import (
 // a missing claim, an empty subject or a subject the token does not name all
 // deny, since the fetch RPCs otherwise let any token read any subject's raw
 // data.
+//
+// A tag grant holding raw:read counts through what the org host says it gives
+// over the subject now (taggrant.For). When the host gives no answer the call
+// fails Unavailable, which a client retries, and not PermissionDenied.
 func (s *Server) authorizeSubject(ctx context.Context, requestedSubject string) (tokenclaims.Windows, *tokenclaims.EventScope, error) {
 	claim, ok := auth.DQClaimFromContext(ctx)
 	if !ok {
@@ -28,7 +33,11 @@ func (s *Server) authorizeSubject(ctx context.Context, requestedSubject string) 
 	if requestedSubject == "" {
 		return nil, nil, status.Error(codes.PermissionDenied, "subject is required")
 	}
-	ws, scope, ok := claim.HoldsEvents(requestedSubject, tokenclaims.AbilityRawRead)
+	tok, err := taggrant.For(ctx, &claim.Token, requestedSubject)
+	if err != nil {
+		return nil, nil, taggrant.GRPCError()
+	}
+	ws, scope, ok := tok.HoldsEvents(requestedSubject, tokenclaims.AbilityRawRead)
 	if !ok {
 		return nil, nil, status.Error(codes.PermissionDenied, "no access to subject")
 	}

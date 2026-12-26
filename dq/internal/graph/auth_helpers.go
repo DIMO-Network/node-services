@@ -10,6 +10,7 @@ import (
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
 	"github.com/DIMO-Network/node-services/dq/internal/eventscope"
 	"github.com/DIMO-Network/node-services/dq/internal/graph/model"
+	"github.com/DIMO-Network/node-services/dq/internal/taggrant"
 	"github.com/DIMO-Network/node-services/dq/pkg/grpc"
 	"github.com/DIMO-Network/server-garage/pkg/gql/errorhandler"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -46,6 +47,12 @@ func (r *queryResolver) requireSubjectOptsByDID(ctx context.Context, requestedDI
 	tok, _ := ctx.Value(ClaimsContextKey{}).(*tokenclaims.Token)
 	if tok == nil {
 		return nil, errorhandler.NewUnauthorizedError(ctx, errors.New(errNoTokenClaims))
+	}
+	// A tag grant names no subject: the org host says what it gives over this
+	// one now, and the checks below run on that as on any grant.
+	tok, err := taggrant.For(ctx, tok, requestedDID)
+	if err != nil {
+		return nil, taggrant.GraphQLError(ctx, err)
 	}
 	if !tok.Covers(requestedDID) {
 		return nil, errorhandler.NewUnauthorizedError(ctx, errors.New(errNoAccessToSubject))

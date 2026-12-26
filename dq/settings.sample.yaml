@@ -153,6 +153,19 @@ DIRECTORY_URL: ""
 # Refuse grants that carry no era (token_stale). Turn on only once every live
 # token was minted by a dauth that stamps eras (dq_token_era_missing_total at 0).
 REQUIRE_GRANT_ERA: false
+# Tag grants: a grant that names a tag in place of a vehicle. dq asks the org
+# host (POST /authorize) what it gives over a vehicle each time one is read,
+# signing in at DAUTH_URL (dauth's base URL) as DQ_DID with the P-256 key in
+# DQ_KEY_FILE (PEM, SEC 1 or PKCS #8). The org host must list DQ_DID among its
+# issuers. Set all four or none: with none, a tag grant grants nothing.
+ORG_HOST_URL: ""
+DAUTH_URL: ""
+DQ_DID: ""
+DQ_KEY_FILE: ""
+# How long the org host's answer about a vehicle is reused, a coverage and a
+# refusal: how late leaving a tag or a revoke takes effect. At most 5m.
+TAG_GRANT_TTL: 10s
+TAG_REFUSAL_TTL: 10s
 
 TOKEN_EXCHANGE_JWK_KEY_SET_URL: http://127.0.0.1:3050/keys
 TOKEN_EXCHANGE_ISSUER_URL: xpp

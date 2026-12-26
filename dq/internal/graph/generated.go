@@ -155,6 +155,7 @@ type ComplexityRoot struct {
 		Signals                  func(childComplexity int, subject string, interval string, from time.Time, to time.Time, filter *model.SignalFilter) int
 		SignalsLatest            func(childComplexity int, subject string, filter *model.SignalFilter) int
 		SignalsSnapshot          func(childComplexity int, subject string, filter *model.SignalFilter) int
+		TagVehicles              func(childComplexity int, tag string, delegation *string, after *string, limit *int) int
 	}
 
 	Segment struct {
@@ -441,6 +442,36 @@ type ComplexityRoot struct {
 		LastSeen func(childComplexity int) int
 		Signals  func(childComplexity int) int
 	}
+
+	TagEventScope struct {
+		Ids     func(childComplexity int) int
+		Sources func(childComplexity int) int
+		Types   func(childComplexity int) int
+	}
+
+	TagVehicle struct {
+		Abilities  func(childComplexity int) int
+		EventScope func(childComplexity int) int
+		Subject    func(childComplexity int) int
+	}
+
+	TagVehicleAbility struct {
+		Ability func(childComplexity int) int
+		Windows func(childComplexity int) int
+	}
+
+	TagVehiclesPage struct {
+		Delegation func(childComplexity int) int
+		Next       func(childComplexity int) int
+		Tag        func(childComplexity int) int
+		Unread     func(childComplexity int) int
+		Vehicles   func(childComplexity int) int
+	}
+
+	TagWindow struct {
+		From func(childComplexity int) int
+		To   func(childComplexity int) int
+	}
 }
 
 // endregion ***************************** api!.gotpl *****************************
@@ -476,6 +507,7 @@ type QueryResolver interface {
 	LatestSignals(ctx context.Context, subject string, filter *model.SignalFilter) (*model.LatestSignals, error)
 	Segments(ctx context.Context, subject string, from time.Time, to time.Time, mechanism model.DetectionMechanism, config *model.SegmentConfig, signalRequests []*model.SegmentSignalRequest, eventRequests []*model.SegmentEventRequest, limit *int, after *time.Time) ([]*model.Segment, error)
 	DailyActivity(ctx context.Context, subject string, from time.Time, to time.Time, mechanism model.DetectionMechanism, config *model.SegmentConfig, signalRequests []*model.SegmentSignalRequest, eventRequests []*model.SegmentEventRequest, timezone *string) ([]*model.DailyActivity, error)
+	TagVehicles(ctx context.Context, tag string, delegation *string, after *string, limit *int) (*model.TagVehiclesPage, error)
 }
 type SignalAggregationsResolver interface {
 	CurrentLocationApproximateCoordinates(ctx context.Context, obj *model.SignalAggregations, agg model.LocationAggregation) (*model.Location, error)
@@ -1134,6 +1166,17 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.Query.SignalsSnapshot(childComplexity, args["subject"].(string), args["filter"].(*model.SignalFilter)), true
+	case "Query.tagVehicles":
+		if e.ComplexityRoot.Query.TagVehicles == nil {
+			break
+		}
+
+		args, err := ec.field_Query_tagVehicles_args(ctx, rawArgs)
+		if err != nil {
+			return 0, false
+		}
+
+		return e.ComplexityRoot.Query.TagVehicles(childComplexity, args["tag"].(string), args["delegation"].(*string), args["after"].(*string), args["limit"].(*int)), true
 
 	case "Segment.duration":
 		if e.ComplexityRoot.Segment.Duration == nil {
@@ -3276,6 +3319,101 @@ func (e *executableSchema) Complexity(ctx context.Context, typeName, field strin
 		}
 
 		return e.ComplexityRoot.SignalsSnapshotResponse.Signals(childComplexity), true
+
+	case "TagEventScope.ids":
+		if e.ComplexityRoot.TagEventScope.Ids == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagEventScope.Ids(childComplexity), true
+	case "TagEventScope.sources":
+		if e.ComplexityRoot.TagEventScope.Sources == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagEventScope.Sources(childComplexity), true
+	case "TagEventScope.types":
+		if e.ComplexityRoot.TagEventScope.Types == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagEventScope.Types(childComplexity), true
+
+	case "TagVehicle.abilities":
+		if e.ComplexityRoot.TagVehicle.Abilities == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehicle.Abilities(childComplexity), true
+	case "TagVehicle.eventScope":
+		if e.ComplexityRoot.TagVehicle.EventScope == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehicle.EventScope(childComplexity), true
+	case "TagVehicle.subject":
+		if e.ComplexityRoot.TagVehicle.Subject == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehicle.Subject(childComplexity), true
+
+	case "TagVehicleAbility.ability":
+		if e.ComplexityRoot.TagVehicleAbility.Ability == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehicleAbility.Ability(childComplexity), true
+	case "TagVehicleAbility.windows":
+		if e.ComplexityRoot.TagVehicleAbility.Windows == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehicleAbility.Windows(childComplexity), true
+
+	case "TagVehiclesPage.delegation":
+		if e.ComplexityRoot.TagVehiclesPage.Delegation == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehiclesPage.Delegation(childComplexity), true
+	case "TagVehiclesPage.next":
+		if e.ComplexityRoot.TagVehiclesPage.Next == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehiclesPage.Next(childComplexity), true
+	case "TagVehiclesPage.tag":
+		if e.ComplexityRoot.TagVehiclesPage.Tag == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehiclesPage.Tag(childComplexity), true
+	case "TagVehiclesPage.unread":
+		if e.ComplexityRoot.TagVehiclesPage.Unread == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehiclesPage.Unread(childComplexity), true
+	case "TagVehiclesPage.vehicles":
+		if e.ComplexityRoot.TagVehiclesPage.Vehicles == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagVehiclesPage.Vehicles(childComplexity), true
+
+	case "TagWindow.from":
+		if e.ComplexityRoot.TagWindow.From == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagWindow.From(childComplexity), true
+	case "TagWindow.to":
+		if e.ComplexityRoot.TagWindow.To == nil {
+			break
+		}
+
+		return e.ComplexityRoot.TagWindow.To(childComplexity), true
 
 	}
 	return 0, false
@@ -6168,6 +6306,113 @@ extend input EventFilter {
 }
 
 `, BuiltIn: false},
+	{Name: "../../schema/tags.graphqls", Input: `extend type Query {
+  """
+  tagVehicles lists the vehicles a tag grant covers now: the members of the
+  tag, and the vehicles that left it with data the grant still reads, each
+  with the time windows a read of it is held to.
+
+  It needs an access token holding a tag grant for exactly this tag. A token
+  that holds the tag under several delegations names one with ` + "`" + `delegation` + "`" + `.
+
+  Vehicles come ordered by DID, at most ` + "`" + `limit` + "`" + ` a page (from 1 to 1000,
+  default 100; the org host may return fewer). To get the next page, repeat the
+  query with ` + "`" + `after` + "`" + ` set to the ` + "`" + `next` + "`" + ` of this one. Membership is read when the
+  query runs, so a vehicle that joins or leaves between two pages may be
+  missed or repeated.
+  """
+  tagVehicles(tag: String!, delegation: String, after: String, limit: Int = 100): TagVehiclesPage!
+    @mcpTool(
+      name: "list_tag_vehicles"
+      description: "List the vehicles a tag grant in the access token covers now, by tag URI (at://<org>/network.dimo.org.tag/<slug>). Returns each vehicle's subject DID with, per ability, the time windows that may be read, and a ` + "`" + `next` + "`" + ` cursor to pass as ` + "`" + `after` + "`" + ` for the following page. Use the subject DIDs with the other tools."
+      selection: "tag delegation next unread vehicles { subject abilities { ability windows { from to } } eventScope { types sources ids } }"
+    )
+}
+
+"""
+One page of the vehicles a tag grant covers.
+"""
+type TagVehiclesPage {
+  """
+  The tag asked about.
+  """
+  tag: String!
+  """
+  The delegation the tag grant exercises.
+  """
+  delegation: String!
+  """
+  The vehicles of this page, ordered by subject DID.
+  """
+  vehicles: [TagVehicle!]!
+  """
+  The cursor of the next page: pass it as ` + "`" + `after` + "`" + `. Null on the last page.
+  """
+  next: String
+  """
+  Vehicles the org host could not evaluate within one request. The page after
+  ` + "`" + `next` + "`" + ` goes on past them; ask about one of them by reading it.
+  """
+  unread: [String!]!
+}
+
+"""
+A vehicle of a tag, and what the tag grant reads of it.
+"""
+type TagVehicle {
+  """
+  The vehicle DID, to pass as ` + "`" + `subject` + "`" + ` to the other queries.
+  """
+  subject: String!
+  """
+  The abilities the tag grant gives over the vehicle, each with its windows.
+  """
+  abilities: [TagVehicleAbility!]!
+  """
+  The cloud events the abilities are limited to. Null is every event.
+  """
+  eventScope: TagEventScope
+}
+
+"""
+One ability over a vehicle, and the data it may read.
+"""
+type TagVehicleAbility {
+  """
+  The ability name, such as telemetry:read or location:precise.
+  """
+  ability: String!
+  """
+  The windows of data timestamps the ability may read. A vehicle that left the
+  tag has a window that ends when it left.
+  """
+  windows: [TagWindow!]!
+}
+
+"""
+A window of data timestamps: from ` + "`" + `from` + "`" + ` up to, not including, ` + "`" + `to` + "`" + `.
+"""
+type TagWindow {
+  """
+  The start of the window. Null is no lower bound.
+  """
+  from: Time
+  """
+  The end of the window. Null is no upper bound.
+  """
+  to: Time
+}
+
+"""
+The cloud events a grant is limited to: an event is read when it matches every
+list that is not empty.
+"""
+type TagEventScope {
+  types: [String!]!
+  sources: [String!]!
+  ids: [String!]!
+}
+`, BuiltIn: false},
 }
 var parsedSchema = gqlparser.MustLoadSchema(sources...)
 
@@ -6931,6 +7176,66 @@ func (ec *executionContext) childFields_SignalsSnapshotResponse(ctx context.Cont
 	return nil, fmt.Errorf("no field named %q was found under type SignalsSnapshotResponse", field.Name)
 }
 
+func (ec *executionContext) childFields_TagEventScope(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "types":
+		return ec.fieldContext_TagEventScope_types(ctx, field)
+	case "sources":
+		return ec.fieldContext_TagEventScope_sources(ctx, field)
+	case "ids":
+		return ec.fieldContext_TagEventScope_ids(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TagEventScope", field.Name)
+}
+
+func (ec *executionContext) childFields_TagVehicle(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "subject":
+		return ec.fieldContext_TagVehicle_subject(ctx, field)
+	case "abilities":
+		return ec.fieldContext_TagVehicle_abilities(ctx, field)
+	case "eventScope":
+		return ec.fieldContext_TagVehicle_eventScope(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TagVehicle", field.Name)
+}
+
+func (ec *executionContext) childFields_TagVehicleAbility(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "ability":
+		return ec.fieldContext_TagVehicleAbility_ability(ctx, field)
+	case "windows":
+		return ec.fieldContext_TagVehicleAbility_windows(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TagVehicleAbility", field.Name)
+}
+
+func (ec *executionContext) childFields_TagVehiclesPage(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "tag":
+		return ec.fieldContext_TagVehiclesPage_tag(ctx, field)
+	case "delegation":
+		return ec.fieldContext_TagVehiclesPage_delegation(ctx, field)
+	case "vehicles":
+		return ec.fieldContext_TagVehiclesPage_vehicles(ctx, field)
+	case "next":
+		return ec.fieldContext_TagVehiclesPage_next(ctx, field)
+	case "unread":
+		return ec.fieldContext_TagVehiclesPage_unread(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TagVehiclesPage", field.Name)
+}
+
+func (ec *executionContext) childFields_TagWindow(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+	switch field.Name {
+	case "from":
+		return ec.fieldContext_TagWindow_from(ctx, field)
+	case "to":
+		return ec.fieldContext_TagWindow_to(ctx, field)
+	}
+	return nil, fmt.Errorf("no field named %q was found under type TagWindow", field.Name)
+}
+
 func (ec *executionContext) childFields___Directive(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 	switch field.Name {
 	case "name":
@@ -7552,6 +7857,44 @@ func (ec *executionContext) field_Query_signals_args(ctx context.Context, rawArg
 		return nil, err
 	}
 	args["filter"] = arg4
+	return args, nil
+}
+
+func (ec *executionContext) field_Query_tagVehicles_args(ctx context.Context, rawArgs map[string]any) (map[string]any, error) {
+	var err error
+	args := map[string]any{}
+	arg0, err := graphql.ProcessArgField(ctx, rawArgs, "tag",
+		func(ctx context.Context, v any) (string, error) {
+			return ec.unmarshalNString2string(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["tag"] = arg0
+	arg1, err := graphql.ProcessArgField(ctx, rawArgs, "delegation",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOString2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["delegation"] = arg1
+	arg2, err := graphql.ProcessArgField(ctx, rawArgs, "after",
+		func(ctx context.Context, v any) (*string, error) {
+			return ec.unmarshalOString2ᚖstring(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["after"] = arg2
+	arg3, err := graphql.ProcessArgField(ctx, rawArgs, "limit",
+		func(ctx context.Context, v any) (*int, error) {
+			return ec.unmarshalOInt2ᚖint(ctx, v)
+		})
+	if err != nil {
+		return nil, err
+	}
+	args["limit"] = arg3
 	return args, nil
 }
 
@@ -12337,6 +12680,50 @@ func (ec *executionContext) fieldContext_Query_dailyActivity(ctx context.Context
 	}()
 	ctx = graphql.WithFieldContext(ctx, fc)
 	if fc.Args, err = ec.field_Query_dailyActivity_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
+		ec.Error(ctx, err)
+		return fc, err
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _Query_tagVehicles(ctx context.Context, field graphql.CollectedField) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_Query_tagVehicles(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			fc := graphql.GetFieldContext(ctx)
+			return ec.Resolvers.Query().TagVehicles(ctx, fc.Args["tag"].(string), fc.Args["delegation"].(*string), fc.Args["after"].(*string), fc.Args["limit"].(*int))
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.TagVehiclesPage) graphql.Marshaler {
+			return ec.marshalNTagVehiclesPage2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehiclesPage(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_Query_tagVehicles(ctx context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "Query",
+		Field:      field,
+		IsMethod:   true,
+		IsResolver: true,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_TagVehiclesPage(ctx, field)
+		},
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = ec.Recover(ctx, r)
+			ec.Error(ctx, err)
+		}
+	}()
+	ctx = graphql.WithFieldContext(ctx, fc)
+	if fc.Args, err = ec.field_Query_tagVehicles_args(ctx, field.ArgumentMap(ec.Variables)); err != nil {
 		ec.Error(ctx, err)
 		return fc, err
 	}
@@ -28586,6 +28973,387 @@ func (ec *executionContext) fieldContext_SignalsSnapshotResponse_signals(_ conte
 	return fc, nil
 }
 
+func (ec *executionContext) _TagEventScope_types(ctx context.Context, field graphql.CollectedField, obj *model.TagEventScope) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagEventScope_types(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Types, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagEventScope_types(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagEventScope", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagEventScope_sources(ctx context.Context, field graphql.CollectedField, obj *model.TagEventScope) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagEventScope_sources(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Sources, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagEventScope_sources(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagEventScope", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagEventScope_ids(ctx context.Context, field graphql.CollectedField, obj *model.TagEventScope) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagEventScope_ids(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Ids, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagEventScope_ids(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagEventScope", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehicle_subject(ctx context.Context, field graphql.CollectedField, obj *model.TagVehicle) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehicle_subject(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Subject, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehicle_subject(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehicle", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehicle_abilities(ctx context.Context, field graphql.CollectedField, obj *model.TagVehicle) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehicle_abilities(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Abilities, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*model.TagVehicleAbility) graphql.Marshaler {
+			return ec.marshalNTagVehicleAbility2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleAbilityᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehicle_abilities(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TagVehicle",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_TagVehicleAbility(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TagVehicle_eventScope(ctx context.Context, field graphql.CollectedField, obj *model.TagVehicle) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehicle_eventScope(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.EventScope, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *model.TagEventScope) graphql.Marshaler {
+			return ec.marshalOTagEventScope2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagEventScope(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehicle_eventScope(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TagVehicle",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_TagEventScope(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TagVehicleAbility_ability(ctx context.Context, field graphql.CollectedField, obj *model.TagVehicleAbility) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehicleAbility_ability(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Ability, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehicleAbility_ability(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehicleAbility", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehicleAbility_windows(ctx context.Context, field graphql.CollectedField, obj *model.TagVehicleAbility) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehicleAbility_windows(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Windows, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*model.TagWindow) graphql.Marshaler {
+			return ec.marshalNTagWindow2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagWindowᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehicleAbility_windows(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TagVehicleAbility",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_TagWindow(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TagVehiclesPage_tag(ctx context.Context, field graphql.CollectedField, obj *model.TagVehiclesPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehiclesPage_tag(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Tag, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehiclesPage_tag(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehiclesPage", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehiclesPage_delegation(ctx context.Context, field graphql.CollectedField, obj *model.TagVehiclesPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehiclesPage_delegation(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Delegation, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v string) graphql.Marshaler {
+			return ec.marshalNString2string(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehiclesPage_delegation(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehiclesPage", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehiclesPage_vehicles(ctx context.Context, field graphql.CollectedField, obj *model.TagVehiclesPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehiclesPage_vehicles(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Vehicles, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []*model.TagVehicle) graphql.Marshaler {
+			return ec.marshalNTagVehicle2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehiclesPage_vehicles(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TagVehiclesPage",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.childFields_TagVehicle(ctx, field)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TagVehiclesPage_next(ctx context.Context, field graphql.CollectedField, obj *model.TagVehiclesPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehiclesPage_next(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Next, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *string) graphql.Marshaler {
+			return ec.marshalOString2ᚖstring(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehiclesPage_next(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehiclesPage", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagVehiclesPage_unread(ctx context.Context, field graphql.CollectedField, obj *model.TagVehiclesPage) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagVehiclesPage_unread(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.Unread, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v []string) graphql.Marshaler {
+			return ec.marshalNString2ᚕstringᚄ(ctx, selections, v)
+		},
+		true,
+		true,
+	)
+}
+func (ec *executionContext) fieldContext_TagVehiclesPage_unread(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagVehiclesPage", field, false, false, "String")
+}
+
+func (ec *executionContext) _TagWindow_from(ctx context.Context, field graphql.CollectedField, obj *model.TagWindow) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagWindow_from(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.From, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalOTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TagWindow_from(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagWindow", field, false, false, "Time")
+}
+
+func (ec *executionContext) _TagWindow_to(ctx context.Context, field graphql.CollectedField, obj *model.TagWindow) (ret graphql.Marshaler) {
+	return graphql.ResolveField(
+		ctx,
+		ec.OperationContext,
+		field,
+		func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return ec.fieldContext_TagWindow_to(ctx, field)
+		},
+		func(ctx context.Context) (any, error) {
+			return obj.To, nil
+		},
+		nil,
+		func(ctx context.Context, selections ast.SelectionSet, v *time.Time) graphql.Marshaler {
+			return ec.marshalOTime2ᚖtimeᚐTime(ctx, selections, v)
+		},
+		true,
+		false,
+	)
+}
+func (ec *executionContext) fieldContext_TagWindow_to(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	return graphql.NewScalarFieldContext("TagWindow", field, false, false, "Time")
+}
+
 func (ec *executionContext) ___Directive_name(ctx context.Context, field graphql.CollectedField, obj *introspection.Directive) (ret graphql.Marshaler) {
 	return graphql.ResolveField(
 		ctx,
@@ -31134,6 +31902,12 @@ func (ec *executionContext) _Query(ctx context.Context, sel ast.SelectionSet) gr
 				func(ctx context.Context) graphql.Marshaler {
 					return ec._Query_dailyActivity(ctx, field)
 				})
+		case "tagVehicles":
+			out.ResolveRootConcurrently(innerCtx, ec.OperationContext, i,
+				true, true,
+				func(ctx context.Context) graphql.Marshaler {
+					return ec._Query_tagVehicles(ctx, field)
+				})
 		case "__type":
 			out.Values[i] = ec.OperationContext.RootResolverMiddleware(innerCtx, func(ctx context.Context) (res graphql.Marshaler) {
 				return ec._Query___type(ctx, field)
@@ -32824,6 +33598,221 @@ func (ec *executionContext) _SignalsSnapshotResponse(ctx context.Context, sel as
 	return out
 }
 
+var tagEventScopeImplementors = []string{"TagEventScope"}
+
+func (ec *executionContext) _TagEventScope(ctx context.Context, sel ast.SelectionSet, obj *model.TagEventScope) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, tagEventScopeImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TagEventScope")
+		case "types":
+			out.Values[i] = ec._TagEventScope_types(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "sources":
+			out.Values[i] = ec._TagEventScope_sources(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "ids":
+			out.Values[i] = ec._TagEventScope_ids(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var tagVehicleImplementors = []string{"TagVehicle"}
+
+func (ec *executionContext) _TagVehicle(ctx context.Context, sel ast.SelectionSet, obj *model.TagVehicle) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, tagVehicleImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TagVehicle")
+		case "subject":
+			out.Values[i] = ec._TagVehicle_subject(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "abilities":
+			out.Values[i] = ec._TagVehicle_abilities(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "eventScope":
+			out.Values[i] = ec._TagVehicle_eventScope(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var tagVehicleAbilityImplementors = []string{"TagVehicleAbility"}
+
+func (ec *executionContext) _TagVehicleAbility(ctx context.Context, sel ast.SelectionSet, obj *model.TagVehicleAbility) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, tagVehicleAbilityImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TagVehicleAbility")
+		case "ability":
+			out.Values[i] = ec._TagVehicleAbility_ability(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "windows":
+			out.Values[i] = ec._TagVehicleAbility_windows(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var tagVehiclesPageImplementors = []string{"TagVehiclesPage"}
+
+func (ec *executionContext) _TagVehiclesPage(ctx context.Context, sel ast.SelectionSet, obj *model.TagVehiclesPage) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, tagVehiclesPageImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TagVehiclesPage")
+		case "tag":
+			out.Values[i] = ec._TagVehiclesPage_tag(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "delegation":
+			out.Values[i] = ec._TagVehiclesPage_delegation(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "vehicles":
+			out.Values[i] = ec._TagVehiclesPage_vehicles(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "next":
+			out.Values[i] = ec._TagVehiclesPage_next(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "unread":
+			out.Values[i] = ec._TagVehiclesPage_unread(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
+var tagWindowImplementors = []string{"TagWindow"}
+
+func (ec *executionContext) _TagWindow(ctx context.Context, sel ast.SelectionSet, obj *model.TagWindow) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, tagWindowImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := graphql.NewDeferredGroup(ctx)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TagWindow")
+		case "from":
+			out.Values[i] = ec._TagWindow_from(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		case "to":
+			out.Values[i] = ec._TagWindow_to(ctx, field, obj)
+			if out.Values[i] == graphql.RequiredNull {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	if n := len(deferred.Defers); n > 0 {
+		atomic.AddInt32(&ec.Deferred, int32(min(n, math.MaxInt32)))
+		ec.ProcessDeferredGroup(deferred)
+	}
+
+	return out
+}
+
 var __DirectiveImplementors = []string{"__Directive"}
 
 func (ec *executionContext) ___Directive(ctx context.Context, sel ast.SelectionSet, obj *introspection.Directive) graphql.Marshaler {
@@ -33657,6 +34646,86 @@ func (ec *executionContext) unmarshalNStringValueFilter2ᚖgithubᚗcomᚋDIMO�
 	return &res, graphql.ErrorOnPath(ctx, err)
 }
 
+func (ec *executionContext) marshalNTagVehicle2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.TagVehicle) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNTagVehicle2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicle(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNTagVehicle2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicle(ctx context.Context, sel ast.SelectionSet, v *model.TagVehicle) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "TagVehicle!")
+		return graphql.Null
+	}
+	return ec._TagVehicle(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNTagVehicleAbility2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleAbilityᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.TagVehicleAbility) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNTagVehicleAbility2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleAbility(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNTagVehicleAbility2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehicleAbility(ctx context.Context, sel ast.SelectionSet, v *model.TagVehicleAbility) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "TagVehicleAbility!")
+		return graphql.Null
+	}
+	return ec._TagVehicleAbility(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNTagVehiclesPage2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagVehiclesPage(ctx context.Context, sel ast.SelectionSet, v *model.TagVehiclesPage) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "TagVehiclesPage!")
+		return graphql.Null
+	}
+	return ec._TagVehiclesPage(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNTagWindow2ᚕᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagWindowᚄ(ctx context.Context, sel ast.SelectionSet, v []*model.TagWindow) graphql.Marshaler {
+	ret := graphql.MarshalSliceConcurrently(ctx, len(v), 0, false, func(ctx context.Context, i int) graphql.Marshaler {
+		fc := graphql.GetFieldContext(ctx)
+		fc.Result = &v[i]
+		return ec.marshalNTagWindow2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagWindow(ctx, sel, v[i])
+	})
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNTagWindow2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagWindow(ctx context.Context, sel ast.SelectionSet, v *model.TagWindow) graphql.Marshaler {
+	if v == nil {
+		graphql.AddInvalidNullError(ctx, "TagWindow!")
+		return graphql.Null
+	}
+	return ec._TagWindow(ctx, sel, v)
+}
+
 func (ec *executionContext) unmarshalNTime2timeᚐTime(ctx context.Context, v any) (time.Time, error) {
 	res, err := scalars.UnmarshalTime(ctx, v)
 	return res, graphql.ErrorOnPath(ctx, err)
@@ -34319,6 +35388,13 @@ func (ec *executionContext) unmarshalOStringValueFilter2ᚖgithubᚗcomᚋDIMO�
 	}
 	res, err := ec.unmarshalInputStringValueFilter(ctx, v)
 	return &res, graphql.ErrorOnPath(ctx, err)
+}
+
+func (ec *executionContext) marshalOTagEventScope2ᚖgithubᚗcomᚋDIMOᚑNetworkᚋnodeᚑservicesᚋdqᚋinternalᚋgraphᚋmodelᚐTagEventScope(ctx context.Context, sel ast.SelectionSet, v *model.TagEventScope) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._TagEventScope(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalOTime2ᚖtimeᚐTime(ctx context.Context, v any) (*time.Time, error) {

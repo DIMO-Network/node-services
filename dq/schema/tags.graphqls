@@ -1,0 +1,106 @@
+extend type Query {
+  """
+  tagVehicles lists the vehicles a tag grant covers now: the members of the
+  tag, and the vehicles that left it with data the grant still reads, each
+  with the time windows a read of it is held to.
+
+  It needs an access token holding a tag grant for exactly this tag. A token
+  that holds the tag under several delegations names one with `delegation`.
+
+  Vehicles come ordered by DID, at most `limit` a page (from 1 to 1000,
+  default 100; the org host may return fewer). To get the next page, repeat the
+  query with `after` set to the `next` of this one. Membership is read when the
+  query runs, so a vehicle that joins or leaves between two pages may be
+  missed or repeated.
+  """
+  tagVehicles(tag: String!, delegation: String, after: String, limit: Int = 100): TagVehiclesPage!
+    @mcpTool(
+      name: "list_tag_vehicles"
+      description: "List the vehicles a tag grant in the access token covers now, by tag URI (at://<org>/network.dimo.org.tag/<slug>). Returns each vehicle's subject DID with, per ability, the time windows that may be read, and a `next` cursor to pass as `after` for the following page. Use the subject DIDs with the other tools."
+      selection: "tag delegation next unread vehicles { subject abilities { ability windows { from to } } eventScope { types sources ids } }"
+    )
+}
+
+"""
+One page of the vehicles a tag grant covers.
+"""
+type TagVehiclesPage {
+  """
+  The tag asked about.
+  """
+  tag: String!
+  """
+  The delegation the tag grant exercises.
+  """
+  delegation: String!
+  """
+  The vehicles of this page, ordered by subject DID.
+  """
+  vehicles: [TagVehicle!]!
+  """
+  The cursor of the next page: pass it as `after`. Null on the last page.
+  """
+  next: String
+  """
+  Vehicles the org host could not evaluate within one request. The page after
+  `next` goes on past them; ask about one of them by reading it.
+  """
+  unread: [String!]!
+}
+
+"""
+A vehicle of a tag, and what the tag grant reads of it.
+"""
+type TagVehicle {
+  """
+  The vehicle DID, to pass as `subject` to the other queries.
+  """
+  subject: String!
+  """
+  The abilities the tag grant gives over the vehicle, each with its windows.
+  """
+  abilities: [TagVehicleAbility!]!
+  """
+  The cloud events the abilities are limited to. Null is every event.
+  """
+  eventScope: TagEventScope
+}
+
+"""
+One ability over a vehicle, and the data it may read.
+"""
+type TagVehicleAbility {
+  """
+  The ability name, such as telemetry:read or location:precise.
+  """
+  ability: String!
+  """
+  The windows of data timestamps the ability may read. A vehicle that left the
+  tag has a window that ends when it left.
+  """
+  windows: [TagWindow!]!
+}
+
+"""
+A window of data timestamps: from `from` up to, not including, `to`.
+"""
+type TagWindow {
+  """
+  The start of the window. Null is no lower bound.
+  """
+  from: Time
+  """
+  The end of the window. Null is no upper bound.
+  """
+  to: Time
+}
+
+"""
+The cloud events a grant is limited to: an event is read when it matches every
+list that is not empty.
+"""
+type TagEventScope {
+  types: [String!]!
+  sources: [String!]!
+  ids: [String!]!
+}

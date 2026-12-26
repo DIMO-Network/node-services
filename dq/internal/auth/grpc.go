@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/DIMO-Network/node-services/dauth/pkg/tokenclaims"
@@ -102,9 +103,15 @@ func bearerFromMetadata(ctx context.Context) string {
 }
 
 // grpcHasRawDataAccess reports whether the token holds raw:read for any
-// subject, in full or under an event scope; the per-subject check, and the
-// scope, are applied on each RPC.
+// subject, in full or under an event scope, or over a tag; the per-subject
+// check, and the scope, are applied on each RPC. A tag grant names no subject
+// here: which vehicles it reads is asked of the org host on each RPC.
 func grpcHasRawDataAccess(tok *tokenclaims.Token) bool {
+	for _, g := range tok.TagGrants() {
+		if slices.Contains(g.Abilities, tokenclaims.AbilityRawRead) {
+			return true
+		}
+	}
 	for _, s := range tok.Subjects() {
 		if _, _, ok := tok.HoldsEvents(s, tokenclaims.AbilityRawRead); ok {
 			return true

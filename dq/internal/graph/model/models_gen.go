@@ -729,6 +729,56 @@ type StringValueFilter struct {
 	Or []*StringValueFilter `json:"or,omitempty"`
 }
 
+// The cloud events a grant is limited to: an event is read when it matches every
+// list that is not empty.
+type TagEventScope struct {
+	Types   []string `json:"types"`
+	Sources []string `json:"sources"`
+	Ids     []string `json:"ids"`
+}
+
+// A vehicle of a tag, and what the tag grant reads of it.
+type TagVehicle struct {
+	// The vehicle DID, to pass as `subject` to the other queries.
+	Subject string `json:"subject"`
+	// The abilities the tag grant gives over the vehicle, each with its windows.
+	Abilities []*TagVehicleAbility `json:"abilities"`
+	// The cloud events the abilities are limited to. Null is every event.
+	EventScope *TagEventScope `json:"eventScope,omitempty"`
+}
+
+// One ability over a vehicle, and the data it may read.
+type TagVehicleAbility struct {
+	// The ability name, such as telemetry:read or location:precise.
+	Ability string `json:"ability"`
+	// The windows of data timestamps the ability may read. A vehicle that left the
+	// tag has a window that ends when it left.
+	Windows []*TagWindow `json:"windows"`
+}
+
+// One page of the vehicles a tag grant covers.
+type TagVehiclesPage struct {
+	// The tag asked about.
+	Tag string `json:"tag"`
+	// The delegation the tag grant exercises.
+	Delegation string `json:"delegation"`
+	// The vehicles of this page, ordered by subject DID.
+	Vehicles []*TagVehicle `json:"vehicles"`
+	// The cursor of the next page: pass it as `after`. Null on the last page.
+	Next *string `json:"next,omitempty"`
+	// Vehicles the org host could not evaluate within one request. The page after
+	// `next` goes on past them; ask about one of them by reading it.
+	Unread []string `json:"unread"`
+}
+
+// A window of data timestamps: from `from` up to, not including, `to`.
+type TagWindow struct {
+	// The start of the window. Null is no lower bound.
+	From *time.Time `json:"from,omitempty"`
+	// The end of the window. Null is no upper bound.
+	To *time.Time `json:"to,omitempty"`
+}
+
 type DetectionMechanism string
 
 const (
