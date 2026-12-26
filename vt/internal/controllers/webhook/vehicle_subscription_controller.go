@@ -37,6 +37,8 @@ type VehicleSubscriptionController struct {
 	repo   Repository
 	audit  ConfigAudit
 	limits Limits
+	// tags is nil until WithTags.
+	tags TagHost
 }
 
 // NewVehicleSubscriptionController creates a new VehicleSubscriptionController.
@@ -301,7 +303,7 @@ func (v *VehicleSubscriptionController) RemoveVehicleFromWebhook(c *fiber.Ctx) e
 
 // UnsubscribeAllVehiclesFromWebhook godoc
 // @Summary      Unsubscribe all shared vehicles
-// @Description  Removes every shared vehicle subscription for this webhook.
+// @Description  Removes every shared vehicle subscription for this webhook, and every tag subscription.
 // @Tags         Webhooks
 // @Produce      json
 // @Param        webhookId  path  string  true  "Webhook ID"
@@ -329,7 +331,16 @@ func (v *VehicleSubscriptionController) UnsubscribeAllVehiclesFromWebhook(c *fib
 	if err != nil {
 		return fmt.Errorf("failed to unsubscribe all vehicles: %w", err)
 	}
+	// A tag's vehicles are the webhook's too: "all" leaves it without any.
+	tags, err := v.repo.DeleteAllTagSubscriptionsForTrigger(c.Context(), webhookID)
+	// Also when the tags failed: the vehicles are deleted.
 	v.cache.ScheduleRefresh(c.Context())
+	if err != nil {
+		return fmt.Errorf("failed to unsubscribe all tags: %w", err)
+	}
+	if tags > 0 {
+		return c.JSON(GenericResponse{Message: fmt.Sprintf("Unsubscribed %d vehicles and %d tags", res, tags)})
+	}
 	return c.JSON(GenericResponse{Message: fmt.Sprintf("Unsubscribed %d vehicles", res)})
 }
 

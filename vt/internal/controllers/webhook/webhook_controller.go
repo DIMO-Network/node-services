@@ -32,6 +32,12 @@ type Repository interface {
 	GetVehicleSubscriptionsByVehicleAndOwner(ctx context.Context, assetDID string, owner string) ([]*models.VehicleSubscription, error)
 	DeleteVehicleSubscription(ctx context.Context, triggerID string, assetDID string) (int64, error)
 	DeleteAllVehicleSubscriptionsForTrigger(ctx context.Context, triggerID string) (int64, error)
+
+	// tag subscriptions
+	SubscribeTag(ctx context.Context, owner, triggerID, tag, delegation string, max int) (created bool, err error)
+	GetTagSubscriptionsByTriggerID(ctx context.Context, triggerID string) ([]*models.TagSubscription, error)
+	DeleteTagSubscription(ctx context.Context, triggerID string, tag string) (int64, error)
+	DeleteAllTagSubscriptionsForTrigger(ctx context.Context, triggerID string) (int64, error)
 }
 
 type WebhookCache interface {

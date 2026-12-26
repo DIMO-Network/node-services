@@ -29,14 +29,14 @@ type captureEvaluator struct {
 	seen []*triggerevaluator.SignalEvaluationData
 }
 
-func (e *captureEvaluator) EvaluateSignalTrigger(_ context.Context, _ *models.Trigger, _ cel.Program, _ bool, s *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (e *captureEvaluator) EvaluateSignalTriggerUnder(_ context.Context, _ string, _ *models.Trigger, _ cel.Program, _ bool, s *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	e.mu.Lock()
 	e.seen = append(e.seen, s)
 	e.mu.Unlock()
 	return &triggerevaluator.TriggerEvaluationResult{ShouldFire: false, ConditionNotMet: true}, nil
 }
 
-func (e *captureEvaluator) EvaluateEventTrigger(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (e *captureEvaluator) EvaluateEventTriggerUnder(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	return &triggerevaluator.TriggerEvaluationResult{ShouldFire: false, ConditionNotMet: true}, nil
 }
 

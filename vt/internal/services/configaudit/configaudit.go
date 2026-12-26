@@ -32,16 +32,21 @@ const (
 	OpWebhookDelete      Op = "webhook.delete"
 	OpSubscribeVehicle   Op = "subscription.create"
 	OpUnsubscribeVehicle Op = "subscription.delete"
+	OpSubscribeTag       Op = "tag_subscription.create"
+	OpUnsubscribeTag     Op = "tag_subscription.delete"
 )
 
 // Event is the JSON payload.
 type Event struct {
-	Op        Op             `json:"op"`
-	At        time.Time      `json:"at"`
-	WebhookID string         `json:"webhookId,omitempty"`
-	Owner     string         `json:"owner,omitempty"`
-	AssetDID  string         `json:"assetDid,omitempty"`
-	Snapshot  map[string]any `json:"snapshot,omitempty"`
+	Op        Op        `json:"op"`
+	At        time.Time `json:"at"`
+	WebhookID string    `json:"webhookId,omitempty"`
+	Owner     string    `json:"owner,omitempty"`
+	AssetDID  string    `json:"assetDid,omitempty"`
+	// Tag and Grant are those of a tag subscription.
+	Tag      string         `json:"tag,omitempty"`
+	Grant    string         `json:"grant,omitempty"`
+	Snapshot map[string]any `json:"snapshot,omitempty"`
 }
 
 // Publisher is the interface API handlers depend on. Noop is used when NATS

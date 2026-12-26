@@ -16,6 +16,11 @@ type Limits struct {
 	ConditionBytes int
 }
 
+// maxTagsPerWebhook is how many tags one webhook may be subscribed to. Each is
+// a list of vehicles that every replica asks the org host for again and again,
+// however many vehicles the owner may subscribe one by one.
+const maxTagsPerWebhook = 20
+
 // Texts of a webhook that are kept in memory or sent with each call.
 const (
 	maxURLBytes         = 2048

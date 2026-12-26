@@ -88,6 +88,21 @@ func (mr *MockRepositoryMockRecorder) CreateTrigger(ctx, req any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateTrigger", reflect.TypeOf((*MockRepository)(nil).CreateTrigger), ctx, req)
 }
 
+// DeleteAllTagSubscriptionsForTrigger mocks base method.
+func (m *MockRepository) DeleteAllTagSubscriptionsForTrigger(ctx context.Context, triggerID string) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteAllTagSubscriptionsForTrigger", ctx, triggerID)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteAllTagSubscriptionsForTrigger indicates an expected call of DeleteAllTagSubscriptionsForTrigger.
+func (mr *MockRepositoryMockRecorder) DeleteAllTagSubscriptionsForTrigger(ctx, triggerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteAllTagSubscriptionsForTrigger", reflect.TypeOf((*MockRepository)(nil).DeleteAllTagSubscriptionsForTrigger), ctx, triggerID)
+}
+
 // DeleteAllVehicleSubscriptionsForTrigger mocks base method.
 func (m *MockRepository) DeleteAllVehicleSubscriptionsForTrigger(ctx context.Context, triggerID string) (int64, error) {
 	m.ctrl.T.Helper()
@@ -101,6 +116,21 @@ func (m *MockRepository) DeleteAllVehicleSubscriptionsForTrigger(ctx context.Con
 func (mr *MockRepositoryMockRecorder) DeleteAllVehicleSubscriptionsForTrigger(ctx, triggerID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteAllVehicleSubscriptionsForTrigger", reflect.TypeOf((*MockRepository)(nil).DeleteAllVehicleSubscriptionsForTrigger), ctx, triggerID)
+}
+
+// DeleteTagSubscription mocks base method.
+func (m *MockRepository) DeleteTagSubscription(ctx context.Context, triggerID, tag string) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteTagSubscription", ctx, triggerID, tag)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteTagSubscription indicates an expected call of DeleteTagSubscription.
+func (mr *MockRepositoryMockRecorder) DeleteTagSubscription(ctx, triggerID, tag any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteTagSubscription", reflect.TypeOf((*MockRepository)(nil).DeleteTagSubscription), ctx, triggerID, tag)
 }
 
 // DeleteTrigger mocks base method.
@@ -130,6 +160,21 @@ func (m *MockRepository) DeleteVehicleSubscription(ctx context.Context, triggerI
 func (mr *MockRepositoryMockRecorder) DeleteVehicleSubscription(ctx, triggerID, assetDID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteVehicleSubscription", reflect.TypeOf((*MockRepository)(nil).DeleteVehicleSubscription), ctx, triggerID, assetDID)
+}
+
+// GetTagSubscriptionsByTriggerID mocks base method.
+func (m *MockRepository) GetTagSubscriptionsByTriggerID(ctx context.Context, triggerID string) ([]*models.TagSubscription, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetTagSubscriptionsByTriggerID", ctx, triggerID)
+	ret0, _ := ret[0].([]*models.TagSubscription)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetTagSubscriptionsByTriggerID indicates an expected call of GetTagSubscriptionsByTriggerID.
+func (mr *MockRepositoryMockRecorder) GetTagSubscriptionsByTriggerID(ctx, triggerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetTagSubscriptionsByTriggerID", reflect.TypeOf((*MockRepository)(nil).GetTagSubscriptionsByTriggerID), ctx, triggerID)
 }
 
 // GetTriggerByIDAndOwner mocks base method.
@@ -205,6 +250,21 @@ func (m *MockRepository) RotateSigningSecret(ctx context.Context, triggerID, own
 func (mr *MockRepositoryMockRecorder) RotateSigningSecret(ctx, triggerID, owner any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RotateSigningSecret", reflect.TypeOf((*MockRepository)(nil).RotateSigningSecret), ctx, triggerID, owner)
+}
+
+// SubscribeTag mocks base method.
+func (m *MockRepository) SubscribeTag(ctx context.Context, owner, triggerID, tag, delegation string, max int) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubscribeTag", ctx, owner, triggerID, tag, delegation, max)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SubscribeTag indicates an expected call of SubscribeTag.
+func (mr *MockRepositoryMockRecorder) SubscribeTag(ctx, owner, triggerID, tag, delegation, max any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubscribeTag", reflect.TypeOf((*MockRepository)(nil).SubscribeTag), ctx, owner, triggerID, tag, delegation, max)
 }
 
 // SubscribeVehicles mocks base method.

@@ -36,7 +36,9 @@ type payloadBuilder[E any] func(trigger *models.Trigger, eval *E) (*cloudevent.C
 // and event paths differ in input type but produce the same Result. The
 // referencesPrevious flag comes from the compiled webhook and lets the
 // evaluator skip the previous-snapshot KV read for non-transition conditions.
-type triggerEvalFn[E any] func(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, eval *E) (*triggerevaluator.TriggerEvaluationResult, error)
+// grant is the webhook's delegation over the tag it covers the vehicle through,
+// if it does so through one.
+type triggerEvalFn[E any] func(ctx context.Context, grant string, trigger *models.Trigger, program cel.Program, referencesPrevious bool, eval *E) (*triggerevaluator.TriggerEvaluationResult, error)
 
 // fanoutAndFire runs eval + post-check + fire across every webhook for the
 // inbound message. Shared by the signal and event paths because the eval ->
@@ -276,18 +278,21 @@ func evalAndFire[E any](
 	build payloadBuilder[E],
 	historyReferenced bool,
 ) (called bool, err error) {
-	result, err := evaluate(ctx, wh.Trigger, wh.Program, wh.ReferencesPrevious, eval)
+	result, err := evaluate(ctx, wh.Delegation, wh.Trigger, wh.Program, wh.ReferencesPrevious, eval)
 	if err != nil {
 		return false, fmt.Errorf("failed to evaluate trigger: %w", err)
 	}
 	if !result.ShouldFire {
 		// Also without a grant, nothing changes that the webhook's owner can see:
-		// that a condition was met says something about the vehicle.
+		// that a condition was met says something about the vehicle. That holds
+		// for a webhook's tag as well: its subscription stays, and the vehicle
+		// leaves the tag's members when the org host next says so.
 		return false, nil
 	}
 	payload, err := build(wh.Trigger, eval)
 	if err != nil {
 		return false, fmt.Errorf("failed to create webhook payload: %w", err)
 	}
+	payload.Data.Tag = wh.Tag
 	return m.handleTriggeredWebhook(ctx, wh.Trigger, raw, payload, historyReferenced || wh.ReferencesPrevious, result.StillAllowed)
 }

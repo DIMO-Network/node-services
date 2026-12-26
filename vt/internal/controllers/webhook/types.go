@@ -152,6 +152,10 @@ type WebhookPayload struct {
 
 	// Event contains the event data that triggered the webhook
 	Event *EventData `json:"event,omitempty"`
+
+	// Tag is the tag the asset is in, when the webhook is subscribed to that
+	// tag and not to the asset itself. Absent otherwise.
+	Tag string `json:"tag,omitempty"`
 }
 
 // SignalData contains the signal information that triggered the webhook
@@ -212,6 +216,27 @@ type FailedSubscription struct {
 type FailedSubscriptionResponse struct {
 	// FailedSubscriptions is the list of failed subscriptions.
 	FailedSubscriptions []FailedSubscription `json:"failedSubscriptions"`
+}
+
+// TagSubscriptionRequest subscribes a webhook to a tag, or with the tag alone
+// unsubscribes it.
+type TagSubscriptionRequest struct {
+	// Tag is the tag's record URI, at://<org DID>/network.dimo.org.tag/<slug>.
+	Tag string `json:"tag" example:"at://did:web:org.example/network.dimo.org.tag/night-shift"`
+	// Grant is the record URI of the delegation the org gave you over the tag,
+	// at://<org DID>/network.dimo.delegation/<record key>. Not read when
+	// unsubscribing.
+	Grant string `json:"grant,omitempty" example:"at://did:web:org.example/network.dimo.delegation/3mb2xyzabc"`
+}
+
+// TagSubscriptionView is a webhook's subscription to a tag.
+type TagSubscriptionView struct {
+	// Tag is the tag's record URI.
+	Tag string `json:"tag"`
+	// Grant is the record URI of the delegation the subscription stands on.
+	Grant string `json:"grant"`
+	// CreatedAt is when the subscription was created.
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type VehicleListRequest struct {

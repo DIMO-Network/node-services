@@ -14,8 +14,59 @@ import (
 	reflect "reflect"
 
 	models "github.com/DIMO-Network/node-services/vt/internal/db/models"
+	tagindex "github.com/DIMO-Network/node-services/vt/internal/services/tagindex"
 	gomock "go.uber.org/mock/gomock"
 )
+
+// MockTagIndex is a mock of TagIndex interface.
+type MockTagIndex struct {
+	ctrl     *gomock.Controller
+	recorder *MockTagIndexMockRecorder
+	isgomock struct{}
+}
+
+// MockTagIndexMockRecorder is the mock recorder for MockTagIndex.
+type MockTagIndexMockRecorder struct {
+	mock *MockTagIndex
+}
+
+// NewMockTagIndex creates a new mock instance.
+func NewMockTagIndex(ctrl *gomock.Controller) *MockTagIndex {
+	mock := &MockTagIndex{ctrl: ctrl}
+	mock.recorder = &MockTagIndexMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTagIndex) EXPECT() *MockTagIndexMockRecorder {
+	return m.recorder
+}
+
+// Lookup mocks base method.
+func (m *MockTagIndex) Lookup(vehicleDID string) []tagindex.Match {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Lookup", vehicleDID)
+	ret0, _ := ret[0].([]tagindex.Match)
+	return ret0
+}
+
+// Lookup indicates an expected call of Lookup.
+func (mr *MockTagIndexMockRecorder) Lookup(vehicleDID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lookup", reflect.TypeOf((*MockTagIndex)(nil).Lookup), vehicleDID)
+}
+
+// ScheduleRefresh mocks base method.
+func (m *MockTagIndex) ScheduleRefresh() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ScheduleRefresh")
+}
+
+// ScheduleRefresh indicates an expected call of ScheduleRefresh.
+func (mr *MockTagIndexMockRecorder) ScheduleRefresh() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScheduleRefresh", reflect.TypeOf((*MockTagIndex)(nil).ScheduleRefresh))
+}
 
 // MockRepository is a mock of Repository interface.
 type MockRepository struct {

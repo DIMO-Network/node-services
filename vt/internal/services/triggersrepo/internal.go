@@ -41,17 +41,22 @@ func (r *Repository) InternalGetAllVehicleSubscriptions(ctx context.Context) ([]
 }
 
 // InternalGetSubscribedTriggers returns the trigger of every subscription that
-// InternalGetAllVehicleSubscriptions returns, each once. The cache reads them
+// InternalGetAllVehicleSubscriptions returns, and of every tag subscription,
+// each once. The cache reads them
 // again at every rebuild, so that it goes by what they say now. Never call from
 // a request handler: it has no owner scoping.
 func (r *Repository) InternalGetSubscribedTriggers(ctx context.Context) ([]*models.Trigger, error) {
 	triggers, err := models.Triggers(
 		models.TriggerWhere.Status.NEQ(StatusDeleted),
 		qm.Where(fmt.Sprintf("%s LIKE 'did:%%'", models.TriggerTableColumns.OwnerDid)),
-		qm.Where(fmt.Sprintf("EXISTS (SELECT 1 FROM %s.%s WHERE %s = %s)",
+		qm.Where(fmt.Sprintf("(EXISTS (SELECT 1 FROM %s.%s WHERE %s = %s) OR EXISTS (SELECT 1 FROM %s.%s WHERE %s = %s))",
 			migrations.SchemaName,
 			models.TableNames.VehicleSubscriptions,
 			models.VehicleSubscriptionTableColumns.TriggerID,
+			models.TriggerTableColumns.ID,
+			migrations.SchemaName,
+			models.TableNames.TagSubscriptions,
+			models.TagSubscriptionTableColumns.TriggerID,
 			models.TriggerTableColumns.ID,
 		)),
 	).All(ctx, r.db)

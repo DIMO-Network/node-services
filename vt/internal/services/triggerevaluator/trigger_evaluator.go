@@ -3,6 +3,7 @@ package triggerevaluator
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -89,7 +90,10 @@ type StateStore interface {
 // TriggerEvaluator handles trigger condition evaluation and related logic
 type TriggerEvaluator struct {
 	access AccessChecker
-	state  StateStore
+	// under is access when it can also check under one delegation, which a
+	// webhook subscribed to a tag takes.
+	under UnderChecker
+	state StateStore
 }
 
 type TriggerEvaluationResult struct {
@@ -102,8 +106,8 @@ type TriggerEvaluationResult struct {
 	// point: its timestamp is outside the times the grant covers, or somebody
 	// else holds the vehicle exclusively for now.
 	//
-	// In both cases nothing is sent and the subscription stays: a grant may cover
-	// later data.
+	// In both cases nothing is sent and the subscription stays, the vehicle's own
+	// or the tag's: a grant may cover later data.
 	NotCovered      bool
 	ConditionNotMet bool
 	// StillAllowed asks again whether the owner may be sent the data, for a call
@@ -118,12 +122,20 @@ type AccessChecker interface {
 	Check(ctx context.Context, owner, vehicleDID string, abilities []string, at time.Time) (access.Decision, error)
 }
 
+// UnderChecker is AccessChecker's question under the one delegation at uri:
+// whether that grant gives owner the data, whatever else owner holds
+// (access.Checker.CheckUnder).
+type UnderChecker interface {
+	CheckUnder(ctx context.Context, uri, owner, vehicleDID string, abilities []string, at time.Time) (access.Decision, error)
+}
+
 // NewTriggerEvaluator creates a new TriggerEvaluator. State is required for
 // production wiring; tests can pass nil to exercise the zero-previous-value
 // path. The DB-backed previousValue / cooldown fallback was removed - all
 // state lives in NATS now (see internal/services/triggerstate).
 func NewTriggerEvaluator(a AccessChecker) *TriggerEvaluator {
-	return &TriggerEvaluator{access: a}
+	under, _ := a.(UnderChecker)
+	return &TriggerEvaluator{access: a, under: under}
 }
 
 // WithStateStore returns a copy of the evaluator wired to a state store.
@@ -148,6 +160,16 @@ func (t *TriggerEvaluator) WithStateStore(s StateStore) *TriggerEvaluator {
 // an input to the decision, so we skip it and evaluate against a zero previous
 // signal (identical to a first-time-fire / KV-miss).
 func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *SignalEvaluationData) (*TriggerEvaluationResult, error) {
+	return t.EvaluateSignalTriggerUnder(ctx, "", trigger, program, referencesPrevious, signal)
+}
+
+// EvaluateSignalTriggerUnder is EvaluateSignalTrigger for a webhook that
+// covers the vehicle through a tag: grant is the delegation its owner holds
+// over the tag, and the owner may be sent the reading only if that grant gives
+// it. With any grant counting, an owner who holds another over a vehicle
+// outside the tag would be sent the tag's webhook for it. An empty grant is
+// the vehicle's own subscription, where any grant counts.
+func (t *TriggerEvaluator) EvaluateSignalTriggerUnder(ctx context.Context, grant string, trigger *models.Trigger, program cel.Program, referencesPrevious bool, signal *SignalEvaluationData) (*TriggerEvaluationResult, error) {
 	// Previous signal for CEL transition conditions: the snapshot from the
 	// most recent fire of any of the owner's triggers on this (vehicle, metric), from the
 	// signal_history KV bucket. Only read it when the compiled condition
@@ -187,7 +209,7 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 	// Condition matched: now it's worth the permission check. The owner must
 	// be allowed this reading, so the check is against the reading's own
 	// timestamp, not the time it arrived.
-	decision, err := t.access.Check(ctx, trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp)
+	decision, err := t.check(ctx, grant, trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp)
 	if err != nil {
 		return nil, richerrors.Error{
 			Code:        http.StatusInternalServerError,
@@ -218,7 +240,7 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 
 	return &TriggerEvaluationResult{
 		ShouldFire:   true,
-		StillAllowed: t.stillAllowed(trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp),
+		StillAllowed: t.stillAllowed(grant, trigger.OwnerDid, signal.VehicleDID, signal.Def.Permissions, signal.Signal.Data.Timestamp),
 	}, nil
 }
 
@@ -230,6 +252,12 @@ func (t *TriggerEvaluator) EvaluateSignalTrigger(ctx context.Context, trigger *m
 // no KV read, and trigger_state is read for the cooldown only once the
 // condition matches.
 func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *EventEvaluationData) (*TriggerEvaluationResult, error) {
+	return t.EvaluateEventTriggerUnder(ctx, "", trigger, program, referencesPrevious, ev)
+}
+
+// EvaluateEventTriggerUnder is EvaluateEventTrigger under the grant of a tag
+// subscription, as EvaluateSignalTriggerUnder is for a signal.
+func (t *TriggerEvaluator) EvaluateEventTriggerUnder(ctx context.Context, grant string, trigger *models.Trigger, program cel.Program, referencesPrevious bool, ev *EventEvaluationData) (*TriggerEvaluationResult, error) {
 	var previousEvent vss.Event
 	if referencesPrevious {
 		previousEvent = t.lookupPreviousEvent(ctx, trigger.ID, ev.VehicleDID)
@@ -250,7 +278,7 @@ func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *mo
 		}, nil
 	}
 
-	decision, err := t.access.Check(ctx, trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp)
+	decision, err := t.check(ctx, grant, trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp)
 	if err != nil {
 		return nil, richerrors.Error{
 			Code:        http.StatusInternalServerError,
@@ -280,15 +308,28 @@ func (t *TriggerEvaluator) EvaluateEventTrigger(ctx context.Context, trigger *mo
 
 	return &TriggerEvaluationResult{
 		ShouldFire:   true,
-		StillAllowed: t.stillAllowed(trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp),
+		StillAllowed: t.stillAllowed(grant, trigger.OwnerDid, ev.VehicleDID, signals.DefaultPermissions, ev.Event.Data.Timestamp),
 	}, nil
 }
 
-func (t *TriggerEvaluator) stillAllowed(owner, vehicle string, abilities []string, at time.Time) func(context.Context) (bool, error) {
+func (t *TriggerEvaluator) stillAllowed(grant, owner, vehicle string, abilities []string, at time.Time) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		decision, err := t.access.Check(ctx, owner, vehicle, abilities, at)
+		decision, err := t.check(ctx, grant, owner, vehicle, abilities, at)
 		return decision == access.Allowed, err
 	}
+}
+
+// check asks whether owner may be sent vehicle's data timestamped at: under
+// grant alone when there is one, and under any grant otherwise.
+func (t *TriggerEvaluator) check(ctx context.Context, grant, owner, vehicle string, abilities []string, at time.Time) (access.Decision, error) {
+	if grant == "" {
+		return t.access.Check(ctx, owner, vehicle, abilities, at)
+	}
+	if t.under == nil {
+		// Never the any-grant question in its place: it would answer for more.
+		return access.Denied, fmt.Errorf("%w: nothing here checks under one delegation", access.ErrUnavailable)
+	}
+	return t.under.CheckUnder(ctx, grant, owner, vehicle, abilities, at)
 }
 
 // refusal turns an access decision into the result that stops an evaluation,

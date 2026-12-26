@@ -50,6 +50,12 @@ type Settings struct {
 	// replayed as a failure, never as a refusal. Negative disables it. A
 	// cancelled request is never remembered.
 	AuthorizeErrorCacheTTL time.Duration `env:"AUTHORIZE_ERROR_CACHE_TTL" envDefault:"3s"`
+	// TagMembersRefresh is how often the org host is asked again which vehicles
+	// are in the tags that webhooks are subscribed to: how long a vehicle that
+	// joined a tag can wait for its first webhook. How soon a vehicle that left
+	// stops is GrantCacheTTL's to say, not this: each reading is checked under
+	// the tag's grant.
+	TagMembersRefresh time.Duration `env:"TAG_MEMBERS_REFRESH" envDefault:"1m"`
 
 	MaxWebhookFailureCount uint `env:"MAX_WEBHOOK_FAILURE_COUNT"`
 	// MaxInFlight is the maximum number of messages to process concurrently per consumer

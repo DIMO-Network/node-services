@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/vt/internal/celcondition"
 	"github.com/DIMO-Network/node-services/vt/internal/config"
 	"github.com/DIMO-Network/node-services/vt/internal/db/models"
+	"github.com/DIMO-Network/node-services/vt/internal/services/tagindex"
 	"github.com/DIMO-Network/node-services/vt/internal/services/triggersrepo"
 	"github.com/DIMO-Network/node-services/vt/internal/signals"
 	"github.com/google/cel-go/cel"
@@ -34,6 +36,22 @@ type Webhook struct {
 	// skip the signal_history / last-fire KV read on the hot path when the
 	// condition doesn't need a prior snapshot.
 	ReferencesPrevious bool
+	// Tag is set when the vehicle asked about is not subscribed to the webhook
+	// itself but is in this tag, which the webhook is subscribed to, and
+	// Delegation is then the grant the owner holds over the tag. Whether the
+	// owner may be sent a reading is asked under that grant alone
+	// (access.Checker.CheckUnder). Both are empty for a vehicle's own
+	// subscription.
+	Tag        string
+	Delegation string
+}
+
+// TagIndex has the webhooks that cover a vehicle through a tag
+// (tagindex.Index).
+type TagIndex interface {
+	Lookup(vehicleDID string) []tagindex.Match
+	// ScheduleRefresh has the index read the tag subscriptions again.
+	ScheduleRefresh()
 }
 
 type Repository interface {
@@ -55,6 +73,9 @@ type noopNotifier struct{}
 func (noopNotifier) Notify(context.Context) error { return nil }
 
 // WebhookCache is an in-memory map: assetDID -> signal name -> []*Webhook.
+// The webhooks subscribed to a tag are not in that map: which vehicles a tag
+// holds changes without a write here, so GetWebhooks adds them from the
+// TagIndex.
 //
 // Two levels of caching live here:
 //   - `webhooks`: the per-vehicle dispatch index hit on every signal.
@@ -81,6 +102,8 @@ type WebhookCache struct {
 	debounce     time.Duration
 	buildWorkers int
 	notifier     Notifier
+	// tags is nil when no webhook can be subscribed to a tag.
+	tags TagIndex
 
 	// compiled is the shared {trigger row, CEL program} cache keyed by
 	// trigger ID. Owned by mu (read under RLock for build-time lookup,
@@ -121,6 +144,14 @@ func (wc *WebhookCache) SetNotifier(n Notifier) {
 	wc.notifier = n
 }
 
+// SetTagIndex wires the cache to the vehicles of the subscribed tags:
+// GetWebhooks then also returns the webhooks that cover a vehicle through a
+// tag, and every rebuild has the index read the tag subscriptions again. Call
+// it before the cache is used.
+func (wc *WebhookCache) SetTagIndex(t TagIndex) {
+	wc.tags = t
+}
+
 // PopulateCache builds the cache from the database
 func (wc *WebhookCache) PopulateCache(ctx context.Context) error {
 	wc.rebuild.Lock()
@@ -140,6 +171,11 @@ func (wc *WebhookCache) PopulateCache(ctx context.Context) error {
 	}
 
 	wc.Update(webhooks)
+	if wc.tags != nil {
+		// Whatever changed the webhooks may have changed their tags, here or on
+		// the replica that sent the notification.
+		wc.tags.ScheduleRefresh()
+	}
 	logger.Info().
 		Int("asset_count", len(webhooks)).
 		Dur("elapsed", time.Since(start)).
@@ -205,19 +241,48 @@ func (wc *WebhookCache) scheduleRefresh(ctx context.Context, broadcast bool) {
 	}
 }
 
-// GetWebhooks returns the webhooks for a given vehicle token id, service, and metric name
+// GetWebhooks returns the webhooks for a given vehicle token id, service, and metric name:
+// those the vehicle is subscribed to, and those subscribed to a tag it is in
+// (Webhook.Tag).
 // Do not modify the returned slice or the webhooks themselves since they are shared with other callers.
 func (wc *WebhookCache) GetWebhooks(assetDID string, service, metricName string) []*Webhook {
 	wc.mu.RLock()
 	defer wc.mu.RUnlock()
 
-	byVehicle, exists := wc.webhooks[assetDID]
-	if !exists {
-		return nil
+	direct := wc.webhooks[assetDID][webhookKey(service, metricName)]
+	if wc.tags == nil {
+		return direct
 	}
-	key := webhookKey(service, metricName)
+	// Most vehicles are in no subscribed tag, and get the shared slice.
+	var all []*Webhook
+	for _, match := range wc.tags.Lookup(assetDID) {
+		w, ok := wc.compiled[match.TriggerID]
+		if !ok || w.Trigger.Status != triggersrepo.StatusEnabled || w.Trigger.Service != service || w.Trigger.MetricName != metricName {
+			continue
+		}
+		// The vehicle's own subscription wins: a webhook fires once for a reading.
+		if hasTrigger(direct, match.TriggerID) {
+			continue
+		}
+		if all == nil {
+			all = slices.Clone(direct)
+		}
+		all = append(all, &Webhook{
+			Trigger:            w.Trigger,
+			Program:            w.Program,
+			ReferencesPrevious: w.ReferencesPrevious,
+			Tag:                match.Tag,
+			Delegation:         match.Delegation,
+		})
+	}
+	if all == nil {
+		return direct
+	}
+	return all
+}
 
-	return byVehicle[key]
+func hasTrigger(webhooks []*Webhook, triggerID string) bool {
+	return slices.ContainsFunc(webhooks, func(w *Webhook) bool { return w.Trigger.ID == triggerID })
 }
 
 func (wc *WebhookCache) Update(newData map[string]map[string][]*Webhook) {

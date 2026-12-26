@@ -68,7 +68,7 @@ func TestCreateFiberApp_RefusesEncodedBodies(t *testing.T) {
 		_, _ = w.Write([]byte(`{"keys":[]}`))
 	}))
 	t.Cleanup(jwks.Close)
-	app, err := CreateFiberApp(zerolog.Nop(), nil, nil, nil, safetransport.Strict(), &config.Settings{IdentityJWKSURL: jwks.URL}, nil)
+	app, err := CreateFiberApp(zerolog.Nop(), nil, nil, nil, nil, safetransport.Strict(), &config.Settings{IdentityJWKSURL: jwks.URL}, nil)
 	require.NoError(t, err)
 
 	body := gzipped(t, []byte("{}"))

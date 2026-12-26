@@ -124,10 +124,10 @@ func TestProcessSingleEvent_HistoryReferencedIsTheTriggersOwn(t *testing.T) {
 // fireAllEvaluator fires unconditionally on both paths.
 type fireAllEvaluator struct{}
 
-func (fireAllEvaluator) EvaluateSignalTrigger(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (fireAllEvaluator) EvaluateSignalTriggerUnder(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	return &triggerevaluator.TriggerEvaluationResult{ShouldFire: true}, nil
 }
 
-func (fireAllEvaluator) EvaluateEventTrigger(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+func (fireAllEvaluator) EvaluateEventTriggerUnder(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.EventEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 	return &triggerevaluator.TriggerEvaluationResult{ShouldFire: true}, nil
 }

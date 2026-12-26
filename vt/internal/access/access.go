@@ -3,7 +3,8 @@
 // delivery.
 //
 // The org host decides. vt asks its POST /authorize, as its own DID, whether
-// any grant gives the owner the abilities over the vehicle, and gets back the
+// any grant gives the owner the abilities over the vehicle (or, for a webhook
+// subscribed to a tag, whether the tag's delegation does), and gets back the
 // coverage: for each ability, the times of data the owner may read. A reading
 // is the owner's to receive when its own timestamp falls inside those times,
 // which is the rule dq applies to a query.
@@ -12,6 +13,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -73,6 +75,14 @@ const codeExclusiveHold = "exclusive_hold"
 // grant does, or an error wrapping ErrUnavailable.
 type Authorizer interface {
 	Authorize(ctx context.Context, caller, vehicle string, abilities []string) (*delegation.Coverage, error)
+}
+
+// UnderAuthorizer finds what caller may do with vehicle under the one
+// delegation at uri. It answers as Authorizer does, with a *Refusal also when
+// the delegation is gone or does not cover the vehicle, whatever other grant
+// caller holds.
+type UnderAuthorizer interface {
+	AuthorizeUnder(ctx context.Context, uri, caller, vehicle string, abilities []string) (*delegation.Coverage, error)
 }
 
 // Defaults for Config. A grant answer is reused for a minute and a refusal
@@ -154,7 +164,28 @@ type failure struct{ err error }
 // which takes every one of abilities. An error means there was no answer;
 // it is never a denial.
 func (c *Checker) Check(ctx context.Context, owner, vehicle string, abilities []string, at time.Time) (Decision, error) {
-	key := cacheKey(owner, vehicle, abilities)
+	return c.check(ctx, cacheKey(owner, vehicle, abilities), abilities, at, func(ctx context.Context) (*delegation.Coverage, error) {
+		return c.authorizer.Authorize(ctx, owner, vehicle, abilities)
+	})
+}
+
+// CheckUnder is Check under the one delegation at uri: whether that delegation
+// gives owner vehicle's data timestamped at. A webhook subscribed to a tag is
+// checked with it, so that another grant owner holds over a vehicle outside
+// the tag sends it nothing. Its answers are remembered apart from Check's and
+// from another delegation's.
+func (c *Checker) CheckUnder(ctx context.Context, uri, owner, vehicle string, abilities []string, at time.Time) (Decision, error) {
+	under, ok := c.authorizer.(UnderAuthorizer)
+	if !ok {
+		return Denied, fmt.Errorf("%w: nothing here asks under one delegation", ErrUnavailable)
+	}
+	return c.check(ctx, uri+"\x00"+cacheKey(owner, vehicle, abilities), abilities, at, func(ctx context.Context) (*delegation.Coverage, error) {
+		return under.AuthorizeUnder(ctx, uri, owner, vehicle, abilities)
+	})
+}
+
+// check answers from what is remembered under key, or puts question.
+func (c *Checker) check(ctx context.Context, key string, abilities []string, at time.Time, question func(context.Context) (*delegation.Coverage, error)) (Decision, error) {
 	if v, ok := c.cache.Get(key); ok {
 		if _, failed := v.(failure); failed {
 			countCache("negative_hit")
@@ -173,7 +204,7 @@ func (c *Checker) Check(ctx context.Context, owner, vehicle string, abilities []
 	// Detached: the answer is for every check that waits on it, and is
 	// remembered whoever leaves.
 	asked := c.asks.DoChan(key, func() (any, error) {
-		return c.ask(context.WithoutCancel(ctx), key, owner, vehicle, abilities), nil
+		return c.ask(context.WithoutCancel(ctx), key, question), nil
 	})
 	select {
 	case res := <-asked:
@@ -214,11 +245,11 @@ func (c *Checker) pause(d time.Duration, err error) {
 
 // ask puts the question to the org host and remembers the *delegation.Coverage,
 // *Refusal or failure it returns.
-func (c *Checker) ask(ctx context.Context, key, owner, vehicle string, abilities []string) any {
+func (c *Checker) ask(ctx context.Context, key string, question func(context.Context) (*delegation.Coverage, error)) any {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	cov, err := c.authorizer.Authorize(ctx, owner, vehicle, abilities)
+	cov, err := question(ctx)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

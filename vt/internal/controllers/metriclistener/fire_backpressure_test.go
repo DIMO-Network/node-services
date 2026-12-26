@@ -33,7 +33,7 @@ func (f *fakeDispatcher) Enqueue(context.Context, webhookdispatcher.Job) error {
 }
 
 func fireResult(*triggerevaluator.TriggerEvaluationResult) triggerEvalFn[triggerevaluator.SignalEvaluationData] {
-	return func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+	return func(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 		return &triggerevaluator.TriggerEvaluationResult{ShouldFire: true}, nil
 	}
 }
@@ -64,7 +64,7 @@ func TestFanoutAndFire_PropagatesBackpressure(t *testing.T) {
 // (NAK/redeliver) the whole inbound message.
 func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 	m := &MetricListener{dispatcher: &fakeDispatcher{}, maxFailureCount: 100}
-	failEval := func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+	failEval := func(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 		return nil, errors.New("bad CEL condition")
 	}
 	err := fanoutAndFire(context.Background(), m, oneWebhook(), "did:dimo:veh42",
@@ -77,7 +77,7 @@ func TestFanoutAndFire_SwallowsPerWebhookEvalError(t *testing.T) {
 // returns it.
 func TestFanoutAndFire_PropagatesOrgHostOutage(t *testing.T) {
 	m := &MetricListener{dispatcher: &fakeDispatcher{}, maxFailureCount: 100}
-	limited := func(context.Context, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
+	limited := func(context.Context, string, *models.Trigger, cel.Program, bool, *triggerevaluator.SignalEvaluationData) (*triggerevaluator.TriggerEvaluationResult, error) {
 		return nil, richerrors.Error{
 			Err:         fmt.Errorf("%w: %w: org host: 503", access.ErrUnavailable, vtnats.ErrUpstream),
 			ExternalMsg: "failed to check permissions for signal trigger",
