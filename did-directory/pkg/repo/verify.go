@@ -1,11 +1,12 @@
 package repo
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/delegation"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 // Head is the current state of one record key after replaying a log.
@@ -59,8 +60,8 @@ func VerifyLog(did string, log []Committed, keys KeySchedule) (map[string]Head, 
 
 // VerifyNext checks c as the commit that follows seq and prevCID in did's log
 // (0 and "" for the first): it is did's, its seq is the next one and its prev
-// names prevCID, its signature verifies against the #dimo_org key in force at
-// its committedAt (keys, so a rotation does not invalidate what the old key
+// names prevCID, its alg and signature are those of the #dimo_org key in force
+// at its committedAt (keys, so a rotation does not invalidate what the old key
 // signed), it hashes to the CID it is served with, its record key is
 // addressable, and its operation has the shape its op says, with the record in
 // canonical form. It returns c's CID.
@@ -92,12 +93,20 @@ func VerifyNext(did string, seq int64, prevCID string, c *Committed, keys KeySch
 	}
 	var sigErr error
 	for _, didKey := range candidates {
-		pub, err := dimocrypto.DecodeDIDKey(didKey)
+		pub, err := didkey.Decode(didKey)
 		if err != nil {
 			return "", fmt.Errorf("seq %d: decode did:key: %w", c.Seq, err)
 		}
-		if sigErr = verify(&c.Commit, pub); sigErr == nil {
+		err = verify(&c.Commit, pub)
+		if err == nil {
+			sigErr = nil
 			break
+		}
+		// Around a rotation the two keys may have different algorithms. Only
+		// the key whose algorithm c names can say what is wrong with its
+		// signature, so its answer is kept over another's mismatch.
+		if sigErr == nil || errors.Is(sigErr, didkey.ErrAlgMismatch) {
+			sigErr = err
 		}
 	}
 	if sigErr != nil {

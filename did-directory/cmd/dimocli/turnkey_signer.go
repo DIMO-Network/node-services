@@ -9,9 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"golang.org/x/crypto/sha3"
@@ -28,10 +27,10 @@ type turnkeyAPI interface {
 	// CreateWalletAccount adds a secp256k1 Ethereum-format account at path
 	// (CREATE_WALLET_ACCOUNTS) and returns the address Turnkey derived for it.
 	CreateWalletAccount(ctx context.Context, org, walletID, path string) (address string, err error)
-	// SignRawPayload signs the UTF-8 payload with signWith, Turnkey hashing it
-	// with SHA-256 (SIGN_RAW_PAYLOAD), and returns r and s as hex. It returns
+	// SignRawPayload signs payload with signWith, Turnkey hashing it with
+	// SHA-256 (SIGN_RAW_PAYLOAD), and returns r and s as hex. It returns
 	// *ErrConsensusNeeded when the activity waits for approval.
-	SignRawPayload(ctx context.Context, org, signWith, payload string) (r, s string, err error)
+	SignRawPayload(ctx context.Context, org, signWith string, payload []byte) (r, s string, err error)
 }
 
 // walletAccount is one HD wallet account.
@@ -47,19 +46,37 @@ type walletAccount struct {
 type ErrConsensusNeeded struct {
 	ActivityID  string
 	Fingerprint string
+
+	// What the activity signs, which turnkeySigner adds: Message under Domain, and the
+	// Payload that Turnkey got for it. An activity that signs nothing has none of them.
+	Domain  string
+	Message []byte
+	Payload []byte
 }
 
 func (e *ErrConsensusNeeded) Error() string {
-	return fmt.Sprintf("waiting for approval: %s (activity %s)", e.Fingerprint, e.ActivityID)
+	return fmt.Sprintf("waiting for approval: %s (activity %s)", signui.Name(e.Fingerprint), signui.Name(e.ActivityID))
+}
+
+// Approval is Error for the people who approve. Turnkey shows them the payload, which is
+// hex, and so says nothing to a person. This says what it stands for, and how to see that
+// it does. The payload is in one line, to be searched for and compared as it is.
+func (e *ErrConsensusNeeded) Approval() string {
+	if e.Domain == "" {
+		return e.Error() + "\n"
+	}
+	return e.Error() + "\n" + signui.Wrap("\nTo be signed, with the purpose (context) "+signui.Name(e.Domain)+":\n"+signui.Whole(string(e.Message))) +
+		"\n\nApprove it only if this is the payload that Turnkey shows for the request:\n" + hex.EncodeToString(e.Payload) +
+		"\nIn hex: a zero byte, the length of the context, the context and then the text.\n"
 }
 
 // turnkeySigner signs with one wallet account.
 //
-// Signing mode: PAYLOAD_ENCODING_TEXT_UTF8 with HASH_FUNCTION_SHA256. The
-// operation's signing payload is JSON, so Turnkey hashes exactly the bytes
-// dimocrypto.SignOperation hashes. It is the mode accounts' signGenesisAsDimo
-// uses by default. Every signature is checked against the account's did:key,
-// so a wrong mode fails here and not at the directory.
+// Signing mode: PAYLOAD_ENCODING_HEXADECIMAL with HASH_FUNCTION_SHA256. What is
+// signed is a frame (didkey.Frame), which starts with a zero byte, so it can't
+// go as text. Turnkey hashes the bytes the hex stands for. Every signature is
+// checked against the account's did:key, so a wrong mode fails here and not at
+// the directory.
 type turnkeySigner struct {
 	api      turnkeyAPI
 	org      string
@@ -75,34 +92,45 @@ func newTurnkeySigner(api turnkeyAPI, org string, acct walletAccount) (*turnkeyS
 	return &turnkeySigner{api: api, org: org, signWith: acct.Address, didKey: k}, nil
 }
 
-func (s *turnkeySigner) DIDKey() string { return s.didKey }
+func (s *turnkeySigner) DIDKey() string    { return s.didKey }
+func (s *turnkeySigner) Algorithm() string { return didkey.AlgES256K }
 
-func (s *turnkeySigner) Sign(ctx context.Context, data []byte) (string, error) {
-	if !utf8.Valid(data) {
-		return "", errors.New("operation payload is not valid UTF-8")
+func (s *turnkeySigner) SignDomain(ctx context.Context, domain string, msg []byte) (string, error) {
+	if err := didkey.CheckDomain(domain); err != nil {
+		return "", err
 	}
-	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, string(data))
+	payload := didkey.Frame(domain, msg)
+	r, sv, err := s.api.SignRawPayload(ctx, s.org, s.signWith, payload)
+	if err != nil {
+		var cn *ErrConsensusNeeded
+		if errors.As(err, &cn) {
+			cn.Domain, cn.Message, cn.Payload = domain, msg, payload
+		}
+		return "", err
+	}
+	raw, err := joinRS(r, sv)
 	if err != nil {
 		return "", err
 	}
-	sig, err := rsToSig(r, sv)
+	// Turnkey may answer with either s, and a verifier takes only the low one.
+	if raw, err = didkey.NormalizeLowS(didkey.AlgES256K, raw); err != nil {
+		return "", err
+	}
+	sig := base64.RawURLEncoding.EncodeToString(raw)
+	pub, err := didkey.Decode(s.didKey)
 	if err != nil {
 		return "", err
 	}
-	pub, err := dimocrypto.DecodeDIDKey(s.didKey)
-	if err != nil {
-		return "", err
-	}
-	if err := pub.Verify(data, sig); err != nil {
+	if err := pub.VerifyDomain(domain, msg, sig); err != nil {
 		return "", fmt.Errorf("Turnkey signature failed verification against %s: %w", s.didKey, err)
 	}
 	return sig, nil
 }
 
-// rsToSig joins Turnkey's r and s into base64url r||s. Turnkey returns each as
-// hex without leading zero bytes, so each is left-padded to 64 hex characters,
-// as accounts' rsToSig does.
-func rsToSig(r, s string) (string, error) {
+// joinRS joins Turnkey's r and s into the 64 bytes r||s. Turnkey returns each
+// as hex without leading zero bytes, so each is left-padded to 64 hex
+// characters, as accounts' rsToSig does.
+func joinRS(r, s string) ([]byte, error) {
 	pad := func(name, v string) (string, error) {
 		if len(v) > 64 {
 			return "", fmt.Errorf("%s is longer than 32 bytes", name)
@@ -111,17 +139,17 @@ func rsToSig(r, s string) (string, error) {
 	}
 	rp, err := pad("r", r)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	sp, err := pad("s", s)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	raw, err := hex.DecodeString(rp + sp)
 	if err != nil {
-		return "", fmt.Errorf("signature is not hex: %w", err)
+		return nil, fmt.Errorf("signature is not hex: %w", err)
 	}
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	return raw, nil
 }
 
 // accountDIDKey is the did:key of a wallet account's secp256k1 public key.

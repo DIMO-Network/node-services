@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/proof"
 )
@@ -31,12 +32,12 @@ func runVerifyProof(args []string) {
 	}
 	data, err := os.ReadFile(*file)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	var p proof.Proof
 	if err := json.Unmarshal(data, &p); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: parse proof: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: parse proof: %v\n", err))
 		os.Exit(1)
 	}
 
@@ -46,21 +47,21 @@ func runVerifyProof(args []string) {
 		c := client.New(*server)
 		c.SetVerbose(isVerbose())
 		if anchors, err = proof.DirectoryAnchors(ctx, c, &p); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: anchors from the directory: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: anchors from the directory: %v\n", err))
 			os.Exit(1)
 		}
 	}
 	cov, err := proof.Verify(ctx, &p, anchors)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Proof does NOT verify: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Proof does NOT verify: %v\n", err))
 		os.Exit(1)
 	}
-	fmt.Printf("Proof verifies: %s over %s at %s\n", p.Delegation, p.Vehicle, p.At.Format("2006-01-02T15:04:05Z07:00"))
+	fmt.Print(signui.Plainf("Proof verifies: %s over %s at %s\n", p.Delegation, p.Vehicle, p.At.Format("2006-01-02T15:04:05Z07:00")))
 	fmt.Printf("Commits checked: %d, from %d org(s)\n", len(p.Commits), len(p.Keys))
 	out, err := json.MarshalIndent(cov, "", "  ")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
-	fmt.Println(string(out))
+	fmt.Println(signui.PlainLines(string(out)))
 }

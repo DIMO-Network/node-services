@@ -3,9 +3,6 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +10,9 @@ import (
 	"testing"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,16 +22,9 @@ import (
 // compressed: a genesis that would be accepted as sent is refused before the
 // handler when its Content-Encoding says it is encoded.
 func TestSubmit_RefusesEncodedBodies(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
-	op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
-		AlsoKnownAs: []string{}, Services: map[string]did.Service{}}
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	key, dk := optest.NewSigner(t)
+	op := optest.Sign(t, key, &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
+		AlsoKnownAs: []string{}, Services: map[string]did.Service{}})
 	id, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	raw, err := json.Marshal(op)
@@ -47,8 +37,8 @@ func TestSubmit_RefusesEncodedBodies(t *testing.T) {
 	require.NoError(t, w.Close())
 	require.Less(t, zipped.Len(), maxBodyBytes)
 
-	st := &countingStore{Store: store.NewMemoryStore()}
-	app := New(&config.Settings{ExportPageSize: 100}, st, zerolog.Nop())
+	st := &countingStore{Store: storetest.Memory(t)}
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}, st, zerolog.Nop())
 	send := func(method, path string, body []byte, encodings ...string) int {
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -67,7 +57,7 @@ func TestSubmit_RefusesEncodedBodies(t *testing.T) {
 	// Every route the app has but the probes, so one added later is covered.
 	tried := 0
 	for _, r := range app.GetRoutes(true) {
-		if r.Method == http.MethodHead || r.Path == "/ping" || r.Path == "/health" {
+		if r.Method == http.MethodHead || r.Path == "/ping" || r.Path == "/health" || r.Path == "/ready" {
 			continue
 		}
 		tried++

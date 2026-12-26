@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/agreement/booking"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
@@ -40,7 +41,7 @@ func runBooking(args []string) {
 	if *nowFlag != "" {
 		t, err := time.Parse(time.RFC3339, *nowFlag)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: --now: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: --now: %v\n", err))
 			os.Exit(1)
 		}
 		now = t
@@ -48,23 +49,23 @@ func runBooking(args []string) {
 
 	data, err := os.ReadFile(*file)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	var a agreement.Agreement
 	if err := json.Unmarshal(data, &a); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: parse agreement: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: parse agreement: %v\n", err))
 		os.Exit(1)
 	}
 	if err := a.Validate(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: agreement: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: agreement: %v\n", err))
 		os.Exit(1)
 	}
 
 	ctx := context.Background()
 	if *host == "" {
 		if *host, err = orgHostOf(ctx, *server, a.Assigner); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 			os.Exit(1)
 		}
 	}
@@ -74,13 +75,13 @@ func runBooking(args []string) {
 	// secp256k1 root binds it to the P-256 key signin keeps beside it.
 	token, _, priv, err := signInKeystore(ctx, *dauth, *didFlag, "signing", []string{strings.TrimRight(*host, "/")}, "read write")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: sign in as %s: %v\n", *didFlag, err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: sign in as %s: %v\n", *didFlag, err))
 		os.Exit(1)
 	}
 
 	key, err := dpop.NewKey(priv)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	c := &booking.Client{Host: strings.TrimRight(*host, "/"), Token: booking.StaticToken(token), Key: key}
@@ -88,19 +89,19 @@ func runBooking(args []string) {
 	if err != nil {
 		var refusal *booking.Error
 		if errors.As(err, &refusal) {
-			fmt.Fprintf(os.Stderr, "Error: the org host refused: %v\n", refusal)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: the org host refused: %v\n", refusal))
 		} else {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		}
 		os.Exit(1)
 	}
 	report := func(kind string, outs []booking.Outcome) {
 		for _, o := range outs {
 			if o.Op == booking.OpPending {
-				fmt.Printf("%-8s %-40s pending %s (%s)\n", kind, o.Key, o.Pending, strings.Join(o.Reasons, "; "))
+				fmt.Print(signui.Plainf("%-8s %-40s pending %s (%s)\n", kind, o.Key, o.Pending, strings.Join(o.Reasons, "; ")))
 				continue
 			}
-			fmt.Printf("%-8s %-40s %-9s %s\n", kind, o.Key, o.Op, o.URI)
+			fmt.Print(signui.Plainf("%-8s %-40s %-9s %s\n", kind, o.Key, o.Op, o.URI))
 		}
 	}
 	report("custody", res.Custody)

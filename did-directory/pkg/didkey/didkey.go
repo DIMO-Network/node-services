@@ -1,8 +1,13 @@
 // Package didkey encodes and decodes did:key identifiers and the multikey
-// publicKeyMultibase values a DID document carries, and verifies signatures
-// made by them. P-256, secp256k1, ML-DSA-65 and ML-DSA-87 are supported. It is the one place the
-// directory, the org host, dauth and any offline verifier agree on what a key
-// in a DID document is.
+// publicKeyMultibase values a DID document carries, and makes and verifies
+// signatures with them. P-256, secp256k1, ML-DSA-65 and ML-DSA-87 are
+// supported. It is the one place the directory, the org host, dauth and any
+// offline verifier agree on what a key in a DID document is.
+//
+// Signer and VerifyDomain are the did:dimo form: every signature names what it
+// is for (the Domain constants) and has one valid encoding. Verify and
+// VerifyContext are the primitive a JWS needs: unframed, and with either ECDSA
+// s accepted. Every did:dimo signature must be checked with VerifyDomain.
 package didkey
 
 import (
@@ -78,13 +83,13 @@ func FromMLDSA(pub *mldsa.PublicKey) (*PublicKey, error) {
 func (k *PublicKey) Algorithm() string {
 	switch k.codec {
 	case codecP256Pub:
-		return "ES256"
+		return AlgES256
 	case codecSecp256k1:
-		return "ES256K"
+		return AlgES256K
 	case CodecMLDSA65:
-		return "ML-DSA-65"
+		return AlgMLDSA65
 	case CodecMLDSA87:
-		return "ML-DSA-87"
+		return AlgMLDSA87
 	default:
 		panic(fmt.Sprintf("didkey: public key has unknown codec 0x%x", uint64(k.codec)))
 	}
@@ -157,13 +162,18 @@ func (k *PublicKey) Verify(data []byte, sig string) error {
 
 // VerifyContext checks a base64url signature over data.
 //
-// For ECDSA keys the signature is r || s over the SHA-256 hash of data, the
-// form SignOperation and repo commits use, and context must be empty. For
-// ML-DSA keys it is the pure (not pre-hashed) FIPS 204 signature bound to
-// context.
+// For ECDSA keys the signature is r || s over the SHA-256 hash of data itself,
+// the form of an ES256 or ES256K JWS, and context must be empty. For ML-DSA keys
+// it is the pure (not pre-hashed) FIPS 204 signature bound to context, and the
+// empty context is the form of an ML-DSA JWS (RFC 9964). Operations, sign-ins and
+// repository commits are none of these: VerifyDomain checks them.
 func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error {
 	if k.mldsa != nil {
-		return k.verifyMLDSA(data, sig, context)
+		raw, err := decodeSignature(sig, k.mldsa.Parameters().SignatureSize())
+		if err != nil {
+			return fmt.Errorf("decode signature: %w", err)
+		}
+		return k.verifyMLDSA(data, raw, context)
 	}
 	if context != "" {
 		return errors.New("context not supported for ECDSA")
@@ -172,14 +182,18 @@ func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error
 	if err != nil {
 		return fmt.Errorf("decode signature: %w", err)
 	}
-	hash := sha256.Sum256(data)
+	return k.verifyECDSA(sha256.Sum256(data), raw)
+}
 
+// verifyECDSA checks raw, r || s of 32 bytes each, over a SHA-256 hash. It
+// accepts either s; the low-S rule is CheckSignature's.
+func (k *PublicKey) verifyECDSA(hash [sha256.Size]byte, raw []byte) error {
 	switch k.codec {
 	case codecP256Pub:
 		r := new(big.Int).SetBytes(raw[:coordSize])
 		s := new(big.Int).SetBytes(raw[coordSize:])
 		if !ecdsa.Verify(k.p256, hash[:], r, s) {
-			return errors.New("invalid signature")
+			return ErrBadSignature
 		}
 		return nil
 	case codecSecp256k1:
@@ -187,10 +201,10 @@ func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error
 		if r.SetByteSlice(raw[:coordSize]) || s.SetByteSlice(raw[coordSize:]) {
 			// A component at or above the group order is never a valid
 			// signature; SetByteSlice reports that as overflow.
-			return errors.New("invalid signature")
+			return ErrBadSignature
 		}
 		if !dcrecdsa.NewSignature(&r, &s).Verify(hash[:], k.k1) {
-			return errors.New("invalid signature")
+			return ErrBadSignature
 		}
 		return nil
 	default:
@@ -198,14 +212,11 @@ func (k *PublicKey) VerifyContext(data []byte, sig string, context string) error
 	}
 }
 
-func (k *PublicKey) verifyMLDSA(data []byte, sig string, context string) error {
-	want := k.mldsa.Parameters().SignatureSize()
-	raw, err := decodeSignature(sig, want)
-	if err != nil {
-		return fmt.Errorf("decode signature: %w", err)
-	}
+// verifyMLDSA checks raw, a pure FIPS 204 signature over data bound to
+// context.
+func (k *PublicKey) verifyMLDSA(data, raw []byte, context string) error {
 	if err := mldsa.Verify(k.mldsa, data, raw, &mldsa.Options{Context: context}); err != nil {
-		return errors.New("invalid signature")
+		return ErrBadSignature
 	}
 	return nil
 }

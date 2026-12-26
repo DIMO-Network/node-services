@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -19,6 +20,8 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/repo"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/stretchr/testify/assert"
@@ -161,7 +164,7 @@ func (f *fakeKMS) Sign(_ context.Context, in *kms.SignInput, _ ...func(*kms.Opti
 	}
 }
 
-func (f *fakeKMS) GetPublicKey(_ context.Context, _ *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+func (f *fakeKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pubCalls++
@@ -173,8 +176,18 @@ func (f *fakeKMS) GetPublicKey(_ context.Context, _ *kms.GetPublicKeyInput, _ ..
 	if algs == nil {
 		algs = []kmstypes.SigningAlgorithmSpec{kmstypes.SigningAlgorithmSpecEcdsaSha256}
 	}
-	return &kms.GetPublicKeyOutput{PublicKey: der, SigningAlgorithms: algs,
+	return &kms.GetPublicKeyOutput{KeyId: in.KeyId, PublicKey: der, SigningAlgorithms: algs,
 		KeySpec: kmstypes.KeySpecEccNistP256, KeyUsage: kmstypes.KeyUsageTypeSignVerify}, nil
+}
+
+// verifyRepo checks sig, a signature over data by the org key didKey, as the
+// verifier of a commit does.
+func verifyRepo(didKey string, data []byte, sig string) error {
+	pub, err := didkey.Decode(didKey)
+	if err != nil {
+		return err
+	}
+	return pub.VerifyDomain(didkey.DomainRepo, data, sig)
 }
 
 func TestKMSSigner_RegisterCreatesKey(t *testing.T) {
@@ -234,18 +247,13 @@ func TestKMSSigner_SignVerifies(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("commit bytes")
-	sig, err := s.Sign(ctx, org, data)
+	sig, err := s.SignDomain(ctx, org, didkey.DomainRepo, data)
 	require.NoError(t, err)
 	raw, err := base64.RawURLEncoding.DecodeString(sig)
 	require.NoError(t, err)
 	assert.Len(t, raw, 64, "an r that DER encodes in 31 bytes must still pad to 32")
-	require.NoError(t, dimocrypto.VerifyWithDIDKey(didKey, data, sig))
-	assert.Error(t, dimocrypto.VerifyWithDIDKey(didKey, []byte("other"), sig))
-
-	// Same encoding as SignOperation: both are 64-byte unpadded base64url.
-	local, err := dimocrypto.SignOperation(api.key, data)
-	require.NoError(t, err)
-	assert.Len(t, sig, len(local))
+	require.NoError(t, verifyRepo(didKey, data, sig))
+	assert.Error(t, verifyRepo(didKey, []byte("other"), sig))
 }
 
 func TestKMSSigner_SignSendsDigest(t *testing.T) {
@@ -257,30 +265,61 @@ func TestKMSSigner_SignSendsDigest(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("commit bytes")
-	_, err = s.Sign(ctx, "did:dimo:org1", data)
+	_, err = s.SignDomain(ctx, "did:dimo:org1", didkey.DomainRepo, data)
 	require.NoError(t, err)
 	require.Len(t, api.signed, 1)
 	in := api.signed[0]
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(append([]byte("\x00\x10did:dimo/repo/v1"), data...))
 	assert.Equal(t, kmstypes.MessageTypeDigest, in.MessageType)
 	assert.Equal(t, kmstypes.SigningAlgorithmSpecEcdsaSha256, in.SigningAlgorithm)
 	assert.Equal(t, sum[:], in.Message)
 	assert.Equal(t, fakeKeyARN, *in.KeyId)
 }
 
-// did-directory's verifier is a plain ecdsa.Verify, so a high-S signature is
-// valid and the signer does not normalise s.
-func TestKMSSigner_HighSStillVerifies(t *testing.T) {
+// Commits signed with either backend are ones repo.Verify accepts. KMS may
+// answer with the high s of a pair, which a verifier refuses, so the signer
+// turns it into the low one.
+func TestSigners_CommitsVerify(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	const org = "did:dimo:org1"
+	sealer, err := NewEphemeralSealer()
+	require.NoError(t, err)
 	api := newFakeKMS(t)
 	api.highS = true
-	s := NewKMSSigner(st, api, "alias/dimo-org/")
-	didKey, err := s.Register(ctx, "did:dimo:org1", nil)
+	localStore, kmsStore := store.NewMemoryStore(), store.NewMemoryStore()
+	for name, s := range map[string]interface {
+		repo.Signer
+		Registrar
+	}{
+		"local": NewLocalSigner(localStore, sealer),
+		"kms":   NewKMSSigner(kmsStore, api, "alias/dimo-org/"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			didKey, err := s.Register(ctx, org, nil)
+			require.NoError(t, err)
+			for range 8 { // a local signature has the high s every other time
+				c := repo.Commit{DID: org, Seq: 1, Rev: repo.NewTID(), Op: repo.OpCreate, Collection: "network.dimo.org.tag",
+					RKey: "fleet", Record: []byte(`{"name":"Fleet"}`), CommittedAt: time.Now().UTC().Truncate(time.Microsecond)}
+				require.NoError(t, repo.Sign(ctx, s, &c))
+				assert.Equal(t, didkey.AlgES256, c.Alg)
+				require.NoError(t, repo.Verify(&c, didKey))
+			}
+		})
+	}
+	assert.Equal(t, 8, api.signCalls)
+}
+
+// An answer from KMS that isn't the org key's signature over the commit goes
+// into no log.
+func TestKMSSigner_ChecksTheAnswer(t *testing.T) {
+	ctx := context.Background()
+	api := newFakeKMS(t)
+	s := NewKMSSigner(store.NewMemoryStore(), api, "alias/dimo-org/")
+	_, err := s.Register(ctx, "did:dimo:org1", nil)
 	require.NoError(t, err)
-	sig, err := s.Sign(ctx, "did:dimo:org1", []byte("x"))
-	require.NoError(t, err)
-	require.NoError(t, dimocrypto.VerifyWithDIDKey(didKey, []byte("x"), sig))
+	api.key = newFakeKMS(t).key
+	_, err = s.SignDomain(ctx, "did:dimo:org1", didkey.DomainRepo, []byte("x"))
+	assert.ErrorIs(t, err, didkey.ErrBadSignature)
 }
 
 func TestKMSSigner_PublicKeyCached(t *testing.T) {
@@ -304,7 +343,7 @@ func TestKMSSigner_PublicKeyCached(t *testing.T) {
 
 func TestKMSSigner_UnknownOrg(t *testing.T) {
 	s := NewKMSSigner(store.NewMemoryStore(), newFakeKMS(t), "alias/dimo-org/")
-	_, err := s.Sign(context.Background(), "did:dimo:nobody", []byte("x"))
+	_, err := s.SignDomain(context.Background(), "did:dimo:nobody", didkey.DomainRepo, []byte("x"))
 	assert.True(t, store.IsNotFound(err))
 }
 
@@ -495,6 +534,28 @@ func TestKMSSigner_PublicKeyNeedsECDSASHA256(t *testing.T) {
 	assert.True(t, store.IsNotFound(err), "no row for a key that cannot sign commits")
 }
 
+// pqKMS hands out an ML-DSA-65 key.
+type pqKMS struct{ *fakeKMS }
+
+func (pqKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	return &kms.GetPublicKeyOutput{KeyId: in.KeyId, PublicKey: der, KeySpec: kmstypes.KeySpecMlDsa65, KeyUsage: kmstypes.KeyUsageTypeSignVerify,
+		SigningAlgorithms: []kmstypes.SigningAlgorithmSpec{kmstypes.SigningAlgorithmSpecMlDsaShake256}}, err
+}
+
+// This host makes P-256 org keys only, and publishes no other.
+func TestKMSSigner_KeyOfAnotherAlgorithm(t *testing.T) {
+	st := store.NewMemoryStore()
+	_, err := NewKMSSigner(st, pqKMS{newFakeKMS(t)}, "alias/dimo-org/").Register(context.Background(), "did:dimo:org1", nil)
+	assert.ErrorContains(t, err, "ML-DSA-65")
+	_, err = st.GetOrg(context.Background(), "did:dimo:org1")
+	assert.True(t, store.IsNotFound(err))
+}
+
 // deadlineKMS records the deadline each call's context carries, and blocks
 // Sign until its context ends when stall is set.
 type deadlineKMS struct {
@@ -558,7 +619,7 @@ func TestKMSSigner_EveryCallHasADeadline(t *testing.T) {
 	s := NewKMSSigner(st, api, "alias/dimo-org/")
 	_, err := s.Register(ctx, "did:dimo:org1", nil)
 	require.NoError(t, err)
-	_, err = s.Sign(ctx, "did:dimo:org1", []byte("x"))
+	_, err = s.SignDomain(ctx, "did:dimo:org1", didkey.DomainRepo, []byte("x"))
 	require.NoError(t, err)
 	_, err = NewKMSSigner(st, api, "alias/dimo-org/").PublicKey(ctx, "did:dimo:org1")
 	require.NoError(t, err)
@@ -591,7 +652,7 @@ func TestKMSSigner_StalledSignGivesUp(t *testing.T) {
 
 	api.stall = true
 	start := time.Now()
-	_, err = s.Sign(context.Background(), "did:dimo:org1", []byte("x"))
+	_, err = s.SignDomain(context.Background(), "did:dimo:org1", didkey.DomainRepo, []byte("x"))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), 2*time.Second)

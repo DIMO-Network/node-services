@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"sync"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
 // MasterKeyLen is the length of the host master key that seals org signing
@@ -97,12 +97,12 @@ type LocalSigner struct {
 	sealer *Sealer
 
 	mu   sync.RWMutex
-	keys map[string]*ecdsa.PrivateKey
+	keys map[string]didkey.Signer
 }
 
 // NewLocalSigner creates a signer over the store's sealed keys.
 func NewLocalSigner(st store.Store, sealer *Sealer) *LocalSigner {
-	return &LocalSigner{store: st, sealer: sealer, keys: map[string]*ecdsa.PrivateKey{}}
+	return &LocalSigner{store: st, sealer: sealer, keys: map[string]didkey.Signer{}}
 }
 
 // Register generates a P-256 key for org, or takes the one given, seals it and
@@ -115,9 +115,9 @@ func (s *LocalSigner) Register(ctx context.Context, org string, key *ecdsa.Priva
 			return "", fmt.Errorf("generate org key: %w", err)
 		}
 	}
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	signer, err := didkey.NewECDSASigner(key)
 	if err != nil {
-		return "", fmt.Errorf("encode org key: %w", err)
+		return "", fmt.Errorf("org key: %w", err)
 	}
 	sealed, err := s.sealer.Seal(org, key)
 	if err != nil {
@@ -127,12 +127,12 @@ func (s *LocalSigner) Register(ctx context.Context, org string, key *ecdsa.Priva
 		return "", err
 	}
 	s.mu.Lock()
-	s.keys[org] = key
+	s.keys[org] = signer
 	s.mu.Unlock()
-	return didKey, nil
+	return signer.DIDKey(), nil
 }
 
-func (s *LocalSigner) key(ctx context.Context, org string) (*ecdsa.PrivateKey, error) {
+func (s *LocalSigner) key(ctx context.Context, org string) (didkey.Signer, error) {
 	s.mu.RLock()
 	key, ok := s.keys[org]
 	s.mu.RUnlock()
@@ -143,8 +143,11 @@ func (s *LocalSigner) key(ctx context.Context, org string) (*ecdsa.PrivateKey, e
 	if err != nil {
 		return nil, err
 	}
-	key, err = s.sealer.Open(org, o.KeyEnc)
+	opened, err := s.sealer.Open(org, o.KeyEnc)
 	if err != nil {
+		return nil, fmt.Errorf("org %s: %w", org, err)
+	}
+	if key, err = didkey.NewECDSASigner(opened); err != nil {
 		return nil, fmt.Errorf("org %s: %w", org, err)
 	}
 	s.mu.Lock()
@@ -153,13 +156,13 @@ func (s *LocalSigner) key(ctx context.Context, org string) (*ecdsa.PrivateKey, e
 	return key, nil
 }
 
-// Sign implements repo.Signer.
-func (s *LocalSigner) Sign(ctx context.Context, org string, data []byte) (string, error) {
+// SignDomain implements repo.Signer.
+func (s *LocalSigner) SignDomain(ctx context.Context, org, domain string, data []byte) (string, error) {
 	key, err := s.key(ctx, org)
 	if err != nil {
 		return "", err
 	}
-	return dimocrypto.SignOperation(key, data)
+	return key.SignDomain(ctx, domain, data)
 }
 
 // PublicKey implements repo.Signer.
@@ -168,5 +171,5 @@ func (s *LocalSigner) PublicKey(ctx context.Context, org string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return dimocrypto.EncodeDIDKey(&key.PublicKey)
+	return key.DIDKey(), nil
 }

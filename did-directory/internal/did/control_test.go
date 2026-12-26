@@ -31,47 +31,47 @@ func controlledGenesis(t *testing.T) *Operation {
 		Services:          map[string]Service{},
 		ControlCommitment: ptr(testCommitment(t, "did:dimo:avis", 0)),
 	}
-	op.Sig = signOperation(t, key, op)
+	sign(t, key, op)
 	return op
 }
 
 func TestValidateCreate_ControlledWithoutVerificationMethods(t *testing.T) {
-	assert.NoError(t, ValidateCreate(controlledGenesis(t)))
+	assert.NoError(t, ValidateCreate(controlledGenesis(t), NetworkProd))
 }
 
 func TestValidateCreate_ControlledRejectsVerificationMethods(t *testing.T) {
 	op := controlledGenesis(t)
 	_, vk := generateTestKey(t)
 	op.VerificationMethods = map[string]string{"signing": vk}
-	assert.ErrorContains(t, ValidateCreate(op), "must not have verification methods")
+	assert.ErrorContains(t, ValidateCreate(op, NetworkProd), "must not have verification methods")
 }
 
 func TestValidateCreate_UncontrolledRequiresVerificationMethod(t *testing.T) {
 	op := controlledGenesis(t)
 	op.ControlCommitment = nil
-	assert.ErrorContains(t, ValidateCreate(op), "verification method")
+	assert.ErrorContains(t, ValidateCreate(op, NetworkProd), "verification method")
 }
 
 func TestValidateCreate_RejectsBadCommitment(t *testing.T) {
 	op := controlledGenesis(t)
 	op.ControlCommitment = ptr("did:dimo:avis")
-	assert.ErrorContains(t, ValidateCreate(op), "controlCommitment")
+	assert.ErrorContains(t, ValidateCreate(op, NetworkProd), "controlCommitment")
 }
 
 func TestValidateCreate_RejectsTransferFields(t *testing.T) {
 	op := controlledGenesis(t)
 	op.EffectiveAt = ptr(time.Now().UTC().Format(time.RFC3339))
-	assert.ErrorContains(t, ValidateCreate(op), "effectiveAt")
+	assert.ErrorContains(t, ValidateCreate(op, NetworkProd), "effectiveAt")
 }
 
 func TestValidateUpdate_UnknownType(t *testing.T) {
-	op := &Operation{Type: "bogus", Prev: ptr("cid"), Sig: "sig"}
+	op := wellSigned(&Operation{Type: "bogus", Prev: ptr("cid")})
 	assert.ErrorContains(t, ValidateUpdate(op), "unknown operation type")
 }
 
 func TestValidateUpdate_TransferRequiresFields(t *testing.T) {
 	_, k := generateTestKey(t)
-	base := Operation{Type: OpTypeTransfer, Prev: ptr("cid"), Sig: "sig", RotationKeys: []string{k}}
+	base := *wellSigned(&Operation{Type: OpTypeTransfer, Prev: ptr("cid"), RotationKeys: []string{k}})
 
 	noCommit := base
 	noCommit.EffectiveAt = ptr(time.Now().UTC().Format(time.RFC3339))
@@ -101,14 +101,13 @@ func TestValidateTransition_Transfer(t *testing.T) {
 	state := ResolveControlState("did:dimo:veh", []Operation{*head})
 	_, newKey := generateTestKey(t)
 
-	transfer := &Operation{
+	transfer := wellSigned(&Operation{
 		Type:              OpTypeTransfer,
 		RotationKeys:      []string{newKey},
 		ControlCommitment: ptr(testCommitment(t, "did:dimo:buyer", 1)),
 		EffectiveAt:       ptr(now.Format(time.RFC3339)),
 		Prev:              ptr("cid"),
-		Sig:               "sig",
-	}
+	})
 	require.NoError(t, ValidateUpdate(transfer))
 	assert.NoError(t, ValidateTransition(head, state, transfer, now))
 
@@ -124,7 +123,7 @@ func TestValidateTransition_Transfer(t *testing.T) {
 func TestValidateTransition_TransferRequiresControlledDID(t *testing.T) {
 	key, k := generateTestKey(t)
 	head := &Operation{Type: OpTypeCreate, RotationKeys: []string{k}, VerificationMethods: map[string]string{"signing": k}}
-	head.Sig = signOperation(t, key, head)
+	sign(t, key, head)
 	state := ResolveControlState("did:dimo:person", []Operation{*head})
 
 	transfer := &Operation{
@@ -286,7 +285,7 @@ func TestResolveControlState_RevokeSinceEndsTheEra(t *testing.T) {
 func TestResolveControlState_TombstoneClosesTheEra(t *testing.T) {
 	at := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
 	genesis := controlledGenesis(t)
-	tomb := Operation{Type: OpTypeTombstone, Prev: ptr("cid"), EffectiveAt: ptr(at.Format(time.RFC3339)), Sig: "sig"}
+	tomb := *wellSigned(&Operation{Type: OpTypeTombstone, Prev: ptr("cid"), EffectiveAt: ptr(at.Format(time.RFC3339))})
 
 	state := ResolveControlState("did:dimo:veh", []Operation{*genesis, tomb})
 
@@ -301,7 +300,7 @@ func TestValidateTransition_TombstoneOfControlledDIDNeedsATimestamp(t *testing.T
 	head := controlledGenesis(t)
 	state := ResolveControlState("did:dimo:veh", []Operation{*head})
 
-	bare := &Operation{Type: OpTypeTombstone, Prev: ptr("cid"), Sig: "sig"}
+	bare := wellSigned(&Operation{Type: OpTypeTombstone, Prev: ptr("cid")})
 	assert.ErrorContains(t, ValidateTransition(head, state, bare, now), "requires effectiveAt")
 
 	timed := *bare

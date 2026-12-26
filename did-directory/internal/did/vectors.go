@@ -1,33 +1,17 @@
 package did
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
-)
-
-// Fixed private keys for the golden vectors. They are test material only.
-const (
-	vectorWalletKeyHex = "1111111111111111111111111111111111111111111111111111111111111111" // secp256k1
-	vectorPhoneKeyHex  = "2222222222222222222222222222222222222222222222222222222222222222" // P-256
-	vectorCLIKeyHex    = "3333333333333333333333333333333333333333333333333333333333333333" // secp256k1
-	vectorOrgRootHex   = "4444444444444444444444444444444444444444444444444444444444444444" // secp256k1, org root
-	vectorOrgKeyHex    = "5555555555555555555555555555555555555555555555555555555555555555" // P-256, #dimo_org
-	vectorCustodyHex   = "6666666666666666666666666666666666666666666666666666666666666666" // secp256k1, car custody key
-	vectorBuyerHex     = "7777777777777777777777777777777777777777777777777777777777777777" // secp256k1, the buyer's car custody key
-	vectorRotatedHex   = "8888888888888888888888888888888888888888888888888888888888888888" // secp256k1, the custody key after revoke_since
-	vectorResaleHex    = "9999999999999999999999999999999999999999999999999999999999999999" // secp256k1, the second buyer's car custody key
-	vectorMovedHex     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // secp256k1, the car custody key a move hands custody to
 )
 
 // VectorCarSalt is the fixed 32-byte salt (bytes 0x00..0x1f, base64url, no
@@ -75,16 +59,24 @@ const (
 	vectorCarDeletedAt   = "2026-12-08T12:00:00Z"
 )
 
-// Vector is one golden DID operation with every encoding of it.
+// vectorFormat is the version of did-ops.json and control-state.json. Version 2
+// is the operation format with alg and framed signatures.
+const vectorFormat = 2
+
+// Vector is one golden DID operation with every encoding of it. PayloadHex is
+// the message (Operation.SigningBytes), FramedHex that message under
+// didkey.DomainOp, whose SHA-256 the ECDSA signature covers.
 type Vector struct {
 	Name                string            `json:"name"`
 	Unsigned            UnsignedOperation `json:"unsigned"`
 	PayloadHex          string            `json:"payloadHex"`
+	FramedHex           string            `json:"framedHex"`
 	CBORHex             string            `json:"cborHex"`
 	DID                 string            `json:"did"`
 	CID                 string            `json:"cid"`
 	SignerDIDKey        string            `json:"signerDidKey"`
 	SignerPrivateKeyHex string            `json:"signerPrivateKeyHex"`
+	Alg                 string            `json:"alg"`
 	Sig                 string            `json:"sig"`
 }
 
@@ -95,7 +87,8 @@ type VectorFile struct {
 }
 
 // GenerateVectors builds the golden vectors. Everything is deterministic
-// including the signatures: decred's ecdsa.Sign is RFC 6979 deterministic.
+// including the signatures: every signer is a secp256k1 key, which decred signs
+// with per RFC 6979.
 func GenerateVectors() (VectorFile, error) {
 	walletBytes, err := hex.DecodeString(vectorWalletKeyHex)
 	if err != nil {
@@ -180,11 +173,13 @@ func GenerateVectors() (VectorFile, error) {
 	var cases []Vector
 	cids := map[string]string{}
 	dids := map[string]string{}
-	add := func(name string, op *Operation, signer *secp256k1.PrivateKey, signerDID, signerHex string) error {
+	add := func(name string, op *Operation, key *secp256k1.PrivateKey, signerDID, signerHex string) error {
+		signer := didkey.NewSecp256k1Signer(key)
+		op.Alg = signer.Algorithm()
 		unsigned := op.ToUnsigned()
-		payload, err := json.Marshal(unsigned)
+		payload, err := op.SigningBytes()
 		if err != nil {
-			return fmt.Errorf("%s: marshal: %w", name, err)
+			return fmt.Errorf("%s: %w", name, err)
 		}
 		cbor, err := MarshalDAGCBOR(unsigned)
 		if err != nil {
@@ -203,17 +198,22 @@ func GenerateVectors() (VectorFile, error) {
 		if didStr != "" {
 			dids[name] = didStr
 		}
-		sig := signK1(signer, payload)
+		sig, err := signer.SignDomain(context.Background(), didkey.DomainOp, payload)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 		cids[name] = cid
 		cases = append(cases, Vector{
 			Name:                name,
 			Unsigned:            *unsigned,
 			PayloadHex:          hex.EncodeToString(payload),
+			FramedHex:           hex.EncodeToString(didkey.Frame(didkey.DomainOp, payload)),
 			CBORHex:             hex.EncodeToString(cbor),
 			DID:                 didStr,
 			CID:                 cid,
 			SignerDIDKey:        signerDID,
 			SignerPrivateKeyHex: signerHex,
+			Alg:                 op.Alg,
 			Sig:                 sig,
 		})
 		return nil
@@ -611,7 +611,7 @@ func GenerateVectors() (VectorFile, error) {
 	if carErr != nil {
 		return VectorFile{}, carErr
 	}
-	return VectorFile{Version: 1, Cases: cases}, nil
+	return VectorFile{Version: vectorFormat, Cases: cases}, nil
 }
 
 // ControlStateVector is one golden resolution: a car's operation log, named
@@ -663,7 +663,7 @@ func GenerateControlStateVectors() (ControlStateVectorFile, error) {
 	if !ok {
 		return ControlStateVectorFile{}, errors.New("vectors: no car genesis")
 	}
-	f := ControlStateVectorFile{Version: 1}
+	f := ControlStateVectorFile{Version: vectorFormat}
 	for _, c := range []struct {
 		name string
 		ops  []string
@@ -702,29 +702,11 @@ func GenerateControlStateVectors() (ControlStateVectorFile, error) {
 			if !ok {
 				return ControlStateVectorFile{}, fmt.Errorf("vectors: %s names unknown case %q", c.name, name)
 			}
-			u := v.Unsigned
-			log = append(log, Operation{
-				Type: u.Type, RotationKeys: u.RotationKeys, VerificationMethods: u.VerificationMethods,
-				AlsoKnownAs: u.AlsoKnownAs, Services: u.Services, ControlCommitment: u.ControlCommitment,
-				EffectiveAt: u.EffectiveAt, RevokeSince: u.RevokeSince, Prev: u.Prev, Sig: v.Sig,
-			})
+			log = append(log, *v.Unsigned.Signed(v.Alg, v.Sig))
 		}
 		f.Cases = append(f.Cases, ControlStateVector{
 			Name: c.name, DID: genesis.DID, Ops: c.ops, State: *ResolveControlState(genesis.DID, log),
 		})
 	}
 	return f, nil
-}
-
-// signK1 signs data with secp256k1 over sha256(data), returning base64url
-// (no padding) of r || s, 32 bytes each.
-func signK1(priv *secp256k1.PrivateKey, data []byte) string {
-	hash := sha256.Sum256(data)
-	sig := dcrecdsa.Sign(priv, hash[:])
-	r, s := sig.R(), sig.S()
-	rb, sb := r.Bytes(), s.Bytes()
-	out := make([]byte, 0, 64)
-	out = append(out, rb[:]...)
-	out = append(out, sb[:]...)
-	return base64.RawURLEncoding.EncodeToString(out)
 }

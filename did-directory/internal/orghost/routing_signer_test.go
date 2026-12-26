@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,9 +31,9 @@ func TestRoutingSigner(t *testing.T) {
 		pub, err := rs.PublicKey(ctx, oldOrg)
 		require.NoError(t, err)
 		assert.Equal(t, oldKey, pub)
-		sig, err := rs.Sign(ctx, oldOrg, []byte("d"))
+		sig, err := rs.SignDomain(ctx, oldOrg, didkey.DomainRepo, []byte("d"))
 		require.NoError(t, err)
-		require.NoError(t, dimocrypto.VerifyWithDIDKey(oldKey, []byte("d"), sig))
+		require.NoError(t, verifyRepo(oldKey, []byte("d"), sig))
 		assert.Zero(t, api.signCalls)
 	})
 
@@ -46,14 +46,14 @@ func TestRoutingSigner(t *testing.T) {
 		row, err := st.GetOrg(ctx, newOrg)
 		require.NoError(t, err)
 		assert.NotEmpty(t, row.KeyRef)
-		sig, err := rs.Sign(ctx, newOrg, []byte("d"))
+		sig, err := rs.SignDomain(ctx, newOrg, didkey.DomainRepo, []byte("d"))
 		require.NoError(t, err)
-		require.NoError(t, dimocrypto.VerifyWithDIDKey(newKey, []byte("d"), sig))
+		require.NoError(t, verifyRepo(newKey, []byte("d"), sig))
 		assert.Equal(t, 1, api.signCalls)
 	})
 
 	t.Run("an unknown org is not found", func(t *testing.T) {
-		_, err := rs.Sign(ctx, "did:dimo:nobody", []byte("d"))
+		_, err := rs.SignDomain(ctx, "did:dimo:nobody", didkey.DomainRepo, []byte("d"))
 		assert.True(t, store.IsNotFound(err))
 	})
 }
@@ -68,7 +68,7 @@ func TestRoutingSigner_MissingBackend(t *testing.T) {
 	require.NoError(t, err)
 
 	rs := NewRoutingSigner(st, nil, nil, local)
-	_, err = rs.Sign(ctx, "did:dimo:old", []byte("d"))
+	_, err = rs.SignDomain(ctx, "did:dimo:old", didkey.DomainRepo, []byte("d"))
 	assert.ErrorContains(t, err, "local")
 }
 

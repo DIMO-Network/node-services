@@ -72,6 +72,17 @@ func ComputeCID(op *Operation) (string, error) {
 	return mh.B58String(), nil
 }
 
+// isCID reports whether s has the form ComputeCID returns: a sha2-256 multihash
+// in base58btc.
+func isCID(s string) bool {
+	mh, err := multihash.FromB58String(s)
+	if err != nil {
+		return false
+	}
+	d, err := multihash.Decode(mh)
+	return err == nil && d.Code == multihash.SHA2_256 && d.Length == sha256.Size && mh.B58String() == s
+}
+
 // MarshalDAGCBOR encodes a value as deterministic CBOR bytes (DAG-CBOR compatible).
 // Uses canonical CBOR encoding with sorted map keys.
 func MarshalDAGCBOR(v interface{}) ([]byte, error) {
@@ -100,3 +111,7 @@ func IsValidDID(did string) bool {
 	_, err := ParseDID(did)
 	return err == nil
 }
+
+// CanExist reports whether DeriveFromGenesis can return did. No directory holds
+// any other.
+func CanExist(did string) bool { return didPattern.MatchString(did) }

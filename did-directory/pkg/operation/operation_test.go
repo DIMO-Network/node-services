@@ -1,12 +1,17 @@
 package operation_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -16,33 +21,70 @@ import (
 )
 
 func TestSign_GenesisDerivesADIDAndVerifies(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	didKey, err := didkey.Encode(&key.PublicKey)
+	p256, err := didkey.NewECDSASigner(priv)
+	require.NoError(t, err)
+	k1priv, err := secp256k1.GeneratePrivateKey()
+	require.NoError(t, err)
+	pqPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	pq, err := didkey.NewMLDSASigner(pqPriv)
 	require.NoError(t, err)
 
-	u := &operation.Unsigned{
-		Type:                operation.TypeCreate,
-		RotationKeys:        []string{didKey},
-		VerificationMethods: map[string]string{"signing": didKey},
-		Services:            map[string]operation.Service{},
+	for _, s := range []didkey.Signer{p256, didkey.NewSecp256k1Signer(k1priv), pq} {
+		t.Run(s.Algorithm(), func(t *testing.T) {
+			u := &operation.Unsigned{
+				Type:                operation.TypeCreate,
+				RotationKeys:        []string{s.DIDKey()},
+				VerificationMethods: map[string]string{"signing": s.DIDKey()},
+				Services:            map[string]operation.Service{},
+				Alg:                 "whatever the caller left here",
+			}
+			before := *u
+			op, err := operation.Sign(context.Background(), s, u)
+			require.NoError(t, err)
+			assert.Equal(t, before, *u, "the input is not changed")
+			assert.Equal(t, s.Algorithm(), op.Alg)
+			assert.Equal(t, []string{}, op.AlsoKnownAs, "never null")
+
+			id, err := operation.DID(op)
+			require.NoError(t, err)
+			assert.True(t, operation.ValidDID(id), id)
+			cid, err := operation.CID(op)
+			require.NoError(t, err)
+			assert.NotEmpty(t, cid)
+
+			m, err := json.Marshal(op.ToUnsigned())
+			require.NoError(t, err)
+			pub, err := didkey.Decode(s.DIDKey())
+			require.NoError(t, err)
+			assert.NoError(t, pub.VerifyDomain("did:dimo/op/v1", m, op.Sig), "the signature covers the unsigned operation, alg included")
+			assert.Error(t, pub.Verify(m, op.Sig), "and is not one over the bare JSON")
+
+			raw, err := json.Marshal(op)
+			require.NoError(t, err)
+			back, err := operation.Decode(raw)
+			require.NoError(t, err)
+			assert.Equal(t, op, back)
+			_, err = operation.Decode([]byte(strings.Replace(string(raw), `"alg"`, `"Alg"`, 1)))
+			assert.ErrorIs(t, err, operation.ErrUnknownField)
+		})
 	}
-	op, err := operation.Sign(key, u)
-	require.NoError(t, err)
+}
 
-	id, err := operation.DID(op)
-	require.NoError(t, err)
-	assert.True(t, operation.ValidDID(id), id)
+type brokenSigner struct{ didkey.Signer }
 
-	cid, err := operation.CID(op)
-	require.NoError(t, err)
-	assert.NotEmpty(t, cid)
+func (brokenSigner) SignDomain(context.Context, string, []byte) (string, error) {
+	return "", errors.New("the KMS is down")
+}
 
-	data, err := json.Marshal(op.ToUnsigned())
+func TestSign_ReportsTheSignersError(t *testing.T) {
+	k1, err := secp256k1.GeneratePrivateKey()
 	require.NoError(t, err)
-	pub, err := didkey.Decode(didKey)
-	require.NoError(t, err)
-	assert.NoError(t, pub.Verify(data, op.Sig), "the rotation key's signature covers the unsigned operation")
+	op, err := operation.Sign(context.Background(), brokenSigner{didkey.NewSecp256k1Signer(k1)}, &operation.Unsigned{})
+	assert.ErrorContains(t, err, "the KMS is down")
+	assert.Nil(t, op)
 }
 
 func TestAppProfile(t *testing.T) {

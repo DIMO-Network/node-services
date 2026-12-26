@@ -202,9 +202,9 @@ type Verifier struct {
 	Directory Directory
 }
 
-// Verify checks sig, a base64url r||s ECDSA signature over the SHA-256 hash of
-// data (the form the directory itself checks on operations), against the
-// verification method <did>#<fragment>. It returns nil when the signature
+// Verify checks sig, the signature of a JWS over its signing input data, against
+// the verification method <did>#<fragment>: base64url, and with no domain. A
+// sign-in is checked with VerifySignIn. It returns nil when the signature
 // verifies, ErrNoSuchKey when the document lists no such method, a
 // signature error otherwise, and wraps ErrDirectory when the document could
 // not be fetched. ErrDIDNotFound and ErrDIDUnusable come back from the
@@ -217,12 +217,50 @@ func (v *Verifier) Verify(ctx context.Context, did, fragment string, data []byte
 // VerifyMethod is Verify, and on success also returns the verification
 // method's key as a did:key.
 func (v *Verifier) VerifyMethod(ctx context.Context, did, fragment string, data []byte, sig string) (string, error) {
+	pub, err := v.method(ctx, did, fragment)
+	if err != nil {
+		return "", err
+	}
+	if err := pub.Verify(data, sig); err != nil {
+		return "", err
+	}
+	return pub.DIDKey(), nil
+}
+
+// VerifySignIn checks sig, a signature over the text of a sign-in challenge, and
+// returns the did:key of the method that made it. Its errors are Verify's.
+//
+// The signature is one under didkey.DomainSignIn, so nothing a DID's key signs
+// for another purpose, such as an operation, signs anybody in. An ES256 or
+// ES256K key may also sign the text itself, with no domain, as clients do that
+// don't frame yet. An ML-DSA key may not: no client ever signed in with one that
+// way.
+func (v *Verifier) VerifySignIn(ctx context.Context, did, fragment string, challenge []byte, sig string) (didKey string, err error) {
+	pub, err := v.method(ctx, did, fragment)
+	if err != nil {
+		return "", err
+	}
+	err = pub.VerifyDomain(didkey.DomainSignIn, challenge, sig)
+	if err != nil && !pub.IsPostQuantum() && pub.Verify(challenge, sig) == nil {
+		// Only for now: the consumers plan removes this form, once the SDK
+		// signs under the domain.
+		err = nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return pub.DIDKey(), nil
+}
+
+// method returns the key of the verification method <did>#<fragment>, as did's
+// document lists it now.
+func (v *Verifier) method(ctx context.Context, did, fragment string) (*didkey.PublicKey, error) {
 	if fragment == orgKeyFragment {
-		return "", fmt.Errorf("%w: #%s is a commit key, not a sign-in key", ErrNoSuchKey, fragment)
+		return nil, fmt.Errorf("%w: #%s is a commit key, not a sign-in key", ErrNoSuchKey, fragment)
 	}
 	methods, err := v.Directory.VerificationMethods(ctx, did)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	want := did + "#" + fragment
 	for _, vm := range methods {
@@ -231,14 +269,11 @@ func (v *Verifier) VerifyMethod(ctx context.Context, did, fragment string, data 
 		}
 		pub, err := didkey.DecodeMultibase(vm.PublicKeyMultibase)
 		if err != nil {
-			return "", fmt.Errorf("decode %s: %w", vm.ID, err)
+			return nil, fmt.Errorf("decode %s: %w", vm.ID, err)
 		}
-		if err := pub.Verify(data, sig); err != nil {
-			return "", err
-		}
-		return pub.DIDKey(), nil
+		return pub, nil
 	}
-	return "", fmt.Errorf("%w: %s", ErrNoSuchKey, want)
+	return nil, fmt.Errorf("%w: %s", ErrNoSuchKey, want)
 }
 
 // IsRotationKey reports whether didKey is one of the rotation keys of did's

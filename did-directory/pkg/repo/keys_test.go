@@ -45,8 +45,8 @@ func TestVerifyLogAcrossRotation(t *testing.T) {
 	// Commits are made at 12:00 through 12:04, and the org rotated at 12:02:30:
 	// the first three are the old key's and the last two the new key's.
 	schedule := KeySchedule{
-		{Key: didKeyOf(t, old), From: logStart.Add(-time.Hour)},
-		{Key: didKeyOf(t, rotated), From: logStart.Add(150 * time.Second)},
+		{Key: old.DIDKey(), From: logStart.Add(-time.Hour)},
+		{Key: rotated.DIDKey(), From: logStart.Add(150 * time.Second)},
 	}
 	log := signedLogKeys(t, did, old, old, old, rotated, rotated)
 
@@ -55,7 +55,7 @@ func TestVerifyLogAcrossRotation(t *testing.T) {
 
 	// Against today's key alone, the commits before the rotation fail. That is
 	// what every verifier anchored on the directory saw before key schedules.
-	_, err = VerifyLog(did, log, SingleKey(didKeyOf(t, rotated)))
+	_, err = VerifyLog(did, log, SingleKey(rotated.DIDKey()))
 	assert.ErrorContains(t, err, "seq 1:")
 
 	// The host may go on signing with the old key for a little while after
@@ -66,18 +66,18 @@ func TestVerifyLogAcrossRotation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Past KeyGrace, the old key signs nothing that verifies.
-	early := KeySchedule{schedule[0], {Key: didKeyOf(t, rotated), From: logStart.Add(-KeyGrace - time.Minute)}}
+	early := KeySchedule{schedule[0], {Key: rotated.DIDKey(), From: logStart.Add(-KeyGrace - time.Minute)}}
 	_, err = VerifyLog(did, log, early)
 	assert.ErrorContains(t, err, "seq 1:")
 
 	// A host signs from the moment the org registers on it, before the org
 	// publishes the key: the first key published covers those commits.
-	late := KeySchedule{{Key: didKeyOf(t, old), From: logStart.Add(time.Hour)}}
+	late := KeySchedule{{Key: old.DIDKey(), From: logStart.Add(time.Hour)}}
 	_, err = VerifyLog(did, signedLog(t, old, did), late)
 	require.NoError(t, err)
 
 	// A commit made where no key is in force has none to verify against.
-	withdrawn := KeySchedule{{Key: didKeyOf(t, old)}, {From: logStart.Add(-time.Hour)}}
+	withdrawn := KeySchedule{{Key: old.DIDKey()}, {From: logStart.Add(-time.Hour)}}
 	_, err = VerifyLog(did, signedLog(t, old, did), withdrawn)
 	assert.ErrorContains(t, err, "seq 1: no #dimo_org key in force")
 }

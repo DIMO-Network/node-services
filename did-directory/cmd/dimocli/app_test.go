@@ -14,6 +14,7 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/internal/handlers"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,26 +25,25 @@ import (
 // checked by the rules the directory runs.
 func realDirectory(t *testing.T) (*client.Client, store.Store) {
 	t.Helper()
-	st := store.NewMemoryStore()
-	v := handlers.NewValidator(st, 0)
+	st := storetest.Memory(t)
+	v := handlers.NewValidator(st, did.NetworkProd, 0)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveHealth(w, r, did.NetworkProd) {
+			return
+		}
 		d := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")[0]
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method {
 		case http.MethodPost:
-			var op did.Operation
-			if err := json.NewDecoder(r.Body).Decode(&op); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			acc, err := v.CheckSubmission(r.Context(), d, &op, time.Now().UTC())
+			op := readOp(t, r)
+			acc, err := v.CheckSubmission(r.Context(), d, op, time.Now().UTC(), nil)
 			if rej, ok := handlers.IsRejection(err); ok {
 				w.WriteHeader(rej.Status)
 				_ = json.NewEncoder(w).Encode(rej.Body)
 				return
 			}
 			require.NoError(t, err)
-			_, err = st.AppendAfter(r.Context(), d, acc.ExpectedHead, acc.CID, &op)
+			_, err = st.AppendAfter(r.Context(), acc.Request(d, op))
 			require.NoError(t, err)
 			_ = json.NewEncoder(w).Encode(map[string]string{"did": d, "cid": acc.CID})
 		default:
@@ -53,7 +53,11 @@ func realDirectory(t *testing.T) (*client.Client, store.Store) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(recs)
+			lines := make([]did.OpLine, len(recs))
+			for i := range recs {
+				lines[i] = recs[i].Line()
+			}
+			_ = json.NewEncoder(w).Encode(lines)
 		}
 	}))
 	t.Cleanup(srv.Close)

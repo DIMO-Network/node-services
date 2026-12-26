@@ -4,19 +4,15 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/asn1"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
-	"slices"
 	"sync"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/orghost/store"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/kmssigner"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 )
@@ -43,8 +39,7 @@ type KMSAPI interface {
 
 // KMSSigner is a repo.Signer whose org keys are P-256 keys in AWS KMS: the host
 // asks KMS to sign and never holds key material. Commits come out in the same
-// base64url r||s form LocalSigner produces, so verifiers cannot tell the two
-// apart.
+// form LocalSigner produces, so verifiers cannot tell the two apart.
 type KMSSigner struct {
 	store       store.Store
 	api         KMSAPI
@@ -55,8 +50,7 @@ type KMSSigner struct {
 	registerTimeout time.Duration
 
 	mu   sync.RWMutex
-	refs map[string]string // org DID -> key ARN
-	pubs map[string]string // org DID -> did:key
+	keys map[string]didkey.Signer // org DID -> its KMS key
 }
 
 // Deadlines on KMS calls. The request context a handler passes never expires
@@ -76,7 +70,7 @@ const (
 // register for good, and a shorter hash is a cheaper second preimage.
 func NewKMSSigner(st store.Store, api KMSAPI, aliasPrefix string) *KMSSigner {
 	return &KMSSigner{store: st, api: api, aliasPrefix: aliasPrefix, callTimeout: kmsCallTimeout, registerTimeout: kmsRegisterTimeout,
-		refs: map[string]string{}, pubs: map[string]string{}}
+		keys: map[string]didkey.Signer{}}
 }
 
 // registerStep is the context for one KMS call of a register.
@@ -112,7 +106,7 @@ func (s *KMSSigner) Register(ctx context.Context, org string, key *ecdsa.Private
 // concurrent register of the same org would have written; under any other key
 // it is ErrOrgExists.
 func (s *KMSSigner) finish(ctx context.Context, org, arn string) (string, error) {
-	didKey, err := s.fetchPublicKey(ctx, arn)
+	key, err := s.openKey(ctx, arn)
 	if err != nil {
 		return "", err
 	}
@@ -126,10 +120,9 @@ func (s *KMSSigner) finish(ctx context.Context, org, arn string) (string, error)
 		}
 	}
 	s.mu.Lock()
-	s.refs[org] = arn
-	s.pubs[org] = didKey
+	s.keys[org] = key
 	s.mu.Unlock()
-	return didKey, nil
+	return key.DIDKey(), nil
 }
 
 // ensureKey returns the ARN of org's KMS key, making it if the org's alias does
@@ -240,106 +233,66 @@ func (s *KMSSigner) alias(org string) string {
 	return s.aliasPrefix + hex.EncodeToString(sum[:])
 }
 
-func (s *KMSSigner) keyRef(ctx context.Context, org string) (string, error) {
+// openKey returns the signer of the KMS key ref, refusing any but a P-256 key that
+// signs with ECDSA_SHA_256, the one kind this host makes. Package kmssigner asks
+// KMS for a signature over the SHA-256 of the frame, puts the answer in the low-S
+// form a commit's verifier takes, and checks it against the key.
+func (s *KMSSigner) openKey(ctx context.Context, ref string) (didkey.Signer, error) {
+	call, cancel := context.WithTimeout(ctx, s.callTimeout)
+	defer cancel()
+	key, err := kmssigner.New(call, s.api, ref)
+	if err != nil {
+		return nil, err
+	}
+	if key.Algorithm() != didkey.AlgES256 {
+		return nil, fmt.Errorf("kms key %s is an %s key, not a P-256 one", ref, key.Algorithm())
+	}
+	return key, nil
+}
+
+// key returns org's signer. A key never changes, so its public half is fetched
+// from KMS once per org.
+func (s *KMSSigner) key(ctx context.Context, org string) (didkey.Signer, error) {
 	s.mu.RLock()
-	ref, ok := s.refs[org]
+	key, ok := s.keys[org]
 	s.mu.RUnlock()
 	if ok {
-		return ref, nil
+		return key, nil
 	}
 	o, err := s.store.GetOrg(ctx, org)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if o.KeyRef == "" {
-		return "", fmt.Errorf("org %s has no KMS key", org)
+		return nil, fmt.Errorf("org %s has no KMS key", org)
+	}
+	if key, err = s.openKey(ctx, o.KeyRef); err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
-	s.refs[org] = o.KeyRef
+	s.keys[org] = key
 	s.mu.Unlock()
-	return o.KeyRef, nil
+	return key, nil
 }
 
-// fetchPublicKey returns the did:key of the KMS key ref, refusing one that
-// cannot make the ECDSA P-256 SHA-256 signatures commits carry.
-func (s *KMSSigner) fetchPublicKey(ctx context.Context, ref string) (string, error) {
-	call, cancel := context.WithTimeout(ctx, s.callTimeout)
-	defer cancel()
-	out, err := s.api.GetPublicKey(call, &kms.GetPublicKeyInput{KeyId: &ref})
-	if err != nil {
-		return "", fmt.Errorf("get kms public key: %w", err)
-	}
-	if out.KeySpec != kmstypes.KeySpecEccNistP256 || out.KeyUsage != kmstypes.KeyUsageTypeSignVerify ||
-		!slices.Contains(out.SigningAlgorithms, kmstypes.SigningAlgorithmSpecEcdsaSha256) {
-		return "", fmt.Errorf("kms key %s is not a P-256 key that signs with ECDSA_SHA_256 (%s, %s, %v)", ref, out.KeySpec, out.KeyUsage, out.SigningAlgorithms)
-	}
-	parsed, err := x509.ParsePKIXPublicKey(out.PublicKey)
-	if err != nil {
-		return "", fmt.Errorf("parse kms public key: %w", err)
-	}
-	pub, ok := parsed.(*ecdsa.PublicKey)
-	if !ok {
-		return "", errors.New("kms key is not ECDSA")
-	}
-	return dimocrypto.EncodeDIDKey(pub)
-}
-
-// PublicKey implements repo.Signer. The key never changes, so it is fetched
-// from KMS once per org.
+// PublicKey implements repo.Signer.
 func (s *KMSSigner) PublicKey(ctx context.Context, org string) (string, error) {
-	s.mu.RLock()
-	didKey, ok := s.pubs[org]
-	s.mu.RUnlock()
-	if ok {
-		return didKey, nil
-	}
-	ref, err := s.keyRef(ctx, org)
+	key, err := s.key(ctx, org)
 	if err != nil {
 		return "", err
 	}
-	didKey, err = s.fetchPublicKey(ctx, ref)
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	s.pubs[org] = didKey
-	s.mu.Unlock()
-	return didKey, nil
+	return key.DIDKey(), nil
 }
 
-// Sign implements repo.Signer: KMS signs the SHA-256 of data, which is what
-// dimocrypto.SignOperation signs, and the DER result is re-encoded as
-// base64url r||s with each half left-padded to 32 bytes. KMS may return either
-// S of a pair; the verifier is a plain ecdsa.Verify, which takes both, so s is
-// not normalised.
-func (s *KMSSigner) Sign(ctx context.Context, org string, data []byte) (string, error) {
-	ref, err := s.keyRef(ctx, org)
+// SignDomain implements repo.Signer.
+func (s *KMSSigner) SignDomain(ctx context.Context, org, domain string, data []byte) (string, error) {
+	key, err := s.key(ctx, org)
 	if err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256(data)
 	call, cancel := context.WithTimeout(ctx, s.callTimeout)
 	defer cancel()
-	out, err := s.api.Sign(call, &kms.SignInput{
-		KeyId:            &ref,
-		Message:          digest[:],
-		MessageType:      kmstypes.MessageTypeDigest,
-		SigningAlgorithm: kmstypes.SigningAlgorithmSpecEcdsaSha256,
-	})
-	if err != nil {
-		return "", fmt.Errorf("kms sign: %w", err)
-	}
-	var sig struct{ R, S *big.Int }
-	if rest, err := asn1.Unmarshal(out.Signature, &sig); err != nil || len(rest) != 0 || sig.R == nil || sig.S == nil {
-		return "", errors.New("kms sign: malformed DER signature")
-	}
-	if sig.R.Sign() <= 0 || sig.S.Sign() <= 0 || sig.R.BitLen() > 256 || sig.S.BitLen() > 256 {
-		return "", errors.New("kms sign: signature component out of range")
-	}
-	raw := make([]byte, 64)
-	sig.R.FillBytes(raw[:32])
-	sig.S.FillBytes(raw[32:])
-	return base64.RawURLEncoding.EncodeToString(raw), nil
+	return key.SignDomain(call, domain, data)
 }
 
 // probeAlias names no org (it is not a DID's hash); describing it tells a
@@ -357,7 +310,7 @@ const probeAlias = "startup-probe"
 // region is the intended one. The first register is that check.
 func (s *KMSSigner) Probe(ctx context.Context, ref string) error {
 	if ref != "" {
-		if _, err := s.fetchPublicKey(ctx, ref); err != nil {
+		if _, err := s.openKey(ctx, ref); err != nil {
 			return fmt.Errorf("KMS probe: %w", err)
 		}
 		return nil

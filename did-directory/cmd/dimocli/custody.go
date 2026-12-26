@@ -9,15 +9,16 @@ import (
 	"os"
 	"strconv"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 )
 
-// custodyProofHeader is the first line of the text a custody proof signs. It
-// says what the signature is for, and, not being JSON, it can never be a DID
-// operation, which is JSON, nor dauth's sign-in text.
+// custodyProofHeader is the first line of the text a custody proof signs. The
+// signature is made under didkey.DomainCustody, so it can never stand for a DID
+// operation or a sign-in; the header tells a person what they sign.
 const custodyProofHeader = "DIMO custody acceptance v1"
 
 // custodyProofHeaderV2 heads acceptance v2, which also binds the kind of
@@ -43,10 +44,11 @@ var errNoCustodyProof = errors.New("--new-custody-key needs --new-custody-proof:
 //	To: <new controller DID>
 //	Era: <next era, decimal>
 //
-// The proof is the key's base64url r||s signature over the SHA-256 of these
-// UTF-8 bytes, the form DID operations are signed in, so a Turnkey account
-// makes one with sign_raw_payload (PAYLOAD_ENCODING_TEXT_UTF8,
-// HASH_FUNCTION_SHA256).
+// The proof is the key's signature over these UTF-8 bytes under
+// didkey.DomainCustody, the form DID operations are signed in under their own
+// domain. A Turnkey account makes one with sign_raw_payload over the hex of
+// didkey.Frame (PAYLOAD_ENCODING_HEXADECIMAL, HASH_FUNCTION_SHA256) and the
+// low-S form of the answer.
 func custodyAcceptance(car, to string, era uint64) []byte {
 	return []byte(fmt.Sprintf("%s\nCar: %s\nTo: %s\nEra: %d", custodyProofHeader, car, to, era))
 }
@@ -85,7 +87,7 @@ func verifyCustodyProof(newKey, proof, car, to string, era uint64) error {
 	if proof == "" {
 		return errNoCustodyProof
 	}
-	if err := dimocrypto.VerifyWithDIDKey(newKey, custodyAcceptance(car, to, era), proof); err != nil {
+	if err := verifyAcceptance(newKey, custodyAcceptance(car, to, era), proof); err != nil {
 		return fmt.Errorf("the custody proof does not verify against --new-custody-key for %s to %s at era %d: check the key for typos, and that the proof was made for this car, controller and era", car, to, era)
 	}
 	return nil
@@ -99,10 +101,20 @@ func verifyCustodyProofV2(newKey, proof, car, to string, era uint64, kind, commi
 	if proof == "" {
 		return errors.New("no custody proof: the new controller's acceptance v2, signed with the new custody key (dimocli custody-proof --commitment or --opening-file makes it)")
 	}
-	if err := dimocrypto.VerifyWithDIDKey(newKey, custodyAcceptanceV2(car, to, era, kind, commitment), proof); err != nil {
+	if err := verifyAcceptance(newKey, custodyAcceptanceV2(car, to, era, kind, commitment), proof); err != nil {
 		return fmt.Errorf("the custody proof does not verify as acceptance v2 against the new custody key for %s to %s at era %d, kind %s, commitment %s: check the key for typos, and that the proof was made for this car, controller, era, kind and commitment", car, to, era, kind, commitment)
 	}
 	return nil
+}
+
+// verifyAcceptance checks that proof is newKey's signature over text, an
+// acceptance of either version.
+func verifyAcceptance(newKey string, text []byte, proof string) error {
+	pub, err := didkey.Decode(newKey)
+	if err != nil {
+		return err
+	}
+	return pub.VerifyDomain(didkey.DomainCustody, text, proof)
 }
 
 // resolveController refuses a new controller of record the directory does not
@@ -149,7 +161,7 @@ func executeCustodyProof(path string, generate bool, car string, text []byte) (s
 			return "", "", err
 		}
 	}
-	proof, err := s.Sign(context.Background(), text)
+	proof, err := s.SignDomain(context.Background(), didkey.DomainCustody, text)
 	if err != nil {
 		return "", "", err
 	}
@@ -265,22 +277,24 @@ func refuseExisting(path, msg string) error {
 	return nil
 }
 
-// writeOpening writes o to path as SaveOpening does into the keystore, 0600,
-// failing if the file exists.
+// writeOpening writes o to a new file and reads it back: nobody but its holder can tell
+// who controls the car, and this is the only copy.
 func writeOpening(path string, o control.Opening) error {
 	data, err := json.MarshalIndent(o, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal opening: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err := createFile(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("write opening file: %w", err)
+	}
+	back, err := decodeOpening(path)
 	if err != nil {
-		return fmt.Errorf("write opening file: %w", err)
+		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("write opening file: %w", err)
+	if *back != o {
+		return fmt.Errorf("%s does not hold the opening that was just written to it", signui.Name(path))
 	}
-	return f.Close()
+	return nil
 }
 
 // runCustodyProof is the new controller's half of a transfer or a move: it

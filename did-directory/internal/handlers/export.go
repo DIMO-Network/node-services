@@ -1,9 +1,9 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
-	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
 	"github.com/gofiber/fiber/v2"
@@ -17,12 +17,14 @@ type ExportHandler struct {
 	pageSize int
 }
 
-// NewExportHandler creates a new ExportHandler.
+// NewExportHandler creates a new ExportHandler. A page has two lines at least: a
+// mirror asks for its last record again each time, so that one line would bring it
+// nothing new.
 func NewExportHandler(s store.Store, pageSize int, log zerolog.Logger) *ExportHandler {
 	return &ExportHandler{
 		store:    s,
 		log:      log.With().Str("handler", "export").Logger(),
-		pageSize: pageSize,
+		pageSize: max(2, pageSize),
 	}
 }
 
@@ -32,8 +34,9 @@ func NewExportHandler(s store.Store, pageSize int, log zerolog.Logger) *ExportHa
 // the request arrived.
 const SeqHeader = "X-Registry-Seq"
 
-// Handle returns operations as JSON Lines with cursor-based pagination. Each
-// line carries its seq; pass the last one back as ?after= for the next page.
+// Handle returns records as JSON Lines with cursor-based pagination: operations
+// and registry entries, in seq order (did.OpLine and did.EntryLine). Each line
+// carries its seq; pass the last one back as ?after= for the next page.
 func (h *ExportHandler) Handle(c *fiber.Ctx) error {
 	afterStr := c.Query("after", "0")
 	after, err := strconv.ParseInt(afterStr, 10, 64)
@@ -59,36 +62,30 @@ func (h *ExportHandler) Handle(c *fiber.Ctx) error {
 		})
 	}
 
-	records, err := h.store.Export(c.Context(), after, limit)
+	lines, err := h.store.Export(c.Context(), after, limit)
 	if err != nil {
-		h.log.Error().Err(err).Int64("after", after).Msg("Failed to export operations")
+		h.log.Error().Err(err).Int64("after", after).Msg("Failed to export records")
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "internal error",
 		})
 	}
 
-	// Return as JSON Lines (application/jsonl).
-	c.Set("Content-Type", "application/jsonl")
-	c.Set(SeqHeader, strconv.FormatInt(head, 10))
-
-	for _, rec := range records {
-		entry := store.ExportRecord{
-			Seq:       rec.Seq,
-			DID:       rec.DID,
-			CID:       rec.CID,
-			Operation: rec.Operation,
-			CreatedAt: rec.CreatedAt.UTC().Format(time.RFC3339Nano),
-		}
-
-		line, err := json.Marshal(entry)
+	// A line is written as encoding/json gives it, since a verifier takes no
+	// other text (did.DecodeLine). One that cannot be written fails the whole
+	// request: a reader could not see the gap that leaving it out would make.
+	var body bytes.Buffer
+	for _, l := range lines {
+		line, err := json.Marshal(l)
 		if err != nil {
-			h.log.Error().Err(err).Int64("seq", rec.Seq).Msg("Failed to marshal export record")
-			continue
+			h.log.Error().Err(err).Int64("after", after).Int64("seq", l.Seq()).Msg("Failed to marshal export record")
+			return internalError(c)
 		}
-
-		_, _ = c.Write(line)
-		_, _ = c.Write([]byte("\n"))
+		body.Write(line)
+		body.WriteByte('\n')
 	}
 
-	return nil
+	// Return as JSON Lines (application/jsonl).
+	c.Set(fiber.HeaderContentType, "application/jsonl")
+	c.Set(SeqHeader, strconv.FormatInt(head, 10))
+	return c.Send(body.Bytes())
 }

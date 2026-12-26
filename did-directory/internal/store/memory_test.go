@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -8,7 +8,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -19,17 +20,17 @@ func TestMemoryStore_AppendCopiesAliasedStrings(t *testing.T) {
 	buf := []byte("did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa")
 	aliased := unsafe.String(&buf[0], len(buf))
 
-	s := NewMemoryStore()
-	require.NoError(t, errOf(s.AppendAfter(context.Background(), aliased, "", "cid", &did.Operation{Type: did.OpTypeCreate})))
+	s := storetest.Memory(t)
+	require.NoError(t, errOf(s.AppendAfter(context.Background(), request(aliased, "", "cid", classical()))))
 
 	copy(buf, "export?after=0&limit=100xxxxxxxxx")
 
 	ok, err := s.Exists(context.Background(), "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
 	assert.True(t, ok)
-	recs, err := s.Export(context.Background(), 0, 10)
+	lines, err := s.Export(context.Background(), 1, 10)
 	require.NoError(t, err)
-	assert.Equal(t, "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", recs[0].DID)
+	assert.Equal(t, "did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", lines[0].Op.DID)
 }
 
 // MemoryStore backs local runs (DATABASE_URL unset, ALLOW_MEMORY_STORE=true), and Fiber
@@ -41,9 +42,9 @@ func TestMemoryStore_ConcurrentAppendsAreSafe(t *testing.T) {
 	const writers = 32
 	const perWriter = 25
 
-	s := NewMemoryStore()
+	s := storetest.Memory(t)
 	ctx := context.Background()
-	op := &did.Operation{Type: did.OpTypeCreate}
+	op := classical()
 
 	var wg sync.WaitGroup
 	var appended atomic.Int64
@@ -60,7 +61,7 @@ func TestMemoryStore_ConcurrentAppendsAreSafe(t *testing.T) {
 					head = fmt.Sprintf("cid-%02d-%03d", w, i-1)
 				}
 				cid := fmt.Sprintf("cid-%02d-%03d", w, i)
-				if err := errOf(s.AppendAfter(ctx, didStr, head, cid, op)); err == nil {
+				if err := errOf(s.AppendAfter(ctx, request(didStr, head, cid, op))); err == nil {
 					appended.Add(1)
 				}
 			}
@@ -94,14 +95,14 @@ func TestMemoryStore_ConcurrentAppendsAreSafe(t *testing.T) {
 	total := int64(writers * perWriter)
 	assert.Equal(t, total, appended.Load(), "every append should have succeeded")
 
-	all, err := s.Export(ctx, 0, int(total)+1)
+	all, err := s.Export(ctx, 1, int(total)+1)
 	require.NoError(t, err)
 	require.Len(t, all, int(total), "a lost update would drop records")
 
 	seen := make(map[int64]bool, len(all))
-	for _, rec := range all {
-		assert.False(t, seen[rec.Seq], "sequence %d was handed out twice", rec.Seq)
-		seen[rec.Seq] = true
+	for _, l := range all {
+		assert.False(t, seen[l.Seq()], "sequence %d was handed out twice", l.Seq())
+		seen[l.Seq()] = true
 	}
 }
 
@@ -111,17 +112,17 @@ func TestMemoryStore_ConcurrentAppendsAreSafe(t *testing.T) {
 // two rival eras and the legitimate controller can never grant again.
 func TestMemoryStore_AppendAfterIsCompareAndSwap(t *testing.T) {
 	ctx := context.Background()
-	s := NewMemoryStore()
-	op := &did.Operation{Type: did.OpTypeCreate}
+	s := storetest.Memory(t)
+	op := classical()
 
-	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op)))
-	assert.ErrorIs(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis-again", op)), ErrHeadChanged,
+	require.NoError(t, errOf(s.AppendAfter(ctx, request("did:dimo:veh", "", "genesis", op))))
+	assert.ErrorIs(t, errOf(s.AppendAfter(ctx, request("did:dimo:veh", "", "genesis-again", op))), store.ErrHeadChanged,
 		"a second genesis must not land on a non-empty log")
 
-	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-a", op)))
-	err := errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", "transfer-b", op))
-	assert.ErrorIs(t, err, ErrHeadChanged, "the second writer read a head that has moved")
-	assert.True(t, IsHeadChanged(err))
+	require.NoError(t, errOf(s.AppendAfter(ctx, request("did:dimo:veh", "genesis", "transfer-a", op))))
+	err := errOf(s.AppendAfter(ctx, request("did:dimo:veh", "genesis", "transfer-b", op)))
+	assert.ErrorIs(t, err, store.ErrHeadChanged, "the second writer read a head that has moved")
+	assert.True(t, store.IsHeadChanged(err))
 
 	log, err := s.GetLog(ctx, "did:dimo:veh")
 	require.NoError(t, err)
@@ -131,9 +132,9 @@ func TestMemoryStore_AppendAfterIsCompareAndSwap(t *testing.T) {
 // Only one of many racing writers may extend the same head.
 func TestMemoryStore_ConcurrentAppendAfterElectsOneWinner(t *testing.T) {
 	ctx := context.Background()
-	s := NewMemoryStore()
-	op := &did.Operation{Type: did.OpTypeCreate}
-	require.NoError(t, errOf(s.AppendAfter(ctx, "did:dimo:veh", "", "genesis", op)))
+	s := storetest.Memory(t)
+	op := classical()
+	require.NoError(t, errOf(s.AppendAfter(ctx, request("did:dimo:veh", "", "genesis", op))))
 
 	var wg sync.WaitGroup
 	var won atomic.Int64
@@ -141,7 +142,7 @@ func TestMemoryStore_ConcurrentAppendAfterElectsOneWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := errOf(s.AppendAfter(ctx, "did:dimo:veh", "genesis", fmt.Sprintf("rival-%02d", i), op)); err == nil {
+			if err := errOf(s.AppendAfter(ctx, request("did:dimo:veh", "genesis", fmt.Sprintf("rival-%02d", i), op))); err == nil {
 				won.Add(1)
 			}
 		}()

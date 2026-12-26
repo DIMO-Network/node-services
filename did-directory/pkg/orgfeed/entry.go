@@ -83,17 +83,17 @@ func checkRedaction(e *Entry) error {
 		return fmt.Errorf("%w: %s seq %d: %s commits are never redacted", ErrInvalid, e.DID, e.Seq, e.Collection)
 	case e.CID == "":
 		return fmt.Errorf("%w: %s seq %d: a redaction without a CID", ErrInvalid, e.DID, e.Seq)
-	case len(e.Record) != 0 || e.Sig != "" || e.RKey != "" || e.Rev != "" || e.CommittedBy != "" || len(e.ApprovedBy) != 0:
+	case len(e.Record) != 0 || e.Alg != "" || e.Sig != "" || e.RKey != "" || e.Rev != "" || e.CommittedBy != "" || len(e.ApprovedBy) != 0:
 		return fmt.Errorf("%w: %s seq %d: a redaction carrying what redaction drops", ErrInvalid, e.DID, e.Seq)
 	}
 	return nil
 }
 
 // Withheld is a private opening as a follower's Apply sees it: a tombstone of
-// its record key, with no record and no signature. An index drops any public
+// its record key, with no record, no signature and no alg. An index drops any public
 // opening it held for that vehicle, and never holds a private one.
 func Withheld(c *repo.Committed) repo.Committed {
 	w := *c
-	w.Op, w.Record, w.Sig = repo.OpTombstone, nil, ""
+	w.Op, w.Record, w.Alg, w.Sig = repo.OpTombstone, nil, "", ""
 	return w
 }

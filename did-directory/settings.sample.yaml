@@ -1,11 +1,27 @@
 PORT: 8080
 MONITORING_PORT: 8888
 DATABASE_URL: "postgres://dimo:dimo@localhost:5432/did_directory?sslmode=disable"
+# Required. "prod" on production, elsewhere a name of [a-z0-9-], at most 32. It is
+# inside every DID made here, and a genesis made for another network is refused.
+REGISTRY_NETWORK: "local"
+# Required: the root keys that sign the registry's entries, as a JSON list of
+# {"key": "did:key:z...", "fromN": 1}, here or in a file.
+REGISTRY_ROOT_KEYS: ""
+REGISTRY_ROOT_KEYS_FILE: ""
+# Required, but on a mirror: the signed registry entries of this deployment, a
+# JSON list. A registry accepts writes only while its store holds all of them, and
+# none under an empty list.
+REGISTRY_ENTRIES_FILE: ""
+# The registry's receipt key, a 32-byte seed. A registry takes one of the two, a
+# mirror neither: the CiphertextBlob of KMS GenerateDataKey in base64, or, refused on
+# "prod", a file with the seed in hex.
+RECEIPT_KEY_KMS_CIPHERTEXT: ""
+RECEIPT_KEY_SEED_FILE: ""
 LOG_LEVEL: "info"
 MAX_OPERATIONS_PER_DID: 1000
 EXPORT_PAGE_SIZE: 100
 # Per-client limits (429 + Retry-After). Empty takes the default; "0" turns a limit off.
-RATE_LIMIT_RPS: ""          # reads (GET /export, GET /:did...): 100 a second
+RATE_LIMIT_RPS: ""          # reads (GET /registry/entries, /:did...), and as many of GET /export: 100 a second
 RATE_LIMIT_BURST: ""        # 200
 WRITE_RATE_LIMIT_RPS: ""    # POST /:did: 10 a second
 WRITE_RATE_LIMIT_BURST: ""  # 20

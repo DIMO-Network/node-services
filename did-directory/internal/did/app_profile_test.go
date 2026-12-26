@@ -23,7 +23,7 @@ func appGenesis(t *testing.T, services map[string]Service) *Operation {
 		VerificationMethods: map[string]string{"signing": didKey},
 		AlsoKnownAs:         []string{}, Services: services,
 	}
-	op.Sig = signOperation(t, key, op)
+	sign(t, key, op)
 	return op
 }
 
@@ -31,7 +31,7 @@ func appGenesis(t *testing.T, services map[string]Service) *Operation {
 // operation: the checks stored history is also held to, then the app profile
 // rules, which apply only to a new operation.
 func acceptCreate(op *Operation) error {
-	if err := ValidateCreate(op); err != nil {
+	if err := ValidateCreate(op, NetworkProd); err != nil {
 		return err
 	}
 	return ValidateAppProfile(op)
@@ -94,7 +94,7 @@ func TestAppProfile_CreateRefusals(t *testing.T) {
 			assert.Error(t, acceptCreate(op))
 			// Stored history is not held to the profile rules: an operation
 			// accepted before they existed still replays.
-			assert.NoError(t, ValidateCreate(op))
+			assert.NoError(t, ValidateCreate(op, NetworkProd))
 		})
 	}
 }

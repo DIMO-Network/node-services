@@ -90,22 +90,27 @@ func OrgKey(doc *did.DIDDocument) (string, bool) {
 // registry's GET /:did/log/audit, oldest first. Every operation carries the
 // whole DID state, so the key after each is the one it names. A period starts
 // when the registry accepted the operation that changed the key; a tombstone,
-// or an operation that drops the key, starts a period with none in force.
+// or an operation that drops the key, starts a period with none in force. An
+// operation that does not decode (did.DecodeOperation) fails the whole log.
 //
 // deactivated reports that the last operation is a tombstone.
 func keySchedule(entries []json.RawMessage) (s repo.KeySchedule, deactivated bool, err error) {
 	for i, raw := range entries {
 		var e struct {
-			Operation did.Operation `json:"operation"`
-			CreatedAt time.Time     `json:"createdAt"`
+			Operation json.RawMessage `json:"operation"`
+			CreatedAt time.Time       `json:"createdAt"`
 		}
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return nil, false, fmt.Errorf("entry %d: %w", i, err)
 		}
-		deactivated = e.Operation.Type == did.OpTypeTombstone
+		op, err := did.DecodeOperation(e.Operation)
+		if err != nil {
+			return nil, false, fmt.Errorf("entry %d: %w", i, err)
+		}
+		deactivated = op.IsTombstone()
 		key := ""
-		if e.Operation.Type != did.OpTypeTombstone {
-			key = e.Operation.VerificationMethods[OrgKeyID]
+		if !deactivated {
+			key = op.VerificationMethods[OrgKeyID]
 		}
 		switch n := len(s); {
 		case n == 0 && key == "":

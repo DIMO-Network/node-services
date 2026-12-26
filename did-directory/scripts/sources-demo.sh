@@ -181,7 +181,12 @@ mkdir -p "$BIN"
 (cd "$DIN_DIR" && CGO_ENABLED=1 go build -o "$BIN/din" ./cmd/din)
 success "built into $BIN"
 
-ALLOW_MEMORY_STORE=true DATABASE_URL="" PORT="$DIRECTORY_PORT" MONITORING_PORT="$DIRECTORY_MON_PORT" LOG_LEVEL=warn \
+# Its root keys, its receipt key and the first entry of its log, gone with the demo.
+# In memory the directory applies the entry itself; on a database that is `registry apply`.
+"$BIN/did-directory" registry init --network local --dir "$DEMO_DIR/registry" >"$DEMO_DIR/registry-init.log"
+REGISTRY_NETWORK=local REGISTRY_ROOT_KEYS_FILE="$DEMO_DIR/registry/roots.json" \
+    REGISTRY_ENTRIES_FILE="$DEMO_DIR/registry/entries.json" RECEIPT_KEY_SEED_FILE="$DEMO_DIR/registry/receipt.seed" \
+    ALLOW_MEMORY_STORE=true DATABASE_URL="" PORT="$DIRECTORY_PORT" MONITORING_PORT="$DIRECTORY_MON_PORT" LOG_LEVEL=warn \
     "$BIN/did-directory" -settings /dev/null >"$DEMO_DIR/directory.log" 2>&1 &
 PIDS+=($!)
 wait_for "$DIRECTORY_URL/health" "directory" -f
@@ -310,7 +315,8 @@ expect 403 "no grant covers it"
 echo "$BODY" | show
 
 step "Flespi claiming to be someone else..."
-send "$("$DIMOCLI" event --did "$RENTAL_CO" --subject "$CAR" --producer "imei:1" --data "$(STATUS_DATA 1)")"
+# DIMO, because an event's signature takes a P-256 key, and an org's root is secp256k1.
+send "$("$DIMOCLI" event --did "$DIMO" --subject "$CAR" --producer "imei:1" --data "$(STATUS_DATA 1)")"
 expect 403 "source must be the certificate's DID"
 
 step "RentalCo revokes the grant..."

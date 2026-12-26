@@ -42,6 +42,15 @@ jobs:
       - run: go test ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+          DID_DIRECTORY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      # did-directory's real programs. A run without a database is skipped, and that ends well
+      # too, so look for the pass.
+      - run: |
+          go test -tags e2e -count=1 -v ./did-directory/e2e | tee "$RUNNER_TEMP/e2e.log"
+          grep '^--- PASS: TestPostQuantumExit' "$RUNNER_TEMP/e2e.log"
+        shell: bash
+        env:
+          DID_DIRECTORY_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
 
   race:
     runs-on: ubuntu-latest

@@ -1,9 +1,11 @@
 package control
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,6 +73,46 @@ func TestValidateFormat(t *testing.T) {
 	assert.Error(t, ValidateFormat("did:dimo:avis"))
 	assert.Error(t, ValidateFormat("sha256:not-base64!!"))
 	assert.Error(t, ValidateFormat("sha256:AAAA"))
+}
+
+// A commitment and a salt have one encoding each: exactly 50 characters for a
+// commitment, and nothing Go's decoder would forgive in either.
+func TestValidateFormatCanonical(t *testing.T) {
+	o := testOpening(t)
+	o.Salt = strings.Repeat("A", 43) // 32 zero bytes
+	c, err := Commit(o)
+	require.NoError(t, err)
+	require.Len(t, c, 50)
+	require.NoError(t, ValidateFormat(c))
+
+	zero := CommitmentPrefix + strings.Repeat("A", 43)
+	require.NoError(t, ValidateFormat(zero))
+	for name, s := range map[string]string{
+		"non-zero spare bits":       zero[:49] + "B",
+		"49 characters":             zero[:49],
+		"51 characters":             zero + "A",
+		"padding":                   zero + "=",
+		"padding, 50 characters":    zero[:49] + "=",
+		"line break":                zero[:20] + "\n" + zero[20:],
+		"line break, 50 characters": zero[:20] + "\n" + zero[21:],
+		"other prefix":              "SHA256:" + zero[len(CommitmentPrefix):],
+		"no prefix, 50 characters":  strings.Repeat("A", 50),
+		"empty":                     "",
+	} {
+		assert.ErrorIs(t, ValidateFormat(s), didkey.ErrNonCanonical, name)
+	}
+
+	for name, salt := range map[string]string{
+		"non-zero spare bits": o.Salt[:42] + "B",
+		"padding":             o.Salt + "=",
+		"line break":          o.Salt[:10] + "\r\n" + o.Salt[10:],
+	} {
+		bad := o
+		bad.Salt = salt
+		_, err := Commit(bad)
+		assert.ErrorIs(t, err, didkey.ErrNonCanonical, name)
+		assert.ErrorIs(t, Verify(c, bad), didkey.ErrNonCanonical, name)
+	}
 }
 
 func TestState_EraAt(t *testing.T) {

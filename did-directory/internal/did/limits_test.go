@@ -31,7 +31,7 @@ func junkMethods(n int) map[string]string {
 // updateOfType is a well-formed update of each type, apart from its keys.
 func updateOfType(t *testing.T, typ string) *Operation {
 	t.Helper()
-	op := &Operation{Type: typ, Prev: ptr("bafyreiprev"), Sig: "sig", AlsoKnownAs: []string{}, Services: map[string]Service{}}
+	op := wellSigned(&Operation{Type: typ, Prev: ptr("bafyreiprev"), AlsoKnownAs: []string{}, Services: map[string]Service{}})
 	switch typ {
 	case OpTypeTransfer:
 		op.ControlCommitment = ptr(testCommitment(t, "did:dimo:hertz", 1))
@@ -51,9 +51,9 @@ func updateOfType(t *testing.T, typ string) *Operation {
 // key is decoded, so an anonymous genesis cannot buy seconds of CPU.
 func TestValidateCreate_LimitsBeforeDecoding(t *testing.T) {
 	t.Run("rotation keys", func(t *testing.T) {
-		op := &Operation{Type: OpTypeCreate, RotationKeys: junkKeys(MaxRotationKeys + 1),
-			VerificationMethods: junkMethods(1), Sig: "sig"}
-		err := ValidateCreate(op)
+		op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: junkKeys(MaxRotationKeys + 1),
+			VerificationMethods: junkMethods(1)})
+		err := ValidateCreate(op, NetworkProd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "at most 5 rotation keys")
 	})
@@ -63,30 +63,30 @@ func TestValidateCreate_LimitsBeforeDecoding(t *testing.T) {
 		for i := range keys {
 			keys[i] = dk
 		}
-		err := ValidateCreate(&Operation{Type: OpTypeCreate, RotationKeys: keys, VerificationMethods: map[string]string{"signing": dk}, Sig: "sig"})
+		err := ValidateCreate(wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: keys, VerificationMethods: map[string]string{"signing": dk}}), NetworkProd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "at most 5 rotation keys")
 	})
 	t.Run("verification methods", func(t *testing.T) {
-		op := &Operation{Type: OpTypeCreate, RotationKeys: junkKeys(1),
-			VerificationMethods: junkMethods(MaxVerificationMethods + 1), Sig: "sig"}
-		err := ValidateCreate(op)
+		op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: junkKeys(1),
+			VerificationMethods: junkMethods(MaxVerificationMethods + 1)})
+		err := ValidateCreate(op, NetworkProd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "at most 32 verification methods")
 	})
 	t.Run("long rotation key", func(t *testing.T) {
 		long := "did:key:z" + strings.Repeat("2", 1_000_000)
-		op := &Operation{Type: OpTypeCreate, RotationKeys: []string{"junk", long},
-			VerificationMethods: junkMethods(1), Sig: "sig"}
-		err := ValidateCreate(op)
+		op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{"junk", long},
+			VerificationMethods: junkMethods(1)})
+		err := ValidateCreate(op, NetworkProd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), fmt.Sprintf("rotation key [1] is longer than %d bytes", MaxDIDKeyBytes))
 	})
 	t.Run("long verification method", func(t *testing.T) {
 		vms := junkMethods(1)
 		vms["signing"] = "did:key:z" + strings.Repeat("2", MaxDIDKeyBytes)
-		op := &Operation{Type: OpTypeCreate, RotationKeys: junkKeys(1), VerificationMethods: vms, Sig: "sig"}
-		err := ValidateCreate(op)
+		op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: junkKeys(1), VerificationMethods: vms})
+		err := ValidateCreate(op, NetworkProd)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), fmt.Sprintf(`verification method "signing" is longer than %d bytes`, MaxDIDKeyBytes))
 	})
@@ -102,14 +102,14 @@ func TestValidateCreate_AtTheLimits(t *testing.T) {
 	for i := range MaxVerificationMethods {
 		vms[fmt.Sprintf("vm%02d", i)] = dk
 	}
-	assert.NoError(t, ValidateCreate(&Operation{Type: OpTypeCreate, RotationKeys: keys, VerificationMethods: vms, Sig: "sig"}))
+	assert.NoError(t, ValidateCreate(wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: keys, VerificationMethods: vms}), NetworkProd))
 
 	// A key at exactly the length bound is decoded, and fails as a bad key.
 	edge := "did:key:z" + strings.Repeat("2", MaxDIDKeyBytes-len("did:key:z"))
 	require.Len(t, edge, MaxDIDKeyBytes)
-	err := ValidateCreate(&Operation{Type: OpTypeCreate, RotationKeys: []string{edge}, VerificationMethods: vms, Sig: "sig"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid rotation key [0]")
+	err := ValidateCreate(wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{edge}, VerificationMethods: vms}), NetworkProd)
+	require.ErrorIs(t, err, ErrInvalidKey)
+	assert.Contains(t, err.Error(), "rotation key [0]")
 }
 
 func TestValidateUpdate_LimitsBeforeDecoding(t *testing.T) {
@@ -150,8 +150,8 @@ func TestValidateUpdate_DecodesKeysOfStateCarryingTypes(t *testing.T) {
 				op.VerificationMethods = map[string]string{"signing": good}
 			}
 			err := ValidateUpdate(op)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "invalid rotation key [1]")
+			require.ErrorIs(t, err, ErrInvalidKey)
+			assert.Contains(t, err.Error(), "rotation key [1]")
 
 			op.RotationKeys = []string{good}
 			assert.NoError(t, ValidateUpdate(op))
@@ -162,13 +162,14 @@ func TestValidateUpdate_DecodesKeysOfStateCarryingTypes(t *testing.T) {
 	op.RotationKeys = []string{good}
 	op.VerificationMethods = map[string]string{"signing": good, "phone": "did:key:zNotAKey"}
 	err := ValidateUpdate(op)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `invalid verification method "phone"`)
+	require.ErrorIs(t, err, ErrInvalidKey)
+	assert.Contains(t, err.Error(), `verification method "phone"`)
 
-	// A tombstone carries no state: nothing after it is ever verified.
+	// A tombstone carries no state, so it has no key to decode: one is refused
+	// as state.
 	tomb := updateOfType(t, OpTypeTombstone)
 	tomb.RotationKeys = []string{"did:key:zNotAKey"}
-	assert.NoError(t, ValidateUpdate(tomb))
+	assert.ErrorIs(t, ValidateUpdate(tomb), ErrTombstoneState)
 }
 
 // R3-F2: the stored encoding of an operation is at most 64 KiB, on a genesis
@@ -176,8 +177,8 @@ func TestValidateUpdate_DecodesKeysOfStateCarryingTypes(t *testing.T) {
 func TestValidate_OperationSize(t *testing.T) {
 	_, dk := generateTestKey(t)
 	sized := func(n int) *Operation {
-		op := &Operation{Type: OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
-			AlsoKnownAs: []string{""}, Services: map[string]Service{}, Sig: strings.Repeat("s", 86)}
+		op := wellSigned(&Operation{Type: OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
+			AlsoKnownAs: []string{""}, Services: map[string]Service{}})
 		base, err := json.Marshal(op)
 		require.NoError(t, err)
 		op.AlsoKnownAs[0] = strings.Repeat("a", n-len(base))
@@ -186,8 +187,8 @@ func TestValidate_OperationSize(t *testing.T) {
 		require.Len(t, enc, n)
 		return op
 	}
-	assert.NoError(t, ValidateCreate(sized(MaxOperationBytes)))
-	err := ValidateCreate(sized(MaxOperationBytes + 1))
+	assert.NoError(t, ValidateCreate(sized(MaxOperationBytes), NetworkProd))
+	err := ValidateCreate(sized(MaxOperationBytes+1), NetworkProd)
 	require.ErrorIs(t, err, ErrOperationTooLarge)
 	assert.Contains(t, err.Error(), fmt.Sprintf("%d bytes encoded, at most %d", MaxOperationBytes+1, MaxOperationBytes))
 

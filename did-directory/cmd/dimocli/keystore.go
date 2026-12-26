@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -12,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
@@ -23,6 +24,8 @@ type KeyEntry struct {
 	Curve            string `json:"curve"`
 	PrivateKeyBase64 string `json:"privateKeyBase64"`
 	CreatedAt        string `json:"createdAt"`
+	// DIDKey is the public half of an ML-DSA key (writePQKey), empty for others.
+	DIDKey string `json:"didKey,omitempty"`
 }
 
 func keystoreDir() string {
@@ -85,12 +88,12 @@ func readKey(path string) (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	if s.key == nil {
-		return nil, fmt.Errorf("%s holds a secp256k1 key; this needs a P-256 one", path)
+		return nil, fmt.Errorf("%s holds a key of another kind (%s); this needs a P-256 one", path, s.Algorithm())
 	}
 	return s.key, nil
 }
 
-// readSigner parses the KeyEntry at path: a P-256 key, or a secp256k1 one.
+// readSigner parses the KeyEntry at path: a P-256 key, a secp256k1 one, or an ML-DSA one.
 func readSigner(path string) (*fileSigner, error) {
 	data, err := readSecretFile(path)
 	if err != nil {
@@ -107,12 +110,21 @@ func readSigner(path string) (*fileSigner, error) {
 		return nil, fmt.Errorf("decode private key base64: %w", err)
 	}
 
+	if params, ok := mldsaParams(entry.Curve); ok {
+		s, err := newSeedSigner(params, keyBytes)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if s.DIDKey() != entry.DIDKey {
+			return nil, fmt.Errorf("%s is damaged: its seed does not make the key it names", path)
+		}
+		return s, nil
+	}
 	if entry.Curve == curveSecp256k1 {
 		if len(keyBytes) != 32 {
 			return nil, fmt.Errorf("secp256k1 key in %s is not 32 bytes", path)
 		}
-		k := secp256k1.PrivKeyFromBytes(keyBytes)
-		return &fileSigner{k1: k, didKey: dimocrypto.FromSecp256k1(k.PubKey()).DIDKey()}, nil
+		return newK1FileSigner(secp256k1.PrivKeyFromBytes(keyBytes)), nil
 	}
 
 	// Try PKCS8 first.
@@ -186,4 +198,52 @@ func SaveDPoPKey(did string, key *ecdsa.PrivateKey) error {
 // LoadDPoPKey reads the key SaveDPoPKey stored.
 func LoadDPoPKey(did string) (*ecdsa.PrivateKey, error) {
 	return readKey(dpopKeyFilePath(did))
+}
+
+// mldsaParams returns the parameters of an ML-DSA algorithm that a DID can use, which is
+// also the curve its KeyEntry names.
+func mldsaParams(alg string) (params mldsa.Parameters, ok bool) {
+	switch alg {
+	case didkey.AlgMLDSA65:
+		return mldsa.MLDSA65(), true
+	case didkey.AlgMLDSA87:
+		return mldsa.MLDSA87(), true
+	default:
+		return params, false
+	}
+}
+
+func newSeedSigner(params mldsa.Parameters, seed []byte) (*fileSigner, error) {
+	key, err := mldsa.NewPrivateKey(params, seed)
+	if err != nil {
+		return nil, fmt.Errorf("not an %s seed", params) // Its own error could say more of the seed.
+	}
+	s, err := didkey.NewMLDSASigner(key)
+	if err != nil {
+		return nil, err
+	}
+	return &fileSigner{Signer: s, seed: seed}, nil
+}
+
+// writePQKey stores an ML-DSA key in a new file at path, as a KeyEntry whose
+// PrivateKeyBase64 is the 32-byte seed. It belongs to no DID yet. It reads the file back,
+// and returns the key's did:key.
+func writePQKey(path string, key *mldsa.PrivateKey) (string, error) {
+	pub, err := didkey.FromMLDSA(key.PublicKey())
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(KeyEntry{Curve: pub.Algorithm(), PrivateKeyBase64: base64.StdEncoding.EncodeToString(key.Bytes()),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339), DIDKey: pub.DIDKey()}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := createFile(path, append(data, '\n')); err != nil {
+		return "", err
+	}
+	back, err := readSigner(path)
+	if err != nil {
+		return "", err
+	}
+	return back.DIDKey(), nil
 }

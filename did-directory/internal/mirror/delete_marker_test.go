@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/mirror"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,12 +24,10 @@ func hardMarker() map[string]did.Service {
 
 // A mirror replays a car's hard tombstone and serves the same /control as the
 // central registry: hardDeleted, and hardDeletedFrom where the walk stops,
-// which for a car sold with no marker (protected) is the sale. A marker the
-// registry would refuse today, stored by one that predates the rule, replays
-// as well and reads as a plain tombstone.
+// which for a car sold with no marker (protected) is the sale.
 func TestMirrorReplaysHardTombstone(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
+	st := storetest.Memory(t)
 	c := newCentralOn(t, st)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -64,29 +64,6 @@ func TestMirrorReplaysHardTombstone(t *testing.T) {
 		EffectiveAt: ptr(now.Format(time.RFC3339)), Prev: &head,
 	}))
 
-	// A marker beside another service, which the registry refuses now, as a
-	// registry from before the rule stored it.
-	custody, preRule, head := newCar()
-	bad := sign(t, custody, &did.Operation{
-		Type: did.OpTypeTombstone,
-		Services: map[string]did.Service{
-			control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: control.DeleteModeHard},
-			"x":                     {Type: "Other", Endpoint: "y"},
-		},
-		EffectiveAt: ptr(now.Format(time.RFC3339)), Prev: &head,
-	})
-	body, err := json.Marshal(bad)
-	require.NoError(t, err)
-	resp, err := http.Post(c.srv.URL+"/"+preRule, "application/json", bytes.NewReader(body))
-	require.NoError(t, err)
-	raw, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "a new submission is refused: %s", raw)
-	cid, err := did.ComputeCID(bad)
-	require.NoError(t, err)
-	_, err = st.AppendAfter(ctx, preRule, head, cid, bad)
-	require.NoError(t, err)
-
 	mi := newMirror(t, c.srv.URL, nil)
 	mi.sync()
 	require.Nil(t, mi.m.Halted())
@@ -114,8 +91,48 @@ func TestMirrorReplaysHardTombstone(t *testing.T) {
 	require.NotNil(t, s.HardDeletedFrom, body2)
 	assert.True(t, soldAt.Equal(*s.HardDeletedFrom), body2)
 	assert.Contains(t, body2, `"hardDeletedFrom":"`+soldAt.Format(time.RFC3339)+`"`)
+}
 
-	body2, s = read(preRule)
-	assert.True(t, s.Deactivated)
-	assert.False(t, s.HardDeleted, body2)
+// A tombstone whose marker is not exact is refused by the registry, so one in
+// its export did not come through its checks. The mirror halts on it and
+// serves the car as it was.
+func TestMirrorHaltsOnAMalformedDeleteMarker(t *testing.T) {
+	ctx := context.Background()
+	st := storetest.Memory(t)
+	c := newCentralOn(t, st)
+	custody := newKey(t)
+	gen := sign(t, custody, &did.Operation{
+		Type: did.OpTypeCreate, RotationKeys: []string{custody.did},
+		AlsoKnownAs: []string{}, Services: map[string]did.Service{},
+		ControlCommitment: commitment(t, "did:dimo:owner", 0),
+	})
+	car, err := did.DeriveFromGenesis(gen)
+	require.NoError(t, err)
+	head := c.submit(car, gen)
+
+	bad := sign(t, custody, &did.Operation{
+		Type:        did.OpTypeTombstone,
+		Services:    map[string]did.Service{control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: "HARD"}},
+		EffectiveAt: ptr(time.Now().UTC().Format(time.RFC3339)), Prev: &head,
+	})
+	body, err := json.Marshal(bad)
+	require.NoError(t, err)
+	resp, err := http.Post(c.srv.URL+"/"+car, "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, "the registry refuses it: %s", raw)
+	cid, err := did.ComputeCID(bad)
+	require.NoError(t, err)
+	_, err = st.AppendAfter(ctx, store.AppendRequest{DID: car, ExpectedHead: head, CID: cid, Op: bad,
+		Class: did.SignerClassical, HeadControlled: true})
+	require.NoError(t, err)
+
+	mi := newMirror(t, c.srv.URL, nil)
+	_, err = mi.m.SyncPage(ctx)
+	var h *mirror.Halt
+	require.ErrorAs(t, err, &h)
+	assert.Equal(t, car, h.DID)
+	assert.Contains(t, h.Reason, did.ErrTombstoneState.Error())
+	assert.Equal(t, int64(2), mi.m.Applied())
 }

@@ -65,7 +65,7 @@ func fakeDauth(t *testing.T, pub *didkey.PublicKey) string {
 			var body struct{ Nonce, Signature string }
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			got, err := verifier.Verify(r.Header.Get(dpop.HeaderName), http.MethodPost, srv.URL+"/signin/token", "")
-			if err != nil || got != jkt || pub.Verify([]byte(text), body.Signature) != nil {
+			if err != nil || got != jkt || pub.VerifyDomain(didkey.DomainSignIn, []byte(text), body.Signature) != nil {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusUnauthorized)
 				return
 			}

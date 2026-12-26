@@ -23,23 +23,36 @@ import (
 // summary, so a controlled DID still reads its whole log;
 // MAX_OPERATIONS_PER_DID and did.MaxOperationBytes bound it.
 type ResolveHandler struct {
-	store store.Store
-	log   zerolog.Logger
+	log zerolog.Logger
 }
 
 // NewResolveHandler creates a new ResolveHandler.
-func NewResolveHandler(s store.Store, log zerolog.Logger) *ResolveHandler {
-	return &ResolveHandler{
-		store: s,
-		log:   log.With().Str("handler", "resolve").Logger(),
-	}
+func NewResolveHandler(log zerolog.Logger) *ResolveHandler {
+	return &ResolveHandler{log: log.With().Str("handler", "resolve").Logger()}
 }
 
-// HandleResolve returns the W3C DID Document for a given DID.
-func (h *ResolveHandler) HandleResolve(c *fiber.Ctx) error {
+// HandleResolve returns the W3C DID Document for a given DID in st.
+func (h *ResolveHandler) HandleResolve(st store.Store) fiber.Handler {
+	return func(c *fiber.Ctx) error { return h.resolve(c, st) }
+}
+
+// HandleData returns the state of a DID in st as its latest operation has it:
+// the keys, the services, the commitments (pqCommits is [] when there are none),
+// the alg that operation is signed with, and when the registry accepted it.
+func (h *ResolveHandler) HandleData(st store.Store) fiber.Handler {
+	return func(c *fiber.Ctx) error { return h.data(c, st) }
+}
+
+// HandleControl returns the control era history of a DID in st. Uncontrolled
+// DIDs return an empty era list.
+func (h *ResolveHandler) HandleControl(st store.Store) fiber.Handler {
+	return func(c *fiber.Ctx) error { return h.control(c, st) }
+}
+
+func (h *ResolveHandler) resolve(c *fiber.Ctx, st store.Store) error {
 	didParam := c.Params("did")
 
-	head, err := h.store.GetLatest(c.Context(), didParam)
+	head, err := st.GetLatest(c.Context(), didParam)
 	if store.IsNotFound(err) {
 		return notFound(c)
 	}
@@ -51,7 +64,7 @@ func (h *ResolveHandler) HandleResolve(c *fiber.Ctx) error {
 		return gone(c, didParam)
 	}
 
-	latest, state, err := h.withState(c.Context(), didParam, head)
+	latest, state, err := withState(c.Context(), st, didParam, head)
 	if err != nil {
 		h.log.Error().Err(err).Str("did", didParam).Msg("Failed to resolve DID")
 		return internalError(c)
@@ -75,11 +88,10 @@ func (h *ResolveHandler) HandleResolve(c *fiber.Ctx) error {
 	return c.JSON(doc)
 }
 
-// HandleData returns the raw PLC state data for a DID.
-func (h *ResolveHandler) HandleData(c *fiber.Ctx) error {
+func (h *ResolveHandler) data(c *fiber.Ctx, st store.Store) error {
 	didParam := c.Params("did")
 
-	head, err := h.store.GetLatest(c.Context(), didParam)
+	head, err := st.GetLatest(c.Context(), didParam)
 	if store.IsNotFound(err) {
 		return notFound(c)
 	}
@@ -91,7 +103,7 @@ func (h *ResolveHandler) HandleData(c *fiber.Ctx) error {
 		return gone(c, didParam)
 	}
 
-	latest, state, err := h.withState(c.Context(), didParam, head)
+	latest, state, err := withState(c.Context(), st, didParam, head)
 	if err != nil {
 		h.log.Error().Err(err).Str("did", didParam).Msg("Failed to get DID data")
 		return internalError(c)
@@ -101,6 +113,10 @@ func (h *ResolveHandler) HandleData(c *fiber.Ctx) error {
 		return gone(c, didParam)
 	}
 
+	pqCommits := latest.Operation.PQCommits
+	if pqCommits == nil {
+		pqCommits = []string{}
+	}
 	return c.JSON(fiber.Map{
 		"did":                 latest.DID,
 		"cid":                 latest.CID,
@@ -109,17 +125,17 @@ func (h *ResolveHandler) HandleData(c *fiber.Ctx) error {
 		"alsoKnownAs":         latest.Operation.AlsoKnownAs,
 		"services":            latest.Operation.Services,
 		"controlCommitment":   latest.Operation.ControlCommitment,
+		"pqCommits":           pqCommits,
+		"alg":                 latest.Operation.Alg,
 		"eras":                state.Eras,
-		"createdAt":           latest.CreatedAt,
+		"createdAt":           did.FormatCreatedAt(latest.CreatedAt),
 	})
 }
 
-// HandleControl returns the control era history of a DID. Uncontrolled DIDs
-// return an empty era list.
-func (h *ResolveHandler) HandleControl(c *fiber.Ctx) error {
+func (h *ResolveHandler) control(c *fiber.Ctx, st store.Store) error {
 	didParam := c.Params("did")
 
-	head, err := h.store.GetLatest(c.Context(), didParam)
+	head, err := st.GetLatest(c.Context(), didParam)
 	if store.IsNotFound(err) {
 		return notFound(c)
 	}
@@ -128,7 +144,7 @@ func (h *ResolveHandler) HandleControl(c *fiber.Ctx) error {
 		return internalError(c)
 	}
 
-	_, state, err := h.withState(c.Context(), didParam, head)
+	_, state, err := withState(c.Context(), st, didParam, head)
 	if err != nil {
 		h.log.Error().Err(err).Str("did", didParam).Msg("Failed to get DID control state")
 		return internalError(c)
@@ -143,11 +159,11 @@ func (h *ResolveHandler) HandleControl(c *fiber.Ctx) error {
 // (controlled, or a tombstone, which may close a controlled DID's last era)
 // needs the era history, which only the whole log holds; the log's own head
 // is returned with it so that the two agree.
-func (h *ResolveHandler) withState(ctx context.Context, didStr string, head *store.OperationRecord) (*store.OperationRecord, *control.State, error) {
+func withState(ctx context.Context, st store.Store, didStr string, head *store.OperationRecord) (*store.OperationRecord, *control.State, error) {
 	if !head.Operation.IsTombstone() && !head.Operation.IsControlled() {
 		return head, &control.State{DID: didStr, Eras: []control.Era{}}, nil
 	}
-	records, err := h.store.GetLog(ctx, didStr)
+	records, err := st.GetLog(ctx, didStr)
 	if err != nil {
 		return nil, nil, err
 	}

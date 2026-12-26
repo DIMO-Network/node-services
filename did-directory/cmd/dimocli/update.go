@@ -12,6 +12,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/multiformats/go-multicodec"
 )
@@ -95,6 +96,7 @@ func buildUpdate(current *did.Operation, prevCID string, opts updateOptions) (*u
 			AlsoKnownAs:         aliases,
 			Services:            services,
 			ControlCommitment:   current.ControlCommitment,
+			PQCommits:           current.PQCommits,
 			Prev:                &prevCID,
 		},
 		OrgKey: orgKey,
@@ -134,7 +136,7 @@ func runUpdate(args []string) {
 	// Get the latest CID from audit log.
 	prevCID, currentOp, err := getLatestCIDAndOp(ctx, c, *didStr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting latest state: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error getting latest state: %v\n", err))
 		os.Exit(1)
 	}
 
@@ -153,7 +155,7 @@ func runUpdate(args []string) {
 		SigningKey: *signingKey,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 
@@ -164,15 +166,15 @@ func runUpdate(args []string) {
 
 	resp, err := c.Submit(ctx, *didStr, op)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error submitting update: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error submitting update: %v\n", err))
 		os.Exit(1)
 	}
 
-	fmt.Printf("DID updated: %s\n", resp.DID)
-	fmt.Printf("CID: %s\n", resp.CID)
+	fmt.Print(signui.Plainf("DID updated: %s\n", resp.DID))
+	fmt.Print(signui.Plainf("CID: %s\n", resp.CID))
 	if plan.OrgKey != nil {
 		if err := SaveOrgKey(*didStr, plan.OrgKey); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save org key: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save org key: %v\n", err))
 		}
 		fmt.Printf("Org key stored at: %s\n", orgKeyFilePath(*didStr))
 	}
@@ -197,14 +199,19 @@ func getLatestCIDAndOp(ctx context.Context, c *client.Client, didStr string) (st
 		return "", nil, fmt.Errorf("no operations found for %s", didStr)
 	}
 
-	// Parse the last entry to get the CID and operation.
+	// Parse the last entry to get the CID and operation. The operation is
+	// decoded strictly: the next one is built from it, and would silently
+	// remove a field this dimocli does not know.
 	var entry struct {
-		CID       string        `json:"cid"`
-		Operation did.Operation `json:"operation"`
+		CID       string          `json:"cid"`
+		Operation json.RawMessage `json:"operation"`
 	}
 	if err := json.Unmarshal(entries[len(entries)-1], &entry); err != nil {
 		return "", nil, fmt.Errorf("unmarshal audit entry: %w", err)
 	}
-
-	return entry.CID, &entry.Operation, nil
+	op, err := did.DecodeOperation(entry.Operation)
+	if err != nil {
+		return "", nil, fmt.Errorf("the latest operation of %s: %w", didStr, err)
+	}
+	return entry.CID, op, nil
 }

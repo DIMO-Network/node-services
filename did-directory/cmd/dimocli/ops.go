@@ -5,7 +5,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"time"
@@ -14,42 +13,13 @@ import (
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/operation"
 )
 
-// signOp signs an unsigned operation with a keystore key and returns the signed operation.
-func signOp(key *ecdsa.PrivateKey, unsigned *did.UnsignedOperation) (*did.Operation, error) {
-	return signOpWith(context.Background(), &fileSigner{key: key}, unsigned)
-}
-
 // signOpWith signs an unsigned operation through s and returns the signed
-// operation. alsoKnownAs goes out as [] when there are none, never null: the
-// SDK's verified reads refuse null.
+// operation (see operation.Sign).
 func signOpWith(ctx context.Context, s opSigner, unsigned *did.UnsignedOperation) (*did.Operation, error) {
-	if unsigned.AlsoKnownAs == nil {
-		u := *unsigned
-		u.AlsoKnownAs = []string{}
-		unsigned = &u
-	}
-	data, err := json.Marshal(unsigned)
-	if err != nil {
-		return nil, fmt.Errorf("marshal operation: %w", err)
-	}
-	sig, err := s.Sign(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("sign operation: %w", err)
-	}
-	return &did.Operation{
-		Type:                unsigned.Type,
-		RotationKeys:        unsigned.RotationKeys,
-		VerificationMethods: unsigned.VerificationMethods,
-		AlsoKnownAs:         unsigned.AlsoKnownAs,
-		Services:            unsigned.Services,
-		ControlCommitment:   unsigned.ControlCommitment,
-		EffectiveAt:         unsigned.EffectiveAt,
-		RevokeSince:         unsigned.RevokeSince,
-		Prev:                unsigned.Prev,
-		Sig:                 sig,
-	}, nil
+	return operation.Sign(ctx, s, unsigned)
 }
 
 // newKey generates a P-256 key and its did:key encoding.

@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,32 @@ func TestProofAcrossKeyRotation(t *testing.T) {
 	dir.logs[org] = []json.RawMessage{published(t, org, "", day(1))}
 	_, err = DirectoryAnchors(ctx, dir, p)
 	assert.ErrorContains(t, err, "publishes no #dimo_org key")
+}
+
+// The operations in an audit log are decoded as the registry decodes them. A
+// second spelling of a field would otherwise decide which key the org has.
+func TestOrgKeysDecodesOperationsStrictly(t *testing.T) {
+	ctx := context.Background()
+	entry := published(t, org, "did:key:zHost", day(1))
+	dir := &auditDirectory{logs: map[string][]json.RawMessage{org: {entry}}}
+	keys, err := OrgKeys(ctx, dir, org)
+	require.NoError(t, err)
+	assert.Equal(t, repo.KeySchedule{{Key: "did:key:zHost", From: day(1)}}, keys)
+
+	for name, extra := range map[string]string{
+		"wrong case": `"VerificationMethods":{"dimo_org":"did:key:zOther"},"prev":`,
+		"twice":      `"verificationMethods":{"dimo_org":"did:key:zOther"},"prev":`,
+		"unknown":    `"later":1,"prev":`,
+	} {
+		dir.logs[org] = []json.RawMessage{entry, json.RawMessage(strings.Replace(string(entry), `"prev":`, extra, 1))}
+		_, err = OrgKeys(ctx, dir, org)
+		assert.ErrorIs(t, err, did.ErrUnknownField, name)
+		assert.ErrorContains(t, err, "entry 1", name)
+	}
+
+	dir.logs[org] = []json.RawMessage{json.RawMessage(`{"createdAt":"2026-01-01T00:00:00Z"}`)}
+	_, err = OrgKeys(ctx, dir, org)
+	assert.ErrorContains(t, err, "entry 0", "an entry with no operation")
 }
 
 // A retired key can still sign a commit dated inside its own period, and the

@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"sync/atomic"
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
@@ -35,8 +33,8 @@ type options struct {
 }
 
 // WithMirror serves the directory as a read-only mirror that m keeps in
-// sync: reads go through m.Read, writes are refused and /health reports m's
-// progress.
+// sync: m decides what reads are answered from, writes are refused, /health
+// reports m's progress and /ready says whether m answers reads.
 func WithMirror(m *mirror.Mirror) Option {
 	return func(o *options) { o.mirror = m }
 }
@@ -69,74 +67,45 @@ func New(cfg *config.Settings, st store.Store, log zerolog.Logger, opts ...Optio
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
-	// Readiness: includes the store. Logs only on a state change.
-	var ready atomic.Bool
-	ready.Store(true)
-	app.Get("/health", func(c *fiber.Ctx) error {
-		ctx, cancel := context.WithTimeout(c.UserContext(), 2*time.Second)
-		defer cancel()
-		// A saturated pool proves the database is reachable; pinging would
-		// queue behind the load and fail readiness for the wrong reason.
-		busy := false
-		if b, ok := st.(interface{ Busy() bool }); ok {
-			busy = b.Busy()
-		}
-		if !busy {
-			if err := st.Ping(ctx); err != nil {
-				if ready.Swap(false) {
-					log.Warn().Err(err).Msg("health check: store unreachable, not ready")
-				}
-				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
-					"error": "store unavailable",
-				})
-			}
-		}
-		if !ready.Swap(true) {
-			if busy {
-				log.Info().Msg("health check: pool busy, ready")
-			} else {
-				log.Info().Msg("health check: store reachable, ready")
-			}
-		}
-		out := fiber.Map{"status": "ok"}
-		if o.mirror != nil {
-			out["mode"] = "mirror"
-			out["mirror"] = o.mirror.Status()
-		}
-		// The head seq is informational: a writer compares it with the seq
-		// its submit returned. A saturated pool skips it, as it skips Ping.
-		if !busy {
-			if seq, err := st.HeadSeq(ctx); err == nil {
-				out["seq"] = seq
-			}
-		}
-		return c.JSON(out)
-	})
+	// Health includes the store and, on a registry, whether it may write. Readiness
+	// is whether to send it requests: a registry that cannot write any more still
+	// answers reads, and a mirror may refuse every read while it is healthy.
+	health := newHealth(st, cfg.RegistryNetwork, o.mirror, log)
+	app.Get("/health", health.handle)
+	app.Get("/ready", health.handleReady)
 
 	app.Use(refuseEncodedBody)
 
 	// Initialize handlers.
-	submitHandler := handlers.NewSubmitHandler(st, cfg.MaxOperationsPerDID, log)
-	resolveHandler := handlers.NewResolveHandler(st, log)
-	auditHandler := handlers.NewAuditHandler(st, log)
+	submitHandler := handlers.NewSubmitHandler(st, cfg.RegistryNetwork, cfg.MaxOperationsPerDID, log)
+	resolveHandler := handlers.NewResolveHandler(log)
+	auditHandler := handlers.NewAuditHandler(log)
+	entriesHandler := handlers.NewEntriesHandler(log)
 	exportHandler := handlers.NewExportHandler(st, cfg.ExportPageSize, log)
 
-	// A mirror's reads go through it; the central registry's are served as is.
-	read := func(h fiber.Handler) fiber.Handler { return h }
-	submit := submitHandler.Handle
+	// The central registry answers every read from its store. A mirror answers
+	// only from what it has verified, and that may be a copy made for one read.
+	read := func(route func(st store.Store) fiber.Handler) fiber.Handler { return route(st) }
+	export, submit := exportHandler.Handle, submitHandler.Handle
 	if o.mirror != nil {
-		read = o.mirror.Read
+		client := func(c *fiber.Ctx) string { return clientKey(c, cfg.TrustedProxyPrefixes) }
+		read = func(route func(st store.Store) fiber.Handler) fiber.Handler { return o.mirror.Read(client, route) }
+		export = o.mirror.Own(export)
 		submit = o.mirror.RefuseWrite
 	}
 
 	// Per-client limits on the public routes, reads and writes on separate
-	// buckets; /ping and /health stay unlimited for the probes.
+	// buckets; /ping, /health and /ready stay unlimited for the probes. The export
+	// has buckets of its own too: a mirror polls it from the address that its
+	// verified reads come from, and goes stale if it gets no answer.
 	readLimit := rateLimit(cfg.ReadLimit, cfg.TrustedProxyPrefixes)
+	exportLimit := rateLimit(cfg.ReadLimit, cfg.TrustedProxyPrefixes)
 	writeLimit := rateLimit(cfg.WriteLimit, cfg.TrustedProxyPrefixes)
 
 	// Export endpoint (must be before /:did to avoid capture). A mirror
 	// exports what it holds, so mirrors can chain.
-	app.Get("/export", readLimit, exportHandler.Handle)
+	app.Get("/export", exportLimit, export)
+	app.Get("/registry/entries", readLimit, read(entriesHandler.Handle))
 
 	// DID operations.
 	app.Post("/:did", writeLimit, submit)

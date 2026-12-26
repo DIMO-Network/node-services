@@ -278,12 +278,12 @@ func (c *turnkeyHTTPClient) CreateWalletAccount(ctx context.Context, org, wallet
 	return addrs[0], nil
 }
 
-func (c *turnkeyHTTPClient) SignRawPayload(ctx context.Context, org, signWith, payload string) (string, string, error) {
+func (c *turnkeyHTTPClient) SignRawPayload(ctx context.Context, org, signWith string, payload []byte) (string, string, error) {
 	act, err := c.submit(ctx, "/public/v1/submit/sign_raw_payload", org, "ACTIVITY_TYPE_SIGN_RAW_PAYLOAD_V2",
 		map[string]string{
 			"signWith":     signWith,
-			"payload":      payload,
-			"encoding":     "PAYLOAD_ENCODING_TEXT_UTF8",
+			"payload":      hex.EncodeToString(payload),
+			"encoding":     "PAYLOAD_ENCODING_HEXADECIMAL",
 			"hashFunction": "HASH_FUNCTION_SHA256",
 		})
 	if err != nil {

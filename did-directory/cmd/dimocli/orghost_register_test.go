@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/did"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
@@ -56,7 +57,7 @@ func newAudienceDauth(t *testing.T, pub *didkey.PublicKey) *audienceDauth {
 			var body struct{ Nonce, Signature string }
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			got, err := verifier.Verify(r.Header.Get(dpop.HeaderName), http.MethodPost, d.url+"/signin/token", "")
-			if err != nil || got != jkt || pub.Verify([]byte(text), body.Signature) != nil {
+			if err != nil || got != jkt || pub.VerifyDomain(didkey.DomainSignIn, []byte(text), body.Signature) != nil {
 				http.Error(w, `{"error":"invalid_grant"}`, http.StatusUnauthorized)
 				return
 			}
@@ -309,6 +310,7 @@ func newRecordingDirectory(t *testing.T) (*recordingDirectory, *httptest.Server)
 		defer d.mu.Unlock()
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		switch {
+		case serveHealth(w, r, did.NetworkProd):
 		case r.Method == http.MethodPost:
 			d.posts++
 			if d.posts == d.failPost {

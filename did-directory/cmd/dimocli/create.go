@@ -19,6 +19,7 @@ import (
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/dpop"
@@ -187,14 +188,23 @@ func runCreate(args []string) {
 	}
 }
 
-// executeCreate builds, signs and submits the genesis operation, then keeps
-// what the CLI has to keep: the keystore key when signer is a fileSigner
-// (a Turnkey key is never copied out of Turnkey), the control opening, and a
-// generated #dimo_org key. It returns the new DID.
+// executeCreate builds, signs and submits the genesis operation for the
+// network c's directory serves, then keeps what the CLI has to keep: the
+// keystore key when signer is a fileSigner (a Turnkey key is never copied out
+// of Turnkey), the control opening, and a generated #dimo_org key. It returns
+// the new DID.
 func executeCreate(ctx context.Context, c *client.Client, opts createOptions, signer opSigner, out io.Writer) (string, error) {
 	plan, err := buildCreate(opts, signer.DIDKey())
 	if err != nil {
 		return "", err
+	}
+	// The network is inside the DID, so a genesis is good for one registry.
+	network, err := c.Network(ctx)
+	if err != nil {
+		return "", fmt.Errorf("reading the directory's network: %w", err)
+	}
+	if network != did.NetworkProd {
+		plan.Op.Network = network
 	}
 	op, err := signOpWith(ctx, signer, plan.Op)
 	if err != nil {
@@ -211,11 +221,11 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 		return "", fmt.Errorf("submitting operation: %w", err)
 	}
 
-	fmt.Fprintf(out, "DID created: %s\n", resp.DID)
-	fmt.Fprintf(out, "CID: %s\n", resp.CID)
+	fmt.Fprint(out, signui.Plainf("DID created: %s\n", resp.DID))
+	fmt.Fprint(out, signui.Plainf("CID: %s\n", resp.CID))
 	if fsg, ok := signer.(*fileSigner); ok {
 		if err := saveSigner(derivedDID, fsg); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save key: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save key: %v\n", err))
 		}
 		fmt.Fprintf(out, "Key stored at: %s\n", keyFilePath(derivedDID))
 	} else {
@@ -224,7 +234,7 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 
 	if plan.Opening != nil {
 		if err := SaveOpening(derivedDID, *plan.Opening); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to save control opening: %v\n", err)
+			fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save control opening: %v\n", err))
 		}
 		fmt.Fprintf(out, "Controller of record: %s (era 0, not published)\n", plan.Opening.Controller)
 		fmt.Fprintf(out, "Control commitment: %s\n", *plan.Op.ControlCommitment)
@@ -235,7 +245,7 @@ func executeCreate(ctx context.Context, c *client.Client, opts createOptions, si
 		fmt.Fprintf(out, "Org commit key (#%s): %s\n", OrgKeyID, orgDIDKey)
 		if plan.OrgKey != nil {
 			if err := SaveOrgKey(derivedDID, plan.OrgKey); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to save org key: %v\n", err)
+				fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save org key: %v\n", err))
 			}
 			fmt.Fprintf(out, "Org key stored at: %s\n", orgKeyFilePath(derivedDID))
 		}
@@ -270,7 +280,7 @@ func finishRegistration(ctx context.Context, c *client.Client, dauth, org string
 		return fmt.Errorf("registering it on %s failed: %w; %s", host.Endpoint, err, finish)
 	}
 	if current.VerificationMethods[OrgKeyID] == key {
-		fmt.Fprintf(out, "Registered on %s; %s already publishes its key (#%s): %s\n", host.Endpoint, org, OrgKeyID, key)
+		fmt.Fprint(out, signui.Plainf("Registered on %s; %s already publishes its key (#%s): %s\n", host.Endpoint, org, OrgKeyID, key))
 		return nil
 	}
 	upd, err := buildUpdate(current, prevCID, updateOptions{OrgKey: key})
@@ -285,9 +295,9 @@ func finishRegistration(ctx context.Context, c *client.Client, dauth, org string
 	if err != nil {
 		return fmt.Errorf("it is registered on %s with key %s, but publishing the key failed: %w; %s", host.Endpoint, key, err, finish)
 	}
-	fmt.Fprintf(out, "Registered on %s\n", host.Endpoint)
-	fmt.Fprintf(out, "Org commit key (#%s, made by the host): %s\n", OrgKeyID, key)
-	fmt.Fprintf(out, "CID: %s\n", updated.CID)
+	fmt.Fprint(out, signui.Plainf("Registered on %s\n", host.Endpoint))
+	fmt.Fprint(out, signui.Plainf("Org commit key (#%s, made by the host): %s\n", OrgKeyID, key))
+	fmt.Fprint(out, signui.Plainf("CID: %s\n", updated.CID))
 	return nil
 }
 
@@ -319,7 +329,7 @@ func registerOnHost(ctx context.Context, dauth, host, org string, signer opSigne
 		return "", err
 	}
 	t, err := signin.SignIn(ctx, signin.Request{
-		Dauth: dauth, DID: org, Signer: signer.Sign, DPoPKey: dpopKey, KeyFragment: "signing",
+		Dauth: dauth, DID: org, Signer: signer, DPoPKey: dpopKey, KeyFragment: "signing",
 		Audience: []string{host}, Scope: identity.ScopeRead + " " + identity.ScopeApprove,
 	})
 	if err != nil {

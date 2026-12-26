@@ -15,7 +15,7 @@ func TestVerifyNext(t *testing.T) {
 	key := newKey(t)
 	const did = "did:dimo:org"
 	log := signedLog(t, key, did)
-	keys := SingleKey(didKeyOf(t, key))
+	keys := SingleKey(key.DIDKey())
 
 	var seq int64
 	var prev string

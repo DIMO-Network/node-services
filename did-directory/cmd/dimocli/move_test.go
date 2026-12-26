@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +31,7 @@ func TestMove_ResolvesSameEra(t *testing.T) {
 	_, other, err := newCommitment("did:dimo:second", 3, false)
 	require.NoError(t, err)
 	v2 := func(era uint64, kind, commitment string) string {
-		proof, err := second.Sign(context.Background(), custodyAcceptanceV2(carDID, "did:dimo:second", era, kind, commitment))
+		proof, err := second.SignDomain(context.Background(), didkey.DomainCustody, custodyAcceptanceV2(carDID, "did:dimo:second", era, kind, commitment))
 		require.NoError(t, err)
 		return proof
 	}
@@ -107,7 +108,7 @@ func TestMove_Turnkey(t *testing.T) {
 	require.NoError(t, err)
 	_, commitment, err := newCommitment("did:dimo:second", 0, false)
 	require.NoError(t, err)
-	proof, err := second.Sign(context.Background(), custodyAcceptanceV2(carDID, "did:dimo:second", 0, custodyKindMove, commitment))
+	proof, err := second.SignDomain(context.Background(), didkey.DomainCustody, custodyAcceptanceV2(carDID, "did:dimo:second", 0, custodyKindMove, commitment))
 	require.NoError(t, err)
 
 	require.NoError(t, executeMove(context.Background(), c, tkFlags(f, false),

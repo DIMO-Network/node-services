@@ -16,19 +16,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/signin"
 )
 
 // runSignin drives dauth's DID sign-in: it asks for a challenge, signs it with
-// the DID's #signing key (the same r||s signature the directory checks on
-// operations) and prints the identity token, which is what the org host and
-// dauth's /exchange take. Every request that presents the token carries a
-// proof from its DPoP key (see `dimocli dpop`). For a key in the local
-// keystore, a P-256 key is the DPoP key too. For a key in Turnkey (the
-// --turnkey flags) or a secp256k1 keystore root, the challenge is signed with
-// it and the token is bound to a P-256 key stored as <did>.dpop.json, made on
-// the first sign-in; the onboarding credential is refused.
+// the DID's #signing key (under did:dimo/signin/v1, see pkg/signin) and prints
+// the identity token, which is what the org host and dauth's /exchange take.
+// Every request that presents the token carries a proof from its DPoP key (see
+// `dimocli dpop`). For a key in the local keystore, a P-256 key is the DPoP key
+// too. For a key in Turnkey (the --turnkey flags) or a secp256k1 keystore root,
+// the challenge is signed with it and the token is bound to a P-256 key stored
+// as <did>.dpop.json, made on the first sign-in; the onboarding credential is
+// refused.
 func runSignin(args []string) {
 	fs := flag.NewFlagSet("signin", flag.ExitOnError)
 	dauth := fs.String("dauth", defaultDauth(), "dauth base URL")
@@ -60,7 +61,7 @@ func runSignin(args []string) {
 	if isVerbose() {
 		fmt.Fprintf(os.Stderr, "Signed in as %s (expires in %ds)\n", *didFlag, expiresIn)
 	}
-	fmt.Println(token)
+	fmt.Println(signui.Plain(token))
 }
 
 // executeSignin signs in as didStr. With Turnkey flags the DID's key is a
@@ -88,7 +89,7 @@ func executeSignin(ctx context.Context, dauth, didStr, key string, aud []string,
 	if err != nil {
 		return "", 0, err
 	}
-	token, expiresIn, _, err := signInBound(ctx, dauth, didStr, key, aud, scope, signer.Sign)
+	token, expiresIn, _, err := signInBound(ctx, dauth, didStr, key, aud, scope, signer)
 	return token, expiresIn, err
 }
 
@@ -107,15 +108,15 @@ func signInKeystore(ctx context.Context, dauth, didStr, key string, aud []string
 		token, expiresIn, err := signIn(dauth, didStr, local.key, key, aud, scope)
 		return token, expiresIn, local.key, err
 	}
-	return signInBound(ctx, dauth, didStr, key, aud, scope, local.Sign)
+	return signInBound(ctx, dauth, didStr, key, aud, scope, local)
 }
 
-// signInBound signs in as didStr with sign signing the challenge, and binds
+// signInBound signs in as didStr with signer signing the challenge, and binds
 // the token to the P-256 DPoP key stored as <did>.dpop.json, making and
 // storing one on the first sign-in; it returns that key with the token. Every
 // token is bound to the same key, so dimocli dpop proves any of them, as it
 // does for a keystore P-256 root.
-func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, sign func(context.Context, []byte) (string, error)) (string, int, *ecdsa.PrivateKey, error) {
+func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, scope string, signer opSigner) (string, int, *ecdsa.PrivateKey, error) {
 	dpopKey, err := LoadDPoPKey(didStr)
 	fresh := errors.Is(err, os.ErrNotExist)
 	switch {
@@ -127,7 +128,7 @@ func signInBound(ctx context.Context, dauth, didStr, key string, aud []string, s
 		return "", 0, nil, fmt.Errorf("DPoP key: %w", err)
 	}
 	t, err := signin.SignIn(ctx, signin.Request{
-		Dauth: dauth, DID: didStr, Signer: sign, DPoPKey: dpopKey, KeyFragment: key, Audience: aud, Scope: scope,
+		Dauth: dauth, DID: didStr, Signer: signer, DPoPKey: dpopKey, KeyFragment: key, Audience: aud, Scope: scope,
 	})
 	if err != nil {
 		return "", 0, nil, err

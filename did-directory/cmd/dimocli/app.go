@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/app"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
@@ -241,19 +242,13 @@ func buildAppSet(current *did.Operation, prevCID string, name *string, redirects
 		VerificationMethods: current.VerificationMethods,
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            services,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 	if err := checkAppDID(next); err != nil {
 		return nil, err
 	}
-	return &did.UnsignedOperation{
-		Type:                next.Type,
-		RotationKeys:        next.RotationKeys,
-		VerificationMethods: next.VerificationMethods,
-		AlsoKnownAs:         next.AlsoKnownAs,
-		Services:            next.Services,
-		Prev:                next.Prev,
-	}, nil
+	return next.ToUnsigned(), nil
 }
 
 // executeAppSet publishes the plc update buildAppSet makes for didStr.
@@ -278,17 +273,17 @@ func executeAppSet(ctx context.Context, c *client.Client, tk *turnkeyFlags, didS
 	if err != nil {
 		return fmt.Errorf("submitting update: %w", err)
 	}
-	fmt.Fprintf(out, "App profile updated: %s\n", resp.DID)
-	fmt.Fprintf(out, "CID: %s\n", resp.CID)
+	fmt.Fprint(out, signui.Plainf("App profile updated: %s\n", resp.DID))
+	fmt.Fprint(out, signui.Plainf("CID: %s\n", resp.CID))
 	printProfile(out, unsigned.Services)
 	return nil
 }
 
 func printProfile(out io.Writer, services map[string]did.Service) {
-	fmt.Fprintf(out, "Name (#%s): %s\n", app.ServiceID, services[app.ServiceID].Endpoint)
+	fmt.Fprint(out, signui.Plainf("Name (#%s): %s\n", app.ServiceID, services[app.ServiceID].Endpoint))
 	for n := 1; n <= app.MaxRedirectURIs; n++ {
 		if s, ok := services[app.RedirectServiceID(n)]; ok {
-			fmt.Fprintf(out, "Redirect (#%s): %s\n", app.RedirectServiceID(n), s.Endpoint)
+			fmt.Fprint(out, signui.Plainf("Redirect (#%s): %s\n", app.RedirectServiceID(n), s.Endpoint))
 		}
 	}
 }

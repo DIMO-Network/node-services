@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
-	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -154,19 +154,19 @@ func TestSubmitDeleteMarker(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, string(body))
 }
 
-// The marker rules are rules for new operations: a mirror replaying history
-// (CheckReplay) does not run them, as it does not run the app profile's, and
-// resolution reads anything they would refuse as a plain tombstone.
-func TestReplayIgnoresMarkerRules(t *testing.T) {
+// Where a marker may appear is a rule for new operations: a mirror replaying
+// history (CheckReplay) does not run it, as it does not run the app profile's.
+// What a tombstone may carry is the format's rule, and holds on replay.
+func TestMarkerRulesOnReplay(t *testing.T) {
 	ctx := context.Background()
-	st := store.NewMemoryStore()
-	v := NewValidator(st, 0)
+	st := storetest.Memory(t)
+	v := NewValidator(st, did.NetworkProd, 0)
 
-	land := func(d string, op *did.Operation, prev string) string {
+	land := func(d string, op *did.Operation) string {
 		t.Helper()
-		acc, err := v.CheckReplay(ctx, d, op, time.Now())
+		acc, err := v.CheckReplay(ctx, d, op, time.Now(), nil)
 		require.NoError(t, err)
-		_, err = st.AppendAfter(ctx, d, prev, acc.CID, op)
+		_, err = st.AppendAfter(ctx, acc.Request(d, op))
 		require.NoError(t, err)
 		return acc.CID
 	}
@@ -174,55 +174,53 @@ func TestReplayIgnoresMarkerRules(t *testing.T) {
 	// A genesis that carries the marker.
 	gk := newAppKey(t)
 	gen, gd := gk.genesis(t, deleteMarker("hard"))
-	_, err := v.CheckSubmission(ctx, gd, gen, time.Now())
+	_, err := v.CheckSubmission(ctx, gd, gen, time.Now(), nil)
 	rej, ok := IsRejection(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, http.StatusBadRequest, rej.Status)
-	land(gd, gen, "")
+	land(gd, gen)
 
+	// A tombstone's services are the exact marker or none, replayed or not.
 	for label, services := range map[string]map[string]did.Service{
-		"endpoint HARD":          deleteMarker("HARD"),
 		"beside another service": {control.DeleteServiceID: {Type: control.DeleteServiceType, Endpoint: "hard"}, "x": {Type: "Other", Endpoint: "y"}},
 		"type under another id":  {"delete": {Type: control.DeleteServiceType, Endpoint: "hard"}},
+		"endpoint HARD":          deleteMarker("HARD"),
+		"another type":           {control.DeleteServiceID: {Type: "Other", Endpoint: "hard"}},
 	} {
 		t.Run(label, func(t *testing.T) {
 			k := newAppKey(t)
 			op, d := carGenesis(t, k)
-			head := land(d, op, "")
-			ts := tombstone(k, t, head, services)
-
-			_, err := v.CheckSubmission(ctx, d, ts, time.Now())
-			rej, ok := IsRejection(err)
-			require.True(t, ok, "%v", err)
-			assert.Equal(t, http.StatusBadRequest, rej.Status)
-
-			land(d, ts, head)
-			records, err := st.GetLog(ctx, d)
-			require.NoError(t, err)
-			state := resolveControlState(d, records)
-			assert.True(t, state.Deactivated)
-			assert.False(t, state.HardDeleted, "a marker submission refuses is never hard")
+			ts := tombstone(k, t, land(d, op), services)
+			for entry, check := range map[string]func(context.Context, string, *did.Operation, time.Time, *time.Time) (*Accepted, error){
+				"submission": v.CheckSubmission, "replay": v.CheckReplay,
+			} {
+				_, err := check(ctx, d, ts, time.Now(), nil)
+				rej, ok := IsRejection(err)
+				require.True(t, ok, "%s: %v", entry, err)
+				assert.Equal(t, http.StatusBadRequest, rej.Status, entry)
+				assert.Contains(t, rej.Body["error"], did.ErrTombstoneState.Error(), entry)
+			}
 		})
 	}
 
 	t.Run("on a person's tombstone", func(t *testing.T) {
 		k := newAppKey(t)
 		op, d := k.genesis(t, map[string]did.Service{})
-		head := land(d, op, "")
+		head := land(d, op)
 		ts := tombstone(k, t, head, deleteMarker("hard"))
-		_, err := v.CheckSubmission(ctx, d, ts, time.Now())
+		_, err := v.CheckSubmission(ctx, d, ts, time.Now(), nil)
 		_, ok := IsRejection(err)
 		require.True(t, ok, "%v", err)
-		land(d, ts, head)
+		land(d, ts)
 	})
 
 	t.Run("replay still holds every other check", func(t *testing.T) {
 		k := newAppKey(t)
 		op, d := carGenesis(t, k)
-		head := land(d, op, "")
+		head := land(d, op)
 		ts := tombstone(k, t, head, deleteMarker("hard"))
 		ts.EffectiveAt = strPtr(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)) // after signing
-		_, err := v.CheckReplay(ctx, d, ts, time.Now())
+		_, err := v.CheckReplay(ctx, d, ts, time.Now(), nil)
 		_, ok := IsRejection(err)
 		assert.True(t, ok, "%v", err)
 	})
@@ -278,7 +276,7 @@ func TestSubmitPriorEraMarkerRefusedOnGenesis(t *testing.T) {
 			assert.Contains(t, string(body), "invalid create operation")
 			assert.Contains(t, string(body), control.PriorEraServiceID)
 
-			_, err = NewValidator(f.st, 0).CheckReplay(context.Background(), d, op, time.Now())
+			_, err = NewValidator(f.st, did.NetworkProd, 0).CheckReplay(context.Background(), d, op, time.Now(), nil)
 			require.NoError(t, err, "replay does not run the marker rules")
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/client"
 )
 
@@ -36,7 +37,7 @@ func runRotate(args []string) {
 	// Get the latest CID and operation.
 	prevCID, currentOp, err := getLatestCIDAndOp(ctx, c, *didStr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting latest state: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error getting latest state: %v\n", err))
 		os.Exit(1)
 	}
 	// Before either key is touched: --to-turnkey would otherwise put an org's
@@ -79,12 +80,12 @@ func runRotate(args []string) {
 
 	resp, err := c.Submit(ctx, *didStr, op)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error submitting rotation: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error submitting rotation: %v\n", err))
 		os.Exit(1)
 	}
 
-	fmt.Printf("Keys rotated for: %s\n", resp.DID)
-	fmt.Printf("CID: %s\n", resp.CID)
+	fmt.Print(signui.Plainf("Keys rotated for: %s\n", resp.DID))
+	fmt.Print(signui.Plainf("CID: %s\n", resp.CID))
 	if tk.enabled() {
 		fmt.Printf("New key held in Turnkey: %s\n", newDIDKey)
 		if *toTurnkey {
@@ -94,7 +95,7 @@ func runRotate(args []string) {
 	}
 	// Save the NEW key to keystore (overwriting old).
 	if err := saveNew(*didStr); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to save new key: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Warning: failed to save new key: %v\n", err))
 	}
 	fmt.Printf("New key stored at: %s\n", keyFilePath(*didStr))
 }
@@ -120,6 +121,7 @@ func buildRotate(current *did.Operation, prevCID, newDIDKey string) *did.Unsigne
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 }
@@ -144,6 +146,7 @@ func buildRotateTo(current *did.Operation, prevCID, newDIDKey string) *did.Unsig
 		AlsoKnownAs:         current.AlsoKnownAs,
 		Services:            withoutPriorEra(current.Services),
 		ControlCommitment:   current.ControlCommitment,
+		PQCommits:           current.PQCommits,
 		Prev:                &prevCID,
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
 )
 
 // runExchange asks dauth for an access token: it signs in as the caller,
@@ -49,22 +50,22 @@ func runExchange(args []string) {
 	}
 	access, err := mintAccessToken(*dauth, req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
 	if isVerbose() {
-		fmt.Fprintf(os.Stderr, "%s token for %s (expires in %ds)\n", access.TokenType, *didFlag, access.ExpiresIn)
+		fmt.Fprint(os.Stderr, signui.Plainf("%s token for %s (expires in %ds)\n", access.TokenType, *didFlag, access.ExpiresIn))
 	}
 	if !*claims {
-		fmt.Println(access.Token)
+		fmt.Println(signui.Plain(access.Token))
 		return
 	}
 	payload, err := jwtClaims(access.Token)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		fmt.Fprint(os.Stderr, signui.Plainf("Error: %v\n", err))
 		os.Exit(1)
 	}
-	fmt.Println(string(payload))
+	fmt.Println(signui.PlainLines(string(payload)))
 }
 
 // exchangeRequest is what a caller asks dauth for: one delegation, one
@@ -143,7 +144,7 @@ func mintAccessToken(dauth string, req exchangeRequest) (*accessToken, error) {
 // and URL: ES256, typ dpop+jwt, the public key in the header as a JWK, and
 // jti, htm, htu and iat as claims, plus ath, the hash of accessToken, when the
 // request presents one. The signature is the JWS form of ECDSA, r||s over
-// SHA-256, which is the encoding SignOperation already produces.
+// SHA-256, which is what SignJWSInput makes.
 func dpopProof(key *ecdsa.PrivateKey, method, url, accessToken string, now time.Time) (string, error) {
 	jwk, err := publicJWK(&key.PublicKey)
 	if err != nil {
@@ -211,7 +212,7 @@ func newJTI() (string, error) {
 }
 
 // signES256 assembles a compact JWS. The signature is the JWS form of ECDSA,
-// r||s over SHA-256, which is the encoding SignOperation already produces.
+// r||s over SHA-256, which is what SignJWSInput makes.
 func signES256(key *ecdsa.PrivateKey, header, claims map[string]any) (string, error) {
 	if key.Curve != elliptic.P256() {
 		return "", errors.New("ES256 needs a P-256 key")
@@ -226,7 +227,7 @@ func signES256(key *ecdsa.PrivateKey, header, claims map[string]any) (string, er
 		return "", err
 	}
 	signingInput := b64(h) + "." + b64(c)
-	sig, err := dimocrypto.SignOperation(key, []byte(signingInput))
+	sig, err := dimocrypto.SignJWSInput(key, []byte(signingInput))
 	if err != nil {
 		return "", err
 	}

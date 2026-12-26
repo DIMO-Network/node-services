@@ -45,8 +45,8 @@ client                                     dauth                          DID di
   │ ────────────────────────────────────────▶  single-use nonce, challenge text  │
   │  ◀────────────────────────────────────── { challenge, nonce, expires_at }    │
   │                                          │                                  │
-  │  sign SHA-256(challenge) with the DID's  │                                  │
-  │  #signing key (ECDSA, base64url r||s)    │                                  │
+  │  sign the challenge with the DID's       │                                  │
+  │  #signing key, as did:dimo/signin/v1     │                                  │
   │                                          │                                  │
   │  POST /signin/token {nonce, signature}   │                                  │
   │  DPoP: <proof from the jkt key>          │                                  │
@@ -58,12 +58,27 @@ client                                     dauth                          DID di
   │  ◀────────────────────────────────────── { token, token_type, expires_in }  │
 ```
 
-The signature is the one the directory itself checks on DID operations: ECDSA
-over the SHA-256 of the exact challenge bytes, encoded as base64url `r||s`, by
-a P-256 or secp256k1 key. `dimocli signin --did <did>` does the whole flow for
-a DID whose key is in the CLI keystore. The key is resolved at token time, so
-a rotated-out key stops signing in immediately. `#dimo_org`, an org's
-repository commit key, is never accepted as a login key.
+The signature is one by did-directory's `pkg/didkey` under the context
+`did:dimo/signin/v1` (`didkey.DomainSignIn`), so nothing that a DID's key signs
+for another purpose signs anybody in. The key can be P-256, secp256k1,
+ML-DSA-65 or ML-DSA-87:
+
+- ECDSA: over the SHA-256 of the byte `0x00`, the length of the context in one
+  byte (`0x12`), the context, then the exact challenge bytes. It is `r||s` with
+  the low `s`.
+- ML-DSA: over the exact challenge bytes, with the context as FIPS 204's
+  context string.
+
+Either is base64url without padding. For now dauth also takes an ECDSA
+signature over the SHA-256 of the bare challenge, from clients that don't use
+the context yet. That form goes away once the SDK uses it. For the whole picture
+see [For integrators](../did-directory/docs/2026-12-24-post-quantum-registry.md#for-integrators).
+
+`dimocli signin --did <did>` does the whole flow for a DID whose key is in the
+CLI keystore, and `pkg/signin` does it for a Go client with any of these keys.
+The key is resolved at token time, so a rotated-out key stops signing in
+immediately. `#dimo_org`, an org's repository commit key, is never accepted as
+a login key.
 
 A token is good for what the DID signed for and only in the hands of one key.
 The challenge text names the audience, the scope and the thumbprint of a DPoP
@@ -140,12 +155,13 @@ static list is never resolved, even when it is a DID.
 ### `POST /signin/token`
 
 ```json
-{ "nonce": "…", "signature": "<base64url r||s>", "key": "signing" }
+{ "nonce": "…", "signature": "<base64url>", "key": "signing" }
 ```
 
-`key` is the verification method fragment, default `signing`. The request
-carries `DPoP: <proof>` for `POST <PUBLIC_BASE_URL>/signin/token` from the key
-the challenge named. An unknown, used or expired nonce is refused before the
+`key` is the verification method fragment, default `signing`. The body can be
+up to 16 KiB, which an ML-DSA signature fits in. The request carries
+`DPoP: <proof>` for `POST <PUBLIC_BASE_URL>/signin/token` from the key the
+challenge named. An unknown, used or expired nonce is refused before the
 proof is checked, and so is a proof whose header `jwk` is not the named key:
 neither is verified, so neither records a `jti`, and neither (nor a missing
 proof, nor one that fails to verify) spends the challenge, so whoever has only

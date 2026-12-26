@@ -5,23 +5,25 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func generateTestKey(t *testing.T) (*ecdsa.PrivateKey, string) {
+// generateTestKey returns a signer for a new P-256 key, and its did:key.
+func generateTestKey(t *testing.T) (didkey.Signer, string) {
 	t.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	s, err := didkey.NewECDSASigner(key)
 	require.NoError(t, err)
 
-	return key, didKey
+	return s, s.DIDKey()
 }
 
 func TestDeriveFromGenesis(t *testing.T) {
@@ -174,4 +176,14 @@ func TestIsValidDID(t *testing.T) {
 	assert.True(t, IsValidDID("did:dimo:abcdef1234567890abcdef12"))
 	assert.False(t, IsValidDID("did:plc:abcdef"))
 	assert.False(t, IsValidDID(""))
+}
+
+func TestCanExist(t *testing.T) {
+	derived, err := DeriveFromGenesis(&Operation{Type: OpTypeCreate})
+	require.NoError(t, err)
+	assert.True(t, CanExist(derived))
+	for _, s := range []string{"", "did:dimo:", derived[:len(derived)-1], derived + "a", " " + derived, derived + "\n",
+		"did:dimo:abcdef1234567890abcdef12", "did:plc:" + derived[len(DIDPrefix):], strings.ToUpper(derived)} {
+		assert.False(t, CanExist(s), "%q", s)
+	}
 }

@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"time"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/multiformats/go-multihash"
 )
 
@@ -58,8 +58,13 @@ type Commit struct {
 	// CommittedAt is the host clock at commit time, UTC, microsecond precision so
 	// it survives a timestamptz column unchanged.
 	CommittedAt time.Time `json:"committedAt"`
-	// Sig is a base64url r||s signature by the org's #dimo_org key over the
-	// canonical JSON of the commit without this field.
+	// Alg is the algorithm of the org's #dimo_org key, one of didkey's Alg
+	// constants. Sign sets it. It is signed, so a signature counts only as the
+	// kind it was made as.
+	Alg string `json:"alg"`
+	// Sig is the signature by the org's #dimo_org key, under
+	// didkey.DomainRepo, over the canonical JSON of the commit without this
+	// field.
 	Sig string `json:"sig,omitempty"`
 }
 
@@ -102,45 +107,60 @@ func (c *Commit) CID() (string, error) {
 // v1 implementation; a remote signer such as Turnkey is a swap behind this
 // interface (plan §1 decision C).
 type Signer interface {
-	// Sign returns a base64url r||s signature over data by org's key.
-	Sign(ctx context.Context, org string, data []byte) (string, error)
+	// SignDomain returns the signature over data under domain by org's key, in
+	// the form the key's VerifyDomain accepts (see didkey.Signer).
+	SignDomain(ctx context.Context, org, domain string, data []byte) (string, error)
 	// PublicKey returns org's #dimo_org public key as a did:key.
 	PublicKey(ctx context.Context, org string) (string, error)
 }
 
-// Sign fills in c.Sig using signer.
+// Sign sets c.Alg to the algorithm of the org's key, whatever it said, and
+// signs c. c is not changed when it fails.
 func Sign(ctx context.Context, signer Signer, c *Commit) error {
-	data, err := c.SigningBytes()
+	key, err := signer.PublicKey(ctx, c.DID)
 	if err != nil {
 		return err
 	}
-	sig, err := signer.Sign(ctx, c.DID, data)
+	pub, err := didkey.Decode(key)
+	if err != nil {
+		return fmt.Errorf("decode did:key: %w", err)
+	}
+	signed := *c
+	signed.Alg = pub.Algorithm()
+	data, err := signed.SigningBytes()
 	if err != nil {
 		return err
 	}
-	c.Sig = sig
+	if signed.Sig, err = signer.SignDomain(ctx, c.DID, didkey.DomainRepo, data); err != nil {
+		return err
+	}
+	*c = signed
 	return nil
 }
 
-// Verify checks c.Sig against key, the org's #dimo_org public key as a
-// did:key.
+// Verify checks c against key, the org's #dimo_org public key as a did:key. A
+// commit whose alg is not the key's, or that has none, is
+// didkey.ErrAlgMismatch, whatever its signature is.
 func Verify(c *Commit, key string) error {
-	pub, err := dimocrypto.DecodeDIDKey(key)
+	pub, err := didkey.Decode(key)
 	if err != nil {
 		return fmt.Errorf("decode did:key: %w", err)
 	}
 	return verify(c, pub)
 }
 
-func verify(c *Commit, pub *dimocrypto.PublicKey) error {
+func verify(c *Commit, pub *didkey.PublicKey) error {
 	if c.Sig == "" {
 		return errors.New("commit is not signed")
+	}
+	if c.Alg != pub.Algorithm() {
+		return fmt.Errorf("%w: the commit has %q, the #dimo_org key is %s", didkey.ErrAlgMismatch, c.Alg, pub.Algorithm())
 	}
 	data, err := c.SigningBytes()
 	if err != nil {
 		return err
 	}
-	return pub.Verify(data, c.Sig)
+	return pub.VerifyDomain(didkey.DomainRepo, data, c.Sig)
 }
 
 // Canonical returns v as canonical JSON: keys sorted bytewise, no insignificant

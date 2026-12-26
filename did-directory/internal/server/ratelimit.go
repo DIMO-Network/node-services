@@ -27,8 +27,13 @@ func clientIP(c *fiber.Ctx, trusted []netip.Prefix) string {
 	return httpmw.ClientAddr(peer, xff, trusted)
 }
 
-// rateLimit limits the routes it guards per client address (an IPv4 address
-// or an IPv6 /64, httpmw.LimitKey). Over the limit is 429 with Retry-After.
+// clientKey is what the client of a request is counted by: its address, or the /64
+// of an IPv6 one, all of which one client can have (httpmw.LimitKey).
+func clientKey(c *fiber.Ctx, trusted []netip.Prefix) string {
+	return httpmw.CallerOrAddrKey("", clientIP(c, trusted))
+}
+
+// rateLimit limits the routes it guards per client (clientKey). Over the limit is 429 with Retry-After.
 // A limit with PerSecond <= 0 passes every request through. Each call has its
 // own buckets.
 func rateLimit(l config.RateLimit, trusted []netip.Prefix) fiber.Handler {
@@ -39,7 +44,7 @@ func rateLimit(l config.RateLimit, trusted []netip.Prefix) fiber.Handler {
 	limiter := httpmw.NewKeyedLimiter(l.PerSecond, max(1, l.Burst), maxRateLimitedClients)
 	retryAfter := cfg.RetryAfter()
 	return func(c *fiber.Ctx) error {
-		if !limiter.Allow(httpmw.CallerOrAddrKey("", clientIP(c, trusted))) {
+		if !limiter.Allow(clientKey(c, trusted)) {
 			c.Set(fiber.HeaderRetryAfter, retryAfter)
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 				"error": "too many requests, retry shortly",

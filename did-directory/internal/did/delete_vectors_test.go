@@ -23,14 +23,7 @@ func vectorCases(t *testing.T) map[string]Vector {
 	return out
 }
 
-func vectorOp(v Vector) *Operation {
-	u := v.Unsigned
-	return &Operation{
-		Type: u.Type, RotationKeys: u.RotationKeys, VerificationMethods: u.VerificationMethods,
-		AlsoKnownAs: u.AlsoKnownAs, Services: u.Services, ControlCommitment: u.ControlCommitment,
-		EffectiveAt: u.EffectiveAt, RevokeSince: u.RevokeSince, Prev: u.Prev, Sig: v.Sig,
-	}
-}
+func vectorOp(v Vector) *Operation { return v.Unsigned.Signed(v.Alg, v.Sig) }
 
 // The car vectors are operations the directory accepts, each after its prev,
 // at its own effectiveAt, signed by the key that prev names, with the marker
@@ -38,7 +31,7 @@ func vectorOp(v Vector) *Operation {
 func TestCarDeleteVectorsPassValidation(t *testing.T) {
 	cases := vectorCases(t)
 	genesis := vectorOp(cases["car-genesis-k1-custody"])
-	require.NoError(t, ValidateCreate(genesis))
+	require.NoError(t, ValidateCreate(genesis, NetworkProd))
 	genesisState := ResolveControlState(cases["car-genesis-k1-custody"].DID, []Operation{*genesis})
 
 	transfer := vectorOp(cases["car-transfer"])
@@ -73,7 +66,8 @@ func TestCarDeleteVectorsPassValidation(t *testing.T) {
 			require.NoError(t, ValidateUpdate(op))
 			require.NoError(t, ValidateDeleteMarker(op, s.head))
 			require.NoError(t, ValidateTransition(s.head, s.state, op, at))
-			require.NoError(t, VerifyOperationSignature(op, s.head.RotationKeys), "signed by the head's custody key")
+			_, err = VerifyOperationSignature(op, s.head.RotationKeys)
+			require.NoError(t, err, "signed by the head's custody key")
 			assert.Equal(t, s.head.RotationKeys[0], v.SignerDIDKey)
 
 			if s.mode == "" {
@@ -273,7 +267,7 @@ func TestControlStateVectorsAreSignedChains(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			require.NotEmpty(t, c.Ops)
 			genesis := vectorOp(cases[c.Ops[0]])
-			require.NoError(t, ValidateCreate(genesis))
+			require.NoError(t, ValidateCreate(genesis, NetworkProd))
 			d, err := DeriveFromGenesis(genesis)
 			require.NoError(t, err)
 			assert.Equal(t, c.DID, d)
@@ -287,7 +281,8 @@ func TestControlStateVectorsAreSignedChains(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, op.Prev, name)
 				assert.Equal(t, headCID, *op.Prev, "%s: prev is the head", name)
-				require.NoError(t, VerifyOperationSignature(op, head.RotationKeys), "%s: signed by the head's custody key", name)
+				_, err = VerifyOperationSignature(op, head.RotationKeys)
+				require.NoError(t, err, "%s: signed by the head's custody key", name)
 				assert.Equal(t, head.RotationKeys[0], v.SignerDIDKey, name)
 				require.NotNil(t, op.EffectiveAt, "%s: every car vector carries effectiveAt", name)
 				at, err := time.Parse(time.RFC3339, *op.EffectiveAt)
@@ -354,7 +349,8 @@ func TestMoveBackVectorIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, op.Prev)
 	assert.Equal(t, movedCID, *op.Prev, "prev is car-move")
-	require.NoError(t, VerifyOperationSignature(op, moved.RotationKeys), "signed by the key car-move handed custody to")
+	_, err = VerifyOperationSignature(op, moved.RotationKeys)
+	require.NoError(t, err, "signed by the key car-move handed custody to")
 	assert.Equal(t, OpTypeMove, op.Type)
 	require.NotNil(t, op.ControlCommitment)
 	assert.Equal(t, *genesis.ControlCommitment, *op.ControlCommitment, "the genesis commitment, byte for byte")

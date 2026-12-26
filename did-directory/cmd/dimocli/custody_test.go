@@ -2,12 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 
+	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/pkg/control"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
+	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,6 +62,69 @@ func TestCustodyAcceptanceV2_RoundTrip(t *testing.T) {
 	assert.Error(t, verifyCustodyProofV2(key, v1, carDID, "did:dimo:second", 4, custodyKindMove, commitment))
 }
 
+// signBare signs text itself, with no domain, as acceptances once were.
+func signBare(t *testing.T, s *fileSigner, text []byte) string {
+	t.Helper()
+	if s.k1 != nil {
+		h := sha256.Sum256(text)
+		sig := dcrecdsa.Sign(s.k1, h[:])
+		r, v := sig.R(), sig.S()
+		rb, sb := r.Bytes(), v.Bytes()
+		return base64.RawURLEncoding.EncodeToString(append(rb[:], sb[:]...))
+	}
+	sig, err := dimocrypto.SignJWSInput(s.key, text)
+	require.NoError(t, err)
+	return sig
+}
+
+// Both acceptances are signatures under did:dimo/custody/v1 over their text,
+// which stays as it was. One over the bare text, or under another purpose, is
+// refused, on a P-256 and on a secp256k1 key.
+func TestCustodyProofsAreFramed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, commitment, err := newCommitment("did:dimo:buyer", 1, false)
+	require.NoError(t, err)
+	v1 := custodyAcceptance(carDID, "did:dimo:buyer", 1)
+	v2 := custodyAcceptanceV2(carDID, "did:dimo:buyer", 1, custodyKindTransfer, commitment)
+	assert.Equal(t, "DIMO custody acceptance v1\nCar: "+carDID+"\nTo: did:dimo:buyer\nEra: 1", string(v1))
+
+	p256, err := newFileSignerNew()
+	require.NoError(t, err)
+	k1, err := newFileSignerK1()
+	require.NoError(t, err)
+	for _, s := range []*fileSigner{p256, k1} {
+		pub, err := didkey.Decode(s.DIDKey())
+		require.NoError(t, err)
+		for _, c := range []struct {
+			text  []byte
+			check func(proof string) error
+		}{
+			{v1, func(p string) error { return verifyCustodyProof(s.DIDKey(), p, carDID, "did:dimo:buyer", 1) }},
+			{v2, func(p string) error {
+				return verifyCustodyProofV2(s.DIDKey(), p, carDID, "did:dimo:buyer", 1, custodyKindTransfer, commitment)
+			}},
+		} {
+			framed, err := s.SignDomain(context.Background(), didkey.DomainCustody, c.text)
+			require.NoError(t, err)
+			require.NoError(t, c.check(framed))
+
+			bare := signBare(t, s, c.text)
+			require.NoError(t, pub.Verify(c.text, bare), "a good signature, over the bare text")
+			assert.Error(t, c.check(bare), s.Algorithm())
+			asOp, err := s.SignDomain(context.Background(), didkey.DomainOp, c.text)
+			require.NoError(t, err)
+			assert.Error(t, c.check(asOp), s.Algorithm())
+		}
+	}
+
+	// What dimocli custody-proof writes is the framed form.
+	key, proof, err := executeCustodyProof(filepath.Join(t.TempDir(), "k.json"), true, carDID, v1)
+	require.NoError(t, err)
+	pub, err := didkey.Decode(key)
+	require.NoError(t, err)
+	assert.NoError(t, pub.VerifyDomain(didkey.DomainCustody, v1, proof))
+}
+
 // dimocli custody-proof: without a commitment it signs v1 for the next era,
 // as before. With --commitment it signs v2 over it; with --opening-file it
 // makes the new controller's opening there (0600, never over a file) and
@@ -92,6 +160,9 @@ func TestCustodyProof_Command(t *testing.T) {
 	assert.Equal(t, "did:dimo:second", opening.Controller)
 	assert.Equal(t, uint64(3), opening.Era)
 	require.NoError(t, control.Verify(r.Commitment, opening))
+	assert.ErrorContains(t, writeOpening(openingPath, opening), "nothing is written over")
+	lost := control.Opening{Controller: "did:dimo:\xff", Salt: "x"} // JSON has no such text.
+	assert.ErrorContains(t, writeOpening(filepath.Join(dir, "lost.json"), lost), "does not hold the opening")
 	fi, err := os.Stat(openingPath)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())

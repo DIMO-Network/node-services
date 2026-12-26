@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
@@ -17,7 +18,9 @@ func signedGenesis(t *testing.T, plan *createPlan) (*did.Operation, string) {
 	if _, ok := plan.Op.VerificationMethods["signing"]; ok {
 		plan.Op.VerificationMethods["signing"] = rot
 	}
-	op, err := signOp(priv, plan.Op)
+	sg, err := newFileSigner(priv)
+	require.NoError(t, err)
+	op, err := signOpWith(context.Background(), sg, plan.Op)
 	require.NoError(t, err)
 	d, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
@@ -54,7 +57,7 @@ func TestBuildCreate_OrgPublishesCommitKeyAndHost(t *testing.T) {
 	assert.Equal(t, did.Service{Type: OrgHostServiceType, Endpoint: "https://orghost.dimo.zone"}, plan.Op.Services[OrgHostServiceID])
 
 	op, d := signedGenesis(t, plan)
-	require.NoError(t, did.ValidateCreate(op))
+	require.NoError(t, did.ValidateCreate(op, did.NetworkProd))
 
 	doc, err := did.GenerateDocument(d, op, did.ResolveControlState(d, []did.Operation{*op}))
 	require.NoError(t, err)

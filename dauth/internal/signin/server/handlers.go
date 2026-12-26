@@ -116,8 +116,10 @@ type challengeRequest struct {
 }
 
 type challengeResponse struct {
-	// Challenge is the text to sign: SHA-256 of these exact bytes, ECDSA,
-	// signature encoded as base64url r||s.
+	// Challenge is the text to sign: these exact bytes, under the domain
+	// did:dimo/signin/v1 (didkey.DomainSignIn), with the signature in the form
+	// didkey.Signer gives. An ECDSA signature over the SHA-256 of the bare text is
+	// accepted too for now, until every client frames it.
 	Challenge string `json:"challenge"`
 	Nonce     string `json:"nonce"`
 	ExpiresAt string `json:"expires_at"`
@@ -349,7 +351,7 @@ func (h *Handlers) Token() http.Handler {
 		// the DID's current document, before anything is spent. A key rotated
 		// out since the challenge was issued no longer signs in, which is the
 		// point of resolving at token time.
-		signer, err := h.Verifier.VerifyMethod(ctx, ch.DID, fragment, []byte(ch.Message), req.Signature)
+		signer, err := h.Verifier.VerifySignIn(ctx, ch.DID, fragment, []byte(ch.Message), req.Signature)
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrDirectory):

@@ -8,35 +8,38 @@ import (
 	"fmt"
 	"os"
 
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/signui"
+	"github.com/DIMO-Network/node-services/did-directory/pkg/didkey"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// opSigner signs DID operations. The file keystore and Turnkey both
-// implement it, so a command doesn't care where the key lives.
-type opSigner interface {
-	// DIDKey is the did:key of the signing key.
-	DIDKey() string
-	// Sign returns the base64url r||s signature over the SHA-256 of data, the
-	// same bytes dimocrypto.SignOperation signs.
-	Sign(ctx context.Context, data []byte) (string, error)
-}
+// opSigner signs DID operations, custody acceptances and dauth's sign-in
+// challenges. The file keystore and Turnkey both implement it, so a command
+// doesn't care where the key lives.
+type opSigner = didkey.Signer
 
 // fileSigner signs with a key from the local keystore: key, a P-256 key, or
 // k1, a secp256k1 org root.
 type fileSigner struct {
-	key    *ecdsa.PrivateKey
-	k1     *secp256k1.PrivateKey
-	didKey string
+	didkey.Signer
+	key *ecdsa.PrivateKey
+	k1  *secp256k1.PrivateKey
+	// seed is an ML-DSA key's, for the salts that come from it. It is in a key file
+	// that a person named, never the keystore key of a DID.
+	seed []byte
 }
 
 func newFileSigner(key *ecdsa.PrivateKey) (*fileSigner, error) {
-	didKey, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
+	s, err := didkey.NewECDSASigner(key)
 	if err != nil {
-		return nil, fmt.Errorf("encode did:key: %w", err)
+		return nil, err
 	}
-	return &fileSigner{key: key, didKey: didKey}, nil
+	return &fileSigner{Signer: s, key: key}, nil
+}
+
+func newK1FileSigner(k *secp256k1.PrivateKey) *fileSigner {
+	return &fileSigner{Signer: didkey.NewSecp256k1Signer(k), k1: k}
 }
 
 // newFileSignerNew generates a fresh P-256 key.
@@ -46,15 +49,6 @@ func newFileSignerNew() (*fileSigner, error) {
 		return nil, err
 	}
 	return newFileSigner(key)
-}
-
-func (s *fileSigner) DIDKey() string { return s.didKey }
-
-func (s *fileSigner) Sign(_ context.Context, data []byte) (string, error) {
-	if s.k1 != nil {
-		return signSecp256k1(s.k1, data), nil
-	}
-	return dimocrypto.SignOperation(s.key, data)
 }
 
 // signPurpose is what a resolved signer is about to authorize.
@@ -214,6 +208,11 @@ func resolveSigner(ctx context.Context, tk *turnkeyFlags, didStr string, current
 		if err != nil {
 			return nil, fmt.Errorf("loading key: %w", err)
 		}
+		if s.seed != nil {
+			// None of the commands that come here knows what a change means for a
+			// locked DID, such as that a car it unlocks may be lost after the sunset.
+			return nil, errors.New("the keystore holds an ML-DSA key for this DID, and this command signs with classical keys alone: use dimocli op sign")
+		}
 		return s, nil
 	}
 	if purpose != purposeUpdate {
@@ -247,14 +246,17 @@ func newCustody(ctx context.Context, tk *turnkeyFlags) (didKey string, save func
 	return didKey, func(d string) error { return SaveKey(d, key) }, nil
 }
 
-// fatal prints err and exits: code 3 when Turnkey is waiting for approval
-// (the approver needs the fingerprint), 1 otherwise.
-func fatal(err error) {
+// fatal prints err and exits: code 3 when Turnkey is waiting for approval, with
+// what the approver has to know, 1 otherwise.
+func fatal(err error) { quit(err, signui.Plainf("Error: %v\n", err)) }
+
+// quit exits for err after it has written text.
+func quit(err error, text string) {
 	var cn *ErrConsensusNeeded
 	if errors.As(err, &cn) {
-		fmt.Fprintln(os.Stderr, cn.Error())
+		fmt.Fprint(os.Stderr, cn.Approval())
 		os.Exit(3)
 	}
-	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	fmt.Fprint(os.Stderr, text)
 	os.Exit(1)
 }

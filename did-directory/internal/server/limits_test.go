@@ -4,9 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,9 +15,10 @@ import (
 	"time"
 
 	"github.com/DIMO-Network/node-services/did-directory/internal/config"
-	dimocrypto "github.com/DIMO-Network/node-services/did-directory/internal/crypto"
 	"github.com/DIMO-Network/node-services/did-directory/internal/did"
+	"github.com/DIMO-Network/node-services/did-directory/internal/optest"
 	"github.com/DIMO-Network/node-services/did-directory/internal/store"
+	"github.com/DIMO-Network/node-services/did-directory/internal/store/storetest"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,7 +52,7 @@ const errBodyTooLarge = "body size exceeds the given limit"
 
 func postRaw(t *testing.T, st store.Store, path string, body []byte) (int, string, error) {
 	t.Helper()
-	app := New(&config.Settings{ExportPageSize: 100}, st, zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}, st, zerolog.Nop())
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := app.Test(req, -1)
@@ -84,7 +82,7 @@ func TestSubmit_OneMegabyteBodyRefusedBeforeDecoding(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, len(body), 1_000_000)
 
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	start := time.Now()
 	_, _, err = postRaw(t, st, "/did:dimo:aaaaaaaaaaaaaaaaaaaaaaaa", body)
 	assert.ErrorContains(t, err, errBodyTooLarge)
@@ -95,10 +93,7 @@ func TestSubmit_OneMegabyteBodyRefusedBeforeDecoding(t *testing.T) {
 // R3-F1, the other probe shape: 15,000 copies of a real key and a junk sig
 // (900 KB) are refused by size too.
 func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	_, dk := optest.NewSigner(t)
 	keys := make([]string, 15_000)
 	for i := range keys {
 		keys[i] = dk
@@ -110,7 +105,7 @@ func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
 	body, err := json.Marshal(op)
 	require.NoError(t, err)
 
-	st := &countingStore{Store: store.NewMemoryStore()}
+	st := &countingStore{Store: storetest.Memory(t)}
 	_, _, err = postRaw(t, st, "/"+id, body)
 	assert.ErrorContains(t, err, errBodyTooLarge)
 	assert.Zero(t, st.calls.Load())
@@ -130,27 +125,21 @@ func TestSubmit_ManyRotationKeysRefused(t *testing.T) {
 // The limit is maxBodyBytes (4x the operation cap): a valid genesis padded with whitespace to just under it
 // is read and accepted, and one byte over is refused.
 func TestSubmit_BodyLimit(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	key, dk := optest.NewSigner(t)
 	op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 		AlsoKnownAs: []string{}, Services: map[string]did.Service{}}
-	data, err := json.Marshal(op.ToUnsigned())
-	require.NoError(t, err)
-	op.Sig, err = dimocrypto.SignOperation(key, data)
-	require.NoError(t, err)
+	optest.Sign(t, key, op)
 	id, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 	raw, err := json.Marshal(op)
 	require.NoError(t, err)
 
 	over := append(bytes.Repeat([]byte(" "), maxBodyBytes+1-len(raw)), raw...)
-	_, _, err = postRaw(t, store.NewMemoryStore(), "/"+id, over)
+	_, _, err = postRaw(t, storetest.Memory(t), "/"+id, over)
 	assert.ErrorContains(t, err, errBodyTooLarge)
 
 	at := append(bytes.Repeat([]byte(" "), maxBodyBytes-len(raw)), raw...)
-	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, at)
+	status, text, err := postRaw(t, storetest.Memory(t), "/"+id, at)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status, text)
 }
@@ -158,7 +147,7 @@ func TestSubmit_BodyLimit(t *testing.T) {
 // On the wire the refusal is a 413, sent from the headers alone: the server
 // does not wait for (or read) a body its Content-Length puts over the limit.
 func TestSubmit_OversizedBodyIs413OnTheWire(t *testing.T) {
-	app := New(&config.Settings{ExportPageSize: 100}, store.NewMemoryStore(), zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100}, storetest.Memory(t), zerolog.Nop())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = app.Listener(ln) }()
@@ -184,7 +173,7 @@ func TestSubmit_OversizedBodyIs413OnTheWire(t *testing.T) {
 // R3-F2, the reviewer's probe through the server: MAX_OPERATIONS_PER_DID=3
 // took 11 operations. The cap set in config now holds.
 func TestServer_MaxOperationsPerDIDFromConfig(t *testing.T) {
-	app := New(&config.Settings{ExportPageSize: 100, MaxOperationsPerDID: 3}, store.NewMemoryStore(), zerolog.Nop())
+	app := New(&config.Settings{RegistryNetwork: did.NetworkProd, ExportPageSize: 100, MaxOperationsPerDID: 3}, storetest.Memory(t), zerolog.Nop())
 	f := &flow{t: t, app: app}
 	key, dk := f.key()
 	gen := f.sign(key, &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk},
@@ -217,34 +206,28 @@ func TestServer_MaxOperationsPerDIDFromConfig(t *testing.T) {
 }
 
 // The edge limit does not cap the operation limit: a genesis whose canonical
-// encoding is exactly MaxSubmittedOperationBytes, padded with whitespace past it, is
-// read whole and reaches the validator.
+// encoding is exactly MaxOperationBytes, padded with whitespace past it, is read
+// whole and accepted.
 func TestSubmit_MaxOperationWithPaddingReachesValidator(t *testing.T) {
 	require.GreaterOrEqual(t, maxBodyBytes, 2*did.MaxOperationBytes)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	dk, err := dimocrypto.EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
+	key, dk := optest.NewSigner(t)
 	build := func(pad int) (*did.Operation, []byte) {
 		op := &did.Operation{Type: did.OpTypeCreate, RotationKeys: []string{dk}, VerificationMethods: map[string]string{"signing": dk},
 			AlsoKnownAs: []string{strings.Repeat("a", pad)}, Services: map[string]did.Service{}}
-		data, err := json.Marshal(op.ToUnsigned())
-		require.NoError(t, err)
-		op.Sig, err = dimocrypto.SignOperation(key, data)
-		require.NoError(t, err)
+		optest.Sign(t, key, op)
 		raw, err := json.Marshal(op)
 		require.NoError(t, err)
 		return op, raw
 	}
 	_, raw := build(0)
-	pad := did.MaxSubmittedOperationBytes - len(raw)
+	pad := did.MaxOperationBytes - len(raw)
 	op, raw := build(pad)
-	require.Len(t, raw, did.MaxSubmittedOperationBytes)
+	require.Len(t, raw, did.MaxOperationBytes)
 	id, err := did.DeriveFromGenesis(op)
 	require.NoError(t, err)
 
 	body := append(bytes.Repeat([]byte(" "), did.MaxOperationBytes), raw...)
-	status, text, err := postRaw(t, store.NewMemoryStore(), "/"+id, body)
+	status, text, err := postRaw(t, storetest.Memory(t), "/"+id, body)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, status, text)
 }

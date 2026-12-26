@@ -18,14 +18,14 @@ func TestSignAndVerify_P256(t *testing.T) {
 
 	data := []byte(`{"type":"plc_operation","rotationKeys":["did:key:z..."]}`)
 
-	sig, err := SignOperation(key, data)
+	sig, err := SignJWSInput(key, data)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 
 	// Verify using the public key.
 	pub, err := FromECDSA(&key.PublicKey)
 	require.NoError(t, err)
-	err = VerifySignature(pub, data, sig)
+	err = pub.Verify(data, sig)
 	assert.NoError(t, err)
 }
 
@@ -37,7 +37,7 @@ func TestSignAndVerify_Secp256k1(t *testing.T) {
 
 	data := []byte(`{"type":"plc_operation","rotationKeys":["did:key:z..."]}`)
 
-	sig, err := SignOperation(ecdsaKey, data)
+	sig, err := SignJWSInput(ecdsaKey, data)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 
@@ -45,15 +45,15 @@ func TestSignAndVerify_Secp256k1(t *testing.T) {
 	// decred curve adaptor; verification goes through decred's own
 	// implementation, so this also checks the two agree.
 	pub := FromSecp256k1(privKey.PubKey())
-	err = VerifySignature(pub, data, sig)
+	err = pub.Verify(data, sig)
 	assert.NoError(t, err)
 
-	err = VerifySignature(pub, []byte("other data"), sig)
+	err = pub.Verify([]byte("other data"), sig)
 	assert.Error(t, err)
 
 	other, err := secp256k1.GeneratePrivateKey()
 	require.NoError(t, err)
-	err = VerifySignature(FromSecp256k1(other.PubKey()), data, sig)
+	err = FromSecp256k1(other.PubKey()).Verify(data, sig)
 	assert.Error(t, err)
 }
 
@@ -62,13 +62,13 @@ func TestVerify_WrongData(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("original data")
-	sig, err := SignOperation(key, data)
+	sig, err := SignJWSInput(key, data)
 	require.NoError(t, err)
 
 	// Verify with different data should fail.
 	pub, err := FromECDSA(&key.PublicKey)
 	require.NoError(t, err)
-	err = VerifySignature(pub, []byte("tampered data"), sig)
+	err = pub.Verify([]byte("tampered data"), sig)
 	assert.Error(t, err)
 }
 
@@ -80,29 +80,14 @@ func TestVerify_WrongKey(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("test data")
-	sig, err := SignOperation(key1, data)
+	sig, err := SignJWSInput(key1, data)
 	require.NoError(t, err)
 
 	// Verify with wrong key should fail.
 	pub2, err := FromECDSA(&key2.PublicKey)
 	require.NoError(t, err)
-	err = VerifySignature(pub2, data, sig)
+	err = pub2.Verify(data, sig)
 	assert.Error(t, err)
-}
-
-func TestVerifyWithDIDKey_P256(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-
-	didKey, err := EncodeDIDKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	data := []byte("sign this data")
-	sig, err := SignOperation(key, data)
-	require.NoError(t, err)
-
-	err = VerifyWithDIDKey(didKey, data, sig)
-	assert.NoError(t, err)
 }
 
 func TestVerify_Secp256k1_ComponentOverflow(t *testing.T) {
@@ -117,6 +102,6 @@ func TestVerify_Secp256k1_ComponentOverflow(t *testing.T) {
 		sig[i] = 0xff
 	}
 	sig[63] = 1
-	err = VerifySignature(pub, []byte("data"), base64.RawURLEncoding.EncodeToString(sig))
+	err = pub.Verify([]byte("data"), base64.RawURLEncoding.EncodeToString(sig))
 	assert.Error(t, err)
 }

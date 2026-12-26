@@ -91,13 +91,13 @@ func (r *routingSigner) route(ctx context.Context, org string) (repo.Signer, err
 	return s, nil
 }
 
-// Sign implements repo.Signer.
-func (r *routingSigner) Sign(ctx context.Context, org string, data []byte) (string, error) {
+// SignDomain implements repo.Signer.
+func (r *routingSigner) SignDomain(ctx context.Context, org, domain string, data []byte) (string, error) {
 	s, err := r.route(ctx, org)
 	if err != nil {
 		return "", err
 	}
-	return s.Sign(ctx, org, data)
+	return s.SignDomain(ctx, org, domain, data)
 }
 
 // PublicKey implements repo.Signer.
