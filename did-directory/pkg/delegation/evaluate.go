@@ -378,6 +378,117 @@ func (e *Evaluator) Coverage(ctx context.Context, uri, vehicle string, at time.T
 	return e.evaluateTop(ctx, s, vehicle, anyClient, at, true)
 }
 
+// TagStanding is what a delegation over a tag gives its caller before any
+// vehicle is named: the abilities that read data, and the chain it stands on.
+// It says nothing about one vehicle. Which vehicles are in the tag, over what
+// times, and whether their controller still backs the chain, is Authorize's
+// answer for each vehicle.
+type TagStanding struct {
+	Tag string `json:"tag"`
+	// Abilities are those asked for that the delegation gives and that read
+	// data. Live abilities are left out: they are exercised one vehicle at a
+	// time.
+	Abilities []string `json:"abilities"`
+	// Chain lists record URIs from the delegation to a root.
+	Chain []string `json:"chain"`
+}
+
+// AuthorizeTag checks that caller (optionally using clientID) may exercise the
+// delegation at uri over the tag it covers, at time at, without naming a
+// vehicle. It makes every check Authorize makes that does not depend on one:
+// the caller is the recipient or a member of it holding the abilities over the
+// tag, the delegation covers exactly this tag and is its owner's to give, and
+// it and at least one chain of its bases are valid, in force, unrevoked, open
+// to the client and written with authority.
+//
+// The abilities returned are narrowed to those asked for; none left is
+// ErrNotCovered.
+func (e *Evaluator) AuthorizeTag(ctx context.Context, uri, caller, clientID, tag string, abilities []string, at time.Time) (*TagStanding, error) {
+	s, err := e.Resolver.Record(ctx, uri)
+	if err != nil {
+		return nil, err
+	}
+	rec := &s.Record
+	if rec.Type != TypeDelegation {
+		return nil, fmt.Errorf("%w: %s is not a delegation", ErrInvalidRecord, uri)
+	}
+	if rec.Covers.Tag == "" || rec.Covers.Tag != tag {
+		return nil, ErrNotCovered
+	}
+	if org, _ := TagAuthority(tag); org != rec.From {
+		return nil, fmt.Errorf("%w: tag %s is not owned by %s", ErrNotNarrowing, tag, rec.From)
+	}
+	var held []string
+	for _, a := range abilities {
+		if ClassOf(a) == Historical && slices.Contains(rec.Abilities, a) && !slices.Contains(held, a) {
+			held = append(held, a)
+		}
+	}
+	if len(held) == 0 {
+		return nil, ErrNotCovered
+	}
+	if rec.To != caller {
+		ok, err := e.useRoleOver(ctx, rec.To, caller, Covers{Tag: tag}, held, at)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrUnauthorized
+		}
+	}
+	chain, err := e.tagChain(ctx, s, clientID, at, 1, map[string]bool{})
+	if err != nil {
+		return nil, err
+	}
+	return &TagStanding{Tag: tag, Abilities: held, Chain: chain}, nil
+}
+
+// tagChain is the standing of s and of one chain of its bases, as evaluate
+// walks them, without the parts that need a vehicle.
+func (e *Evaluator) tagChain(ctx context.Context, s *Stored, clientID string, at time.Time, depth int, seen map[string]bool) ([]string, error) {
+	if depth > e.maxDepth() {
+		return nil, ErrChainTooDeep
+	}
+	if seen[s.URI] {
+		return nil, fmt.Errorf("%w: delegation cycle at %s", ErrInvalidRecord, s.URI)
+	}
+	seen[s.URI] = true
+	defer delete(seen, s.URI)
+
+	if err := e.standing(ctx, s, clientID, at, depth); err != nil {
+		return nil, err
+	}
+	chain := []string{s.URI}
+	if len(s.Record.Basis) == 0 {
+		return chain, nil
+	}
+	var lastErr = ErrNotCovered
+	for _, uri := range s.Record.Basis {
+		p, err := e.Resolver.Record(ctx, uri)
+		if errors.Is(err, ErrResolver) {
+			return nil, err
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if err := narrows(&s.Record, &p.Record); err != nil {
+			lastErr = fmt.Errorf("%s over %s: %w", s.URI, uri, err)
+			continue
+		}
+		up, err := e.tagChain(ctx, p, clientID, at, depth+1, seen)
+		if errors.Is(err, ErrResolver) {
+			return nil, err
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return append(chain, up...), nil
+	}
+	return nil, lastErr
+}
+
 // evaluateTop evaluates the record being authorized and then applies the
 // exclusive holds over the vehicle. Exclusivity applies to that record only, not
 // to links inside its own chain: a custody hold must not suspend the grant it
@@ -422,62 +533,8 @@ func (e *Evaluator) evaluate(ctx context.Context, s *Stored, vehicle, clientID s
 	seen[s.URI] = true
 	defer delete(seen, s.URI)
 
-	if rec.Type != TypeDelegation {
-		return nil, fmt.Errorf("%w: %s is not a delegation", ErrInvalidRecord, s.URI)
-	}
-	if err := rec.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidRecord, s.URI, err)
-	}
-	revoked, err := e.revokedAt(ctx, rec, s.Tombstone, at, walk{depth: depth})
-	if err != nil {
+	if err := e.standing(ctx, s, clientID, at, depth); err != nil {
 		return nil, err
-	}
-	if revoked {
-		return nil, ErrRevoked
-	}
-	if !rec.Validity.Set().Contains(at) {
-		return nil, ErrNotValid
-	}
-	if clientID != anyClient && len(rec.ClientAllowlist) > 0 && !slices.Contains(rec.ClientAllowlist, clientID) {
-		return nil, ErrClientNotAllowed
-	}
-
-	from, err := e.Resolver.Party(ctx, rec.From)
-	if err != nil {
-		return nil, err
-	}
-	if rec.revocableBy() == RevocableByTo && !from.Operator && !e.policy().AllowIrrevocableFromNonOperator {
-		return nil, ErrLienNotAllowed
-	}
-
-	author, err := committedBy(s)
-	if err != nil {
-		return nil, err
-	}
-	// A member authoring on behalf of someone else needs delegation:create over
-	// the scope, and may not write a grant to themselves without a second
-	// approval — staff are customers too.
-	if author != rec.From {
-		if !from.CanHaveMembers() {
-			return nil, fmt.Errorf("%w: %s authored by %s, but %s cannot have members", ErrInvalidRecord, s.URI, author, rec.From)
-		}
-		need := AuthoringNeed(rec)
-		ok, err := e.hasRole(ctx, rec.From, author, rec.Covers, need, s.CommittedAt, e.shapeCheck(ctx, s, at), walk{depth: depth})
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", s.URI, err)
-		}
-		if !ok {
-			return nil, fmt.Errorf("%w: %s: author %s lacked authority when committed", ErrInvalidRecord, s.URI, author)
-		}
-		if author == rec.To {
-			ok, err := e.approvedByAnother(ctx, s, author, walk{depth: depth})
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				return nil, fmt.Errorf("%w: %s", ErrSelfDealing, s.URI)
-			}
-		}
 	}
 
 	member, liveMember, err := e.membership(ctx, rec, vehicle, at, depth)
@@ -522,6 +579,71 @@ func (e *Evaluator) evaluate(ctx context.Context, s *Stored, vehicle, clientID s
 		return nil, ErrNotCovered
 	}
 	return cov, nil
+}
+
+// standing checks everything about a delegation that does not depend on the
+// vehicle asked about: it is a valid delegation, not revoked, in force at at,
+// open to the client, and written by somebody who could write it.
+func (e *Evaluator) standing(ctx context.Context, s *Stored, clientID string, at time.Time, depth int) error {
+	rec := &s.Record
+	if rec.Type != TypeDelegation {
+		return fmt.Errorf("%w: %s is not a delegation", ErrInvalidRecord, s.URI)
+	}
+	if err := rec.Validate(); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrInvalidRecord, s.URI, err)
+	}
+	revoked, err := e.revokedAt(ctx, rec, s.Tombstone, at, walk{depth: depth})
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrRevoked
+	}
+	if !rec.Validity.Set().Contains(at) {
+		return ErrNotValid
+	}
+	if clientID != anyClient && len(rec.ClientAllowlist) > 0 && !slices.Contains(rec.ClientAllowlist, clientID) {
+		return ErrClientNotAllowed
+	}
+
+	from, err := e.Resolver.Party(ctx, rec.From)
+	if err != nil {
+		return err
+	}
+	if rec.revocableBy() == RevocableByTo && !from.Operator && !e.policy().AllowIrrevocableFromNonOperator {
+		return ErrLienNotAllowed
+	}
+
+	author, err := committedBy(s)
+	if err != nil {
+		return err
+	}
+	// A member authoring on behalf of someone else needs delegation:create over
+	// the scope, and may not write a grant to themselves without a second
+	// approval — staff are customers too.
+	if author != rec.From {
+		if !from.CanHaveMembers() {
+			return fmt.Errorf("%w: %s authored by %s, but %s cannot have members", ErrInvalidRecord, s.URI, author, rec.From)
+		}
+		need := AuthoringNeed(rec)
+		ok, err := e.hasRole(ctx, rec.From, author, rec.Covers, need, s.CommittedAt, e.shapeCheck(ctx, s, at), walk{depth: depth})
+		if err != nil {
+			return fmt.Errorf("%s: %w", s.URI, err)
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s: author %s lacked authority when committed", ErrInvalidRecord, s.URI, author)
+		}
+		if author == rec.To {
+			ok, err := e.approvedByAnother(ctx, s, author, walk{depth: depth})
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%w: %s", ErrSelfDealing, s.URI)
+			}
+		}
+	}
+	return nil
 }
 
 // committedBy returns the principal whose authority this record was written
@@ -1164,6 +1286,12 @@ func (e *Evaluator) rolesCovering(ctx context.Context, org, member string, scope
 // useRole reports whether member may use delegations addressed to org for
 // vehicle with the given abilities.
 func (e *Evaluator) useRole(ctx context.Context, org, member, vehicle string, abilities []string, at time.Time) (bool, error) {
+	return e.useRoleOver(ctx, org, member, Covers{Vehicle: vehicle}, abilities, at)
+}
+
+// useRoleOver is useRole for any scope: one vehicle, or a whole tag, which a
+// role covers when it is over that tag or over everything.
+func (e *Evaluator) useRoleOver(ctx context.Context, org, member string, scope Covers, abilities []string, at time.Time) (bool, error) {
 	party, err := e.Resolver.Party(ctx, org)
 	if err != nil || !party.CanHaveMembers() {
 		return false, err
@@ -1184,7 +1312,7 @@ func (e *Evaluator) useRole(ctx context.Context, org, member, vehicle string, ab
 		// Scope is resolved the same way hasRole resolves it, or a tag-scoped
 		// role could author a grant over a car (see roleScopeCovers) and then be
 		// unable to exercise one addressed to its own org.
-		ok, err := e.roleScopeCovers(ctx, r.Record.Covers, Covers{Vehicle: vehicle}, at)
+		ok, err := e.roleScopeCovers(ctx, r.Record.Covers, scope, at)
 		if err != nil {
 			return false, err
 		}
